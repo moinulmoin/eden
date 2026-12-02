@@ -152,12 +152,17 @@ export async function runEveDockerCli(args: readonly string[], options: DockerCl
       const prepared = await buildEveCandidate(request, {
         generationId,
         builder: createDockerEveProjectBuilder({
-          nodeImage: DEFAULT_EVE_NODE_IMAGE, dockerHost: scope.socket, assertPinned: scope.assertPinned,
+          nodeImage: DEFAULT_EVE_NODE_IMAGE,
+          scope: { socket: scope.socket, engineId: scope.id, assertPinned: scope.assertPinned, writer: preparationWriter },
         }),
       }, layout.generationsRoot, runtimeConfig, checks);
       const built = prepared.packaging.candidate;
       await prepared.discardPackagingImage();
       if (built === null || !prepared.packaging.deployable || !allChecksClear(checks)) {
+        if (prepared.packaging.returnCode === "CLEANUP_UNVERIFIED") {
+          throw dockerFailure("CLEANUP_UNVERIFIED", "The scoped Docker packaging cleanup could not be proved.",
+            prepared.packaging.error?.remediation);
+        }
         throw dockerFailure("EVE_BUILD_FAILED", "The immutable Docker candidate could not be built.");
       }
       candidate = candidateMetadata(built, undefined);

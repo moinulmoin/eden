@@ -25,6 +25,7 @@ import {
   EVE_START_COMMAND as START_COMMAND,
   type EveRuntimeInputIdentity,
 } from "./eve-runtime-config.js";
+import type { EveGenerationStateWriter } from "./eve-target-state.js";
 import {
   basename,
   dirname,
@@ -3142,40 +3143,58 @@ export async function eveDockerBuildArgs(
     ...DOCKER_PROXY_NAMES.flatMap((name) => ["--build-arg", `${name}=`])];
 }
 
+interface ScopedPackagingContainer {
+  readonly name: string;
+  readonly imageId: string;
+  readonly labels: Readonly<Record<string, string>>;
+}
+
+const FULL_CONTAINER_ID = /^[a-f0-9]{64}$/u;
+
+async function inspectScopedEveDockerContainer(
+  docker: (args: readonly string[]) => Promise<{ readonly stdout: string }>,
+  expected: ScopedPackagingContainer,
+  reference: string,
+): Promise<string | undefined> {
+  const result = await docker([
+    "container", "inspect", "--format",
+    "[{{json .Id}},{{json .Name}},{{json .Image}},{{json .Config.Labels}},{{json .State.Status}},{{json .State.Running}}]",
+    reference,
+  ]).catch((error: unknown) => {
+    if (dockerInspectAbsent(error, "container", reference)) return undefined;
+    throw error;
+  });
+  if (result === undefined) return undefined;
+  const container: unknown = JSON.parse(result.stdout);
+  if (!Array.isArray(container) || container.length !== 6) throw new Error("Unreadable container identity.");
+  const [id, name, image, labels, status, running] = container as readonly unknown[];
+  if (
+    typeof id !== "string" || !FULL_CONTAINER_ID.test(id) || name !== `/${expected.name}` || image !== expected.imageId ||
+    typeof labels !== "object" || labels === null || Array.isArray(labels) ||
+    !Object.entries(expected.labels).every(([key, value]) => (labels as Record<string, unknown>)[key] === value) ||
+    (status !== "created" && status !== "exited") || running !== false
+  ) throw new Error("The exact stopped packaging container could not be proved.");
+  return id;
+}
+
 async function removeScopedEveDockerContainer(
   docker: (args: readonly string[]) => Promise<{ readonly stdout: string }>,
-  containerId: string,
-  imageId: string,
-  expectedLabels: Readonly<Record<string, string>>,
-): Promise<boolean> {
-  const inspect = async () => {
-    const result = await docker([
-      "container", "inspect", "--format",
-      "[{{json .Id}},{{json .Image}},{{json .Config.Labels}},{{json .State.Status}},{{json .State.Running}}]",
-      containerId,
-    ]).catch((error: unknown) => {
-      if (dockerInspectAbsent(error, "container", containerId)) return undefined;
-      throw error;
-    });
-    if (result === undefined) return undefined;
-    const container: unknown = JSON.parse(result.stdout);
-    if (!Array.isArray(container) || container.length !== 5) throw new Error("Unreadable container identity.");
-    return container as readonly unknown[];
-  };
+  expected: ScopedPackagingContainer,
+  confirmedId: string | undefined,
+): Promise<string | undefined> {
   try {
-    const container = await inspect();
-    if (container === undefined) return true;
-    const [id, image, labels, status, running] = container;
-    if (
-      id !== containerId || image !== imageId ||
-      typeof labels !== "object" || labels === null || Array.isArray(labels) ||
-      !Object.entries(expectedLabels).every(([key, value]) => (labels as Record<string, unknown>)[key] === value) ||
-      (status !== "created" && status !== "exited") || running !== false
-    ) return false;
-    await docker(["rm", containerId]).catch(() => undefined);
-    return await inspect() === undefined;
+    const byName = await inspectScopedEveDockerContainer(docker, expected, expected.name);
+    if (byName === undefined) {
+      return confirmedId !== undefined && await inspectScopedEveDockerContainer(docker, expected, confirmedId) === undefined
+        ? confirmedId : undefined;
+    }
+    if ((confirmedId !== undefined && byName !== confirmedId) ||
+        await inspectScopedEveDockerContainer(docker, expected, byName) !== byName) return undefined;
+    await docker(["rm", byName]).catch(() => undefined);
+    return await inspectScopedEveDockerContainer(docker, expected, byName) === undefined &&
+      await inspectScopedEveDockerContainer(docker, expected, expected.name) === undefined ? byName : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -3242,11 +3261,16 @@ async function dockerIdentityAbsent(
 export function createDockerEveProjectBuilder(options: {
   readonly nodeImage: EveNodeImage;
   readonly dockerCommand?: string;
-  readonly dockerHost?: string;
-  readonly assertPinned?: () => Promise<void>;
+  readonly scope?: {
+    readonly socket: string;
+    readonly engineId: string;
+    readonly assertPinned: () => Promise<void>;
+    readonly writer: Pick<EveGenerationStateWriter, "writeEvidence">;
+  };
 }): EveProjectBuilder {
   const dockerCommand = options.dockerCommand ?? "docker";
-  const hostArgs = options.dockerHost === undefined ? [] : eveDockerHostArgs(options.dockerHost);
+  const scope = options.scope;
+  const hostArgs = scope === undefined ? [] : eveDockerHostArgs(scope.socket);
   const dockerEnvironment = hostArgs.length === 0 ? safeDockerEnvironment : pinnedEveDockerEnvironment;
   const imageLabel = "eden.eve.packaging-generation";
   const ownedImages = new Map<string, string>();
@@ -3265,27 +3289,32 @@ export function createDockerEveProjectBuilder(options: {
       const safeEnv = dockerEnvironment();
       const dockerOptions = { env: safeEnv, cwd: request.generationRoot };
       const docker = async (args: readonly string[], maxBuffer?: number) => {
-        if (options.assertPinned !== undefined) await options.assertPinned();
+        if (scope !== undefined) await scope.assertPinned();
         return execFileAsync(
           dockerCommand, [...hostArgs, ...args],
           maxBuffer === undefined ? dockerOptions : { ...dockerOptions, maxBuffer },
         );
       };
       const generation = hostArgs.length === 0 ? undefined : `${basename(request.generationRoot)}-${randomUUID()}`;
-      const containerLabels = generation === undefined ? undefined : {
-        [imageLabel]: generation,
-        "eden.eve.packaging-container-nonce": randomUUID(),
-      };
       let containerId: string | undefined;
+      let submittedContainer: ScopedPackagingContainer | undefined;
       let scopedContainerCleanup: boolean | undefined;
       let imageBuilt = false;
       let retainImage = false;
       let builtImageId: string | undefined;
+      const packagingReceipt = async (expected: ScopedPackagingContainer, status: "intent" | "created" | "removed", id?: string) =>
+        scope?.writer.writeEvidence(`packaging-container-${status}.json`, `${JSON.stringify({
+          schemaVersion: 1, target: "docker", engineId: scope.engineId, kind: "container", status,
+          ...expected, ...(id === undefined ? {} : { id }),
+        }, null, 2)}\n`);
       const cleanupOwnedResources = async (): Promise<boolean> => {
         let cleanupFailed = false;
-        if (containerLabels !== undefined && containerId !== undefined) {
-          scopedContainerCleanup ??= builtImageId !== undefined &&
-            await removeScopedEveDockerContainer(docker, containerId, builtImageId, containerLabels);
+        if (submittedContainer !== undefined) {
+          if (scopedContainerCleanup === undefined) {
+            const id = await removeScopedEveDockerContainer(docker, submittedContainer, containerId);
+            scopedContainerCleanup = id !== undefined &&
+              await packagingReceipt(submittedContainer, "removed", id).then(() => true, () => false);
+          }
           cleanupFailed = !scopedContainerCleanup;
         } else if (containerId !== undefined) {
           const id = containerId;
@@ -3365,14 +3394,32 @@ export function createDockerEveProjectBuilder(options: {
             remediation: "Use a Docker/OrbStack builder that can produce and run linux/amd64 images.",
           });
         }
-        const created = await docker(containerLabels === undefined ? ["create", builtImageId] : [
-          "create", ...eveDockerProxyOptOut,
-          ...Object.entries(containerLabels).flatMap(([key, value]) => ["--label", `${key}=${value}`]),
-          builtImageId,
-        ]);
-        const createdId = created.stdout.trim();
-        if (containerLabels === undefined) containerId = createdId;
-        if (!(containerLabels === undefined ? /^[a-f0-9]+$/u : /^[a-f0-9]{64}$/u).test(createdId)) {
+        if (generation === undefined) {
+          containerId = (await docker(["create", builtImageId])).stdout.trim();
+        } else {
+          const nonce = randomUUID();
+          const expected = {
+            name: `eden-eve-packaging-${nonce}`, imageId: builtImageId,
+            labels: { [imageLabel]: generation, "eden.eve.packaging-container-nonce": nonce },
+          };
+          await packagingReceipt(expected, "intent");
+          if (await inspectScopedEveDockerContainer(docker, expected, expected.name) !== undefined) {
+            throw new Error("The packaging container name was already taken.");
+          }
+          submittedContainer = expected;
+          const createdId = (await docker([
+            "create", "--name", expected.name, ...eveDockerProxyOptOut,
+            ...Object.entries(expected.labels).flatMap(([key, value]) => ["--label", `${key}=${value}`]),
+            builtImageId,
+          ])).stdout.trim();
+          if (FULL_CONTAINER_ID.test(createdId) &&
+              await inspectScopedEveDockerContainer(docker, expected, expected.name) === createdId &&
+              await inspectScopedEveDockerContainer(docker, expected, createdId) === createdId) {
+            containerId = createdId;
+            await packagingReceipt(expected, "created", createdId);
+          }
+        }
+        if (containerId === undefined || !/^[a-f0-9]+$/u.test(containerId)) {
           throw new EvePackagingError({
             code: "DOCKER_PLATFORM_BLOCKED",
             subject: "build container",
@@ -3380,7 +3427,6 @@ export function createDockerEveProjectBuilder(options: {
             remediation: "Retry with a Docker daemon that returns a stable container identity.",
           });
         }
-        containerId = createdId;
         await docker(["cp", `${containerId}:/app/.output`, join(request.snapshotRoot, ".output")]);
         await docker(["cp", `${containerId}:/app/node_modules`, join(request.snapshotRoot, "node_modules")]);
         // The builder stage's `eve build` prewarm writes the just-bash sandbox
@@ -3423,7 +3469,9 @@ export function createDockerEveProjectBuilder(options: {
             code: "CLEANUP_UNVERIFIED",
             subject: "Docker build resources",
             reason: "Owned Docker cleanup could not be verified after the Eve build attempt.",
-            remediation: "Inspect only the recorded container identity before retrying; no broad Docker cleanup was attempted.",
+            remediation: scope === undefined
+              ? "Inspect only the recorded container identity before retrying; no broad Docker cleanup was attempted."
+              : "Inspect the exact name, image and nonce in packaging-container-intent.json under the target's preparations directory before retrying.",
           });
         }
         if (generation !== undefined) ownedImages.set(builtImageId, generation);
@@ -3434,7 +3482,9 @@ export function createDockerEveProjectBuilder(options: {
             code: "CLEANUP_UNVERIFIED",
             subject: "Docker build resources",
             reason: "Owned Docker cleanup could not be verified after the Eve build attempt.",
-            remediation: "Inspect only the recorded image and container identities before retrying; no broad Docker cleanup was attempted.",
+            remediation: scope === undefined
+              ? "Inspect only the recorded image and container identities before retrying; no broad Docker cleanup was attempted."
+              : "Inspect the exact name, image and nonce in packaging-container-intent.json under the target's preparations directory before retrying.",
           });
         }
         if (error instanceof EvePackagingError) throw error;
@@ -3450,7 +3500,7 @@ export function createDockerEveProjectBuilder(options: {
         const discarded = generation !== undefined && result.imageId === imageReference &&
           await removeScopedEveDockerImage(
             async (args) => {
-              if (options.assertPinned !== undefined) await options.assertPinned();
+              if (scope !== undefined) await scope.assertPinned();
               return execFileAsync(dockerCommand, [...hostArgs, ...args], { env: safeEnv, timeout: 10_000 });
             },
             imageReference, imageLabel, generation,

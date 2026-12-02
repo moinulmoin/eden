@@ -24,9 +24,14 @@ const imageId = /^sha256:[a-f0-9]{64}$/u;
 
 type Resource = { kind: "container" | "network" | "volume" | "image"; ref: string; label: string; value: string };
 type Fault = { kind: "wrong-id" | "wrong-absence-kind" | "wrong-absence-ref" | "cleanup"; ref: string }
+  | { kind: "packaging-receipt"; ref?: string; unproved?: true }
+  | { kind: "volume-birth" }
   | { kind: "interrupt-create" | "interrupt-preflight" | "interrupt-update" | "env-race" | "health" | "before-promotion" | "after-promotion" | "old-engine" | "changed-engine" | "final-bind" | "isolated-boot" };
 type Event = { event: "created"; resource: Resource; role?: string; name: string }
   | { event: "fault"; kind: Fault["kind"] }
+  | { event: "packaging-intent-before-create"; name: string }
+  | { event: "packaging-command"; verb: "cp" | "rm"; ref: string; name: string }
+  | { event: "service-start"; ref: string; name: string }
   | { event: "build"; phase: "started" | "finished"; timestamp: number; exitCode?: number | null }
   | { event: "secret-in-argv" };
 type Deployment = {
@@ -703,6 +708,75 @@ export default defineInstrumentation({
       await dispose(name);
     }
   }, timeout);
+
+  test("rejects unproved Docker packaging receipts without copying or deleting a foreign container", async () => {
+    for (const kind of ["foreign", "short", "unproved"] as const) {
+      const name = `packaging-${kind}-${run}`;
+      try {
+        const failed = await eden("preflight", name, {
+          fault: { kind: "packaging-receipt", ...(kind === "foreign" ? { ref: dbId } : {}),
+            ...(kind === "unproved" ? { unproved: true } : {}) },
+        });
+        refused(failed, kind === "unproved" ? "CLEANUP_UNVERIFIED" : "EVE_BUILD_FAILED");
+        if (kind === "unproved") expect(failed.error?.remediation).toContain("packaging-container-intent.json");
+        expect(failed.candidate).toBeNull();
+        expect(serviceCreated(name)).toEqual([]);
+        expect(current(name)).toBeUndefined();
+        const owned = events().find((entry) => entry.event === "created" && entry.name === name && entry.role === "packaging");
+        if (owned?.event !== "created") throw new Error("The test did not create a packaging container.");
+        const scoped = events().filter((entry) => "name" in entry && entry.name === name);
+        expect(scoped).toContainEqual({ event: "packaging-intent-before-create", name });
+        expect(scoped.filter(({ event }) => event === "packaging-command")).toEqual(kind === "unproved" ? [] : [
+          { event: "packaging-command", verb: "rm", ref: owned.resource.ref, name },
+        ]);
+        const preparations = join(target(name), "preparations");
+        const [attempt] = readdirSync(preparations);
+        const evidence = join(preparations, attempt!);
+        const planned = JSON.parse(readFileSync(join(evidence, "packaging-container-intent.json"), "utf8"));
+        expect(planned).toMatchObject({
+          engineId: engine, status: "intent", name: expect.stringMatching(/^eden-eve-packaging-[a-f0-9-]{36}$/u),
+          imageId: expect.stringMatching(imageId), labels: { [owned.resource.label]: owned.resource.value },
+        });
+        const removed = join(evidence, "packaging-container-removed.json");
+        if (kind === "unproved") {
+          expect(existsSync(removed)).toBe(false);
+          expect(await inspect("container", owned.resource.ref, "{{.State.Status}}")).toBe("created");
+        } else {
+          expect(JSON.parse(readFileSync(removed, "utf8"))).toEqual({ ...planned, status: "removed", id: owned.resource.ref });
+          expect(await inspect("container", owned.resource.ref, "{{.Id}}")).toBeUndefined();
+        }
+        await postgresStillRunning();
+      } finally {
+        await dispose(name);
+      }
+    }
+  }, 2 * timeout);
+
+  test("refuses to start a replacement when the volume birth changes after service create", async () => {
+    const name = `volume-birth-${run}`;
+    try {
+      const first = await eden("deploy", name);
+      expect(first.ok, JSON.stringify(first)).toBe(true);
+      const generation = first.candidate!.generationId;
+      const original = promoted(first);
+      await health(original.origin);
+      const birth = await inspect("volume", original.volume.name, '{{index .Labels "dev.eden.birth"}}');
+      expect(birth).toMatch(/^[a-f0-9]{32}$/u);
+      const failed = await eden("deploy", name, { fault: { kind: "volume-birth" } });
+      refused(failed, "EVE_DOCKER_OWNERSHIP_UNPROVEN");
+      expect(failed.deployment).toBeUndefined();
+      const created = serviceCreated(name);
+      expect(created).toHaveLength(2);
+      const replacement = created[1]!;
+      expect(await inspect("container", replacement, "{{.State.Status}}")).toBe("created");
+      expect(events().some((entry) => entry.event === "service-start" && entry.ref === replacement)).toBe(false);
+      expect(current(name)).toBe(generation);
+      expect(await inspect("volume", original.volume.name, '{{index .Labels "dev.eden.birth"}}')).toBe(birth);
+      expect(await eden("destroy", name)).toMatchObject({ ok: true, status: "destroyed" });
+    } finally {
+      await dispose(name);
+    }
+  }, 2 * timeout);
 
   test("does not promote with a changed environment file or failed readiness", async () => {
     const race = `env-race-${run}`;

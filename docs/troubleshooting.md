@@ -1993,6 +1993,10 @@ What not to do:
 These codes apply to the Docker transaction. The public CLI does not select
 that target yet.
 
+Production application stdout and stderr go to the Docker engine's default
+logs, outside Eden's redaction. Avoid printing secrets in the application.
+Docker administrators can also read the service's container environment.
+
 ### `EVE_DOCKER_DAEMON_UNAVAILABLE`
 
 Start or upgrade the selected local Docker engine to version 28 or later and
@@ -2045,6 +2049,12 @@ After an interrupted Docker probe, look for `probe-*-intent.json` and
 `probe-*-created.json` under the target's `preparations/` or `generations/`
 directory in `.eden/eve-deploy/providers/docker/targets/`. Inspect the recorded
 engine and exact IDs before manual cleanup. Never remove a probe by prefix.
+
+For `CLEANUP_UNVERIFIED` during packaging, check
+`packaging-container-intent.json` in that preparation directory. It records
+the exact engine, container name, image and creation nonce. Verify them
+against the stopped container before removing it by full ID. Do not remove
+a container by name or prefix alone.
 
 ### `EVE_DOCKER_IMAGES_RETAINED`
 

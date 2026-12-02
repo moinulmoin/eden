@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { appendFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -38,6 +38,8 @@ const run = (args) => spawnSync(executable, [
 });
 const created = command === "create" ? "container" : verb === "create" && ["volume", "network"].includes(command) ? command : undefined;
 const role = label("dev.eden.role");
+const packagingNonce = label("eden.eve.packaging-container-nonce");
+const packagingCreate = created === "container" && /^[a-f0-9-]{36}$/u.test(packagingNonce);
 const sameTarget = label("dev.eden.name") === name;
 const serviceCreate = created === "container" && sameTarget && role === "service";
 const subject = args.at(-1);
@@ -50,6 +52,26 @@ const testService = () => {
 };
 const migrationStart = () => command === "start" && verb === "--attach" && /^[a-f0-9]{64}$/u.test(subject) &&
   run(["container", "inspect", "--format", '{{index .Config.Labels "dev.eden.probe-job"}}', subject]).stdout?.trim() === "migration";
+
+if (fault?.kind === "packaging-receipt") {
+  if (packagingCreate) {
+    const preparations = join(dirname(dirname(process.cwd())), "preparations");
+    const hasIntent = readdirSync(preparations).some((entry) => {
+      const expected = JSON.parse(readFileSync(join(preparations, entry, "packaging-container-intent.json"), "utf8"));
+      return expected.status === "intent" && expected.name === argument("--name") && expected.imageId === subject &&
+        expected.labels["eden.eve.packaging-container-nonce"] === packagingNonce &&
+        expected.labels["eden.eve.packaging-generation"] === label("eden.eve.packaging-generation");
+    });
+    if (!hasIntent) process.exit(1);
+    record({ event: "packaging-intent-before-create", name });
+  }
+  if (command === "cp" || command === "rm" || (command === "container" && verb === "rm")) {
+    record({ event: "packaging-command", verb: command === "cp" ? "cp" : "rm", ref: subject, name });
+  }
+}
+if (fault?.kind === "volume-birth" && command === "start" && args.length === 2 && testService()) {
+  record({ event: "service-start", name, ref: subject });
+}
 
 if (fault?.kind === "interrupt-update" && migrationStart()) {
   if (run(["start", subject]).status !== 0) process.exit(1);
@@ -122,6 +144,21 @@ if (result.status === 0) {
     record({ event: "fault", kind: fault.kind });
   }
   const ref = output.trim();
+  if (packagingCreate && /^[a-f0-9]{64}$/u.test(ref)) {
+    record({ event: "created", resource: {
+      kind: "container", ref, label: "eden.eve.packaging-container-nonce", value: packagingNonce,
+    }, role: "packaging", name });
+    if (fault?.kind === "packaging-receipt") {
+      output = (fault.ref ?? ref.slice(0, 12)) + "\n";
+      record({ event: "fault", kind: fault.kind });
+    }
+  }
+  if (fault?.kind === "packaging-receipt" && fault.unproved === true &&
+      command === "container" && verb === "inspect" && subject.startsWith("eden-eve-packaging-")) {
+    const fields = JSON.parse(output);
+    fields[3]["eden.eve.packaging-container-nonce"] = "unproved";
+    output = JSON.stringify(fields) + "\n";
+  }
   if (created && volumeAbsent && (role === "probe" || sameTarget)) {
     const key = role === "probe" ? "dev.eden.probe" : "dev.eden.instance";
     const value = label(key);
@@ -130,12 +167,30 @@ if (result.status === 0) {
     }
   }
   if (build) {
-    const value = label("eden.eve.generation");
+    const key = label("eden.eve.generation") === undefined ? "eden.eve.packaging-generation" : "eden.eve.generation";
+    const value = label(key);
     const iid = argument("--iidfile");
-    if (/^[a-z0-9][a-z0-9._-]{1,100}$/u.test(value) && isAbsolute(iid)) {
+    if (/^[a-z0-9][a-z0-9._-]{1,127}$/u.test(value) && isAbsolute(iid)) {
       const ref = readFileSync(iid, "utf8").trim();
       if (/^sha256:[a-f0-9]{64}$/u.test(ref)) {
-        record({ event: "created", resource: { kind: "image", ref, label: "eden.eve.generation", value }, name });
+        record({ event: "created", resource: { kind: "image", ref, label: key, value }, name });
+      }
+    }
+  }
+  if (fault?.kind === "volume-birth") {
+    if (serviceCreate) {
+      const mount = argument("--mount")?.split(",").find((part) => part.startsWith("src="));
+      if (mount === undefined) process.exit(1);
+      record({ event: "volume-checkpoint", name, volume: mount.slice(4) });
+    }
+    if (command === "volume" && verb === "inspect" && args.includes("--format")) {
+      const log = readFileSync(journal, "utf8");
+      if (log.includes(JSON.stringify({ event: "volume-checkpoint", name, volume: subject })) &&
+          !log.includes(JSON.stringify({ event: "fault", kind: "volume-birth" }))) {
+        const fields = JSON.parse(output);
+        fields[3]["dev.eden.birth"] = "wrong-birth";
+        output = JSON.stringify(fields) + "\n";
+        record({ event: "fault", kind: fault.kind });
       }
     }
   }
