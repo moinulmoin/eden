@@ -1988,6 +1988,79 @@ What not to do:
 - Do not delete the local `.eden/eve-deploy` records. They are the ownership
   proof `eden destroy` needs.
 
+## Docker target
+
+These codes apply to the Docker transaction. The public CLI does not select
+that target yet.
+
+Production application stdout and stderr go to the Docker engine's default
+logs, outside Eden's redaction. Avoid printing secrets in the application.
+Docker administrators can also read the service's container environment.
+
+### `EVE_DOCKER_DAEMON_UNAVAILABLE`
+
+Start or upgrade the selected local Docker engine to version 28 or later and
+retry. Select a local Unix socket, not a remote Docker endpoint. Older Docker
+releases do not guarantee that loopback-published ports are local-only.
+
+### `EVE_DOCKER_ENGINE_MISMATCH`
+
+Select the engine recorded for this target and retry. Eden doesn't adopt resources
+or delete evidence on another engine.
+
+### `EVE_DOCKER_WORLD_REQUIRED`
+
+Configure compiled `@workflow/world-postgres` paired with Eve and rerun preflight.
+
+### `EVE_DOCKER_POSTGRES_UNAVAILABLE`
+
+Supply a direct, unpooled `WORKFLOW_POSTGRES_URL` reachable from the container
+and rerun preflight. The database must support a `LISTEN`/`NOTIFY` round trip.
+If the disposable preflight database could not start, check the local Docker
+engine and its available storage.
+
+### `EVE_DOCKER_DATABASE_SHARED`
+
+Give this target its own database, or destroy the other target first. Each
+Docker target needs a separate database. Eden checks the host, port, and
+database name against other Eden Docker services on the selected engine.
+Different aliases can point to the same database without matching this check.
+
+### Docker `EVE_DEPLOY_PROMOTION_FAILED`
+
+The contained Docker `CURRENT` did not change. Eden stops the unpromoted
+replacement and retains the receipts. For an update, fix the Docker pointer
+write under `.eden/eve-deploy/providers/docker/` and rerun deploy. Eden keeps
+the existing volume and does not restart the predecessor against the migrated
+database. For a first deploy, inspect the retained target; destroy only if you
+want to discard its volume.
+
+### `EVE_DOCKER_PORT_UNAVAILABLE`
+
+Free the recorded loopback port and retry. Eden won't change the target's origin.
+
+### `EVE_DOCKER_OWNERSHIP_UNPROVEN`
+
+Preserve the local evidence and inspect the exact Docker resources before
+retrying. Matching labels alone do not prove ownership. Never delete or steal a
+reservation just because it looks stale.
+
+After an interrupted Docker probe, look for `probe-*-intent.json` and
+`probe-*-created.json` under the target's `preparations/` or `generations/`
+directory in `.eden/eve-deploy/providers/docker/targets/`. Inspect the recorded
+engine and exact IDs before manual cleanup. Never remove a probe by prefix.
+
+For `CLEANUP_UNVERIFIED` during packaging, check
+`packaging-container-intent.json` in that preparation directory. It records
+the exact engine, container name, image and creation nonce. Verify them
+against the stopped container before removing it by full ID. Do not remove
+a container by name or prefix alone.
+
+### `EVE_DOCKER_IMAGES_RETAINED`
+
+Inspect the listed image IDs and remove them only if they are no longer needed.
+Eden doesn't force image deletion or prune shared images.
+
 ## Before you ask for help
 
 Run the read-only checks and keep the output:

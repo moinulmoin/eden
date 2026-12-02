@@ -39,7 +39,7 @@ export interface EveProviderInspection<Target> {
   }>;
 }
 
-export interface EveProviderApplyInput<Target> {
+export interface EveProviderApplyInput<Target, Result = EvePreflightResult> {
   readonly verified: {
     readonly candidate: EveProjectBuildCandidate;
     readonly projectId: string;
@@ -48,14 +48,14 @@ export interface EveProviderApplyInput<Target> {
     readonly workflowWorld: string | undefined;
   };
   readonly target: Target;
-  readonly result: EvePreflightResult;
+  readonly result: Result;
   readonly state: EveGenerationStateWriter;
-  readonly onPromotion: (result: EvePreflightResult) => void;
+  readonly onPromotion: (result: Result) => void;
 }
 
 export type EveProviderDestroyRequest = Pick<EveCliExecutionRequest, "projectRoot" | "environment" | "name">;
 
-export interface EveTargetProvider<Scope, Target> {
+export interface EveTargetProvider<Scope, Target, Result = EvePreflightResult, Destroy = EveDestroyOutcome> {
   checkAccess(
     request: EveCliExecutionRequest,
     options: EvePreflightOptions,
@@ -73,14 +73,14 @@ export interface EveTargetProvider<Scope, Target> {
   apply(
     request: EveCliExecutionRequest,
     options: EvePreflightOptions,
-    input: EveProviderApplyInput<Target>,
-  ): Promise<{ readonly result: EvePreflightResult; readonly failure?: EveCliError }>;
+    input: EveProviderApplyInput<Target, Result>,
+  ): Promise<{ readonly result: Result; readonly failure?: EveCliError }>;
   destroy(
     request: EveProviderDestroyRequest,
     options: EvePreflightOptions,
     checks: EvePreflightCheck[],
     state: EveTargetStateWriter,
-    emit: (outcome: EveDestroyOutcome) => void,
+    emit: (outcome: Destroy) => void,
     fail: (code: string, message: string, remediation?: string) => never,
   ): Promise<void>;
 }
