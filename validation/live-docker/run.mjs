@@ -22,7 +22,10 @@ const steps = [];
 const summary = { ok: false, target: "docker", fixture: "latest", steps, cleanup: { ok: false } };
 const resources = { container: [], volume: [], network: [], image: [] };
 const names = { container: new Set(), network: new Set() };
-let scratch, engineApi, baselineImages, project, env, cliEnv, argsWatch, postgres, interrupted;
+const receiptPatterns = {
+  container: /^[a-f0-9]{64}$/u, network: /^[a-f0-9]{64}$/u, image: /^sha256:[a-f0-9]{64}$/u,
+};
+let scratch, engineApi, baseline, project, env, cliEnv, argsWatch, postgres, interrupted;
 
 process.once("SIGINT", () => { interrupted = true; });
 process.once("SIGTERM", () => { interrupted = true; });
@@ -194,19 +197,24 @@ async function assertNoScopedResources() {
   for (const kind of Object.keys(resources)) {
     assert((await engineApi.list(kind, scope(name))).size === 0, "Docker still has resources scoped to the target.");
   }
-  for (const [kind, path, pattern] of [
-    ["container", argsWatch.containers, /^[a-f0-9]{64}$/u],
-    ["image", argsWatch.images, /^sha256:[a-f0-9]{64}$/u],
-  ]) {
-    const ids = readReceipts(path, pattern).filter((id) => kind !== "image" || !baselineImages.has(id));
+  for (const kind of Object.keys(receiptPatterns)) {
+    const ids = observedCreates(kind);
     if (ids.length > 0) await engineApi.absent({ [kind]: ids });
   }
 }
 
+function observedCreates(kind) {
+  return argsWatch
+    ? [...new Set(readReceipts(argsWatch[kind + "s"], receiptPatterns[kind]))].filter((id) => !baseline[kind].has(id))
+    : [];
+}
+
 async function removeRecorded(kind, failures) {
   try {
+    const recorded = observedCreates(kind);
+    for (const id of recorded) remember(kind, id);
     const live = await engineApi.list(kind);
-    const ids = resources[kind].filter((id) => live.has(id) && (kind !== "image" || !baselineImages.has(id)));
+    const ids = recorded.filter((id) => live.has(id));
     for (const id of ids) {
       try {
         await engineApi.docker([kind, "rm", ...(kind === "container" ? ["--force", "--volumes"] : []), id]);
@@ -237,9 +245,11 @@ try {
     engineApi = engine(env);
     const context = JSON.parse(await engineApi.docker(["context", "inspect"]));
     assert(/^unix:\/\//u.test(context[0]?.Endpoints?.docker?.Host ?? ""), "The harness only runs against a local Unix Docker socket.");
-    baselineImages = await engineApi.list("image");
+    const kinds = ["container", "network", "image"];
+    const snapshots = await Promise.all(kinds.map((kind) => engineApi.list(kind)));
+    baseline = Object.fromEntries(kinds.map((kind, i) => [kind, snapshots[i]]));
     const image = await engineApi.inspect("image", postgresImage);
-    assert(baselineImages.has(image.Id), "Pre-pull postgres:16 before running the harness.");
+    assert(baseline.image.has(image.Id), "Pre-pull postgres:16 before running the harness.");
     const bin = join(scratch, "bin");
     mkdirSync(bin);
     cliEnv = { ...env, PATH: bin + delimiter + env.PATH };
@@ -319,26 +329,33 @@ try {
   summary.error ??= { code: "DOCKER_LIVE_INPUT", message: redact(error.message), remediation: "Check the harness scratch directory and rerun." };
 } finally {
   const failures = [];
-  if (baselineImages) {
-    try {
-      if (argsWatch) {
-        for (const id of readReceipts(argsWatch.containers, /^[a-f0-9]{64}$/u)) remember("container", id);
-        for (const id of readReceipts(argsWatch.images, /^sha256:[a-f0-9]{64}$/u)) remember("image", id);
-      }
-    } catch {
-      failures.push("Docker build receipts");
-    }
+  const remaining = {};
+  if (baseline) {
     await removeRecorded("container", failures);
     for (const filters of [scope(name), [`label=${marker}=${name}`]]) {
       try { await removeScoped(engineApi, filters); } catch { failures.push("scoped Docker resources"); }
     }
+    await removeRecorded("network", failures);
     await removeRecorded("image", failures);
+    for (const [kind, ids] of Object.entries(resources)) {
+      if (ids.length === 0) continue;
+      try {
+        const live = await engineApi.list(kind);
+        const found = ids.filter((id) => live.has(id) && !baseline[kind]?.has(id));
+        if (found.length > 0) remaining[kind] = found;
+      } catch { failures.push("Docker inventory"); }
+    }
+    if (Object.keys(remaining).length > 0) failures.push("recorded Docker resources");
   }
-  try { if (scratch) rmSync(scratch, { recursive: true, force: true }); } catch { failures.push("scratch directory"); }
+  let retainedScratch;
+  try { if (scratch) rmSync(scratch, { recursive: true, force: true }); } catch {
+    failures.push("scratch directory");
+    retainedScratch = scratch;
+  }
   summary.cleanup = failures.length === 0 ? { ok: true } : {
     ok: false, code: "DOCKER_LIVE_CLEANUP", message: "Could not clean " + [...new Set(failures)].join(", ") + ".",
-    remediation: "Inspect the local engine for the exact harness run label and the reported scratch directory.",
-    run: name, scratch,
+    remediation: "Inspect the local engine for the reported identities and run label. Remove only resources you can prove belong to the harness.",
+    run: name, remaining, ...(retainedScratch && { scratch: retainedScratch }),
   };
   summary.ok &&= summary.cleanup.ok;
   console.log(JSON.stringify(summary));

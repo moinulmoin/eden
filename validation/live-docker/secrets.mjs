@@ -34,6 +34,7 @@ export function watchDockerArgv(directory, executable, values, dockerConfig) {
   const seen = join(directory, "docker-argv-seen");
   const images = join(directory, "image-ids");
   const containers = join(directory, "container-ids");
+  const networks = join(directory, "network-ids");
   writeFileSync(needles, values.join("\n") + "\n", { mode: 0o600 });
   const quote = (path) => "'" + path.replaceAll("'", "'\\''") + "'";
   const shim = join(directory, "docker");
@@ -70,20 +71,19 @@ if [ "$1" = build ]; then
   exit "$status"
 fi
 case "$1 $2" in
-  "create "*|"container create")
-    id=$(${quote(executable)} "$@") || exit $?
-    case "$id" in
-      *[!0-9a-f]*|"") ;;
-      *) if [ "${"$"}{#id}" = 64 ]; then printf '%s\\n' "$id" >> ${quote(containers)}; fi ;;
-    esac
-    printf '%s\\n' "$id"
-    exit 0
-    ;;
+  "create "*|"container create") receipt=${quote(containers)} ;;
+  "network create") receipt=${quote(networks)} ;;
+  *) exec ${quote(executable)} "$@" ;;
 esac
-exec ${quote(executable)} "$@"
+id=$(${quote(executable)} "$@") || exit $?
+case "$id" in
+  *[!0-9a-f]*|"") ;;
+  *) if [ "${"$"}{#id}" = 64 ]; then printf '%s\\n' "$id" >> "$receipt"; fi ;;
+esac
+printf '%s\\n' "$id"
 `);
   chmodSync(shim, 0o700);
-  return { needles, leak, seen, images, containers };
+  return { needles, leak, seen, images, containers, networks };
 }
 
 export function readReceipts(path, pattern) {

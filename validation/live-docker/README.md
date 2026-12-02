@@ -28,5 +28,6 @@ read runtime secrets.
 Destroy must report verified absence, and independent Docker inventory checks
 must agree. A foreign container and volume and the test database must survive
 Eden's destroy. The harness then removes its scoped test resources. It never
-prunes shared images or engine caches. The companion GitHub Actions workflow
-runs only on manual dispatch.
+prunes shared images or engine caches. If it can't prove ownership of a volume,
+it reports the exact name and fails cleanup rather than deleting it. The
+companion GitHub Actions workflow runs only on manual dispatch.
