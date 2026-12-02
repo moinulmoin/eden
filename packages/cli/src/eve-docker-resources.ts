@@ -110,13 +110,15 @@ export async function inspectService(engine: DockerEngine, record: DockerRecord)
   const mount = mounts?.[0];
   const port = servingPort(actual);
   const attached = networks?.[intent.networkName]?.NetworkID;
+  const networkCount = Object.keys(networks ?? {}).length;
+  const expectedNetwork = networkCount === 1 && (attached === networkId || (!running && attached === ""));
   if (
     id !== containerId || name !== `/${intent.containerName}` || image !== intent.imageId || !sameLabels(serviceLabels(intent), labels) ||
     !["no", "unless-stopped", ""].includes(restart) ||
     mounts?.length !== 1 || mount?.Type !== "volume" || mount.Name !== intent.volumeName || mount.Driver !== "local" ||
     mount.Destination !== DOCKER_SESSIONS || mount.RW !== true ||
-    networkMode !== networkId || Object.keys(networks ?? {}).length !== 1 ||
-    (attached !== networkId && (running || attached !== "")) ||
+    networkMode !== networkId ||
+    (!expectedNetwork && (running || networkCount !== 0)) ||
     !consistentBinding(requested, intent.requestedPort) ||
     (running && port !== intent.requestedPort) ||
     privileged !== false || (devices?.length ?? 0) !== 0 || (deviceRequests?.length ?? 0) !== 0 || pid !== "" ||

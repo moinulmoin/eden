@@ -218,7 +218,7 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
   }
 
   function refused(result: Result, code: string) {
-    expect(result).toMatchObject({ ok: false, error: { code } });
+    expect(result, result.error?.message).toMatchObject({ ok: false, error: { code } });
     expect(result.deployment).toBeUndefined();
   }
 
