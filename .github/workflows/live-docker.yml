@@ -2,6 +2,12 @@ name: Docker live validation
 
 on:
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag, or commit to test (empty uses the dispatched commit)
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -9,22 +15,53 @@ permissions:
 jobs:
   docker-live-latest:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 120
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Check out the dispatched harness
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          path: workflow-source
+          persist-credentials: false
+
+      - name: Check out the code under test
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          path: source
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version-file: .nvmrc
+          node-version-file: source/.nvmrc
 
       - name: Enable pinned pnpm
         run: corepack enable
 
       - name: Install and build Eden
-        run: pnpm install --frozen-lockfile && pnpm run build
+        working-directory: source
+        run: |
+          git rev-parse HEAD
+          pnpm install --frozen-lockfile
+          pnpm run build
 
-      - name: Pull Postgres 16
-        run: docker pull postgres:16
+      - name: Show Docker version and pull Postgres 16
+        run: |
+          docker version
+          docker pull postgres:16
 
       - name: Validate Docker with Postgres 16 and the latest Eve fixture
-        run: node validation/live-docker/run.mjs
+        id: harness
+        working-directory: source
+        run: |
+          test -d validation && test ! -L validation
+          rm -rf -- validation/live-docker
+          cp -R -- ../workflow-source/validation/live-docker validation/live-docker
+          node validation/live-docker/run.mjs
+
+      - name: Run the provider real-engine suite
+        if: ${{ !cancelled() && steps.harness.outcome != 'skipped' && hashFiles('source/packages/cli/test/eve-docker-live.test.ts') != '' }}
+        working-directory: source
+        env:
+          EDEN_TEST_DOCKER: '1'
+        run: pnpm exec vitest run --maxWorkers=1 --reporter=verbose packages/cli/test/eve-docker-live.test.ts
