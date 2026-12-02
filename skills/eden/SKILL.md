@@ -44,12 +44,33 @@ instead. Both targets accept `--target=value` as well as `--target value`.
    disposable Postgres and checks the supplied database separately. It
    does not deploy or migrate the supplied database. Confirm with the user
    before a production deploy.
-4. Read `deployment.origin` from a successful deploy. It is the
-   `http://127.0.0.1:<port>` URL. Check `GET /eve/v1/health` there, then
-   verify an authenticated message against that origin as in [Verify](#verify)
-   below. Deploy again with the same selectors to update. The origin,
-   network, and conversation volume stay; the container is replaced.
+4. Set `ORIGIN` to the exact `deployment.origin` from a successful deploy
+   (`http://127.0.0.1:<port>`). Load the channel's bearer token into
+   `AGENT_AUTH_TOKEN` without printing it. Check health and send a message:
+
+   ```sh
+   curl -sS "$ORIGIN/eve/v1/health"   # expect "status":"ready"
+   curl -sS -X POST "$ORIGIN/eve/v1/session" \
+     -H "Authorization: Bearer $AGENT_AUTH_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"message":"Reply with one word: ready"}'
+   ```
+
+   Set `SESSION_ID` to the returned `sessionId`, then read the reply:
+
+   ```sh
+   curl -sS -N "$ORIGIN/eve/v1/session/$SESSION_ID/stream" \
+     -H "Authorization: Bearer $AGENT_AUTH_TOKEN"
+   ```
+
+   Stop at `turn.settled`. See [Verify](#verify) for the stream format.
+   Deploy again with the same selectors to update. The origin, network,
+   and conversation volume stay; the container is replaced.
    Updates can interrupt service. Docker has no kept-version routing.
+   An Eve upgrade can strand existing Postgres World sessions, which then
+   return HTTP 409 `session_stranded`. Read the
+   [troubleshooting section](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade)
+   before upgrading.
 5. Get the user's go-ahead before destroy. It deletes the exact conversation
    volume and leaves Postgres alone. It rejects `--env-file`:
 

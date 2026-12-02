@@ -567,7 +567,8 @@ describe("top-level Eden Deploy commands", () => {
 
   test.each([
     ["deploy", ["--target=docker", "--env=production"], "EVE_NAME_REQUIRED"],
-    ["preflight", ["--target", "docker"], "EVE_DOCKER_DAEMON_UNAVAILABLE"],
+    ["preflight", ["--target", "docker", "--env-file", "missing.env"], "EVE_DOCKER_DAEMON_UNAVAILABLE"],
+    ["deploy", ["--target=docker", "--env-file", "missing.env"], "EVE_DOCKER_DAEMON_UNAVAILABLE"],
   ] as const)("writes the human-readable Docker %s refusal to stderr", async (command, flags, code) => {
     const root = await createRoot();
     vi.stubEnv("DOCKER_CONTEXT", "");
@@ -578,8 +579,17 @@ describe("top-level Eden Deploy commands", () => {
       cwd: root, stdout: (line) => output.push(line), stderr: (line) => errors.push(line), cfVersion: null,
     })).resolves.toBe(1);
     expect(output).toEqual([]);
-    expect(errors).toHaveLength(1);
-    expect(errors[0]).toMatch(new RegExp(`^${code}: .+\\n  → .+`, "u"));
+    expect(errors.at(-1)).toMatch(new RegExp(`^${code}: .+\\n  → .+`, "u"));
+    if (code === "EVE_NAME_REQUIRED") {
+      expect(errors).toHaveLength(1);
+    } else {
+      expect(errors.join("\n")).toContain([
+        "✗ VAL-SEC-001 — EVE_ENV_FILE_NOT_FOUND: The explicit Eve environment file does not exist.",
+        "  → Create the file or point --env-file at the right path, then rerun the same command.",
+        "✗ VAL-SEC-002 — Reserved-name validation was blocked because explicit environment validation failed.",
+        "  → Resolve the earlier failed or blocked check, then retry the exact Eve target.",
+      ].join("\n"));
+    }
   });
 
   test.each([

@@ -287,5 +287,14 @@ export function writeEveDockerResult(
   };
   if (json) stdout(JSON.stringify(output));
   else if (error === undefined) stdout(`${output.command}: Docker target ${output.name} completed.`);
-  else stderr(`${error.code}: ${safeText(error.message)}\n  → ${safeText(error.remediation)}`);
+  else {
+    if (command !== "destroy") {
+      for (const { id, status, message, remediation } of output.checks) {
+        if (status !== "failed" && status !== "blocked") continue;
+        stderr(`✗ ${id} — ${message}`);
+        if (remediation !== undefined) stderr(`  → ${remediation}`);
+      }
+    }
+    stderr(`${error.code}: ${safeText(error.message)}\n  → ${safeText(error.remediation)}`);
+  }
 }

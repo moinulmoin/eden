@@ -671,8 +671,11 @@ local evidence instead of guessing at cleanup. Eden removes only the recorded
 image identity and never runs a broad Docker cleanup.
 
 With `--target docker`, deploy keeps the exact serving image on the engine.
-Deploy and destroy report any images they could not retire in
-`retainedImages`. Eden does not force removal or run Docker prune.
+Deploy and destroy can report images they could not retire in
+`retainedImages`. An empty `retainedImages` on a failed or indeterminate
+destroy does not prove no images remain. Inspect the exact resources in the
+target's records on the recorded engine before retrying. Eden does not force
+removal or run Docker prune.
 
 ## Pinned versions and requirements
 
