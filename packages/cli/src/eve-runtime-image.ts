@@ -24,7 +24,8 @@ import {
 } from "node:util";
 
 import {
-  dockerBuildLoadArgs,
+  eveDockerBuildArgs,
+  eveDockerHostArgs,
   EvePackagingError,
   EVE_SANDBOX_CACHE_ROOT,
   eveSnapshotSourceEntries,
@@ -32,6 +33,8 @@ import {
   IMAGE_ID_PATTERN,
   isWithin,
   jsonBytes,
+  pinnedEveDockerEnvironment,
+  removeScopedEveDockerImage,
   safeError as errorRecord,
   safeRelativePath,
   sha256,
@@ -41,6 +44,12 @@ import {
   type EveProjectBuildCandidate,
   type EveProjectOutput,
 } from "./eve-packaging.js";
+import {
+  bootstrapEveDockerPostgresProbe,
+  createEveDockerProbeContainer,
+  EveDockerPostgresError,
+  type EveDockerProbeEvidence,
+} from "./eve-docker-postgres.js";
 import {
   EVE_HOST_ENVIRONMENT as HOST_ENVIRONMENT,
   EVE_START_COMMAND as START_COMMAND,
@@ -153,6 +162,10 @@ export interface EveRuntimeImageRequest {
   readonly candidate: EveProjectBuildCandidate;
   readonly nodeImage: EveNodeImage;
   readonly dockerCommand?: string;
+  readonly dockerHost?: string;
+  readonly bootNetwork?: string;
+  readonly bootPostgresUrl?: string;
+  readonly bootProbeEvidence?: EveDockerProbeEvidence;
   readonly healthTimeoutMs?: number;
   readonly healthPollIntervalMs?: number;
   readonly fetchHealth?: (
@@ -182,6 +195,7 @@ export interface EveRuntimeImageDiscardRequest {
   readonly generationId: string;
   readonly generationRoot: string;
   readonly dockerCommand?: string;
+  readonly dockerHost?: string;
 }
 
 export interface EveRuntimeImageResult {
@@ -222,12 +236,14 @@ interface RuntimeClosureCapture {
 interface DockerState {
   readonly command: string;
   readonly env: NodeJS.ProcessEnv;
+  readonly hostArgs: readonly string[];
   readonly generationRoot: string;
   readonly imageIdPath: string;
   readonly imageLabel: string;
   imageBuilt: boolean;
   imageId: string | undefined;
   containerId: string | undefined;
+  probeContainer?: Awaited<ReturnType<typeof createEveDockerProbeContainer>>;
   imageRetained: boolean;
 }
 
@@ -1176,12 +1192,15 @@ async function docker(
   options: {
     readonly maxBuffer?: number;
     readonly environment?: Readonly<Record<string, string>>;
+    readonly timeout?: number;
   } = {},
 ): Promise<{ readonly stdout: string; readonly stderr: string }> {
-  return execFileAsync(state.command, [...args], {
+  const timeout = options.timeout ?? (state.hostArgs.length === 0 ? undefined : 10_000);
+  return execFileAsync(state.command, [...state.hostArgs, ...args], {
     env: { ...options.environment, ...state.env },
     cwd: state.generationRoot,
     maxBuffer: options.maxBuffer ?? 4 * 1024 * 1024,
+    ...(timeout === undefined ? {} : { timeout }),
   });
 }
 
@@ -1191,11 +1210,12 @@ const DOCKER_CLI_OWNED_VARIABLES = ["PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTE
 function runtimeContainerEnvironment(
   request: EveRuntimeImageRequest,
 ): Readonly<Record<string, string>> {
+  const callback = request.bootNetwork === undefined ? request.publicOrigin : "http://127.0.0.1:8080";
   return {
     ...HOST_ENVIRONMENT,
-    ...(request.publicOrigin === undefined
+    ...(callback === undefined
       ? {}
-      : { WORKFLOW_LOCAL_BASE_URL: request.publicOrigin }),
+      : { WORKFLOW_LOCAL_BASE_URL: callback }),
     ...(request.workflowWorld === "@moinulmoin/eden-world-cloudflare"
       ? {
           EDEN_WORLD_URL: `${request.publicOrigin ?? "http://localhost:8080"}/__eden/world/rpc`,
@@ -1401,6 +1421,10 @@ async function removeOwnedContainer(
   state: DockerState,
 ): Promise<boolean> {
   if (state.containerId === undefined) return true;
+  if (state.probeContainer !== undefined) {
+    await state.probeContainer.remove();
+    return true;
+  }
   let verified = true;
   await docker(state, ["stop", "--time", "5", state.containerId]).catch(() => {
     verified = false;
@@ -1449,13 +1473,17 @@ async function exitedBootContainer(
     "{{.State.Status}} {{.State.ExitCode}}",
   ]).then((result) => result.stdout.trim().split(" "), () => []);
   if (status !== "exited") return undefined;
-  const output = await docker(state, ["logs", "--tail", "20", state.containerId])
-    .then((result) => `${result.stdout}${result.stderr}`.trim().slice(-600), () => "");
+  const output = state.probeContainer === undefined
+    ? await docker(state, ["logs", "--tail", "20", state.containerId])
+      .then((result) => `${result.stdout}${result.stderr}`.trim().slice(-600), () => "")
+    : "";
   return packagingError(
     "EVE_HEALTH_FAILED",
     "eve start",
     `Eve exited with code ${exitCode} before it reported ready.${output.length === 0 ? "" : ` Its last output: ${output}`}`,
-    "Fix the startup error in Eve's output, then retry. A variable the project reads at startup must be in --env-file.",
+    state.probeContainer === undefined
+      ? "Fix the startup error in Eve's output, then retry. A variable the project reads at startup must be in --env-file."
+      : "Check Eve's startup configuration and the names in --env-file, then rerun preflight.",
   );
 }
 
@@ -1464,8 +1492,15 @@ async function removeOwnedImage(
 ): Promise<boolean> {
   if (!state.imageBuilt) return true;
   if (state.imageId === undefined) return false;
+  const imageId = state.imageId;
+  if (state.hostArgs.length > 0) {
+    const label = "eden.eve.generation";
+    return removeScopedEveDockerImage(
+      (args) => docker(state, args), imageId, label, state.imageLabel.slice(label.length + 1),
+    );
+  }
   let verified = true;
-  await docker(state, ["image", "rm", "--force", state.imageId]).catch(() => {
+  await docker(state, ["image", "rm", "--force", imageId]).catch(() => {
     verified = false;
   });
   let remaining: { readonly stdout: string } | undefined;
@@ -1505,7 +1540,8 @@ export async function discardEveRuntimeImage(
   }
   const state: DockerState = {
     command: request.dockerCommand ?? "docker",
-    env: safeDockerEnvironment(),
+    env: request.dockerHost === undefined ? safeDockerEnvironment() : pinnedEveDockerEnvironment(),
+    hostArgs: request.dockerHost === undefined ? [] : eveDockerHostArgs(request.dockerHost),
     generationRoot: request.generationRoot,
     imageIdPath: join(request.generationRoot, "runtime-image-id"),
     imageLabel: `eden.eve.generation=${request.generationId}`,
@@ -1514,6 +1550,7 @@ export async function discardEveRuntimeImage(
     containerId: undefined,
     imageRetained: true,
   };
+  if (state.hostArgs.length > 0) return removeOwnedImage(state);
   let inspected: { readonly stdout: string };
   try {
     inspected = await docker(state, [
@@ -1540,7 +1577,7 @@ export async function discardEveRuntimeImage(
   return removeOwnedImage(state);
 }
 
-function healthReady(value: unknown): boolean {
+export function healthReady(value: unknown): boolean {
   if (value === "ready") return true;
   if (typeof value !== "object" || value === null) return false;
   if (Array.isArray(value)) return value.some((item) => healthReady(item));
@@ -1647,7 +1684,8 @@ export async function buildEveRuntimeImage(
   let runtimeContextPath: string | undefined;
   const state: DockerState = {
     command: dockerCommand,
-    env: safeDockerEnvironment(),
+    env: request.dockerHost === undefined ? safeDockerEnvironment() : pinnedEveDockerEnvironment(),
+    hostArgs: request.dockerHost === undefined ? [] : ["--host", request.dockerHost],
     generationRoot: request.candidate.generationRoot,
     imageIdPath: join(request.candidate.generationRoot, "runtime-image-id"),
     imageLabel: `eden.eve.generation=${request.candidate.generationId}`,
@@ -1657,6 +1695,23 @@ export async function buildEveRuntimeImage(
     imageRetained: false,
   };
   try {
+    const { dockerHost, bootNetwork, bootPostgresUrl, bootProbeEvidence } = request;
+    if (dockerHost !== undefined) eveDockerHostArgs(dockerHost);
+    const scopedBoot = bootNetwork !== undefined && bootPostgresUrl !== undefined && bootProbeEvidence !== undefined;
+    if (
+      (bootNetwork !== undefined || bootPostgresUrl !== undefined || bootProbeEvidence !== undefined ||
+        (dockerHost !== undefined && request.workflowWorld === "@workflow/world-postgres")) &&
+      (!scopedBoot || dockerHost === undefined || request.workflowWorld !== "@workflow/world-postgres")
+    ) {
+      throw packagingError(
+        "DOCKER_PLATFORM_BLOCKED",
+        "Docker probe scope",
+        "The scoped runtime boot requires a local socket, an exact private network, disposable Postgres, and probe evidence.",
+        "Run Docker preflight with a disposable Postgres sidecar.",
+      );
+    }
+    const runProbeDocker: Parameters<typeof createEveDockerProbeContainer>[0] = (args, options) =>
+      docker(state, args, options);
     validateHealthTiming(timeoutMs, pollIntervalMs);
     if (request.hostRequirements === undefined) {
       throw packagingError(
@@ -1676,14 +1731,13 @@ export async function buildEveRuntimeImage(
     runtimeContextPath = context.runtimeContextPath;
     writtenPaths.push(context.runtimeContextPath, context.dockerfilePath);
     await docker(state, ["version", "--format", "{{.Server.Version}}"]);
-    const loadArgs = await dockerBuildLoadArgs(state.command, {
+    const buildArgs = await eveDockerBuildArgs(state.command, {
       env: state.env,
       cwd: state.generationRoot,
-    });
+    }, state.hostArgs);
     state.imageBuilt = true;
     await docker(state, [
-      "build",
-      ...loadArgs,
+      ...buildArgs,
       "--platform=linux/amd64",
       "--file",
       context.dockerfilePath,
@@ -1692,7 +1746,7 @@ export async function buildEveRuntimeImage(
       "--label",
       state.imageLabel,
       context.runtimeContextPath,
-    ]);
+    ], state.hostArgs.length === 0 ? {} : { timeout: 900_000 });
     const postBuildOutput = await captureRuntimeTree(
       join(context.runtimeContextPath, ".output"),
       context.runtimeContextPath,
@@ -1734,17 +1788,22 @@ export async function buildEveRuntimeImage(
     imageIdentity = "exact";
     await validateImageMetadata(state, state.imageId);
     const containerName = `eden-eve-boot-${request.candidate.generationId}`;
-    const runtimeEnvironment = request.runtimeInjection === undefined
+    const collectedEnvironment = request.runtimeInjection === undefined
       ? runtimeContainerEnvironment(request)
       : await request.runtimeInjection.runLocal({
         cwd: request.candidate.generationRoot,
         hostEnvironment: runtimeContainerEnvironment(request),
         run: (startRequest) => startRequest.env,
       });
+    const runtimeEnvironment = scopedBoot
+      ? { ...collectedEnvironment, WORKFLOW_POSTGRES_URL: bootPostgresUrl }
+      : collectedEnvironment;
     if (request.runtimeInjection !== undefined) {
       const collision = Object.keys(runtimeEnvironment).find((name) =>
         DOCKER_CLI_OWNED_VARIABLES.includes(name) ||
-        /^(DOCKER_|BUILDKIT_|BUILDX_|COMPOSE_|LD_|DYLD_)/u.test(name)
+        /^(DOCKER_|BUILDKIT_|BUILDX_|COMPOSE_|LD_|DYLD_)/u.test(name) ||
+        (scopedBoot &&
+          /^(?:DOCKER(?:_|$)|BUILDKIT(?:_|$)|BUILDX(?:_|$)|COMPOSE(?:_|$)|LD_|DYLD_|LC_|XDG_|GO(?:DEBUG|ROOT|MAXPROCS|MEMLIMIT|GC)$|HTTPS?_PROXY$|ALL_PROXY$|NO_PROXY$|SSL_CERT_(?:FILE|DIR)$|LANG$|TMPDIR$|NODE_OPTIONS$)/iu.test(name))
       );
       if (collision !== undefined) {
         throw packagingError(
@@ -1758,40 +1817,48 @@ export async function buildEveRuntimeImage(
     // Create, then start: the container ID is recorded before anything can
     // fail to start, so every failure path removes it. Docker picks the free
     // host port, so concurrent builds on one Docker host never collide.
-    const created = await docker(
-      state,
-      [
-        "create",
-        "--name",
-        containerName,
-        "--label",
-        state.imageLabel,
-        "--publish",
-        `127.0.0.1::${INTERNAL_PORT}`,
-        ...(request.runtimeInjection === undefined
-          ? Object.entries(runtimeEnvironment).flatMap(([name, value]) => [
-            "--env",
-            `${name}=${value}`,
-          ])
-          : Object.keys(runtimeEnvironment).flatMap((name) => ["--env", name])),
-        state.imageId,
-      ],
-      request.runtimeInjection === undefined
-        ? {}
-        : { environment: runtimeEnvironment },
-    );
-    if (created.stdout.trim().length === 0) {
-      throw packagingError(
-        "DOCKER_PLATFORM_BLOCKED",
-        "boot container identity",
-        "The Docker runtime did not return an owned boot-container identity.",
-        "Use a Docker/OrbStack runtime that returns a stable container ID for exact lifecycle cleanup.",
+    if (scopedBoot) {
+      await bootstrapEveDockerPostgresProbe(runProbeDocker, state.imageId, bootNetwork, bootPostgresUrl, bootProbeEvidence);
+      state.probeContainer = await createEveDockerProbeContainer(
+        runProbeDocker, bootNetwork, state.imageId, bootProbeEvidence, "runtime-boot", ["--label", state.imageLabel], [], runtimeEnvironment,
       );
+      state.containerId = state.probeContainer.id;
+    } else {
+      const created = await docker(
+        state,
+        [
+          "create",
+          "--name",
+          containerName,
+          "--label",
+          state.imageLabel,
+          "--publish",
+          `127.0.0.1::${INTERNAL_PORT}`,
+          ...(request.runtimeInjection === undefined
+            ? Object.entries(runtimeEnvironment).flatMap(([name, value]) => [
+              "--env",
+              `${name}=${value}`,
+            ])
+            : Object.keys(runtimeEnvironment).flatMap((name) => ["--env", name])),
+          state.imageId,
+        ],
+        request.runtimeInjection === undefined
+          ? {}
+          : { environment: runtimeEnvironment },
+      );
+      if (created.stdout.trim().length === 0) {
+        throw packagingError(
+          "DOCKER_PLATFORM_BLOCKED",
+          "boot container identity",
+          "The Docker runtime did not return an owned boot-container identity.",
+          "Use a Docker/OrbStack runtime that returns a stable container ID for exact lifecycle cleanup.",
+        );
+      }
+      state.containerId = created.stdout.trim();
     }
-    state.containerId = created.stdout.trim();
     bootContainerId = state.containerId;
     await docker(state, ["start", state.containerId]);
-    const healthPort = /^127\.0\.0\.1:(\d+)$/mu.exec(
+    const healthPort = scopedBoot ? INTERNAL_PORT : /^127\.0\.0\.1:(\d+)$/mu.exec(
       (await docker(state, ["port", state.containerId, `${INTERNAL_PORT}/tcp`])).stdout,
     )?.[1];
     if (healthPort === undefined) {
@@ -1852,11 +1919,13 @@ export async function buildEveRuntimeImage(
       // environment the container booted with, so the URL never appears in
       // argv, logs, or the image.
       try {
-        await docker(state, [
-          "exec",
-          state.containerId,
-          "./node_modules/.bin/bootstrap",
-        ]);
+        if (!scopedBoot) {
+          await docker(state, [
+            "exec",
+            state.containerId,
+            "./node_modules/.bin/bootstrap",
+          ]);
+        }
         await docker(state, [
           "exec",
           state.containerId,
@@ -1873,11 +1942,22 @@ export async function buildEveRuntimeImage(
         );
       }
     }
+    const healthContainerId = state.containerId;
     await pollEveHealth(
       Number(healthPort),
       timeoutMs,
       pollIntervalMs,
-      request.fetchHealth ?? fetch,
+      scopedBoot
+        ? async (url) => {
+          const { stdout } = await runProbeDocker([
+            "exec", healthContainerId, "node", "-e",
+            "fetch(process.argv[1],{signal:AbortSignal.timeout(1000)}).then(async r=>console.log(JSON.stringify([r.status,await r.text()]))).catch(()=>process.exit(1))",
+            url,
+          ], { timeout: Math.min(5000, timeoutMs) });
+          const [status, body] = JSON.parse(stdout) as [number, string];
+          return new Response(body, { status });
+        }
+        : request.fetchHealth ?? fetch,
     );
     await docker(state, [
       "exec",
@@ -1895,8 +1975,11 @@ export async function buildEveRuntimeImage(
         digest: closure.sandbox.digest,
         files: closure.sandbox.files,
       };
-    containerRemoved = await removeOwnedContainer(state);
-    state.containerId = undefined;
+    try {
+      containerRemoved = await removeOwnedContainer(state);
+    } finally {
+      state.containerId = undefined;
+    }
     cleanupVerified = containerRemoved;
     if (!cleanupVerified) {
       throw packagingError(
@@ -2042,7 +2125,8 @@ export async function buildEveRuntimeImage(
       error: null,
     };
   } catch (thrown: unknown) {
-    const error = (await exitedBootContainer(state)) ?? thrown;
+    let probeError = thrown instanceof EveDockerPostgresError ? thrown : undefined;
+    const exited = probeError === undefined ? await exitedBootContainer(state) : undefined;
     if (runtimeContextPath !== undefined) {
       const contextRemoved = await removeOwnedRuntimeContext(
         runtimeContextPath,
@@ -2052,9 +2136,25 @@ export async function buildEveRuntimeImage(
       runtimeContextPath = undefined;
     }
     if (state.containerId !== undefined) {
-      containerRemoved = await removeOwnedContainer(state);
+      try {
+        containerRemoved = await removeOwnedContainer(state);
+      } catch (error: unknown) {
+        if (!(error instanceof EveDockerPostgresError)) throw error;
+        probeError = error;
+      }
       state.containerId = undefined;
+      if (state.probeContainer !== undefined) cleanupVerified = containerRemoved && cleanupVerified;
     }
+    if (probeError?.code === "CLEANUP_UNVERIFIED") {
+      containerRemoved = false;
+      cleanupVerified = false;
+    }
+    const error = probeError === undefined ? exited ?? thrown : packagingError(
+      probeError.code === "CLEANUP_UNVERIFIED" ? "CLEANUP_UNVERIFIED" : "WORLD_MIGRATION_FAILED",
+      "Docker Postgres probe",
+      probeError.message,
+      probeError.remediation,
+    );
     if (!imageRetained && state.imageBuilt) {
       if (state.imageId === undefined) {
         state.imageId = await recoverImageIdentity(state);
@@ -2100,10 +2200,12 @@ export async function buildEveRuntimeImage(
     const fallback = packagingError(
       "DOCKER_PLATFORM_BLOCKED",
       "runtime image",
-      error instanceof Error && error.message.length > 0
+      request.dockerHost === undefined && error instanceof Error && error.message.length > 0
         ? `The Linux/amd64 Eve runtime image could not be built or inspected safely: ${(stderrText.trim() || error.message).slice(-600)}`
         : "The Linux/amd64 Eve runtime image could not be built or inspected safely.",
-      "Fix the error at the end of this message, then retry. Docker or OrbStack must be able to build and run linux/amd64 images.",
+      request.dockerHost === undefined
+        ? "Fix the error at the end of this message, then retry. Docker or OrbStack must be able to build and run linux/amd64 images."
+        : "Check that the selected Docker engine can build and run linux/amd64 images, then rerun preflight.",
     );
     return blockedResult(request.candidate, fallback, cleanup, writtenPaths);
   }

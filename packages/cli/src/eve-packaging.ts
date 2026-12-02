@@ -1,5 +1,6 @@
 import {
   createHash,
+  randomUUID,
 } from "node:crypto";
 import {
   execFile,
@@ -630,6 +631,24 @@ function safeDockerEnvironment(): NodeJS.ProcessEnv {
     DOCKER_HOST: process.env.DOCKER_HOST,
     DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
   };
+}
+
+export function pinnedEveDockerEnvironment(): NodeJS.ProcessEnv {
+  const { PATH, HOME, TMPDIR, LANG, LC_ALL } = process.env;
+  return { PATH, HOME, TMPDIR, LANG, LC_ALL };
+}
+
+export function eveDockerHostArgs(socket: string): readonly string[] {
+  if (!socket.startsWith("unix:///") || socket.length <= "unix:///".length ||
+      ["\0", "\r", "\n", "?", "#"].some((character) => socket.includes(character))) {
+    throw new EvePackagingError({
+      code: "DOCKER_PLATFORM_BLOCKED",
+      subject: "Docker socket",
+      reason: "The selected Docker engine is not a local Unix socket.",
+      remediation: "Select a local Docker engine and rerun preflight.",
+    });
+  }
+  return ["--host", socket];
 }
 
 function isAllowedSystemAlias(path: string): boolean {
@@ -3084,16 +3103,88 @@ export async function dockerBuildLoadArgs(
   );
 }
 
-async function dockerIdentityAbsent(
+export async function eveDockerBuildArgs(
   dockerCommand: string,
-  args: readonly string[],
   options: {
     readonly env: NodeJS.ProcessEnv;
     readonly cwd: string;
   },
+  hostArgs: readonly string[],
+): Promise<readonly string[]> {
+  if (hostArgs.length === 0) {
+    return ["build", ...await dockerBuildLoadArgs(dockerCommand, options)];
+  }
+  const pinnedOptions = { ...options, timeout: 10_000 };
+  const stdout = await execFileAsync(
+    dockerCommand, [...hostArgs, "buildx", "inspect", "default"], pinnedOptions,
+  ).then((result) => result.stdout, () => "");
+  const endpoint = await execFileAsync(dockerCommand, [
+    ...hostArgs, "context", "inspect", "default", "--format", '{{ (index .Endpoints "docker").Host }}',
+  ], pinnedOptions).then((result) => result.stdout.trim(), () => "");
+  if (endpoint !== hostArgs[1] || !/^Driver:[ \t]+docker[ \t]*$/mu.test(stdout) ||
+      stdout.match(/^Endpoint:[ \t]+.+$/gmu)?.length !== 1 ||
+      !/^Endpoint:[ \t]+default[ \t]*$/mu.test(stdout)) {
+    throw new EvePackagingError({
+      code: "DOCKER_PLATFORM_BLOCKED",
+      subject: "Docker builder",
+      reason: "The default Buildx driver could not be proved to use the selected Docker engine.",
+      remediation: "Use the local engine's Docker driver and rerun preflight.",
+    });
+  }
+  return ["buildx", "build", "--builder", "default", "--load"];
+}
+
+export async function removeScopedEveDockerImage(
+  docker: (args: readonly string[]) => Promise<{ readonly stdout: string }>,
+  imageId: string,
+  label: string,
+  expectedValue: string,
+): Promise<boolean> {
+  if (!IMAGE_ID_PATTERN.test(imageId)) return false;
+  const inspect = async () => {
+    try {
+      const { stdout } = await docker([
+        "image", "inspect", imageId, "--format",
+        "[{{json .Id}},{{json .Config.Labels}},{{json .RepoTags}},{{json .RepoDigests}}]",
+      ]);
+      const image: unknown = JSON.parse(stdout);
+      if (!Array.isArray(image) || image.length !== 4) throw new Error("Unreadable image identity.");
+      return image as readonly unknown[];
+    } catch (error: unknown) {
+      const message = (typeof error === "object" && error !== null &&
+          "stderr" in error && typeof error.stderr === "string" ? error.stderr.trim() : "")
+        .replace(/^Error(?: response from daemon)?: /u, "");
+      if (message === `No such image: ${imageId}` || message === `No such object: ${imageId}`) return undefined;
+      throw error;
+    }
+  };
+  const unreferenced = (value: unknown) => value === null || (Array.isArray(value) && value.length === 0);
+  const owned = ([id, labels, tags, digests]: readonly unknown[]) =>
+    id === imageId && typeof labels === "object" && labels !== null &&
+    (labels as Record<string, unknown>)[label] === expectedValue &&
+    unreferenced(tags) && unreferenced(digests);
+  try {
+    const image = await inspect();
+    if (image === undefined) return true;
+    if (!owned(image)) return false;
+    const consumers = await docker([
+      "container", "ls", "--all", "--no-trunc", "--filter", `ancestor=${imageId}`, "--format", "{{.ID}}",
+    ]);
+    if (consumers.stdout.trim().length > 0) return false;
+    const fresh = await inspect();
+    if (fresh === undefined || !owned(fresh)) return false;
+    await docker(["image", "rm", "--no-prune", imageId]);
+    return await inspect() === undefined;
+  } catch {
+    return false;
+  }
+}
+
+async function dockerIdentityAbsent(
+  run: () => Promise<{ readonly stdout: string }>,
 ): Promise<boolean> {
   try {
-    const result = await execFileAsync(dockerCommand, [...args], options);
+    const result = await run();
     return result.stdout.trim().length === 0;
   } catch (error: unknown) {
     const stderr = typeof error === "object" &&
@@ -3109,8 +3200,13 @@ async function dockerIdentityAbsent(
 export function createDockerEveProjectBuilder(options: {
   readonly nodeImage: EveNodeImage;
   readonly dockerCommand?: string;
+  readonly dockerHost?: string;
 }): EveProjectBuilder {
   const dockerCommand = options.dockerCommand ?? "docker";
+  const hostArgs = options.dockerHost === undefined ? [] : eveDockerHostArgs(options.dockerHost);
+  const dockerEnvironment = hostArgs.length === 0 ? safeDockerEnvironment : pinnedEveDockerEnvironment;
+  const imageLabel = "eden.eve.packaging-generation";
+  const ownedImages = new Map<string, string>();
   return {
     nodeImage: options.nodeImage,
     async build(request) {
@@ -3123,7 +3219,13 @@ export function createDockerEveProjectBuilder(options: {
         });
       }
       const imageIdFile = join(request.generationRoot, "image-id");
-      const safeEnv = safeDockerEnvironment();
+      const safeEnv = dockerEnvironment();
+      const dockerOptions = { env: safeEnv, cwd: request.generationRoot };
+      const docker = (args: readonly string[], maxBuffer?: number) => execFileAsync(
+        dockerCommand, [...hostArgs, ...args],
+        maxBuffer === undefined ? dockerOptions : { ...dockerOptions, maxBuffer },
+      );
+      const generation = hostArgs.length === 0 ? undefined : `${basename(request.generationRoot)}-${randomUUID()}`;
       let containerId: string | undefined;
       let imageBuilt = false;
       let retainImage = false;
@@ -3131,17 +3233,12 @@ export function createDockerEveProjectBuilder(options: {
       const cleanupOwnedResources = async (): Promise<boolean> => {
         let cleanupFailed = false;
         if (containerId !== undefined) {
-          await execFileAsync(
-            dockerCommand,
-            ["rm", "--force", containerId],
-            { env: safeEnv, cwd: request.generationRoot },
-          ).catch(() => {
+          const id = containerId;
+          await docker(["rm", "--force", id]).catch(() => {
             cleanupFailed = true;
           });
           const containerAbsent = await dockerIdentityAbsent(
-            dockerCommand,
-            ["container", "inspect", containerId, "--format", "{{.Id}}"],
-            { env: safeEnv, cwd: request.generationRoot },
+            () => docker(["container", "inspect", id, "--format", "{{.Id}}"]),
           );
           if (!containerAbsent) {
             cleanupFailed = true;
@@ -3150,46 +3247,35 @@ export function createDockerEveProjectBuilder(options: {
         if (imageBuilt && !retainImage && builtImageId === undefined) {
           cleanupFailed = true;
         } else if (imageBuilt && !retainImage && builtImageId !== undefined) {
-          await execFileAsync(
-            dockerCommand,
-            ["image", "rm", "--force", builtImageId],
-            { env: safeEnv, cwd: request.generationRoot },
-          ).catch(() => {
-            cleanupFailed = true;
-          });
-          const imageAbsent = await dockerIdentityAbsent(
-            dockerCommand,
-            ["image", "inspect", builtImageId, "--format", "{{.Id}}"],
-            { env: safeEnv, cwd: request.generationRoot },
-          );
-          if (!imageAbsent) {
+          const id = builtImageId;
+          if (generation === undefined) {
+            await docker(["image", "rm", "--force", id]).catch(() => {
+              cleanupFailed = true;
+            });
+            const imageAbsent = await dockerIdentityAbsent(
+              () => docker(["image", "inspect", id, "--format", "{{.Id}}"]),
+            );
+            if (!imageAbsent) cleanupFailed = true;
+          } else if (!(await removeScopedEveDockerImage(docker, id, imageLabel, generation))) {
             cleanupFailed = true;
           }
         }
         return cleanupFailed;
       };
       try {
-        await execFileAsync(
-          dockerCommand,
-          ["version", "--format", "{{.Server.Version}}"],
-          { env: safeEnv, cwd: request.generationRoot },
-        );
-        await execFileAsync(
-          dockerCommand,
+        await docker(["version", "--format", "{{.Server.Version}}"]);
+        await docker(
           [
-            "build",
-            ...await dockerBuildLoadArgs(dockerCommand, {
-              env: safeEnv,
-              cwd: request.generationRoot,
-            }),
+            ...await eveDockerBuildArgs(dockerCommand, dockerOptions, hostArgs),
             "--platform=linux/amd64",
             "--file",
             request.dockerfilePath,
             "--iidfile",
             imageIdFile,
+            ...(generation === undefined ? [] : ["--label", `${imageLabel}=${generation}`]),
             request.snapshotRoot,
           ],
-          { env: safeEnv, cwd: request.generationRoot, maxBuffer: 1024 * 1024 },
+          1024 * 1024,
         );
         imageBuilt = true;
         builtImageId = (await readFile(imageIdFile, "utf8")).trim();
@@ -3201,8 +3287,7 @@ export function createDockerEveProjectBuilder(options: {
             remediation: "Use a BuildKit Docker/OrbStack builder that supports an iidfile.",
           });
         }
-        const imageDetails = await execFileAsync(
-          dockerCommand,
+        const imageDetails = await docker(
           [
             "image",
             "inspect",
@@ -3210,7 +3295,6 @@ export function createDockerEveProjectBuilder(options: {
             "--format",
             "{{.Id}} {{.Os}} {{.Architecture}}",
           ],
-          { env: safeEnv, cwd: request.generationRoot },
         );
         const [imageId, os, architecture] = imageDetails.stdout.trim().split(/\s+/u);
         if (
@@ -3226,11 +3310,7 @@ export function createDockerEveProjectBuilder(options: {
             remediation: "Use a Docker/OrbStack builder that can produce and run linux/amd64 images.",
           });
         }
-        const created = await execFileAsync(
-          dockerCommand,
-          ["create", builtImageId],
-          { env: safeEnv, cwd: request.generationRoot },
-        );
+        const created = await docker(["create", builtImageId]);
         containerId = created.stdout.trim();
         if (!/^[a-f0-9]+$/u.test(containerId)) {
           throw new EvePackagingError({
@@ -3240,16 +3320,8 @@ export function createDockerEveProjectBuilder(options: {
             remediation: "Retry with a Docker daemon that returns a stable container identity.",
           });
         }
-        await execFileAsync(
-          dockerCommand,
-          ["cp", `${containerId}:/app/.output`, join(request.snapshotRoot, ".output")],
-          { env: safeEnv, cwd: request.generationRoot },
-        );
-        await execFileAsync(
-          dockerCommand,
-          ["cp", `${containerId}:/app/node_modules`, join(request.snapshotRoot, "node_modules")],
-          { env: safeEnv, cwd: request.generationRoot },
-        );
+        await docker(["cp", `${containerId}:/app/.output`, join(request.snapshotRoot, ".output")]);
+        await docker(["cp", `${containerId}:/app/node_modules`, join(request.snapshotRoot, "node_modules")]);
         // The builder stage's `eve build` prewarm writes the just-bash sandbox
         // template under its workdir; the runtime stage copies it to
         // /app/.eve/sandbox-cache (the mkdir in the Dockerfile guarantees the
@@ -3259,11 +3331,7 @@ export function createDockerEveProjectBuilder(options: {
         const sandboxCacheTarget = join(request.snapshotRoot, EVE_SANDBOX_CACHE_ROOT);
         await ensureSnapshotDirectory(request.snapshotRoot, dirname(sandboxCacheTarget));
         try {
-          await execFileAsync(
-            dockerCommand,
-            ["cp", `${containerId}:/app/${EVE_SANDBOX_CACHE_ROOT}`, sandboxCacheTarget],
-            { env: safeEnv, cwd: request.generationRoot },
-          );
+          await docker(["cp", `${containerId}:/app/${EVE_SANDBOX_CACHE_ROOT}`, sandboxCacheTarget]);
         } catch (error: unknown) {
           const stderr = typeof error === "object" &&
               error !== null &&
@@ -3289,6 +3357,7 @@ export function createDockerEveProjectBuilder(options: {
         };
         retainImage = true;
         if (await cleanupOwnedResources()) {
+          if (generation !== undefined) retainImage = false;
           throw new EvePackagingError({
             code: "CLEANUP_UNVERIFIED",
             subject: "Docker build resources",
@@ -3296,6 +3365,7 @@ export function createDockerEveProjectBuilder(options: {
             remediation: "Inspect only the recorded container identity before retrying; no broad Docker cleanup was attempted.",
           });
         }
+        if (generation !== undefined) ownedImages.set(builtImageId, generation);
         return result;
       } catch (error: unknown) {
         if (await cleanupOwnedResources()) {
@@ -3313,15 +3383,33 @@ export function createDockerEveProjectBuilder(options: {
     async discard(result) {
       const imageReference = result.imageReference;
       if (imageReference === undefined) return;
-      const safeEnv = safeDockerEnvironment();
+      const safeEnv = dockerEnvironment();
+      if (hostArgs.length > 0) {
+        const generation = ownedImages.get(imageReference);
+        const discarded = generation !== undefined && result.imageId === imageReference &&
+          await removeScopedEveDockerImage(
+            (args) => execFileAsync(dockerCommand, [...hostArgs, ...args], { env: safeEnv, timeout: 10_000 }),
+            imageReference, imageLabel, generation,
+          );
+        if (!discarded) {
+          throw new EvePackagingError({
+            code: "CLEANUP_UNVERIFIED",
+            subject: "Docker build image",
+            reason: "The intermediate image was not proved to be an unused, untagged image owned by this build.",
+            remediation: "Inspect only the exact intermediate image ID; no force or broad Docker cleanup was attempted.",
+          });
+        }
+        ownedImages.delete(imageReference);
+        return;
+      }
       await execFileAsync(
         dockerCommand,
-        ["image", "rm", "--force", imageReference],
+        [...hostArgs, "image", "rm", "--force", imageReference],
         { env: safeEnv },
       );
       const remainingImage = await execFileAsync(
         dockerCommand,
-        ["image", "inspect", imageReference, "--format", "{{.Id}}"],
+        [...hostArgs, "image", "inspect", imageReference, "--format", "{{.Id}}"],
         { env: safeEnv },
       ).catch(() => undefined);
       if (remainingImage !== undefined && remainingImage.stdout.trim().length > 0) {

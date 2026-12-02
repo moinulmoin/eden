@@ -1,0 +1,281 @@
+import { randomUUID } from "node:crypto";
+import { lstat, readFile, realpath } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+import {
+  buildEveCandidate,
+  candidateMetadata,
+  checkEveCandidateInputs,
+  DEFAULT_EVE_HOST_REQUIREMENTS,
+  DEFAULT_EVE_NODE_IMAGE,
+  readCompiledWorldSpecifier,
+  runtimeConfigExclusion,
+} from "./eve-candidate.js";
+import { allChecksClear, check, safeText } from "./eve-checks.js";
+import type { EvePreflightCandidate, EvePreflightCheck, EvePreflightWarning } from "./eve-control-plane.js";
+import { DOCKER_IMAGE_ID, directPostgresUrl, dockerFailure, unproven } from "./eve-docker-engine.js";
+import { allocateEveDockerLoopbackPort, verifyEveDockerPostgres, withEveDockerPostgresProbe } from "./eve-docker-postgres.js";
+import { dockerProvider, dockerRunFailure, type DockerCandidateResult, type DockerDestroyResult } from "./eve-docker-provider.js";
+import { dockerGenerationWriter, dockerLayout, dockerProjectId, nonce, verifyDockerLayout, writeDockerMutationIntent } from "./eve-docker-state.js";
+import { createDockerEveProjectBuilder, revalidateEveProjectCandidateInputs } from "./eve-packaging.js";
+import { prepareEveRuntimeInjection, readEveRuntimeConfig, type EveRuntimeConfig } from "./eve-runtime-config.js";
+import { buildEveRuntimeImage, discardEveRuntimeImage, revalidateEveRuntimeCandidate } from "./eve-runtime-image.js";
+import {
+  acquireEveTargetLock, eveTargetStateWriter, releaseEveTargetLock, type EveTargetLock,
+} from "./eve-target-state.js";
+import { deriveEveTargetName, EveCliError, parseEveArguments, type EveCliExecutionRequest } from "./eve.js";
+
+const COMMANDS = ["preflight", "deploy", "destroy"] as const;
+const OPTIONS = { runtimeConfigLoader: (path: string, cwd: string) => readEveRuntimeConfig(path, { cwd }) };
+
+async function dockerRequest(args: readonly string[], cwd: string): Promise<EveCliExecutionRequest> {
+  const flags = [...args];
+  const targets = flags.flatMap((arg, index) => arg === "--target" || arg.startsWith("--target=") ? [index] : []);
+  const target = targets[0];
+  if (targets.length !== 1 || target === undefined || target === 0 ||
+    (flags[target] !== "--target=docker" && !(flags[target] === "--target" && flags[target + 1] === "docker"))) {
+    throw dockerFailure("EVE_OPTION_UNKNOWN", "The internal Docker entry requires exactly one --target docker.",
+      "Pass --target docker once on the internal preflight, deploy, or destroy command.");
+  }
+  flags.splice(target, flags[target] === "--target" ? 2 : 1);
+  const invocation = parseEveArguments(flags);
+  if (invocation.kind !== "invocation") {
+    throw dockerFailure("EVE_COMMAND_UNKNOWN", "The internal Docker entry runs preflight, deploy, or destroy.",
+      "Pass preflight, deploy, or destroy with --target docker.");
+  }
+  const [major = 0, minor = 0] = process.versions.node.split(".").map(Number);
+  if (!((major === 24 && minor >= 22) || (major === 26 && minor >= 12))) {
+    throw dockerFailure("EVE_NODE_UNSUPPORTED", "Use a supported Node release to run an Eden Docker operation.");
+  }
+  const lexical = resolve(cwd, invocation.projectRoot);
+  const details = await lstat(lexical).catch(() => undefined);
+  const projectRoot = await realpath(lexical).catch(() => undefined);
+  if (details?.isDirectory() !== true || projectRoot === undefined) {
+    throw dockerFailure("EVE_PROJECT_ROOT_INVALID", "The selected Eve project must be an existing, canonical directory.");
+  }
+  let name = invocation.name;
+  if (name === undefined) {
+    const manifest = await readFile(join(projectRoot, "package.json"), "utf8").then(
+      (text) => {
+        try {
+          const value: unknown = JSON.parse(text);
+          return typeof value === "object" && value !== null && "name" in value && typeof value.name === "string"
+            ? value.name
+            : undefined;
+        } catch {
+          return undefined;
+        }
+      },
+      () => undefined,
+    );
+    name = deriveEveTargetName(manifest ?? basename(projectRoot));
+  }
+  return {
+    command: invocation.command, cwd, projectRoot, environment: invocation.environment, name,
+    ...(invocation.envFile === undefined ? {} : { envFile: invocation.envFile }),
+    ...(invocation.json === true ? { json: true } : {}),
+  };
+}
+
+function dockerErrorCheck(checks: EvePreflightCheck[], error: EveCliError) {
+  const id = ({
+    EVE_DOCKER_DAEMON_UNAVAILABLE: "DOCKER-DAEMON",
+    EVE_DOCKER_ENGINE_MISMATCH: "DOCKER-DAEMON",
+    EVE_DOCKER_WORLD_REQUIRED: "DOCKER-WORLD",
+    EVE_DOCKER_POSTGRES_UNAVAILABLE: "DOCKER-WORLD",
+    EVE_DOCKER_PORT_UNAVAILABLE: "DOCKER-PORT",
+    EVE_DOCKER_OWNERSHIP_UNPROVEN: "DOCKER-OWNERSHIP",
+  } as Readonly<Record<string, string>>)[error.code];
+  if (id === undefined) return;
+  const value = check(id, "failed", safeText(error.message), error.remediation);
+  const index = checks.findIndex((entry) => entry.id === id);
+  if (index === -1) checks.push(value);
+  else checks[index] = value;
+}
+
+interface DockerCliOptions {
+  readonly cwd?: string;
+  readonly stdout?: (line: string) => void;
+}
+
+export async function runEveDockerCli(args: readonly string[], options: DockerCliOptions = {}): Promise<number> {
+  const command = COMMANDS.find((name) => args[0] === name) ?? "preflight";
+  const json = args.includes("--json");
+  let request: EveCliExecutionRequest | undefined;
+  let lock: EveTargetLock | undefined;
+  let runtimeConfig: EveRuntimeConfig | undefined;
+  let candidate: EvePreflightCandidate | null = null;
+  let result: DockerCandidateResult | DockerDestroyResult | undefined;
+  let error: EveCliError | undefined;
+  const checks: EvePreflightCheck[] = [];
+  const warnings: EvePreflightWarning[] = [];
+  let cleanup: (() => Promise<void>) | undefined;
+  try {
+    request = await dockerRequest(args, options.cwd ?? process.cwd());
+    const selected = request;
+    const layout = dockerLayout(request);
+    await verifyDockerLayout(layout);
+    if (request.command !== "preflight") {
+      lock = await acquireEveTargetLock(layout, layout.pointerKey,
+        () => `${JSON.stringify({ pid: process.pid, command, target: "docker", nonce: nonce() })}\n`,
+        () => dockerFailure("EVE_DEPLOY_BUSY", "This project already has a Docker mutation lock.",
+          "Inspect the exact local lock and the daemon reservation; do not steal a running or stale reservation."));
+      await verifyDockerLayout(layout);
+    }
+    if (request.command === "destroy") {
+      await dockerProvider.destroy(request, {}, checks, eveTargetStateWriter(layout),
+        (outcome) => { result = outcome; },
+        (code, message, remediation) => { throw dockerFailure(code, message, remediation); });
+    } else {
+      const base = { command: `eden ${request.command}` as const, target: "docker" as const, environment: request.environment, name: request.name };
+      const inputs = await checkEveCandidateInputs(request, OPTIONS);
+      runtimeConfig = inputs.runtimeConfig;
+      checks.push(...inputs.checks);
+      warnings.push(...inputs.warnings);
+      const access = await dockerProvider.checkAccess(request, {}, inputs);
+      checks.push(...access.checks);
+      warnings.push(...access.warnings);
+      if (!allChecksClear(checks) || runtimeConfig === undefined) {
+        throw dockerFailure("EVE_PREFLIGHT_FAILED", "The Docker input checks did not pass.");
+      }
+      const { scope } = access;
+      const preparationNonce = nonce();
+      const generationId = request.command === "deploy" ? `docker-${preparationNonce}` : `preflight-${randomUUID()}`;
+      const preparationWriter = await writeDockerMutationIntent(layout, "preparations", preparationNonce, {
+        schemaVersion: 1, target: "docker", status: "intent", operation: "prepare",
+        engineId: scope.id, projectId: dockerProjectId(request.projectRoot), generationId, nonce: preparationNonce,
+      });
+      const preparationEvidence = { engineId: scope.id, nonce: preparationNonce, writer: preparationWriter };
+      const prepared = await buildEveCandidate(request, {
+        generationId,
+        builder: createDockerEveProjectBuilder({ nodeImage: DEFAULT_EVE_NODE_IMAGE, dockerHost: scope.socket }),
+      }, layout.generationsRoot, runtimeConfig, checks);
+      const built = prepared.packaging.candidate;
+      await prepared.discardPackagingImage();
+      if (built === null || !prepared.packaging.deployable || !allChecksClear(checks)) {
+        throw dockerFailure("EVE_BUILD_FAILED", "The immutable Docker candidate could not be built.");
+      }
+      candidate = candidateMetadata(built, undefined);
+      await scope.assertPinned();
+      const workflowWorld = await readCompiledWorldSpecifier(built);
+      const inspection = await dockerProvider.inspectTarget(request, {}, {
+        scope, candidate: built, workflowWorld, projectId: prepared.packaging.project?.projectId, runtimeConfig, warnings,
+      });
+      checks.push(...inspection.checks);
+      warnings.push(...inspection.warnings);
+      const exact = await inspection.readExact();
+      if (exact.target === undefined) {
+        checks.push(...exact.failureChecks());
+        unproven("The exact Docker target could not be inspected.");
+      }
+      checks.push(...exact.checks);
+      const injection = await prepareEveRuntimeInjection(runtimeConfig, { mode: "preflight" });
+      const postgres = runtimeConfig.withProtectedValues((values) => directPostgresUrl(values.WORKFLOW_POSTGRES_URL));
+      const runtime = await withEveDockerPostgresProbe(scope.socket, request.projectRoot, preparationEvidence, async (probe) => {
+        await scope.assertPinned();
+        const tested = await buildEveRuntimeImage({
+          candidate: built, nodeImage: prepared.nodeImage, hostRequirements: DEFAULT_EVE_HOST_REQUIREMENTS,
+          dockerHost: scope.socket, bootNetwork: probe.network, bootPostgresUrl: probe.postgresUrl,
+          bootProbeEvidence: preparationEvidence,
+          runtimeInjection: injection, workflowWorld: "@workflow/world-postgres",
+          publicOrigin: "http://127.0.0.1:8080", retainImage: true,
+        });
+        checks.push(...tested.checks.map((item) => check(
+          item.id, item.status === "pass" ? "passed" : "failed", item.reason, item.remediation ?? undefined,
+        )));
+        const imageId = tested.image?.imageId;
+        if (imageId !== undefined && DOCKER_IMAGE_ID.test(imageId) && tested.cleanup.imageRetained) {
+          cleanup = async () => {
+            const intent = join(built.generationRoot, "intent.json");
+            const hasIntent = await lstat(intent).then(() => true, (failure: NodeJS.ErrnoException) => failure.code !== "ENOENT");
+            const aborted = await lstat(join(built.generationRoot, "aborted.json")).then((value) => value.isFile(), () => false);
+            if (hasIntent && !aborted) return;
+            await scope.assertPinned();
+            if (!(await discardEveRuntimeImage({ imageId, generationId: built.generationId, generationRoot: built.generationRoot, dockerHost: scope.socket }))) {
+              throw dockerFailure("CLEANUP_UNVERIFIED", "The exact disposable Docker image was not verified absent.");
+            }
+          };
+          candidate = candidateMetadata(built, imageId);
+        }
+        if (!tested.deployable || !tested.cleanup.verified || tested.cleanup.imageIdentity !== "exact" ||
+          !tested.cleanup.bootContainerRemoved || imageId === undefined || !DOCKER_IMAGE_ID.test(imageId)) {
+          throw dockerFailure(tested.returnCode === "EVE_PACKAGE_READY" ? "EVE_BUILD_FAILED" : tested.returnCode,
+            "The disposable Docker runtime did not prove boot, exact image identity, health and cleanup.");
+        }
+        if (selected.command === "preflight") {
+          await verifyEveDockerPostgres(scope.socket, selected.projectRoot, imageId, preparationEvidence, postgres);
+        }
+        const firstPort = selected.command === "deploy" && exact.target?.history.current === undefined
+          ? await allocateEveDockerLoopbackPort(scope.socket, selected.projectRoot, imageId, probe.network, preparationEvidence)
+          : undefined;
+        return { ok: true, checks, imageDigest: imageId, imageReference: imageId, cleanup: tested.cleanup, firstPort };
+      });
+      await scope.assertPinned();
+      await revalidateEveRuntimeCandidate(built);
+      await revalidateEveProjectCandidateInputs(built, runtimeConfigExclusion(runtimeConfig));
+      await runtimeConfig.revalidate();
+      const preflight: DockerCandidateResult = { ...base, ok: true, checks, warnings, candidate };
+      if (request.command === "preflight") result = preflight;
+      else {
+        const applied = await dockerProvider.apply(request, {}, {
+          verified: { candidate: built, projectId: prepared.packaging.project?.projectId ?? "", runtimeEvidence: runtime, runtimeConfig, workflowWorld },
+          target: { ...exact.target, ...(runtime.firstPort === undefined ? {} : { firstPort: runtime.firstPort }) },
+          result: preflight, state: dockerGenerationWriter(layout, built.generationRoot),
+          onPromotion: (outcome) => { result = outcome; },
+        });
+        result = applied.result;
+        error = applied.failure;
+      }
+    }
+  } catch (failure: unknown) {
+    error = dockerRunFailure(failure);
+  } finally {
+    try {
+      await cleanup?.();
+    } catch (failure: unknown) {
+      error ??= dockerRunFailure(failure);
+    }
+    if (lock !== undefined && request !== undefined) {
+      const { path } = lock;
+      const safe = await verifyDockerLayout(dockerLayout(request)).then(async () => (await lstat(path)).isFile()).catch(() => false);
+      if (!safe || !(await releaseEveTargetLock(lock).catch(() => false))) {
+        error ??= dockerFailure("EVE_DEPLOY_LOCK_RELEASE_UNPROVEN", "The exact Docker project lock could not be verified released.");
+      }
+    }
+  }
+  if (error === undefined && result === undefined) error = dockerFailure("EVE_EXECUTION_FAILED", "No Docker outcome was proved.");
+  if (error !== undefined) dockerErrorCheck(checks, error);
+  const output = {
+    command: `eden ${command}`, target: "docker" as const,
+    environment: request?.environment ?? null, name: request?.name ?? null,
+    checks, warnings,
+    ...(command === "destroy" ? { status: "failed", retainedImages: [] } : { candidate }),
+    ...result,
+    ok: error === undefined,
+    ...(error !== undefined && result?.command === "eden destroy" ? { status: "indeterminate" } : {}),
+    ...(error === undefined ? {} : {
+      error: {
+        code: error.code, message: safeText(error.message), remediation: safeText(error.remediation),
+        source: error.source ?? "docker",
+        diagnostics: error.diagnostics.map(({ code, message, source }) => ({
+          code, message: safeText(message), ...(source === undefined ? {} : { source: safeText(source) }),
+        })),
+      },
+    }),
+  };
+  const stdout = options.stdout ?? ((line) => process.stdout.write(`${line}\n`));
+  try {
+    stdout(json ? JSON.stringify(output, (_key, value: unknown) => typeof value === "string" ? safeText(value) : value) : error === undefined
+      ? `${output.command}: Docker target ${output.name} completed.`
+      : `${error.code}: ${safeText(error.message)}\n  → ${safeText(error.remediation)}`);
+  } finally {
+    runtimeConfig?.dispose();
+  }
+  return error === undefined ? 0 : 1;
+}
+
+if (process.argv[1] !== undefined &&
+  pathToFileURL(await realpath(process.argv[1]).catch(() => resolve(process.argv[1] ?? ""))).href === import.meta.url) {
+  process.exitCode = await runEveDockerCli(process.argv.slice(2));
+}
