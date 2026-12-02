@@ -163,6 +163,7 @@ export interface EveRuntimeImageRequest {
   readonly nodeImage: EveNodeImage;
   readonly dockerCommand?: string;
   readonly dockerHost?: string;
+  readonly assertPinned?: () => Promise<void>;
   readonly bootNetwork?: string;
   readonly bootPostgresUrl?: string;
   readonly bootProbeEvidence?: EveDockerProbeEvidence;
@@ -196,6 +197,7 @@ export interface EveRuntimeImageDiscardRequest {
   readonly generationRoot: string;
   readonly dockerCommand?: string;
   readonly dockerHost?: string;
+  readonly assertPinned?: () => Promise<void>;
 }
 
 export interface EveRuntimeImageResult {
@@ -237,6 +239,7 @@ interface DockerState {
   readonly command: string;
   readonly env: NodeJS.ProcessEnv;
   readonly hostArgs: readonly string[];
+  readonly assertPinned?: () => Promise<void>;
   readonly generationRoot: string;
   readonly imageIdPath: string;
   readonly imageLabel: string;
@@ -1195,6 +1198,7 @@ async function docker(
     readonly timeout?: number;
   } = {},
 ): Promise<{ readonly stdout: string; readonly stderr: string }> {
+  if (state.assertPinned !== undefined) await state.assertPinned();
   const timeout = options.timeout ?? (state.hostArgs.length === 0 ? undefined : 10_000);
   return execFileAsync(state.command, [...state.hostArgs, ...args], {
     env: { ...options.environment, ...state.env },
@@ -1542,6 +1546,7 @@ export async function discardEveRuntimeImage(
     command: request.dockerCommand ?? "docker",
     env: request.dockerHost === undefined ? safeDockerEnvironment() : pinnedEveDockerEnvironment(),
     hostArgs: request.dockerHost === undefined ? [] : eveDockerHostArgs(request.dockerHost),
+    ...(request.assertPinned === undefined ? {} : { assertPinned: request.assertPinned }),
     generationRoot: request.generationRoot,
     imageIdPath: join(request.generationRoot, "runtime-image-id"),
     imageLabel: `eden.eve.generation=${request.generationId}`,
@@ -1686,6 +1691,7 @@ export async function buildEveRuntimeImage(
     command: dockerCommand,
     env: request.dockerHost === undefined ? safeDockerEnvironment() : pinnedEveDockerEnvironment(),
     hostArgs: request.dockerHost === undefined ? [] : ["--host", request.dockerHost],
+    ...(request.assertPinned === undefined ? {} : { assertPinned: request.assertPinned }),
     generationRoot: request.candidate.generationRoot,
     imageIdPath: join(request.candidate.generationRoot, "runtime-image-id"),
     imageLabel: `eden.eve.generation=${request.candidate.generationId}`,
@@ -1966,7 +1972,7 @@ export async function buildEveRuntimeImage(
       "-ceu",
       "awk '$2 ~ /^00000000:1F90/ { found=1 } END { exit found ? 0 : 1 }' /proc/net/tcp /proc/net/tcp6",
     ]);
-    imageRetained = retainImage;
+    if (!scopedBoot) imageRetained = retainImage;
     state.imageRetained = retainImage;
     const sandboxTemplate = closure.sandbox === undefined
       ? undefined
@@ -1989,7 +1995,7 @@ export async function buildEveRuntimeImage(
         "Inspect only the recorded boot-container identity; no broad Docker cleanup was attempted.",
       );
     }
-    if (!imageRetained) {
+    if (!retainImage) {
       cleanupVerified = (await removeOwnedImage(state)) && cleanupVerified;
       if (!cleanupVerified) {
         throw packagingError(
@@ -2070,6 +2076,7 @@ export async function buildEveRuntimeImage(
         ...(sandboxTemplate === undefined ? {} : { sandboxTemplate }),
       },
     };
+    imageRetained = retainImage;
     return {
       schemaVersion: 1,
       worker: "eve-packaging-worker",
@@ -2167,6 +2174,14 @@ export async function buildEveRuntimeImage(
       } else {
         cleanupVerified = (await removeOwnedImage(state)) && cleanupVerified;
       }
+    }
+    if (request.dockerHost !== undefined && !cleanupVerified && !(error instanceof EvePackagingError)) {
+      return blockedResult(request.candidate, packagingError(
+        "CLEANUP_UNVERIFIED",
+        "owned Docker resources",
+        "Owned runtime-image resources could not be verified absent.",
+        "Inspect only the recorded image and boot-container identities; no broad Docker cleanup was attempted.",
+      ), { bootContainerId, bootContainerRemoved: containerRemoved, imageIdentity, imageRetained, verified: false }, writtenPaths);
     }
     const cleanup = {
       bootContainerId,

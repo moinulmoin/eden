@@ -55,6 +55,7 @@ export interface DockerIntent extends DockerIdentity {
   readonly eveVersion: string;
   readonly workflowWorld: "@workflow/world-postgres";
   readonly workflowWorldVersion: string;
+  readonly databaseFingerprint: string;
   readonly runtimeVariableNames: readonly string[];
   readonly imageId: string;
   readonly volumeName: string;
@@ -150,6 +151,7 @@ function readIntent(data: Record<string, unknown>, root: string, selector: Docke
     !fieldMatches(data.sourceDigest, HASH) || !fieldMatches(data.outputDigest, HASH) ||
     !fieldMatches(data.eveVersion, /^[0-9][a-zA-Z0-9.+-]{0,90}$/u) ||
     data.workflowWorld !== "@workflow/world-postgres" || !fieldMatches(data.workflowWorldVersion, /^[0-9][a-zA-Z0-9.+-]{0,90}$/u) ||
+    !fieldMatches(data.databaseFingerprint, HASH) ||
     !Array.isArray(data.runtimeVariableNames) || !data.runtimeVariableNames.every((name) => fieldMatches(name, /^[A-Za-z_][A-Za-z0-9_]*$/u)) ||
     !fieldMatches(data.imageId, DOCKER_IMAGE_ID) || !fieldMatches(data.volumeBirth, NONCE) ||
     data.mount !== DOCKER_SESSIONS || data.host !== "127.0.0.1" || !ownsPort(requestedPort) ||

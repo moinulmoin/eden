@@ -10,6 +10,7 @@ import {
   type DockerEngine,
 } from "./eve-docker-engine.js";
 import { EVE_DOCKER_HOST_GATEWAY } from "./eve-docker-postgres.js";
+import { eveDockerProxyOptOut } from "./eve-packaging.js";
 import {
   dockerApplyProbeReferences,
   dockerEvidence,
@@ -61,6 +62,8 @@ const CONTAINER_FIELDS = [
   "HostConfig.PidMode", "Config.Entrypoint",
 ] as const;
 
+const DATABASE_LABEL = "dev.eden.database";
+
 const sameLabels = (expected: Labels, actual: Labels | null) =>
   actual !== null && Object.entries(expected).every(([key, value]) => actual[key] === value) &&
   Object.keys(actual).every((key) => !key.startsWith("dev.eden.") || Object.hasOwn(expected, key));
@@ -82,6 +85,7 @@ const byContainer = (engine: DockerEngine, id: string) => engine.inspect<Contain
 
 const serviceLabels = (intent: DockerIntent): Labels => ({
   ...dockerLabels(intent, "service"),
+  [DATABASE_LABEL]: intent.databaseFingerprint,
   "dev.eden.generation": intent.generationId,
   "dev.eden.release": intent.releaseId,
 });
@@ -92,11 +96,6 @@ const volumeLabels = (intent: DockerIntent): Labels => ({
 });
 
 const labelArgs = (labels: Labels) => Object.entries(labels).flatMap(([key, value]) => ["--label", `${key}=${value}`]);
-
-const proxyOptOut = ["HTTP", "HTTPS", "FTP", "NO", "ALL"].flatMap((scheme) => {
-  const name = `${scheme}_PROXY`;
-  return ["--env", name, "--env", name.toLowerCase()];
-});
 
 export async function inspectService(engine: DockerEngine, record: DockerRecord) {
   const { intent, containerId, networkId } = record;
@@ -182,6 +181,38 @@ async function listConsumers(engine: DockerEngine, filter: string): Promise<read
   return splitLines(await engine.read(["ps", "--all", "--no-trunc", "--filter", filter, "--format", "{{.ID}}"]));
 }
 
+export async function proveDockerDatabaseAvailable(
+  engine: DockerEngine,
+  selector: DockerSelector,
+  projectId: string,
+  fingerprint: string,
+): Promise<void> {
+  await engine.assertPinned();
+  const ids = splitLines(await engine.read([
+    "ps", "--all", "--no-trunc",
+    "--filter", "label=dev.eden.manager=eden", "--filter", "label=dev.eden.schema=1",
+    "--filter", "label=dev.eden.provider=docker", "--filter", "label=dev.eden.role=service",
+    "--filter", `label=${DATABASE_LABEL}=${fingerprint}`, "--format", "{{.ID}}",
+  ]));
+  for (const id of ids) {
+    if (!DOCKER_OBJECT_ID.test(id)) unproven("Docker did not return an exact service ID for the database check.");
+    const found = await engine.inspect<[string, Labels | null]>("container", id, ["Id", "Config.Labels"]);
+    if (found === undefined) continue;
+    const [actual, labels] = found;
+    if (actual !== id || labels?.[DATABASE_LABEL] !== fingerprint ||
+      labels["dev.eden.manager"] !== "eden" || labels["dev.eden.schema"] !== "1" ||
+      labels["dev.eden.provider"] !== "docker" || labels["dev.eden.role"] !== "service") {
+      unproven("Docker did not prove exact service attribution for the database check.");
+    }
+    if (labels["dev.eden.project"] !== projectId || labels["dev.eden.environment"] !== selector.environment ||
+      labels["dev.eden.name"] !== selector.name) {
+      await engine.assertPinned();
+      throw dockerFailure("EVE_DOCKER_DATABASE_SHARED", "An Eden Docker service for another target records the same Postgres database.");
+    }
+  }
+  await engine.assertPinned();
+}
+
 export async function proveConsumers(engine: DockerEngine, record: DockerRecord, allowed: ReadonlySet<string>) {
   const { intent, networkId } = record;
   const ids = [
@@ -263,7 +294,7 @@ export async function reserveDockerTarget(
   }
   const id = await engine.mutate([
     "create", "--name", name, "--network", "none", "--restart", "no", "--entrypoint", "/bin/false",
-    ...labelArgs(labels), ...proxyOptOut, anchorImage,
+    ...labelArgs(labels), ...eveDockerProxyOptOut, anchorImage,
   ]);
   const verify = async () => {
     const actual = await byContainer(engine, name);
@@ -277,7 +308,7 @@ export async function reserveDockerTarget(
   const release = async () => {
     await verify();
     await engine.mutate(["rm", id]);
-    if (await byContainer(engine, name) !== undefined || await byContainer(engine, id) !== undefined) {
+    if (await byContainer(engine, id) !== undefined) {
       throw dockerFailure("CLEANUP_UNVERIFIED", "The exact Docker mutation reservation was not verified absent.");
     }
   };
@@ -328,7 +359,7 @@ export async function createDockerService(
     "--publish", `127.0.0.1:${intent.requestedPort}:8080`,
     "--mount", `type=volume,src=${intent.volumeName},dst=${DOCKER_SESSIONS}`,
     ...labelArgs(serviceLabels(intent)),
-    ...proxyOptOut,
+    ...eveDockerProxyOptOut,
     ...Object.keys(values).sort().flatMap((name) => ["--env", name]),
     intent.imageId,
   ], values);

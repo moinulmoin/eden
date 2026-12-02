@@ -1,8 +1,10 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { promisify } from "node:util";
 
+import { dockerInspectAbsent } from "./eve-docker-inspect.js";
 import { EveCliError } from "./eve.js";
 
 const exec = promisify(execFile);
@@ -13,6 +15,7 @@ export const DOCKER_PORT = "8080/tcp";
 
 const DOCKER_REMEDIATIONS: Readonly<Record<string, string>> = {
   EVE_DOCKER_DAEMON_UNAVAILABLE: "Start or upgrade the selected local Docker engine to version 28 or later and retry.",
+  EVE_DOCKER_DATABASE_SHARED: "Give this target its own database, or destroy the other target first.",
   EVE_DOCKER_ENGINE_MISMATCH: "Select the engine recorded for this target and retry.",
   EVE_DOCKER_WORLD_REQUIRED: "Configure compiled @workflow/world-postgres paired with Eve and rerun preflight.",
   EVE_DOCKER_POSTGRES_UNAVAILABLE: "Supply a direct, unpooled WORKFLOW_POSTGRES_URL reachable from the container and rerun preflight.",
@@ -142,11 +145,7 @@ export async function selectDockerEngine(cwd: string): Promise<DockerEngine> {
       try {
         text = await command(cwd, socket, [kind, "inspect", "--format", format, identifier]);
       } catch (error: unknown) {
-        const stderr = commandError(error).trim();
-        if (
-          stderr === `Error response from daemon: get ${identifier}: no such volume` ||
-          /^(?:Error(?: response from daemon)?: )?(?:No such (?:container|object|volume|image): .+|network .+ not found)$/iu.test(stderr)
-        ) {
+        if (dockerInspectAbsent(error, kind, identifier)) {
           await assertPinned();
           return undefined;
         }
@@ -178,7 +177,7 @@ export function directPostgresUrl(value: string | undefined): string {
     const host = decodeURIComponent(url.hostname);
     if (
       (url.protocol !== "postgres:" && url.protocol !== "postgresql:") ||
-      !host || !url.username || url.pathname.length < 2 ||
+      !host || !url.username || decodeURI(url.pathname.slice(1)).length === 0 ||
       /[\s/,]|-pooler|(?:^|\.)pooler(?:\.|$)|pgbouncer|^(?:localhost\.?$|127(?:\.|$)|\[::1\]$)/iu.test(host) ||
       url.port === "6543" ||
       ["host", "hostaddr", "port", "user", "password", "dbname"].some((key) => url.searchParams.has(key))
@@ -187,4 +186,11 @@ export function directPostgresUrl(value: string | undefined): string {
   } catch {
     throw dockerFailure("EVE_DOCKER_POSTGRES_UNAVAILABLE", "A direct, container-reachable Postgres URL is required in the explicit env file.");
   }
+}
+
+export function dockerDatabaseFingerprint(value: string): string {
+  const url = new URL(value);
+  const host = decodeURIComponent(url.hostname).toLowerCase().replace(/\.$/u, "");
+  const database = decodeURI(url.pathname.slice(1));
+  return createHash("sha256").update(JSON.stringify([host, Number(url.port || 5432), database])).digest("hex");
 }

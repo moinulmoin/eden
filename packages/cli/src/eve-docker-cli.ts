@@ -84,6 +84,7 @@ function dockerErrorCheck(checks: EvePreflightCheck[], error: EveCliError) {
     EVE_DOCKER_ENGINE_MISMATCH: "DOCKER-DAEMON",
     EVE_DOCKER_WORLD_REQUIRED: "DOCKER-WORLD",
     EVE_DOCKER_POSTGRES_UNAVAILABLE: "DOCKER-WORLD",
+    EVE_DOCKER_DATABASE_SHARED: "DOCKER-WORLD",
     EVE_DOCKER_PORT_UNAVAILABLE: "DOCKER-PORT",
     EVE_DOCKER_OWNERSHIP_UNPROVEN: "DOCKER-OWNERSHIP",
   } as Readonly<Record<string, string>>)[error.code];
@@ -147,9 +148,12 @@ export async function runEveDockerCli(args: readonly string[], options: DockerCl
         engineId: scope.id, projectId: dockerProjectId(request.projectRoot), generationId, nonce: preparationNonce,
       });
       const preparationEvidence = { engineId: scope.id, nonce: preparationNonce, writer: preparationWriter };
+      await scope.assertPinned();
       const prepared = await buildEveCandidate(request, {
         generationId,
-        builder: createDockerEveProjectBuilder({ nodeImage: DEFAULT_EVE_NODE_IMAGE, dockerHost: scope.socket }),
+        builder: createDockerEveProjectBuilder({
+          nodeImage: DEFAULT_EVE_NODE_IMAGE, dockerHost: scope.socket, assertPinned: scope.assertPinned,
+        }),
       }, layout.generationsRoot, runtimeConfig, checks);
       const built = prepared.packaging.candidate;
       await prepared.discardPackagingImage();
@@ -176,7 +180,8 @@ export async function runEveDockerCli(args: readonly string[], options: DockerCl
         await scope.assertPinned();
         const tested = await buildEveRuntimeImage({
           candidate: built, nodeImage: prepared.nodeImage, hostRequirements: DEFAULT_EVE_HOST_REQUIREMENTS,
-          dockerHost: scope.socket, bootNetwork: probe.network, bootPostgresUrl: probe.postgresUrl,
+          dockerHost: scope.socket, assertPinned: scope.assertPinned,
+          bootNetwork: probe.network, bootPostgresUrl: probe.postgresUrl,
           bootProbeEvidence: preparationEvidence,
           runtimeInjection: injection, workflowWorld: "@workflow/world-postgres",
           publicOrigin: "http://127.0.0.1:8080", retainImage: true,
@@ -192,7 +197,10 @@ export async function runEveDockerCli(args: readonly string[], options: DockerCl
             const aborted = await lstat(join(built.generationRoot, "aborted.json")).then((value) => value.isFile(), () => false);
             if (hasIntent && !aborted) return;
             await scope.assertPinned();
-            if (!(await discardEveRuntimeImage({ imageId, generationId: built.generationId, generationRoot: built.generationRoot, dockerHost: scope.socket }))) {
+            if (!(await discardEveRuntimeImage({
+              imageId, generationId: built.generationId, generationRoot: built.generationRoot,
+              dockerHost: scope.socket, assertPinned: scope.assertPinned,
+            }))) {
               throw dockerFailure("CLEANUP_UNVERIFIED", "The exact disposable Docker image was not verified absent.");
             }
           };
@@ -207,7 +215,7 @@ export async function runEveDockerCli(args: readonly string[], options: DockerCl
           await verifyEveDockerPostgres(scope.socket, selected.projectRoot, imageId, preparationEvidence, postgres);
         }
         const firstPort = selected.command === "deploy" && exact.target?.history.current === undefined
-          ? await allocateEveDockerLoopbackPort(scope.socket, selected.projectRoot, imageId, probe.network, preparationEvidence)
+          ? await allocateEveDockerLoopbackPort(scope.socket, selected.projectRoot, imageId, preparationEvidence)
           : undefined;
         return { ok: true, checks, imageDigest: imageId, imageReference: imageId, cleanup: tested.cleanup, firstPort };
       });
@@ -249,15 +257,18 @@ export async function runEveDockerCli(args: readonly string[], options: DockerCl
   const output = {
     command: `eden ${command}`, target: "docker" as const,
     environment: request?.environment ?? null, name: request?.name ?? null,
-    checks, warnings,
     ...(command === "destroy" ? { status: "failed", retainedImages: [] } : { candidate }),
     ...result,
+    checks: (result?.checks ?? checks).map(({ message, remediation, ...value }) =>
+      ({ ...value, message: safeText(message), ...(remediation === undefined ? {} : { remediation: safeText(remediation) }) })),
+    warnings: (result?.warnings ?? warnings).map(({ message, remediation, ...value }) =>
+      ({ ...value, message: safeText(message), ...(remediation === undefined ? {} : { remediation: safeText(remediation) }) })),
     ok: error === undefined,
     ...(error !== undefined && result?.command === "eden destroy" ? { status: "indeterminate" } : {}),
     ...(error === undefined ? {} : {
       error: {
         code: error.code, message: safeText(error.message), remediation: safeText(error.remediation),
-        source: error.source ?? "docker",
+        source: safeText(error.source ?? "docker"),
         diagnostics: error.diagnostics.map(({ code, message, source }) => ({
           code, message: safeText(message), ...(source === undefined ? {} : { source: safeText(source) }),
         })),
@@ -266,7 +277,7 @@ export async function runEveDockerCli(args: readonly string[], options: DockerCl
   };
   const stdout = options.stdout ?? ((line) => process.stdout.write(`${line}\n`));
   try {
-    stdout(json ? JSON.stringify(output, (_key, value: unknown) => typeof value === "string" ? safeText(value) : value) : error === undefined
+    stdout(json ? JSON.stringify(output) : error === undefined
       ? `${output.command}: Docker target ${output.name} completed.`
       : `${error.code}: ${safeText(error.message)}\n  → ${safeText(error.remediation)}`);
   } finally {

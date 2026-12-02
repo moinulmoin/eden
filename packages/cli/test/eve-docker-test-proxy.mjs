@@ -5,7 +5,7 @@ import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 
 const [configPath, ...argv] = process.argv.slice(2);
-const { executable, socket, journal, planPath, envBefore, envAfter, racedEnv } = JSON.parse(readFileSync(configPath, "utf8"));
+const { executable, socket, journal, planPath, envBefore, envAfter, racedEnv, proxyConfig } = JSON.parse(readFileSync(configPath, "utf8"));
 const { name, fault, envFile } = JSON.parse(readFileSync(planPath, "utf8"));
 const first = readFileSync(envBefore, "utf8");
 const second = readFileSync(envAfter, "utf8");
@@ -30,7 +30,10 @@ const [command, verb] = args;
 const argument = (flag) => args[args.indexOf(flag) + 1];
 const label = (key) => args.find((value, index) => args[index - 1] === "--label" && value.startsWith(key + "="))
   ?.slice(key.length + 1);
-const run = (args) => spawnSync(executable, ["--host", socket, ...args], {
+const run = (args) => spawnSync(executable, [
+  ...(fault?.kind === "isolated-boot" && args[0] === "create" ? ["--config", proxyConfig] : []),
+  "--host", socket, ...args,
+], {
   encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
 });
 const created = command === "create" ? "container" : verb === "create" && ["volume", "network"].includes(command) ? command : undefined;
@@ -90,8 +93,30 @@ if (blocker !== undefined) {
       run(["container", "rm", blocker]).status !== 0) process.exit(1);
 }
 if (build) record({ event: "build", phase: "finished", timestamp: Date.now(), exitCode: result.status });
+if (result.status === 1 && command === "container" && verb === "inspect" &&
+    (matches("wrong-absence-kind") || matches("wrong-absence-ref"))) {
+  record({ event: "fault", kind: fault.kind });
+  process.stderr.write(fault.kind === "wrong-absence-kind"
+    ? `Error: No such image: ${subject}\n`
+    : "Error: No such container: unrelated-resource\n");
+  process.exit(1);
+}
 let output = result.stdout ?? "";
 if (result.status === 0) {
+  if (fault?.kind === "changed-engine" && command === "info" && args.includes("{{.OSType}} {{.ID}} {{.ServerVersion}}")) {
+    const checkpoint = JSON.stringify({ event: "engine-selected", name });
+    if (readFileSync(journal, "utf8").includes(checkpoint)) {
+      output = output.replace(/^(linux) \S+/u, "$1 changed_engine_id");
+      record({ event: "fault", kind: fault.kind });
+    } else {
+      record({ event: "engine-selected", name });
+    }
+  }
+  if (fault?.kind === "isolated-boot" && command === "exec" && /^[a-f0-9]{64}$/u.test(verb) &&
+      run(["container", "inspect", "--format", '{{index .Config.Labels "dev.eden.probe-job"}}', verb]).stdout?.trim() === "runtime-boot" &&
+      run(["exec", verb, "cat", "/tmp/eden-test-real-db-unreachable"]).stdout?.trim() === "blocked") {
+    record({ event: "fault", kind: fault.kind });
+  }
   if (fault?.kind === "old-engine" && command === "info" && args.includes("{{.OSType}} {{.ID}} {{.ServerVersion}}")) {
     output = output.replace(/[^\s]+\s*$/u, "27.5.1\n");
     record({ event: "fault", kind: fault.kind });

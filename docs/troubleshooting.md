@@ -2015,6 +2015,13 @@ and rerun preflight. The database must support a `LISTEN`/`NOTIFY` round trip.
 If the disposable preflight database could not start, check the local Docker
 engine and its available storage.
 
+### `EVE_DOCKER_DATABASE_SHARED`
+
+Give this target its own database, or destroy the other target first. Each
+Docker target needs a separate database. Eden checks the host, port, and
+database name against other Eden Docker services on the selected engine.
+Different aliases can point to the same database without matching this check.
+
 ### Docker `EVE_DEPLOY_PROMOTION_FAILED`
 
 The contained Docker `CURRENT` did not change. Eden stops the unpromoted

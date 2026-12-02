@@ -23,8 +23,8 @@ const containerId = /^[a-f0-9]{64}$/u;
 const imageId = /^sha256:[a-f0-9]{64}$/u;
 
 type Resource = { kind: "container" | "network" | "volume" | "image"; ref: string; label: string; value: string };
-type Fault = { kind: "wrong-id" | "cleanup"; ref: string }
-  | { kind: "interrupt-create" | "interrupt-preflight" | "interrupt-update" | "env-race" | "health" | "before-promotion" | "after-promotion" | "old-engine" | "final-bind" };
+type Fault = { kind: "wrong-id" | "wrong-absence-kind" | "wrong-absence-ref" | "cleanup"; ref: string }
+  | { kind: "interrupt-create" | "interrupt-preflight" | "interrupt-update" | "env-race" | "health" | "before-promotion" | "after-promotion" | "old-engine" | "changed-engine" | "final-bind" | "isolated-boot" };
 type Event = { event: "created"; resource: Resource; role?: string; name: string }
   | { event: "fault"; kind: Fault["kind"] }
   | { event: "build"; phase: "started" | "finished"; timestamp: number; exitCode?: number | null }
@@ -80,6 +80,8 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
   let envAfter: string;
   let racedEnv: string;
   let unavailableEnv: string;
+  let sharedEnv: string;
+  let isolationEnv: string;
   let planPath: string;
   let journal: string;
   let env: NodeJS.ProcessEnv;
@@ -129,8 +131,12 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
     return join(project, ".eden/eve-deploy/providers/docker/targets", `preview-${name}`);
   }
   function current(name: string): string | undefined {
-    const pointer = join(target(name), "CURRENT");
-    return existsSync(pointer) ? basename(readlinkSync(pointer)) : undefined;
+    try {
+      return basename(readlinkSync(join(target(name), "CURRENT")));
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
   }
   function receipt(name: string, generation: string, file: string) {
     return join(target(name), "generations", generation, `${file}.json`);
@@ -167,7 +173,12 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
       });
     });
     const kill = () => {
-      if (!settled && child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+      if (settled || child.pid === undefined) return;
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (error: unknown) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
     };
     const timer = setTimeout(kill, timeout - 15_000);
     const crash = options.fault?.kind.startsWith("interrupt-") === true;
@@ -412,13 +423,21 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
     engine = info.slice("linux ".length);
     cliEnv = { ...env, DOCKER_HOST: socket, PATH: `${bin}${delimiter}${env.PATH}` };
     journal = join(root, "docker-journal.jsonl");
+    writeFileSync(journal, "", { mode: 0o600 });
     planPath = join(root, "plan.json");
     envBefore = join(root, "before.env");
     envAfter = join(root, "after.env");
     racedEnv = join(root, "raced.env");
     unavailableEnv = join(root, "unavailable.env");
+    sharedEnv = join(root, "shared.env");
+    isolationEnv = join(root, "isolated.env");
+    const proxyConfig = join(root, "docker-config");
+    mkdirSync(proxyConfig, { mode: 0o700 });
+    writeFileSync(join(proxyConfig, "config.json"), JSON.stringify({
+      proxies: { default: { httpProxy: "http://127.0.0.1:9", httpsProxy: "http://127.0.0.1:9" } },
+    }), { mode: 0o600 });
     const configPath = join(root, "proxy.json");
-    writeFileSync(configPath, JSON.stringify({ executable, socket, journal, planPath, envBefore, envAfter, racedEnv }), { mode: 0o600 });
+    writeFileSync(configPath, JSON.stringify({ executable, socket, journal, planPath, envBefore, envAfter, racedEnv, proxyConfig }), { mode: 0o600 });
     cliEnv.EDEN_TEST_DOCKER_PROXY = configPath;
     writeFileSync(join(bin, "docker"), `#!/bin/sh\nexec ${[process.execPath, proxy, configPath].map(quote).join(" ")} "$@"\n`, { mode: 0o700 });
 
@@ -446,9 +465,15 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
     expect(binding).toBe(`${bind}:${requireMatch(port, /^[1-9][0-9]*$/u, "Postgres publish did not return a private port.")}`);
     const postgresURL = `postgres://eden:${password}@host.docker.internal:${port}/eden`;
     for (const [file, token] of [[envBefore, oldToken], [envAfter, newToken]] as const) {
-      writeFileSync(file, `WORKFLOW_POSTGRES_URL=${postgresURL}\nEVE_COMPAT_AUTH_TOKEN=${token}\n`, { mode: 0o600 });
+      writeFileSync(file, `WORKFLOW_POSTGRES_URL=${postgresURL}\nEVE_COMPAT_AUTH_TOKEN=${token}\nAPP_CHECK_VALUE=deployed\n`, { mode: 0o600 });
     }
     writeFileSync(unavailableEnv, `WORKFLOW_POSTGRES_URL=${postgresURL}_absent\nEVE_COMPAT_AUTH_TOKEN=${newToken}\n`, { mode: 0o600 });
+    const sameDatabase = new URL(postgresURL);
+    sameDatabase.username = "another_fixture_user";
+    sameDatabase.pathname = "/%65den";
+    sameDatabase.searchParams.set("application_name", "alternate");
+    writeFileSync(sharedEnv, `WORKFLOW_POSTGRES_URL=${sameDatabase.href}\nEVE_COMPAT_AUTH_TOKEN=${newToken}\n`, { mode: 0o600 });
+    writeFileSync(isolationEnv, `WORKFLOW_POSTGRES_URL=${postgresURL}\nDATABASE_URL=${postgresURL}\nEVE_COMPAT_AUTH_TOKEN=${oldToken}\n`, { mode: 0o600 });
   }, 4 * 60_000);
 
   afterAll(async () => {
@@ -464,7 +489,7 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
       for (const path of readdirSync(root, { recursive: true, withFileTypes: true })) {
         if (!path.isFile()) continue;
         const file = join(path.parentPath, path.name);
-        if (![envBefore, envAfter, racedEnv, unavailableEnv].includes(file)) noSecrets(readFileSync(file), "private test files");
+        if (![envBefore, envAfter, racedEnv, unavailableEnv, sharedEnv, isolationEnv].includes(file)) noSecrets(readFileSync(file), "private test files");
       }
     } catch (error) {
       failures.push(error);
@@ -486,6 +511,14 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
     await verifyRuntime(original, name, generation);
     await health(original.origin);
     await admit(original.origin, oldToken, newToken);
+    const other = `other-${run}`;
+    const shared = await eden("deploy", other, { envFile: sharedEnv });
+    refused(shared, "EVE_DOCKER_DATABASE_SHARED");
+    expect(shared.error?.remediation).toBe("Give this target its own database, or destroy the other target first.");
+    expect(existsSync(join(target(other), "preparations"))).toBe(false);
+    expect(serviceCreated(other)).toEqual([]);
+    expect(current(name)).toBe(generation);
+    expect(await inspect("container", original.container.id, "{{.State.Running}}")).toBe("true");
     await docker(["stop", original.container.id]);
     await docker(["start", original.container.id]);
     expect(await docker(["port", original.container.id, "8080/tcp"])).toBe(new URL(original.origin).host);
@@ -526,10 +559,13 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
       "--network", "none", "--entrypoint", "/bin/false", "--mount", `type=volume,src=${original.volume.name},dst=/test,readonly`,
       "--mount", "type=tmpfs,target=/var/lib/postgresql/data",
     ]);
-    refused(await eden("destroy", name), "EVE_DOCKER_OWNERSHIP_UNPROVEN");
-    expect(await inspect("container", consumer, "{{.Id}}")).toBe(consumer);
-    expect(await inspect("volume", original.volume.name, "{{.Name}}")).toBe(original.volume.name);
-    await remove({ kind: "container", ref: consumer, label, value: run });
+    try {
+      refused(await eden("destroy", name), "EVE_DOCKER_OWNERSHIP_UNPROVEN");
+      expect(await inspect("container", consumer, "{{.Id}}")).toBe(consumer);
+      expect(await inspect("volume", original.volume.name, "{{.Name}}")).toBe(original.volume.name);
+    } finally {
+      await remove({ kind: "container", ref: consumer, label, value: run });
+    }
     expect(current(name)).toBe(generation);
     expect(serviceCreated(name)).toEqual([original.container.id]);
     await health(original.origin);
@@ -597,6 +633,11 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
     await admit(replacement.origin, newToken);
     expect(readFileSync(intent, "utf8")).toBe(originalIntent);
 
+    for (const kind of ["wrong-absence-kind", "wrong-absence-ref"] as const) {
+      refused(await eden("destroy", name, { fault: { kind, ref: replacement.container.id } }), "DEPLOY_INDETERMINATE");
+      expect(current(name)).toBe(cleanup.candidate!.generationId);
+      expect(await inspect("volume", replacement.volume.name, "{{.Name}}")).toBe(replacement.volume.name);
+    }
     expect(await eden("destroy", name)).toMatchObject({ ok: true, status: "destroyed", retainedImages: expect.any(Array) });
     expect(current(name)).toBeUndefined();
     for (const value of [second, replacement]) {
@@ -611,6 +652,57 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
     expect(await eden("destroy", name)).toMatchObject({ ok: true, status: "absent", retainedImages: expect.any(Array) });
     await postgresStillRunning();
   }, 7 * timeout);
+
+  test("boots the project without giving DATABASE_URL a route to the real Postgres database", async () => {
+    const name = `isolation-${run}`;
+    const swapped = await invocation("preflight", `changed-engine-${run}`, { fault: { kind: "changed-engine" } });
+    expect(swapped.code).toBe(1);
+    expect(JSON.parse(swapped.stdout).error.code).toBe("EVE_DOCKER_ENGINE_MISMATCH");
+    expect(swapped.builds).toEqual([]);
+    const instrumentation = join(project, "agent", "instrumentation");
+    mkdirSync(instrumentation);
+    try {
+      writeFileSync(join(instrumentation, "probe.ts"), `
+import { writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { defineInstrumentation } from "eve/instrumentation";
+
+export default defineInstrumentation({
+  events: {},
+  async setup() {
+    if (Object.keys(process.env).some(name => /_proxy$/i.test(name) && process.env[name])) {
+      throw new Error("Docker client proxy configuration reached the disposable Eve process.");
+    }
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) throw new Error("The real database alias was not supplied to the isolation test.");
+    const { Client } = createRequire(import.meta.url)("pg");
+    const client = new Client({ connectionString, connectionTimeoutMillis: 2_000, query_timeout: 2_000 });
+    let connected = false;
+    try {
+      await client.connect();
+      connected = true;
+      await client.query("SELECT 1");
+    } catch {
+      if (connected) throw new Error("Disposable Eve boot could connect to the real database.");
+    } finally {
+      await client.end().catch(() => {});
+    }
+    if (connected) throw new Error("Disposable Eve boot could connect to the real database.");
+    await writeFile("/tmp/eden-test-real-db-unreachable", "blocked");
+  },
+});
+`);
+      const result = await eden("preflight", name, { envFile: isolationEnv, fault: { kind: "isolated-boot" } });
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(result.deployment).toBeUndefined();
+      expect(current(name)).toBeUndefined();
+      expect(serviceCreated(name)).toEqual([]);
+      await postgresStillRunning();
+    } finally {
+      rmSync(instrumentation, { recursive: true });
+      await dispose(name);
+    }
+  }, timeout);
 
   test("does not promote with a changed environment file or failed readiness", async () => {
     const race = `env-race-${run}`;
@@ -732,6 +824,7 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
       await remove(reserved);
       renameSync(localLock(name), join(root, `interrupted-${name}.lock`));
       refused(await eden("destroy", name), "EVE_DOCKER_OWNERSHIP_UNPROVEN");
+      expect(await inspect("container", migration.id, "{{.State.Running}}")).toBe("true");
       expect(current(name)).toBe(generation);
       expect(readFileSync(receipt(name, pending, "intent"), "utf8")).toBe(intent);
       expect(serviceCreated(name)).toEqual([original.container.id]);

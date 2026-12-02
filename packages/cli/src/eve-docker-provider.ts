@@ -7,6 +7,7 @@ import {
   DOCKER_IMAGE_ID,
   DOCKER_SESSIONS,
   directPostgresUrl,
+  dockerDatabaseFingerprint,
   dockerFailure,
   dockerRuntimeNames,
   selectDockerEngine,
@@ -21,6 +22,7 @@ import {
   inspectService,
   inspectVolume,
   proveConsumers,
+  proveDockerDatabaseAvailable,
   proveDockerHealth,
   proveInventory,
   removeDockerService,
@@ -123,7 +125,12 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
     const scope = await selectDockerEngine(request.projectRoot);
     await readDockerHistory(dockerLayout(request), request, scope.id);
     if (envFileRead && runtimeConfig !== undefined) dockerRuntimeNames(runtimeConfig.seam.variableNames);
-    if (envFileRead) directPostgresUrl(runtimeConfig?.withProtectedValues((values) => values.WORKFLOW_POSTGRES_URL));
+    if (envFileRead) {
+      const fingerprint = dockerDatabaseFingerprint(directPostgresUrl(runtimeConfig?.withProtectedValues((values) => values.WORKFLOW_POSTGRES_URL)));
+      if (request.command === "deploy") {
+        await proveDockerDatabaseAvailable(scope, request, dockerProjectId(request.projectRoot), fingerprint);
+      }
+    }
     return {
       scope,
       checks: [check("DOCKER-DAEMON", "passed", "The selected Docker engine is a pinned local Linux daemon.")],
@@ -189,6 +196,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
     if (!ownsPort(requestedPort)) unproven("The durable service requires an exact loopback port selected by Docker.");
     const instance = previous?.intent.instance ?? nonce();
     const releaseId = nonce();
+    const postgresUrl = runtimeConfig.withProtectedValues((values) => directPostgresUrl(values.WORKFLOW_POSTGRES_URL));
     const intent: DockerIntent = {
       schemaVersion: 1,
       target: "docker",
@@ -206,6 +214,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
       eveVersion: candidate.eveVersion,
       workflowWorld: "@workflow/world-postgres",
       workflowWorldVersion: target.workflowWorldVersion,
+      databaseFingerprint: dockerDatabaseFingerprint(postgresUrl),
       runtimeVariableNames: runtimeConfig.seam.variableNames,
       imageId,
       ...dockerResourceNames({ ...request, instance }, releaseId),
@@ -256,8 +265,8 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
         !(await inspectNetwork(engine, record, new Set(consumers.keys())))
       ) unproven("The exact Docker volume and private network were unavailable for apply.");
       const networkId = record.networkId;
-      const postgresUrl = runtimeConfig.withProtectedValues((values) => directPostgresUrl(values.WORKFLOW_POSTGRES_URL));
       await verifyEveDockerPostgres(engine.socket, request.projectRoot, imageId, probeEvidence, postgresUrl);
+      await proveDockerDatabaseAvailable(engine, request, intent.projectId, intent.databaseFingerprint);
       postgresVerified = true;
       await engine.assertPinned();
       if (previous !== undefined) await stopDockerService(engine, previous);
@@ -276,6 +285,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
         WORKFLOW_LOCAL_BASE_URL: "http://127.0.0.1:8080",
       }, state));
       record = { ...record, containerId };
+      if (!(await inspectVolume(engine, record))) unproven("The recorded Docker volume was unavailable after service create.");
       await engine.mutate(["start", containerId]);
       const started = await inspectService(engine, record);
       if (started?.running !== true || started.port === undefined) {
@@ -288,8 +298,6 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
       await runtimeConfig.revalidate();
       await revalidateEveRuntimeCandidate(candidate);
       await revalidateEveProjectCandidateInputs(candidate, runtimeConfigExclusion(runtimeConfig));
-      const ready = await inspectService(engine, record);
-      if (ready?.running !== true || ready.port !== port) unproven("The ready endpoint no longer identifies the exact serving Docker container.");
       const afterStart = await readDockerHistory(layout, request, engine.id);
       if (!sameHistory(history, { ...afterStart, records: afterStart.records.filter((entry) => entry.root !== record.root) })) {
         unproven("The prior Docker state or CURRENT changed before promotion.");
@@ -299,6 +307,8 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
         unproven("The exact predecessor was not verified stopped before promotion.");
       }
       await dockerEvidence(state, "deployed", { status: "deployed", containerId, port, origin });
+      const ready = await inspectService(engine, record);
+      if (ready?.running !== true || ready.port !== port) unproven("The ready endpoint no longer identifies the exact serving Docker container.");
       try {
         await state.promote();
       } catch {
@@ -351,7 +361,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
           if (failed === undefined || observed.current?.root === record.root) {
             unproven("Docker could not prove which generation owns CURRENT after apply failed.");
           }
-          const safeAbort = (failure.code === "EVE_DOCKER_POSTGRES_UNAVAILABLE" && !postgresVerified) ||
+          const safeAbort = (["EVE_DOCKER_POSTGRES_UNAVAILABLE", "EVE_DOCKER_DATABASE_SHARED"].includes(failure.code) && !postgresVerified) ||
             (failure.code === "EVE_DOCKER_PORT_UNAVAILABLE" && failed.containerId !== undefined) ||
             (failure.code === "EVE_DEPLOY_PROMOTION_FAILED" && previous !== undefined);
           if (!safeAbort) {

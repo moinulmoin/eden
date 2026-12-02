@@ -446,6 +446,24 @@ of git. Without the records, an update reports a target conflict and destroy
 reports `EVE_DESTROY_RECORD_UNPROVEN`. If the folder is lost, see
 [The `.eden/` folder is lost](./troubleshooting.md#the-eden-folder-is-lost).
 
+## Internal Docker provider
+
+The repository's internal Docker entry uses separate local state and pins a
+local Docker Engine 28 or later. It does not change the public Cloudflare
+commands. Preflight and deploy preparation boot Eve with a disposable Postgres
+database on an internal network without a host gateway. The supplied database
+is checked separately before deployment. Give each target its own database;
+Eden refuses a second target with the same recorded host, port and database
+name on the selected engine. This check cannot detect aliases, other engines,
+or simultaneous first deploys.
+
+An update stops the old service before migrating the supplied database. It
+publishes the replacement at the same loopback origin and keeps the same
+conversation volume. Eden preserves records if it cannot prove what happened.
+Destroy checks the exact recorded resources and their absence before clearing
+the current deployment. It removes the target's conversation volume but does
+not connect to or remove the supplied database.
+
 ## Limits
 
 - **Sandbox:** `just-bash`, a simulated shell. Files, `grep`/`sed`/`jq`/

@@ -2,8 +2,10 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { dockerInspectAbsent } from "./eve-docker-inspect.js";
 import {
   eveDockerHostArgs,
+  eveDockerProxyOptOut,
   IMAGE_ID_PATTERN,
   pinnedEveDockerEnvironment,
 } from "./eve-packaging.js";
@@ -69,16 +71,27 @@ export interface EveDockerProbeEvidence {
   readonly writer: Pick<EveGenerationStateWriter, "writeEvidence">;
 }
 
-type NetworkRole = "disposable-network" | "connectivity-network" | "migration-network";
-type ContainerRole = "postgres-sidecar" | "boot-bootstrap" | "runtime-boot" | "connectivity" | "migration" | "port-allocation";
+const PROBE_NETWORK = {
+  "postgres-sidecar": "disposable-network",
+  "boot-bootstrap": "disposable-network",
+  "runtime-boot": "disposable-network",
+  "connectivity": "connectivity-network",
+  "migration": "migration-network",
+  "port-allocation": "port-allocation-network",
+} as const;
+const ISOLATED_BRIDGE_OPTIONS = {
+  "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+  "com.docker.network.bridge.gateway_mode_ipv6": "isolated",
+};
+type ContainerRole = keyof typeof PROBE_NETWORK;
+type NetworkRole = (typeof PROBE_NETWORK)[ContainerRole];
 type ProbeRole = NetworkRole | ContainerRole;
 type ProbeResource = {
-  readonly role: ProbeRole;
   readonly name: string;
-  readonly labels: Readonly<Record<string, string>>;
+  readonly labels: Readonly<Record<string, string> & { "dev.eden.probe": string }>;
 } & (
-  | { readonly kind: "network" }
-  | { readonly kind: "container"; readonly imageId: string; readonly networkId: string }
+  | { readonly kind: "network"; readonly role: NetworkRole }
+  | { readonly kind: "container"; readonly role: ContainerRole; readonly imageId: string; readonly networkId: string }
 );
 
 export class EveDockerPostgresError extends Error {
@@ -113,7 +126,7 @@ function pinnedDocker(socket: string, cwd: string): Docker {
 
 export const dockerProbeResourceName = (nonce: string, role: string) => `eden-eve-probe-${nonce}-${role}`;
 
-function probeIdentity(evidence: EveDockerProbeEvidence, role: ProbeRole) {
+function probeIdentity<Role extends ProbeRole>(evidence: EveDockerProbeEvidence, role: Role) {
   if (!NONCE.test(evidence.nonce) || !ENGINE_ID.test(evidence.engineId)) {
     throw new EveDockerPostgresError("CLEANUP_UNVERIFIED", "The Docker probe evidence did not identify its preparation or engine.");
   }
@@ -135,14 +148,9 @@ function labelArgs(labels: Readonly<Record<string, string>>): readonly string[] 
   return Object.entries(labels).flatMap(([name, value]) => ["--label", `${name}=${value}`]);
 }
 
-function matchesLabels(actual: unknown, expected: Readonly<Record<string, string>>): boolean {
+function matchesEntries(actual: unknown, expected: Readonly<Record<string, string>>): boolean {
   return typeof actual === "object" && actual !== null &&
     Object.entries(expected).every(([key, value]) => (actual as Record<string, unknown>)[key] === value);
-}
-
-function stderr(error: unknown): string {
-  return typeof error === "object" && error !== null &&
-    "stderr" in error && typeof error.stderr === "string" ? error.stderr.trim() : "";
 }
 
 async function inspect(
@@ -154,34 +162,18 @@ async function inspect(
   try {
     return (await docker([kind, "inspect", "--format", format, reference])).stdout.trim();
   } catch (error: unknown) {
-    const message = stderr(error).replace(/^Error(?: response from daemon)?: /u, "");
-    if (message === `No such ${kind}: ${reference}` ||
-        (kind === "network" && message === `network ${reference} not found`) ||
-        (kind === "image" && message === `No such object: ${reference}`)) return undefined;
+    if (dockerInspectAbsent(error, kind, reference)) return undefined;
     throw error;
   }
-}
-
-async function networkIdentity(docker: Docker, reference: string) {
-  const details = await inspect(docker, "network", reference,
-    '[{{json .Id}},{{json .Name}},{{json .Driver}},{{json .Scope}},{{json .Labels}},{{json .Internal}},{{json .Attachable}}]');
-  if (details === undefined) return undefined;
-  const [id, name, driver, scope, labels, internal, attachable] = JSON.parse(details) as unknown[];
-  if (typeof id !== "string" || !DOCKER_ID.test(id) || typeof name !== "string" ||
-      driver !== "bridge" || scope !== "local" || internal !== false || attachable !== false) {
-    throw new Error("Docker probe network could not be proved.");
-  }
-  return { id, name, labels };
 }
 
 async function requireProbeNetwork(
   docker: Docker, network: string, evidence: EveDockerProbeEvidence, role: NetworkRole,
 ): Promise<void> {
-  const resource = probeIdentity(evidence, role);
-  const found = DOCKER_ID.test(network) ? await networkIdentity(docker, network) : undefined;
-  if (found?.id !== network || found.name !== resource.name || !matchesLabels(found.labels, resource.labels) ||
-      (await networkIdentity(docker, resource.name))?.id !== network) {
-    throw new Error("Docker probe did not select its exact disposable network.");
+  const resource = { ...probeIdentity(evidence, role), kind: "network" as const };
+  if (!DOCKER_ID.test(network) || (await inspectProbe(docker, resource, network))?.id !== network ||
+      (await inspectProbe(docker, resource, resource.name))?.id !== network) {
+    throw new Error("Docker probe did not select its exact network.");
   }
 }
 
@@ -193,21 +185,46 @@ async function assertProbeEngine(docker: Docker, engineId: string): Promise<void
 
 async function inspectProbe(docker: Docker, resource: ProbeResource, reference: string) {
   if (resource.kind === "network") {
-    const found = await networkIdentity(docker, reference);
-    if (found === undefined) return undefined;
-    if (found.name !== resource.name || !matchesLabels(found.labels, resource.labels)) {
+    const isolated = resource.role === "disposable-network";
+    const details = await inspect(docker, "network", reference,
+      '[{{json .Id}},{{json .Name}},{{json .Driver}},{{json .Scope}},{{json .Labels}},{{json .Internal}},{{json .Attachable}}' +
+      (isolated ? ',{{json .Options}},{{json .EnableIPv4}},{{json .EnableIPv6}}]' : ']'));
+    if (details === undefined) return undefined;
+    const [id, name, driver, scope, labels, internal, attachable, options, ipv4, ipv6] = JSON.parse(details) as unknown[];
+    if (typeof id !== "string" || !DOCKER_ID.test(id) || name !== resource.name ||
+        driver !== "bridge" || scope !== "local" || internal !== isolated || attachable !== false ||
+        !matchesEntries(labels, resource.labels) ||
+        (isolated && (ipv4 !== true || ipv6 !== true || typeof options !== "object" || options === null ||
+          Object.keys(options).length !== Object.keys(ISOLATED_BRIDGE_OPTIONS).length ||
+          !matchesEntries(options, ISOLATED_BRIDGE_OPTIONS)))) {
       throw new Error("Docker probe network did not match its receipt.");
     }
-    return { id: found.id, running: false };
+    return { id, running: false };
   }
+  const isolated = PROBE_NETWORK[resource.role] === "disposable-network";
   const details = await inspect(docker, "container", reference,
-    '[{{json .Id}},{{json .Name}},{{json .Image}},{{json .HostConfig.NetworkMode}},{{json .Config.Labels}},{{json .HostConfig.RestartPolicy.Name}},{{json .State.Running}}]');
+    '[{{json .Id}},{{json .Name}},{{json .Image}},{{json .HostConfig.NetworkMode}},{{json .Config.Labels}},{{json .HostConfig.RestartPolicy.Name}},{{json .State.Running}}' +
+    (isolated ? ',{{json .NetworkSettings.Networks}},{{json .HostConfig.ExtraHosts}}]' : ']'));
   if (details === undefined) return undefined;
-  const [id, name, image, network, labels, restart, running] = JSON.parse(details) as unknown[];
+  const [id, name, image, network, labels, restart, running, networks, extraHosts] = JSON.parse(details) as unknown[];
   if (typeof id !== "string" || !DOCKER_ID.test(id) || name !== `/${resource.name}` ||
-      image !== resource.imageId || network !== resource.networkId || !matchesLabels(labels, resource.labels) ||
+      image !== resource.imageId || network !== resource.networkId || !matchesEntries(labels, resource.labels) ||
       (restart !== "no" && restart !== "") || typeof running !== "boolean") {
     throw new Error("Docker probe container did not match its receipt.");
+  }
+  if (isolated) {
+    const entries: [string, unknown][] | undefined = networks === null ? [] :
+      typeof networks === "object" && !Array.isArray(networks) ? Object.entries(networks) : undefined;
+    const [networkName, endpoint] = entries?.[0] ?? [];
+    const endpointId = typeof endpoint === "object" && endpoint !== null && "NetworkID" in endpoint
+      ? endpoint.NetworkID : undefined;
+    const attached = entries?.length === 1 &&
+      networkName === dockerProbeResourceName(resource.labels["dev.eden.probe"], "disposable-network") &&
+      (endpointId === resource.networkId || (!running && endpointId === ""));
+    if ((!attached && (running || entries?.length !== 0)) ||
+        (extraHosts !== null && (!Array.isArray(extraHosts) || extraHosts.length !== 0))) {
+      throw new Error("Docker probe container did not match its isolated network.");
+    }
   }
   return { id, running };
 }
@@ -299,13 +316,12 @@ export async function createEveDockerProbeContainer(
   environment?: Readonly<Record<string, string>>,
 ): Promise<{ readonly id: string; remove(): Promise<void> }> {
   if (!IMAGE_ID_PATTERN.test(imageId)) throw new Error("Docker probe image is not immutable.");
-  const networkRole = role === "connectivity" ? "connectivity-network" : role === "migration" ? "migration-network" : "disposable-network";
-  await requireProbeNetwork(docker, network, evidence, networkRole);
+  await requireProbeNetwork(docker, network, evidence, PROBE_NETWORK[role]);
   const resource = { ...probeIdentity(evidence, role), kind: "container" as const, imageId, networkId: network };
   return createProbeResource(docker, evidence, resource, () =>
     docker([
       "create", "--name", resource.name, "--network", network, "--log-driver", "none", "--restart", "no",
-      ...labelArgs(resource.labels), ...args,
+      ...labelArgs(resource.labels), ...eveDockerProxyOptOut, ...args,
       ...Object.keys(environment ?? {}).flatMap((key) => ["--env", key]),
       imageId, ...command,
     ], environment === undefined ? {} : { environment }));
@@ -316,7 +332,14 @@ async function withProbeNetwork<T>(
 ): Promise<T> {
   const resource = { ...probeIdentity(evidence, role), kind: "network" as const };
   const network = await createProbeResource(docker, evidence, resource, () =>
-    docker(["network", "create", "--driver", "bridge", "--scope", "local", ...labelArgs(resource.labels), resource.name]));
+    docker([
+      "network", "create", "--driver", "bridge", "--scope", "local",
+      ...(role === "disposable-network"
+        ? ["--internal", "--ipv4", "--ipv6",
+          ...Object.entries(ISOLATED_BRIDGE_OPTIONS).flatMap(([key, value]) => ["--opt", `${key}=${value}`])]
+        : []),
+      ...labelArgs(resource.labels), resource.name,
+    ]));
   let childCleanupFailed = false;
   try {
     return await action(network.id);
@@ -444,35 +467,38 @@ export async function bootstrapEveDockerPostgresProbe(
 }
 
 export async function allocateEveDockerLoopbackPort(
-  socket: string, cwd: string, imageId: string, probeNetwork: string, evidence: EveDockerProbeEvidence,
+  socket: string, cwd: string, imageId: string, evidence: EveDockerProbeEvidence,
 ): Promise<number> {
   const docker = pinnedDocker(socket, cwd);
-  let container: Awaited<ReturnType<typeof createEveDockerProbeContainer>> | undefined;
   try {
-    container = await createEveDockerProbeContainer(docker, probeNetwork, imageId, evidence, "port-allocation",
-      ["--publish", "127.0.0.1::8080", "--entrypoint", "/bin/sleep"], ["30"]);
-    await docker(["start", container.id]);
-    const details = await inspect(docker, "container", container.id,
-      '[{{json .Id}},{{json .State.Running}},{{json .NetworkSettings.Ports}}]');
-    const [id, running, ports] = JSON.parse(details ?? "[]") as unknown[];
-    if (id !== container.id || running !== true || typeof ports !== "object" || ports === null ||
-        !("8080/tcp" in ports) || Object.keys(ports).length !== 1) {
-      throw new Error("Docker did not report the exact loopback port.");
-    }
-    const list: unknown = ports["8080/tcp"];
-    if (!Array.isArray(list) || list.length !== 1) throw new Error("Docker reported an unexpected binding count.");
-    const binding: unknown = list[0];
-    if (typeof binding !== "object" || binding === null || !("HostIp" in binding) || binding.HostIp !== "127.0.0.1" ||
-        !("HostPort" in binding) || typeof binding.HostPort !== "string" || !/^[1-9][0-9]{0,4}$/u.test(binding.HostPort) ||
-        Number(binding.HostPort) > 65_535) {
-      throw new Error("Docker did not report an exact IPv4 loopback binding.");
-    }
-    await assertProbeEngine(docker, evidence.engineId);
-    return Number(binding.HostPort);
+    return await withProbeNetwork(docker, evidence, "port-allocation-network", async (network) => {
+      const container = await createEveDockerProbeContainer(docker, network, imageId, evidence, "port-allocation",
+        ["--publish", "127.0.0.1::8080", "--entrypoint", "/bin/sleep"], ["30"]);
+      try {
+        await docker(["start", container.id]);
+        const details = await inspect(docker, "container", container.id,
+          '[{{json .Id}},{{json .State.Running}},{{json .NetworkSettings.Ports}}]');
+        const [id, running, ports] = JSON.parse(details ?? "[]") as unknown[];
+        if (id !== container.id || running !== true || typeof ports !== "object" || ports === null ||
+            !("8080/tcp" in ports) || Object.keys(ports).length !== 1) {
+          throw new Error("Docker did not report the exact loopback port.");
+        }
+        const list: unknown = ports["8080/tcp"];
+        if (!Array.isArray(list) || list.length !== 1) throw new Error("Docker reported an unexpected binding count.");
+        const binding: unknown = list[0];
+        if (typeof binding !== "object" || binding === null || !("HostIp" in binding) || binding.HostIp !== "127.0.0.1" ||
+            !("HostPort" in binding) || typeof binding.HostPort !== "string" || !/^[1-9][0-9]{0,4}$/u.test(binding.HostPort) ||
+            Number(binding.HostPort) > 65_535) {
+          throw new Error("Docker did not report an exact IPv4 loopback binding.");
+        }
+        await assertProbeEngine(docker, evidence.engineId);
+        return Number(binding.HostPort);
+      } finally {
+        await container.remove();
+      }
+    });
   } catch (error: unknown) {
     if (error instanceof EveDockerPostgresError) throw error;
     throw new EveDockerPostgresError("EVE_DOCKER_PORT_UNAVAILABLE", "Docker did not prove an assigned IPv4 loopback port.");
-  } finally {
-    await container?.remove();
   }
 }
