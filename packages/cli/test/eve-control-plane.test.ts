@@ -484,12 +484,126 @@ describe("top-level Eden Deploy commands", () => {
     ).resolves.toBe(0);
 
     expect(output.join("\n")).toMatch(/preflight|deploy|destroy/u);
+    expect(output.join("\n")).toContain("--target docker");
     expect(output.join("\n")).not.toMatch(/eden eve/u);
     expect(EVE_CLI_COMMANDS).toEqual([
       "preflight",
       "deploy",
       "destroy",
     ]);
+  });
+
+  test.each(["preflight", "deploy", "destroy"])("eden %s treats explicit Cloudflare the same as the default", async (command) => {
+    const defaultOutput: string[] = [];
+    const explicitOutput: string[] = [];
+    const args = [command, "--name", "eve-cf-pin", "--json"];
+    await expect(runEdenCli(args, { stdout: (line) => defaultOutput.push(line), cfVersion: null })).resolves.toBe(1);
+    await expect(runEdenCli([...args, "--target=cloudflare"], {
+      stdout: (line) => explicitOutput.push(line), cfVersion: null,
+    })).resolves.toBe(1);
+    expect(explicitOutput).toEqual(defaultOutput);
+    expect(explicitOutput).toHaveLength(1);
+    expect(JSON.parse(explicitOutput[0] as string)).toMatchObject({ error: { code: "EVE_CF_UNAVAILABLE" } });
+  });
+
+  test.each([null, "99.0.0"])("Docker uses its own access checks when cf is %s", async (cfVersion) => {
+    const root = await createRoot();
+    vi.stubEnv("DOCKER_CONTEXT", "");
+    vi.stubEnv("DOCKER_HOST", `unix://${join(root, "missing.sock")}`);
+    for (const [command, target] of [
+      ["preflight", ["--target", "docker"]],
+      ["deploy", ["--target=docker"]],
+      ["destroy", ["--target", "docker"]],
+    ] as const) {
+      const output: string[] = [];
+      const errors: string[] = [];
+      await expect(runEdenCli([command, ...target, "--env=production", "--name", "eve-docker", "--json"], {
+        cwd: root, stdout: (line) => output.push(line), stderr: (line) => errors.push(line), cfVersion,
+      })).resolves.toBe(1);
+      expect(output).toHaveLength(1);
+      expect(errors).toEqual([]);
+      expect(JSON.parse(output[0] as string)).toMatchObject({
+        command: `eden ${command}`, ok: false, target: "docker", environment: "production", name: "eve-docker",
+        checks: expect.arrayContaining([{ id: "DOCKER-DAEMON", status: "failed",
+          message: expect.any(String) as unknown, remediation: expect.any(String) as unknown }]) as unknown,
+        warnings: [],
+        ...(command === "destroy" ? { status: "failed", retainedImages: [] } : { candidate: null }),
+        error: { code: "EVE_DOCKER_DAEMON_UNAVAILABLE", source: "docker", diagnostics: [] },
+      });
+    }
+  });
+
+  test.each([
+    ["preflight", ["--target=other"], "EVE_TARGET_INVALID", false],
+    ["preflight", ["--target="], "EVE_TARGET_INVALID", false],
+    ["preflight", ["--target"], "EVE_OPTION_VALUE_MISSING", false],
+    ["preflight", ["--target", "cloudflare", "--target=docker"], "EVE_TARGET_REPEATED", true],
+    ["preflight", ["--bad-option", "--target=docker"], "EVE_OPTION_UNKNOWN", true],
+    ["preflight", ["--target", "docker", "--env=production"], "EVE_NAME_REQUIRED", true],
+    ["destroy", ["--env-file=unused", "--target", "docker"], "EVE_ENV_FILE_UNSUPPORTED", true],
+  ] as const)("refuses %s %j with one JSON %s", async (command, flags, code, docker) => {
+    const output: string[] = [];
+    await expect(runEdenCli([command, ...flags, "--json"], {
+      stdout: (line) => output.push(line), cfVersion: null,
+    })).resolves.toBe(1);
+    expect(output).toHaveLength(1);
+    const result: unknown = JSON.parse(output[0] as string);
+    expect(result).toMatchObject({
+      command: `eden ${command}`, ok: false,
+      error: { code, remediation: expect.any(String) as unknown },
+    });
+    if (docker) {
+      expect(result).toMatchObject({
+        target: "docker", environment: null, name: null, checks: [], warnings: [],
+        ...(command === "destroy" ? { status: "failed", retainedImages: [] } : { candidate: null }),
+        error: { source: "docker", diagnostics: [] },
+      });
+    } else {
+      expect(result).not.toHaveProperty("target");
+    }
+  });
+
+  test("a Docker command on an unsupported Node returns the Docker refusal before access checks", async () => {
+    const output: string[] = [];
+    await expect(runEdenCli(["deploy", "--target=docker", "--name", "eve-docker", "--json"], {
+      stdout: (line) => output.push(line), nodeVersion: "24.21.0", cfVersion: null,
+    })).resolves.toBe(1);
+    expect(output).toHaveLength(1);
+    expect(JSON.parse(output[0] as string)).toMatchObject({
+      command: "eden deploy", ok: false, target: "docker", name: null, environment: null,
+      checks: [], warnings: [], candidate: null, error: { code: "EVE_NODE_UNSUPPORTED", source: "docker", diagnostics: [] },
+    });
+  });
+
+  test("Docker refuses an unavailable daemon with one event using the existing telemetry fields", async () => {
+    const bodies: string[] = [];
+    const server = createServer((request, response) => {
+      let body = "";
+      request.setEncoding("utf8").on("data", (chunk: string) => { body += chunk; });
+      request.on("end", () => { bodies.push(body); response.writeHead(204).end(); });
+    });
+    const root = await createRoot();
+    vi.stubEnv("DOCKER_CONTEXT", "");
+    vi.stubEnv("DOCKER_HOST", `unix://${join(root, "missing.sock")}`);
+    vi.stubEnv("EDEN_TELEMETRY", "");
+    vi.stubEnv("DO_NOT_TRACK", "");
+    vi.stubEnv("XDG_CONFIG_HOME", join(root, "config"));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    vi.stubEnv("EDEN_TELEMETRY_URL", `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1/events`);
+    try {
+      await expect(runEdenCli(["preflight", "--target=docker", "--json"], {
+        cwd: root, stdout: () => undefined, stderr: () => undefined, cfVersion: null, telemetry: true,
+      })).resolves.toBe(1);
+    } finally {
+      await new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
+    }
+    expect(bodies).toHaveLength(1);
+    const event = JSON.parse(bodies[0] as string) as Record<string, unknown>;
+    expect(Object.keys(event).sort()).toEqual([
+      "arch", "ci", "command", "duration", "edenVersion", "eveVersion", "exitCode", "failureCode",
+      "installId", "nodeMajor", "os", "schema", "world",
+    ]);
+    expect(event).toMatchObject({ command: "preflight", exitCode: 1, failureCode: "EVE_DOCKER_DAEMON_UNAVAILABLE", world: "other" });
   });
 
   test.each([
@@ -5545,4 +5659,3 @@ describe("eden deploy in-place update", () => {
     ]);
   });
 });
-

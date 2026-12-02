@@ -90,6 +90,7 @@ export type {
   EveCliExecutionRequest,
   EveCliHelp,
   EveCliInvocation,
+  EveCliTarget,
   ParsedEveInvocation,
 } from "./eve.js";
 export type {
@@ -203,6 +204,7 @@ Commands:
 preflight and deploy default to the current directory, the preview
 environment, and a target name derived from package.json. destroy and
 --env production always require an explicit --name.
+Use --target docker for a local Docker Engine instead of Cloudflare.
 Run eden <preflight|deploy|destroy> --help for command-specific options.
 Run eden --version to print the installed version.
 
@@ -482,27 +484,41 @@ export async function runEdenCli(
       });
     }
     telemetryCommand = args[0] as EveCliExecutionRequest["command"];
-    const parsed: ParsedEveInvocation = parseEveArguments(args);
-    if (
-      typeof parsed === "object" &&
-      "kind" in parsed &&
-      parsed.kind === "help"
-    ) {
+    let parsed: ParsedEveInvocation;
+    try {
+      parsed = parseEveArguments(args);
+      if (parsed.kind === "invocation") {
+        const node = options.nodeVersion ?? process.versions.node;
+        const [major = 0, minor = 0] = node.split(".").map(Number);
+        if (!((major === 24 && minor >= 22) || (major === 26 && minor >= 12))) {
+          throw new EveCliError({
+            code: "EVE_NODE_UNSUPPORTED",
+            message: `Eden needs Node 24.22.0 or newer on the 24 line, or 26.12.0 or newer on the 26 line, and is running on Node ${node}.`,
+            remediation: "Install Node 24.22.0 or newer on the 24 line (for example: nvm install 24), check it with node --version, then run the command again.",
+          });
+        }
+      }
+    } catch (error: unknown) {
+      if (!(error instanceof EveCliError) || !args.some((argument, index) =>
+        index > 0 && (argument === "--target=docker" || (argument === "--target" && args[index + 1] === "docker")),
+      )) throw error;
+      const { writeEveDockerResult } = await import("./eve-docker-command.js");
+      failure = error;
+      writeEveDockerResult(telemetryCommand, json, writeStdout, { error });
+      return 1;
+    }
+    if (parsed.kind === "help") {
       telemetryCommand = undefined;
       stdout(eveHelpText(parsed.scope));
       if (json) flushJson();
       return 0;
     }
-    // The CLI that Eden runs for deploys needs this Node.
-    const node = options.nodeVersion ?? process.versions.node;
-    const [major = 0, minor = 0] = node.split(".").map(Number);
-    // The Node lines the pinned cf declares, from 24 up.
-    if (!((major === 24 && minor >= 22) || (major === 26 && minor >= 12))) {
-      throw new EveCliError({
-        code: "EVE_NODE_UNSUPPORTED",
-        message: `Eden needs Node 24.22.0 or newer on the 24 line, or 26.12.0 or newer on the 26 line, and is running on Node ${node}.`,
-        remediation: "Install Node 24.22.0 or newer on the 24 line (for example: nvm install 24), check it with node --version, then run the command again.",
-      });
+    if (parsed.target === "docker") {
+      const { runEveDockerCommand } = await import("./eve-docker-command.js");
+      const outcome = await runEveDockerCommand(parsed, options.cwd ?? process.cwd(), writeStdout);
+      failure = outcome.error;
+      resolved = outcome.resolved;
+      return failure === undefined ? 0 : 1;
     }
     const pin = pinnedCliProblem(options.cfVersion);
     if (pin !== undefined) throw new EveCliError({ code: "EVE_CF_UNAVAILABLE", ...pin });

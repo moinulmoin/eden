@@ -1,7 +1,7 @@
 # CLI and configuration reference
 
 This page lists every Eden command, flag, default, file format, environment
-variable, and resource name. The deployment walkthrough is in
+variable, and resource name. The Cloudflare walkthrough is in
 [Deploy an existing Eve project](./deploy.md); installation is in
 [Install Eden](./install.md).
 
@@ -22,6 +22,12 @@ arguments prints the same usage. An unknown command fails with
 `COMMAND_UNKNOWN`.
 
 `eden <command> --help` prints the options of that command.
+
+For `preflight`, `deploy`, and `destroy`, omit `--target` or pass
+`--target cloudflare` to use Cloudflare. Both forms use the same behavior
+and JSON fields. The next three command sections describe that default.
+For `--target docker`, see [Docker target](#docker-target). You can also
+write `--target=cloudflare` or `--target=docker`.
 
 For `preflight`, `deploy`, and `destroy`, every option that takes a value
 accepts both `--option value` and `--option=value` and may be given only once.
@@ -59,10 +65,11 @@ that names exactly one account, so Eden cannot pick between several.
 
 | Flag | Value | Default | Required |
 | --- | --- | --- | --- |
+| `--target <cloudflare\|docker>` | where Eden runs the app | `cloudflare` | never |
 | `--project <path>` | Eve project root | current directory | never; must be an existing canonical directory that holds `package.json` |
 | `--env <preview\|production>` | environment selector | `preview` | never; `production` also requires `--name` |
 | `--name <name>` | exact target name | derived from the project's `package.json` | for `--env production` |
-| `--env-file <path>` | runtime environment file | none | never |
+| `--env-file <path>` | runtime environment file | none | for `--target docker` |
 | `--json` | print the machine-readable result object | human summary | never |
 | `--help`, `-h` | print the command help | — | never |
 
@@ -133,10 +140,11 @@ versions until that work finishes and Eden stops the old version's schedules.
 
 | Flag | Value | Default | Required |
 | --- | --- | --- | --- |
+| `--target <cloudflare\|docker>` | where Eden runs the app | `cloudflare` | never |
 | `--project <path>` | Eve project root | current directory | never; must be an existing canonical directory that holds `package.json` |
 | `--env <preview\|production>` | environment selector | `preview` | never; `production` also requires `--name` |
 | `--name <name>` | exact target name | derived from the project's `package.json` | for `--env production` |
-| `--env-file <path>` | runtime environment file | none | never |
+| `--env-file <path>` | runtime environment file | none | for `--target docker` |
 | `--json` | print the machine-readable result object | human summary | never |
 | `--help`, `-h` | print the command help | — | never |
 
@@ -181,6 +189,7 @@ are kept; an external Postgres database is not touched.
 
 | Flag | Value | Default | Required |
 | --- | --- | --- | --- |
+| `--target <cloudflare\|docker>` | where Eden runs the app | `cloudflare` | never |
 | `--name <name>` | exact target name | none | always |
 | `--project <path>` | Eve project root | current directory | never |
 | `--env <preview\|production>` | environment selector | `preview` | never |
@@ -213,10 +222,10 @@ of the skill text.
 | Code | Meaning |
 | --- | --- |
 | `0` | The command finished with its own result: the checks passed, the deployment is live, or the target was destroyed or was already absent |
-| `1` | The command failed; the failing code and message are printed on standard error as `CODE [source]: message` |
+| `1` | The command failed or refused to act |
 
-A failed preflight or deploy exits with `1` even though the human summary was
-already printed, so scripts must check the exit code as well as the summary.
+Check the exit code even when the command printed a summary. On failure,
+read `error` in [`--json` output](#--json-result-objects).
 
 ## Target selection
 
@@ -224,12 +233,12 @@ already printed, so scripts must check the exit code as well as the summary.
 
 A target name must match `^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`: one to
 63 characters of lowercase letters, digits, and dashes, starting and ending
-with a letter or a digit. The same pattern is enforced for the Worker name
-and the Container application name. A name that does not match fails with
-`EVE_NAME_INVALID`.
+with a letter or a digit. On Cloudflare, the same pattern is enforced for the
+Worker name and the Container application name. A name that does not match
+fails with `EVE_NAME_INVALID`.
 
-`preflight` and `deploy` also refuse, with `EVE_NAME_CONTAINER_SHARED`, a
-name whose Container application would be the one a shorter name gets: a
+On Cloudflare, `preflight` and `deploy` refuse a name whose Container
+application would be the one a shorter name gets (`EVE_NAME_CONTAINER_SHARED`): a
 62-character name that ends in `-container`, or a 63-character name that
 ends in `-container` or a cut of it from `-c` to `-containe`. A derived
 default name is never one of these. `destroy` accepts them.
@@ -261,9 +270,9 @@ asks for an explicit `--name`.
 ### Preview and production
 
 `--env` accepts `preview` or `production`; anything else fails with
-`EVE_ENV_INVALID`. The environment is part of the local target key
-(`.eden/eve-deploy/targets/<environment>-<name>/`) and of the registry
-repository name, so the two environments keep separate ownership records.
+`EVE_ENV_INVALID`. Both targets keep separate local ownership records for
+each environment. For Cloudflare the environment is also part of the
+registry repository name.
 
 The Cloudflare Worker name is exactly `--name` in both environments. Use a
 different `--name` for production: a production run that reuses a name a
@@ -276,7 +285,56 @@ preview already occupies finds a target it cannot prove it owns and fails with
 it fails with `EVE_NAME_REQUIRED`, exactly as `--env production` does for
 `preflight` and `deploy`. The name you pass must match the name used for the
 deploy, together with the same `--project` and `--env`, because the ownership
-record is looked up by that triple.
+record is looked up by that triple within the selected `--target`.
+
+## Docker target
+
+`--target docker` uses a single trusted local Docker Engine (stable version
+28 or later), reached through a local Unix socket. The engine must support
+Linux/amd64. Docker operations do not use the Cloudflare account, a `cf`
+login, or the pinned `cf` version.
+
+Use the same `--project`, `--env`, and `--name` on preflight, deploy, and
+destroy. Preview is the default. An explicit `--name` is required for
+production and for every destroy. Always pass `--target docker` to select
+the Docker records.
+
+Configure the project to compile with `@workflow/world-postgres` paired with
+its Eve version. See [Postgres World setup](./deploy.md#durable-state-postgres-world).
+Preflight and deploy need an explicit private `--env-file` with
+`WORKFLOW_POSTGRES_URL`, a direct, unpooled URL reachable from the container.
+Container loopback is not the Docker host. Eden does not read that value
+from your shell or fall back to `DATABASE_URL`.
+
+Give each target its own Postgres database. Before bootstrap, deploy refuses
+another Eden service on the selected engine with the same fingerprint of
+the normalized host, port, and database name. Usernames, passwords, and
+query parameters are not part of the fingerprint. This is not a database
+lock. It cannot guarantee exclusivity across address aliases, simultaneous
+first deploys, or different engines.
+
+- **Preflight** builds and boots the candidate against disposable Postgres
+  on an isolated network. It separately checks connectivity and
+  `LISTEN`/`NOTIFY` on the supplied database. It does not migrate that
+  database or leave a deployed target.
+- **Deploy** runs the same isolated boot checks, verifies the supplied
+  database, and runs the World migration there before starting the service.
+  The database user needs schema migration privileges.
+  The origin is `http://127.0.0.1:<port>`. Check it with unauthenticated
+  `GET /eve/v1/health`. The service has no idle sleep and uses Docker's
+  `unless-stopped` restart policy.
+- **Update** by deploying again with the same selectors. Eden replaces the
+  container and keeps the origin, the private network, and the conversation
+  volume. Use the same database to keep workflow state. Eden stops the old
+  service before migration, so an update can interrupt service.
+- **Destroy** removes the exact owned resources, including the conversation
+  volume. It rejects `--env-file`, does not connect to Postgres, and leaves
+  the database in place. A repeat after verified destroy reports `absent`.
+
+Eden supplies no public endpoint or route filtering on Docker. To expose
+the app beyond the host, see the [Docker security boundary](./security.md#docker-security-boundary).
+See [Docker results](#docker-results) for the JSON shape and
+[Docker troubleshooting](./troubleshooting.md#docker-target) for refusals.
 
 ## Environment file
 
@@ -355,17 +413,26 @@ values: they switch Eve into development mode, which can let unauthenticated
 callers in. The Worker rejects them too, and its container entrypoint unsets
 them before starting Eve.
 
-`EDEN_EVE_RUNTIME_REVISION` passes the environment file parser but is
-reserved on the Worker side, so a file that defines it fails the publish step
-with `EVE_HOST_CONFIG_INVALID`; the Worker-side check that rejects it is
+On Docker, client, shell, and runtime settings such as `HTTP_PROXY`, `PATH`,
+and `NODE_OPTIONS` are also reserved. Remove them from `--env-file` if Eden
+reports `EVE_ENV_RESERVED_VARIABLE`.
+
+On Cloudflare, `EDEN_EVE_RUNTIME_REVISION` passes the environment file parser
+but is reserved on the Worker side. A file that defines it fails the
+publish step with `EVE_HOST_CONFIG_INVALID`; the Worker-side check is
 `HOST_READINESS_UNPROVEN`.
 
 ### How values reach the container
 
-`eden preflight` keeps the values local: they are injected into the disposable
-boot container only, and nothing is uploaded to Cloudflare.
+On Docker, Eden passes runtime values to Docker through the client process
+environment. Only variable names appear in Docker command arguments. There
+is no Worker secret store: Docker administrators can read the container
+environment. See [Docker security boundary](./security.md#docker-security-boundary).
 
-`eden deploy` moves the values through two steps:
+For Cloudflare, `eden preflight` keeps the values local: they are injected
+into the disposable boot container only, and nothing is uploaded.
+
+For Cloudflare, `eden deploy` moves the values through two steps:
 
 1. The values are uploaded as Worker secrets together with the Worker
    version (`cf deploy --prebuilt --secrets-file`), so code and values
@@ -395,8 +462,10 @@ in the account.
 | `CLOUDFLARE_AUTH_PROFILE` | `cf` and Eden | The `cf` login profile. Eden sets it for every `cf` command, to `default` when you set none, so a folder's `cf auth activate` binding is not used |
 | `CLOUDFLARE_AUTH_USE_KEYRING` | `cf` | Passed from your shell to `cf` unchanged |
 | `WRANGLER_HOME` | Eden | No longer used for credentials. Eden only checks whether a Wrangler login file (`config/default.toml`) exists there, to say so in `VAL-CLI-007-CLOUDFLARE-ACCESS` when `cf` is signed out. Otherwise it looks in `~/.wrangler` when present, then `$XDG_CONFIG_HOME/.wrangler`, or `~/Library/Preferences/.wrangler` on macOS and `~/.config/.wrangler` elsewhere. Eden never reads the file's contents |
-| `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY` | Eden and `cf` | Passed from your shell to the Docker CLI and the `cf` image push, so both use the same daemon and credentials |
-| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (and lowercase variants) | Eden and `cf` | Passed from your shell to Docker and `cf`. [Eden's own registry requests](./security.md#what-eden-can-change-in-your-cloudflare-account) never use a proxy |
+| `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY` | Eden and `cf` on Cloudflare | Passed from your shell to the Docker CLI and the `cf` image push, so both use the same daemon and credentials |
+| `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG` | Eden on Docker | Select the local Unix socket and Docker configuration. A set `DOCKER_CONTEXT` takes precedence over `DOCKER_HOST` |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (and lowercase variants) | Eden and `cf` on Cloudflare | Passed from your shell to Docker and `cf`. [Eden's own registry requests](./security.md#what-eden-can-change-in-your-cloudflare-account) never use a proxy |
+| `WORKFLOW_POSTGRES_URL` | Docker preflight and deploy | Required in the explicit env file, never taken from the shell. A direct, unpooled Postgres URL reachable from the container |
 | `NODE_EXTRA_CA_CERTS`, `XDG_CONFIG_HOME`, `CLOUDFLARE_ACCOUNT_ID` | `cf` (configuration/account selection also checked by Eden) | Trusted shell settings for certificate trust, configuration location, and account selection; Eden still requires exactly one authenticated account, matching `CLOUDFLARE_ACCOUNT_ID` when set. After that check Eden sets `CLOUDFLARE_ACCOUNT_ID` to the checked account for every other `cf` command it runs |
 | `EDEN_TELEMETRY` | `eden preflight`, `eden deploy`, `eden destroy` | `0`, `false`, or `off` turns off the anonymous usage event: Eden sends nothing and creates no install ID. See [Telemetry](./security.md#telemetry) |
 | `DO_NOT_TRACK` | Eden and `cf` | Any value but empty, `0`, or `false` (the standard is `1`) turns off Eden's usage event, as `EDEN_TELEMETRY=0` does. Also passed to `cf` unchanged |
@@ -406,8 +475,8 @@ in the account.
 
 ### Variables Eden sets in the container
 
-The container starts with the project's own runtime values from the
-`--env-file` plus these host variables:
+The Cloudflare container starts with the project's own runtime values from
+the `--env-file` plus these host variables:
 
 | Variable | Value |
 | --- | --- |
@@ -428,6 +497,12 @@ The container starts with the project's own runtime values from the
 | `EVE_SCHEDULES_DISABLED` | `true` when an old version's container starts; an already-running old version stops its schedules after running work and file transfers finish |
 
 Eve is started as `./node_modules/.bin/eve start --host 0.0.0.0 --port 8080`.
+
+Docker starts Eve the same way, with the env-file values. It sets
+`HOST` and `NITRO_HOST` to `0.0.0.0`, `PORT` and `NITRO_PORT` to `8080`,
+`NODE_ENV` to `production`, and `CBOR_NATIVE_ACCELERATION_DISABLED` to
+`true`. `WORKFLOW_LOCAL_BASE_URL` is `http://127.0.0.1:8080` inside the
+container, not the published host origin.
 
 ### Worker variables
 
@@ -511,7 +586,8 @@ new class, and existing classes and their data are kept.
 
 ### On disk
 
-In the project, everything Eden writes stays under `<project root>/.eden/eve-deploy/`:
+In the project, everything Eden writes stays under
+`<project root>/.eden/eve-deploy/`. The Cloudflare layout is:
 
 ```text
 .eden/eve-deploy/
@@ -565,6 +641,12 @@ proven.
 The generation directories are never deleted by Eden. Destroy keeps them and
 says so in its summary.
 
+Docker records are separate, under
+`.eden/eve-deploy/providers/docker/targets/<environment>-<name>/`. Keep them
+with the project. Eden uses the records to prove ownership of the exact
+container, volume, and network on the recorded engine. Docker labels alone
+are not proof.
+
 Outside the project, Eden writes one file: `telemetry.json` in
 `$XDG_CONFIG_HOME/eden/` (`~/.config/eden/` when `XDG_CONFIG_HOME` is not
 set), mode `0600`. It holds only `installId`, the random UUID of the
@@ -575,8 +657,8 @@ valid, telemetry is skipped and the file is left as it is.
 
 ### Local Docker images
 
-Eden builds one packaged candidate image and one runtime image per run, both
-`linux/amd64`; the runtime image is labelled
+For Cloudflare, Eden builds one packaged candidate image and one runtime
+image per run, both `linux/amd64`; the runtime image is labelled
 `eden.eve.generation=<generation-id>`. The boot container is named
 `eden-eve-boot-<generation-id>`.
 
@@ -587,21 +669,28 @@ publication tags. A deployment that fails before promotion keeps its exact
 local evidence instead of guessing at cleanup. Eden removes only the recorded
 image identity and never runs a broad Docker cleanup.
 
+With `--target docker`, deploy keeps the exact serving image on the engine.
+Deploy and destroy report any images they could not retire in
+`retainedImages`. Eden does not force removal or run Docker prune.
+
 ## Pinned versions and requirements
 
 | Requirement | Value |
 | --- | --- |
 | Node | 24.22.0 or newer on the 24 line, or 26.12.0 or newer on the 26 line; any other Node stops `preflight`, `deploy`, and `destroy` with `EVE_NODE_UNSUPPORTED` |
-| `cf` (Cloudflare's CLI) | `1.0.0-rc.6`, a release candidate, pinned exactly and installed as a direct dependency of the CLI |
+| `cf` (Cloudflare target only) | `1.0.0-rc.6`, a release candidate, pinned exactly and installed as a direct dependency of the CLI |
 | Project package manager | npm defaults to `11.13.0` when `packageManager` is absent, or uses an exact `npm@<major>.<minor>.<patch>` pin with major 7 or newer. pnpm requires an exact `pnpm@<major>.<minor>.<patch>` pin; ranges and tags are rejected |
 | Project lockfile | Exactly one regular root lockfile for the selected manager; mixed locks are rejected. npm accepts `package-lock.json` v2/v3 and uses `npm ci --ignore-scripts --no-audit --no-fund` (production adds `--omit=dev`); dependency lifecycle scripts do not run. pnpm 9 and newer require `lockfileVersion: '9'`, pnpm 7 and 8 require `lockfileVersion: '6'`, older pnpm requires `lockfileVersion: '5'` |
 | Registry configuration | `.npmrc` is excluded from build layers; private registries and installs requiring project `.npmrc` configuration are unsupported |
 | `just-bash` | A production dependency of the Eve project. Select `JustBashSandbox` explicitly ([setup](./deploy.md#sandbox-setup)); the production default has no provider in Eden's isolated builder |
-| Docker | Docker or OrbStack with `linux/amd64` support. Eden selects no other architecture |
+| Docker | `linux/amd64` support. The Docker target requires a stable local Docker Engine 28 or later and a Unix socket |
 | Builder image | `node:24.17.0-bookworm-slim`, built and run as `linux/amd64` |
-| Container instance | `standard-1` (1/2 vCPU, 4 GiB) |
+| Cloudflare Container instance | `standard-1` (1/2 vCPU, 4 GiB) |
 
 ## Output
+
+The human output below describes Cloudflare. Use `--json` for a stable
+result on either target.
 
 ### Progress lines
 
@@ -731,6 +820,11 @@ also read the first failed check's `remediation`. Existing result fields,
 including `checks` and deploy `deployment` evidence, remain available when
 the command produced them.
 
+#### Cloudflare results
+
+Omitting `--target` or passing `--target cloudflare` produces the same
+fields. Neither adds a `target` field.
+
 `preflight` and `deploy` print the result object:
 
 | Field | Type | Notes |
@@ -758,5 +852,46 @@ the command produced them.
 | `warnings` | array, only on a successful destroy that leaves registry objects | One `EVE_REGISTRY_OBJECTS_KEPT` entry with `id`, `message`, and `remediation` |
 | `registryObjectsKept` | array of objects, with that warning | Each object Cloudflare's registry still lists after Eden's delete. `ref` is `<repository>:<tag>`, or `<repository>@sha256:<digest>` for a manifest's own entry. `class` is the registry's answer for that object: `refused-snapshot`, `refused-singleton-artifact`, or `accepted-still-listed`. Nothing else is left in the registry's listing |
 | `error` | object, on failure | `code`, `message`, `remediation`, `source`, and `diagnostics` as described above |
+
+#### Docker results
+
+With `--target docker --json`, stdout is exactly one object. Success exits
+with `0`; refusal or failure exits with `1`. All results have these fields:
+
+| Field | Value |
+| --- | --- |
+| `command` | `"eden preflight"`, `"eden deploy"`, or `"eden destroy"` |
+| `ok` | `true` on success or `false` on refusal or failure |
+| `target` | `"docker"` |
+| `environment` | `"preview"` or `"production"` |
+| `name` | The exact target name |
+| `checks` | Array of `{id,status,message,remediation?}`. Status is `"passed"`, `"failed"`, `"blocked"`, or `"skipped"` |
+| `warnings` | Array of `{id,message,remediation?}` |
+
+On success each command adds:
+
+| Command | Additional fields |
+| --- | --- |
+| Preflight | `candidate: {generationId,sourceDigest,outputDigest,imageDigest?}`. No deployment or persistent target resource |
+| Deploy | `candidate` as above, `deployment: {status:"deployed",origin,container:{id,name},volume:{name,mount},network:{id,name},imageId}`, and `retainedImages: [{id,reason}]` |
+| Destroy | `status` of `"destroyed"` or `"absent"`, and `retainedImages: [{id,reason}]`. No deployment |
+
+`deployment.origin` is the IPv4 loopback URL. `deployment.imageId` is a
+Docker content ID, not a tag. The sole volume mount is
+`/workspace/.eve/sandbox-cache/just-bash/sessions`. An update replaces the
+container ID, not the origin, volume, or network.
+
+A refusal or failure keeps the common fields and adds
+`error: {code,message,remediation,source,diagnostics}`. Each diagnostic is
+`{code,message,source?}`. If argument parsing fails before selector
+resolution, unresolved `environment` and `name` are `null`.
+
+- Preflight and deploy include `candidate`, which is `null` if not built.
+- Deploy includes `deployment` and `retainedImages` if promotion was proved,
+  even if cleanup failed. Otherwise there is no `deployment`.
+- Destroy includes `status` of `"failed"` or `"indeterminate"`, and
+  `retainedImages`, empty if no retained images are known.
+
+Docker output contains no raw Docker inspection or Cloudflare fields.
 
 Return to the [documentation index](./README.md).

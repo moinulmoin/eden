@@ -4,14 +4,15 @@ This page lists the failures and warnings Eden reports, grouped by the stage
 where you meet them. Each entry gives the code you see, what it means, and
 what to do about it.
 
-Start with [installation and account setup](./install.md) and
-[Deploy an existing Eve project](./deploy.md) if you have not deployed yet.
+For Cloudflare, start with [installation and account setup](./install.md) and
+[Deploy an existing Eve project](./deploy.md). For Docker, see
+[Docker target](#docker-target) below and the [Docker reference](./reference.md#docker-target).
 
 ## How Eden reports a problem
 
-Eden prints one line per check, one block per warning, and a final summary
-line. A check line carries the code, the message, and a remediation arrow when
-the check did not pass:
+On Cloudflare, Eden prints one line per check, one block per warning, and a
+final summary line. A check line carries the code, the message, and a
+remediation arrow when the check did not pass:
 
 ```text
 ✗ VAL-CLI-007-TARGET-CONFLICT — The exact Worker or Container target already exists, and the read-only inventory cannot prove Eden owns it.
@@ -31,13 +32,13 @@ Warnings do not stop a run. They print with an `!` and a remediation arrow:
   → Use the direct, unpooled Postgres URL for WORKFLOW_POSTGRES_URL …
 ```
 
-When the command itself fails, human output sends
+When a Cloudflare command itself fails, human output sends
 `CODE [source]: message` and a remediation arrow to stderr and exits with
 status `1`.
 
-Problems Eden can see without building are reported together in the first
-run, before the build starts: the env file, the Eve version, the sandbox
-module, Cloudflare access, and the project setup warnings.
+On Cloudflare, Eden reports problems it can see without building in the
+first run: the env file, Eve version, sandbox module, Cloudflare access,
+and project setup warnings.
 
 `preflight`, `deploy`, and `destroy` accept `--json`. They print one JSON
 object, including on failure. Failed runs include `error.code`,
@@ -146,6 +147,16 @@ for the accepted options.
 `The <option> option requires a value.` Supply the value after the option.
 Run `eden <command> --help` to see what it accepts.
 
+### `EVE_TARGET_INVALID`
+
+`--target` accepts only `cloudflare` or `docker`. An empty `--target=` is
+invalid too. Run `eden --help` to see supported commands and options.
+
+### `EVE_TARGET_REPEATED`
+
+Pass `--target` only once, even if both values are the same. Run
+`eden --help` to see supported commands and options.
+
 ### `node: <path>: not found`, exit status 9
 
 The `--env-file` path does not exist, and the command was started through
@@ -245,6 +256,8 @@ explicit --name.` Preview `preflight` and `deploy` derive the name from the
 `package.json` name when you omit `--name`.
 
 ### `EVE_DEPLOY_BUSY`
+
+For Docker, see [Docker mutation refusals](#docker-mutation-refusals).
 
 `Another eden run in this project folder holds the lock for this name, which
 is one Worker in both environments; retry after it finishes.` Eden locks a
@@ -737,6 +750,9 @@ the project; it does not replace those services.
 
 ### `CLEANUP_UNVERIFIED` — owned local resources were not proven absent
 
+For Docker target receipts and a promoted deployment with unverified
+cleanup, see [Docker mutation refusals](#docker-mutation-refusals).
+
 `Owned runtime-image resources could not be verified absent.` Inspect only the
 recorded image and boot-container identities. Eden never runs broad Docker
 cleanup; remove only the recorded identity yourself.
@@ -766,6 +782,8 @@ These codes come from the image push and the Worker publication, after every
 local check has passed.
 
 ### `DEPLOY_INDETERMINATE` — the image push could not be proven
+
+For Docker, see [Docker mutation refusals](#docker-mutation-refusals).
 
 Eden pushes the runtime image to the managed Cloudflare registry
 (`registry.cloudflare.com`). When the push does not return a terminal
@@ -1433,6 +1451,7 @@ project's World: `@moinulmoin/eden-world-cloudflare` to `0.11.2` or later, or
 
 ## Destroy and cleanup leftovers
 
+For `--target docker`, see [Docker target](#docker-target). On Cloudflare,
 `eden destroy` removes exactly one target, including its retained instances
 and images, except for
 [`EVE_REGISTRY_OBJECTS_KEPT`](#eve_registry_objects_kept). It does not wait for
@@ -1780,6 +1799,8 @@ what that record names.
 
 ### `EVE_DEPLOY_LOCK_RELEASE_UNPROVEN`
 
+For Docker, see [Docker mutation refusals](#docker-mutation-refusals).
+
 `The Eve deployment lock could not be released with exact ownership proof;
 local residue was retained.` Confirm no `eden` process is still running
 against the name, then remove the stale lock file at
@@ -1990,12 +2011,24 @@ What not to do:
 
 ## Docker target
 
-These codes apply to the Docker transaction. The public CLI does not select
-that target yet.
+These codes apply to `eden <preflight|deploy|destroy> --target docker`.
+Docker does not use a Cloudflare login or `cf`. Keep the same
+`--target docker`, `--project`, `--env`, and `--name` on retries. For
+preflight and deploy, pass an explicit `--env-file` with
+`WORKFLOW_POSTGRES_URL`. Destroy rejects the file, removes the exact
+conversation volume, and leaves Postgres alone.
 
 Production application stdout and stderr go to the Docker engine's default
 logs, outside Eden's redaction. Avoid printing secrets in the application.
 Docker administrators can also read the service's container environment.
+See the [Docker security boundary](./security.md#docker-security-boundary).
+
+| Check ID | Refusal codes |
+| --- | --- |
+| `DOCKER-DAEMON` | `EVE_DOCKER_DAEMON_UNAVAILABLE`, `EVE_DOCKER_ENGINE_MISMATCH` |
+| `DOCKER-WORLD` | `EVE_DOCKER_WORLD_REQUIRED`, `EVE_DOCKER_POSTGRES_UNAVAILABLE`, `EVE_DOCKER_DATABASE_SHARED` |
+| `DOCKER-PORT` | `EVE_DOCKER_PORT_UNAVAILABLE` |
+| `DOCKER-OWNERSHIP` | `EVE_DOCKER_OWNERSHIP_UNPROVEN` |
 
 ### `EVE_DOCKER_DAEMON_UNAVAILABLE`
 
@@ -2015,7 +2048,9 @@ Configure compiled `@workflow/world-postgres` paired with Eve and rerun prefligh
 ### `EVE_DOCKER_POSTGRES_UNAVAILABLE`
 
 Supply a direct, unpooled `WORKFLOW_POSTGRES_URL` reachable from the container
-and rerun preflight. The database must support a `LISTEN`/`NOTIFY` round trip.
+and rerun preflight. Set it in the env file, not in your shell or under
+`DATABASE_URL`. Container-local `127.0.0.1` is not the Docker host. The
+database must support a `LISTEN`/`NOTIFY` round trip.
 If the disposable preflight database could not start, check the local Docker
 engine and its available storage.
 
@@ -2023,8 +2058,9 @@ engine and its available storage.
 
 Give this target its own database, or destroy the other target first. Each
 Docker target needs a separate database. Eden checks the host, port, and
-database name against other Eden Docker services on the selected engine.
-Different aliases can point to the same database without matching this check.
+database name after normalization, ignoring credentials and query parameters.
+It checks against other Eden services on the selected engine. This does not
+guarantee exclusivity across aliases, concurrent first deploys, or engines.
 
 ### Docker `EVE_DEPLOY_PROMOTION_FAILED`
 
@@ -2059,15 +2095,43 @@ a container by name or prefix alone.
 ### `EVE_DOCKER_IMAGES_RETAINED`
 
 Inspect the listed image IDs and remove them only if they are no longer needed.
-Eden doesn't force image deletion or prune shared images.
+The `retainedImages` field lists each ID and the reason it was kept. Eden
+doesn't force image deletion or prune shared images.
+
+### Docker mutation refusals
+
+- `EVE_PREFLIGHT_FAILED` or `EVE_EXECUTION_FAILED`: fix the failed checks
+  and rerun `eden preflight --target docker` with the same selectors.
+- `EVE_DEPLOYMENT_FAILED`: read the last check and the target's records under
+  `.eden/eve-deploy/providers/docker/`. Resolve the cause before retrying
+  with `--target docker` and the same selectors.
+- `EVE_DEPLOY_BUSY` or `EVE_DEPLOY_LOCK_RELEASE_UNPROVEN`: inspect the
+  exact project lock and daemon reservation. Do not steal a running or
+  stale reservation.
+- `DEPLOY_INDETERMINATE`: keep the local evidence. Inspect the exact
+  reservation, predecessor, and replacement on the recorded engine. Eden
+  does not automatically create or restart anything when it refuses to
+  reconcile an interrupted mutation.
+- `CLEANUP_UNVERIFIED`: keep the receipts and inspect only the recorded
+  resources. If deploy returned `deployment`, promotion was proved even
+  though cleanup failed. Check health at the reported `origin` and follow
+  the printed remediation before retrying.
+- `EVE_DESTROY_ABSENCE_UNPROVEN`: keep the Docker records and check the
+  exact recorded resources on the selected engine before retrying destroy.
+- `EVE_DESTROY_POINTER_UNCLEARED`: check that the Docker target's directory
+  is writable, then rerun `eden destroy --target docker` with the same selectors.
+- `WORLD_MIGRATION_FAILED`: check that the env file's `WORKFLOW_POSTGRES_URL`
+  is direct, reachable from the container, and has schema migration
+  privileges. Follow the reported remediation before retrying. Do not
+  restart the old service against a potentially migrated database.
 
 ## Before you ask for help
 
-Run the read-only checks and keep the output:
+Keep the output of `eden --version` and the preflight for your target:
 
 ```sh
-eden preflight --json
-eden --version
+eden preflight --json                                      # Cloudflare
+eden preflight --target docker --env-file "$ENV_FILE" --json # Docker
 ```
 
 Include in the issue:
@@ -2077,7 +2141,7 @@ Include in the issue:
 - the exact command you ran, with the flags you used
 - the check id or error code, for example `VAL-CLI-007-TARGET-CONFLICT`
 - the `eden preflight --json` output with secrets removed
-- the relevant Worker log lines
+- the relevant Worker or Docker engine log lines, with secrets removed
 
 Never paste secrets. Do not include the contents of your `--env-file`, API
 keys, database URLs, tokens, or Cloudflare credentials. Variable **names**

@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 
 const exec = promisify(execFile);
-const cli = resolve(import.meta.dirname, "../dist/eve-docker-cli.js");
+const cli = resolve(import.meta.dirname, "../dist/index.js");
 const fixture = resolve(import.meta.dirname, "../../../validation/eve-compat/latest");
 const proxy = resolve(import.meta.dirname, "eve-docker-test-proxy.mjs");
 const promotion = resolve(import.meta.dirname, "eve-docker-test-promotion.mjs");
@@ -426,7 +426,7 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
     const info = await docker(["info", "--format", "{{.OSType}} {{.ID}}"]);
     expect(info).toMatch(/^linux [a-zA-Z0-9:_-]{8,128}$/u);
     engine = info.slice("linux ".length);
-    cliEnv = { ...env, DOCKER_HOST: socket, PATH: `${bin}${delimiter}${env.PATH}` };
+    cliEnv = { ...env, DOCKER_HOST: socket, PATH: `${bin}${delimiter}${env.PATH}`, EDEN_TELEMETRY: "off" };
     journal = join(root, "docker-journal.jsonl");
     writeFileSync(journal, "", { mode: 0o600 });
     planPath = join(root, "plan.json");
@@ -639,7 +639,9 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
     expect(readFileSync(intent, "utf8")).toBe(originalIntent);
 
     for (const kind of ["wrong-absence-kind", "wrong-absence-ref"] as const) {
-      refused(await eden("destroy", name, { fault: { kind, ref: replacement.container.id } }), "DEPLOY_INDETERMINATE");
+      const uncertain = await eden("destroy", name, { fault: { kind, ref: replacement.container.id } });
+      refused(uncertain, "DEPLOY_INDETERMINATE");
+      expect(uncertain.error?.remediation).toContain(".eden/eve-deploy/providers/docker/");
       expect(current(name)).toBe(cleanup.candidate!.generationId);
       expect(await inspect("volume", replacement.volume.name, "{{.Name}}")).toBe(replacement.volume.name);
     }

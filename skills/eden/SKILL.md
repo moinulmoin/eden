@@ -1,20 +1,90 @@
 ---
 name: eden
-description: Deploy, update, check, or remove a Vercel Eve agent on the user's own Cloudflare account with the Eden CLI. Use when someone wants to run an Eve project off Vercel, check whether an Eve project is ready for Cloudflare, ship a change to an Eden deployment, upgrade Eve on one, or tear one down.
+description: Deploy, update, check, or remove a Vercel Eve agent on Cloudflare or a local Docker engine with the Eden CLI. Use when someone wants to run Eve off Vercel, check if an Eve project is ready to deploy, ship a change, upgrade Eve, or tear a deployment down.
 ---
 
-# Eden: run an Eve agent on Cloudflare
+# Eden: run an Eve agent on Cloudflare or Docker
 
-Eden (`@moinulmoin/eden`) builds an existing Eve project as-is and runs it in a
-Cloudflare Container behind a Worker on the user's own account. It never
-rewrites the project; you make any needed changes yourself, guided by
-preflight. Where this guide and the notes `eve init` prints disagree (for
-example its advice to use Vercel Connect), follow this guide: those notes
-target Vercel.
+Eden (`@moinulmoin/eden`) builds an existing Eve project as-is. It never
+rewrites the project; use preflight to find any changes it needs. The notes
+`eve init` prints are for Vercel, so use this guide for Eden deployments.
 
 `npx @moinulmoin/eden skill` prints this guide for the installed CLI version.
 Docs: https://github.com/moinulmoin/eden (failure and warning codes:
 `docs/troubleshooting.md`).
+
+Omit `--target` or use `--target cloudflare` for the default. The Cloudflare
+instructions start at [The loop](#the-loop). For Docker, use the steps below
+instead. Both targets accept `--target=value` as well as `--target value`.
+
+## Docker target
+
+1. Use one trusted local Docker Engine (stable 28 or later) via a Unix socket, with
+   Linux/amd64 support. Use the Node, lockfile, and `JustBashSandbox` setup
+   below. There is no Cloudflare login or `cf` version check.
+2. Install the [Postgres World paired with Eve](https://github.com/moinulmoin/eden/blob/main/docs/deploy.md#durable-state-postgres-world)
+   and set `experimental.workflow.world` to `"@workflow/world-postgres"` in
+   the project before building. Give each target its own database. The
+   same-engine endpoint check ignores credentials and query parameters.
+   It cannot detect address aliases or guarantee exclusivity for concurrent
+   first deploys or different engines.
+3. Put a direct, unpooled `WORKFLOW_POSTGRES_URL` in a private env file,
+   together with model and Eve auth values. The URL must work from the
+   container; its `127.0.0.1` is not the Docker host. Do not rely on shell
+   variables or `DATABASE_URL`. Pass the file on both commands:
+
+   ```sh
+   npx -- @moinulmoin/eden preflight --target docker --name my-agent \
+     --env-file ~/.config/my-agent/docker.env --json
+   npx -- @moinulmoin/eden deploy --target docker --name my-agent \
+     --env-file ~/.config/my-agent/docker.env --json
+   ```
+
+   Fix failed checks using their `remediation`. Preflight boots against
+   disposable Postgres and checks the supplied database separately. It
+   does not deploy or migrate the supplied database. Confirm with the user
+   before a production deploy.
+4. Read `deployment.origin` from a successful deploy. It is the
+   `http://127.0.0.1:<port>` URL. Check `GET /eve/v1/health` there, then
+   verify an authenticated message against that origin as in [Verify](#verify)
+   below. Deploy again with the same selectors to update. The origin,
+   network, and conversation volume stay; the container is replaced.
+   Updates can interrupt service. Docker has no kept-version routing.
+5. Get the user's go-ahead before destroy. It deletes the exact conversation
+   volume and leaves Postgres alone. It rejects `--env-file`:
+
+   ```sh
+   npx -- @moinulmoin/eden destroy --target docker --name my-agent --json
+   ```
+
+   Use the same project, environment, and name as deploy. Add
+   `--env production` for a production target and `--project <dir>` when
+   outside its project. A second destroy reports `status: "absent"` after
+   verified removal.
+
+There is no idle sleep. The service uses Docker's `unless-stopped` restart
+policy. There is no Worker secret store or route filtering. Docker
+administrators can read the container environment. Application stdout and
+stderr go to engine logs outside Eden's redaction, so do not log secrets.
+Use real Eve authentication. If the user wants remote access, they must
+configure their own [reverse proxy](https://github.com/moinulmoin/eden/blob/main/docs/security.md#docker-security-boundary).
+
+`--json` prints exactly one object with `target: "docker"` and no Cloudflare
+fields. Check the exit code and `ok`, then `checks` and `warnings`. On a
+refusal, read `error.code` and `error.remediation`. Keep any `deployment`
+evidence: deploy can report the proved promotion even when cleanup fails.
+Destroy can report `"failed"` or `"indeterminate"` on refusal. See the
+[Docker JSON contract](https://github.com/moinulmoin/eden/blob/main/docs/reference.md#docker-results).
+
+For `EVE_DOCKER_DATABASE_SHARED`, give this target its own database or
+destroy the other target first with the user's permission. For
+`EVE_DOCKER_PORT_UNAVAILABLE`, free the recorded loopback port and retry.
+For `EVE_DOCKER_OWNERSHIP_UNPROVEN`, `DEPLOY_INDETERMINATE`, or
+`CLEANUP_UNVERIFIED`, keep `.eden/eve-deploy/providers/docker/` and inspect
+only the exact recorded resources. Do not steal a reservation, restart an
+unproved service, or prune Docker. If `EVE_DOCKER_IMAGES_RETAINED` appears,
+inspect `retainedImages` and remove those IDs only if no longer needed.
+See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#docker-target).
 
 ## The loop
 
@@ -88,7 +158,7 @@ sandbox, channel auth, and durable state edits below.
   export default defineSandbox(() => environment.open());
   ```
 
-  Vercel Sandbox, Docker, and other providers do not run on Eden.
+  Vercel Sandbox and Docker are not supported as sandbox providers.
 - **Channel auth (`EVE_AUTH_SCAFFOLD`).** The `eve init` auth in
   `agent/channels/eve.ts` (`vercelOidc()`, `localDev()`, `placeholderAuth()`)
   rejects every Cloudflare caller with 401. Replace it with a real
@@ -155,6 +225,8 @@ sandbox, channel auth, and durable state edits below.
   argument. Ask the user to fill in values you do not have.
 
 ## Commands
+
+These examples use the default Cloudflare target.
 
 ```sh
 # deploy to preview; the name is derived from package.json plus a short
@@ -264,6 +336,8 @@ the agent sleeps takes about 10–15 seconds.
   and `error.remediation`, or the first failed check's `remediation`.
   Keep any `deployment` evidence. Resolve the reported cause before retrying;
   a failed run may already have changed remote resources.
+- `EVE_TARGET_INVALID` or `EVE_TARGET_REPEATED`: run `eden --help` to see
+  supported commands and options. Pass only one `--target` value.
 - `VAL-CLI-007-TARGET-CONFLICT`: a resource with that name exists that Eden
   cannot prove it owns. For a brand-new agent, pick another `--name`; never
   delete the resource to make room.
@@ -296,8 +370,8 @@ the agent sleeps takes about 10–15 seconds.
   in the JSON instead. Under `npx`, a `NODE_OPTIONS` line in the env file is
   also applied to npm's own Node process; one that only works in the
   container stops `npx` with `Cannot find module` unless `--` is used.
-- `DEPLOY_INDETERMINATE`: Eden could not prove the result; the old version
-  usually keeps serving. Check the URL's health, then retry with the exact
+- Cloudflare `DEPLOY_INDETERMINATE`: Eden could not prove the result; the
+  old version usually keeps serving. Check the URL's health, then retry with the exact
   same `--project`, `--env`, and `--name`. Never switch to a new name to get
   past it, never delete resources by prefix, and never delete the project's
   `.eden/` folder: it is the ownership proof `destroy` needs.

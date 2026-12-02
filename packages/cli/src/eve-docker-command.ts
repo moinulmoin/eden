@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import {
   buildEveCandidate,
@@ -24,30 +23,11 @@ import { buildEveRuntimeImage, discardEveRuntimeImage, revalidateEveRuntimeCandi
 import {
   acquireEveTargetLock, eveTargetStateWriter, releaseEveTargetLock, type EveTargetLock,
 } from "./eve-target-state.js";
-import { deriveEveTargetName, EveCliError, parseEveArguments, type EveCliExecutionRequest } from "./eve.js";
+import { deriveEveTargetName, type EveCliCommand, type EveCliError, type EveCliExecutionRequest, type EveCliInvocation } from "./eve.js";
 
-const COMMANDS = ["preflight", "deploy", "destroy"] as const;
 const OPTIONS = { runtimeConfigLoader: (path: string, cwd: string) => readEveRuntimeConfig(path, { cwd }) };
 
-async function dockerRequest(args: readonly string[], cwd: string): Promise<EveCliExecutionRequest> {
-  const flags = [...args];
-  const targets = flags.flatMap((arg, index) => arg === "--target" || arg.startsWith("--target=") ? [index] : []);
-  const target = targets[0];
-  if (targets.length !== 1 || target === undefined || target === 0 ||
-    (flags[target] !== "--target=docker" && !(flags[target] === "--target" && flags[target + 1] === "docker"))) {
-    throw dockerFailure("EVE_OPTION_UNKNOWN", "The internal Docker entry requires exactly one --target docker.",
-      "Pass --target docker once on the internal preflight, deploy, or destroy command.");
-  }
-  flags.splice(target, flags[target] === "--target" ? 2 : 1);
-  const invocation = parseEveArguments(flags);
-  if (invocation.kind !== "invocation") {
-    throw dockerFailure("EVE_COMMAND_UNKNOWN", "The internal Docker entry runs preflight, deploy, or destroy.",
-      "Pass preflight, deploy, or destroy with --target docker.");
-  }
-  const [major = 0, minor = 0] = process.versions.node.split(".").map(Number);
-  if (!((major === 24 && minor >= 22) || (major === 26 && minor >= 12))) {
-    throw dockerFailure("EVE_NODE_UNSUPPORTED", "Use a supported Node release to run an Eden Docker operation.");
-  }
+async function dockerRequest(invocation: EveCliInvocation, cwd: string): Promise<EveCliExecutionRequest> {
   const lexical = resolve(cwd, invocation.projectRoot);
   const details = await lstat(lexical).catch(() => undefined);
   const projectRoot = await realpath(lexical).catch(() => undefined);
@@ -95,25 +75,33 @@ function dockerErrorCheck(checks: EvePreflightCheck[], error: EveCliError) {
   else checks[index] = value;
 }
 
-interface DockerCliOptions {
-  readonly cwd?: string;
-  readonly stdout?: (line: string) => void;
+interface DockerOutcome {
+  readonly selectors?: Pick<EveCliExecutionRequest, "environment" | "name"> | undefined;
+  readonly candidate?: EvePreflightCandidate | null;
+  readonly result?: DockerCandidateResult | DockerDestroyResult | undefined;
+  readonly error?: EveCliError | undefined;
+  readonly checks?: readonly EvePreflightCheck[];
+  readonly warnings?: readonly EvePreflightWarning[];
 }
 
-export async function runEveDockerCli(args: readonly string[], options: DockerCliOptions = {}): Promise<number> {
-  const command = COMMANDS.find((name) => args[0] === name) ?? "preflight";
-  const json = args.includes("--json");
+export async function runEveDockerCommand(
+  invocation: EveCliInvocation,
+  cwd: string,
+  stdout: (line: string) => void,
+): Promise<{ error: EveCliError | undefined; resolved: { eveVersion?: string; world?: string } }> {
+  const { command, json } = invocation;
   let request: EveCliExecutionRequest | undefined;
   let lock: EveTargetLock | undefined;
   let runtimeConfig: EveRuntimeConfig | undefined;
   let candidate: EvePreflightCandidate | null = null;
   let result: DockerCandidateResult | DockerDestroyResult | undefined;
   let error: EveCliError | undefined;
+  let resolved: { eveVersion?: string; world?: string } = {};
   const checks: EvePreflightCheck[] = [];
   const warnings: EvePreflightWarning[] = [];
   let cleanup: (() => Promise<void>) | undefined;
   try {
-    request = await dockerRequest(args, options.cwd ?? process.cwd());
+    request = await dockerRequest(invocation, cwd);
     const selected = request;
     const layout = dockerLayout(request);
     await verifyDockerLayout(layout);
@@ -168,6 +156,7 @@ export async function runEveDockerCli(args: readonly string[], options: DockerCl
       candidate = candidateMetadata(built, undefined);
       await scope.assertPinned();
       const workflowWorld = await readCompiledWorldSpecifier(built);
+      resolved = { eveVersion: built.eveVersion, world: workflowWorld ?? "local" };
       const inspection = await dockerProvider.inspectTarget(request, {}, {
         scope, candidate: built, workflowWorld, projectId: prepared.packaging.project?.projectId, runtimeConfig, warnings,
       });
@@ -259,9 +248,23 @@ export async function runEveDockerCli(args: readonly string[], options: DockerCl
   }
   if (error === undefined && result === undefined) error = dockerFailure("EVE_EXECUTION_FAILED", "No Docker outcome was proved.");
   if (error !== undefined) dockerErrorCheck(checks, error);
+  try {
+    writeEveDockerResult(command, json === true, stdout, { selectors: request, candidate, result, error, checks, warnings });
+  } finally {
+    runtimeConfig?.dispose();
+  }
+  return { error, resolved };
+}
+
+export function writeEveDockerResult(
+  command: EveCliCommand,
+  json: boolean,
+  stdout: (line: string) => void,
+  { selectors, candidate = null, result, error, checks = [], warnings = [] }: DockerOutcome,
+): void {
   const output = {
     command: `eden ${command}`, target: "docker" as const,
-    environment: request?.environment ?? null, name: request?.name ?? null,
+    environment: selectors?.environment ?? null, name: selectors?.name ?? null,
     ...(command === "destroy" ? { status: "failed", retainedImages: [] } : { candidate }),
     ...result,
     checks: (result?.checks ?? checks).map(({ message, remediation, ...value }) =>
@@ -280,18 +283,7 @@ export async function runEveDockerCli(args: readonly string[], options: DockerCl
       },
     }),
   };
-  const stdout = options.stdout ?? ((line) => process.stdout.write(`${line}\n`));
-  try {
-    stdout(json ? JSON.stringify(output) : error === undefined
-      ? `${output.command}: Docker target ${output.name} completed.`
-      : `${error.code}: ${safeText(error.message)}\n  → ${safeText(error.remediation)}`);
-  } finally {
-    runtimeConfig?.dispose();
-  }
-  return error === undefined ? 0 : 1;
-}
-
-if (process.argv[1] !== undefined &&
-  pathToFileURL(await realpath(process.argv[1]).catch(() => resolve(process.argv[1] ?? ""))).href === import.meta.url) {
-  process.exitCode = await runEveDockerCli(process.argv.slice(2));
+  stdout(json ? JSON.stringify(output) : error === undefined
+    ? `${output.command}: Docker target ${output.name} completed.`
+    : `${error.code}: ${safeText(error.message)}\n  → ${safeText(error.remediation)}`);
 }
