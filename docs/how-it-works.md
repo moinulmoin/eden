@@ -7,8 +7,10 @@ long-running Node server, but a Cloudflare Container can. Eden runs your real
 Eve server, unchanged, inside a Cloudflare Container on your own account, and
 puts a small Worker in front of it.
 
-This page explains the moving parts. For commands and flags see the
-[reference](./reference.md); for the step-by-step guide see
+Cloudflare is the default. With `--target docker`, Eden runs Eve directly on
+a local Docker engine instead. See [Docker target](#docker-target) for that
+host. The Worker and Container sections describe Cloudflare. For commands
+and flags see the [reference](./reference.md). For a walkthrough see
 [Deploy an existing Eve project](./deploy.md).
 
 ## The pieces
@@ -446,23 +448,41 @@ of git. Without the records, an update reports a target conflict and destroy
 reports `EVE_DESTROY_RECORD_UNPROVEN`. If the folder is lost, see
 [The `.eden/` folder is lost](./troubleshooting.md#the-eden-folder-is-lost).
 
-## Internal Docker provider
+## Docker target
 
-The repository's internal Docker entry uses separate local state and pins a
-local Docker Engine 28 or later. It does not change the public Cloudflare
-commands. Preflight and deploy preparation boot Eve with a disposable Postgres
-database on an internal network without a host gateway. The supplied database
-is checked separately before deployment. Give each target its own database;
-Eden refuses a second target with the same recorded host, port and database
-name on the selected engine. This check cannot detect aliases, other engines,
-or simultaneous first deploys.
+`eden preflight`, `eden deploy`, and `eden destroy` select Docker with
+`--target docker`. Eden uses one trusted local Docker Engine 28 or later
+via a Unix socket. Docker has its own deployment records under
+`.eden/eve-deploy/providers/docker/`; keep them with the project. No
+Worker, Cloudflare account, or `cf` check is involved.
 
-An update stops the old service before migrating the supplied database. It
-publishes the replacement at the same loopback origin and keeps the same
-conversation volume. Eden preserves records if it cannot prove what happened.
-Destroy checks the exact recorded resources and their absence before clearing
-the current deployment. It removes the target's conversation volume but does
-not connect to or remove the supplied database.
+Preflight and deploy preparation boot Eve against disposable Postgres on
+an isolated Docker network. This boot cannot reach the supplied database.
+A separate job checks connectivity and `LISTEN`/`NOTIFY` against that
+database. Only deploy runs its migrations. Give each target its own
+database. A matching endpoint on the same engine is refused with
+[`EVE_DOCKER_DATABASE_SHARED`](./troubleshooting.md#eve_docker_database_shared).
+The [endpoint fingerprint check](./reference.md#docker-target) is not a
+database lock.
+
+Deploy runs one service container on a private Docker network and publishes
+an IPv4 loopback origin, `http://127.0.0.1:<port>`. The service uses Docker's
+`unless-stopped` restart policy and has no idle sleep, Cloudflare Cron
+Trigger, or kept-version routing. Eden does not filter routes or supply a
+public endpoint. See the [Docker security boundary](./security.md#docker-security-boundary)
+before exposing it through a reverse proxy.
+
+An update stops the old service before migrating Postgres and starting the
+new one. It keeps the loopback origin, network, and conversation volume.
+The update can interrupt service. The volume mounts only
+`/workspace/.eve/sandbox-cache/just-bash/sessions`; other container files
+are not carried to the replacement. Workflow state lives in Postgres.
+
+Eden keeps its records when it cannot prove what happened, rather than
+automatically replaying a create or restarting the old service. Destroy
+verifies the exact owned resources and their absence before clearing the
+current deployment. It deletes the conversation volume and its files but
+does not read an env file or connect to Postgres.
 
 ## Limits
 
@@ -476,9 +496,9 @@ not connect to or remove the supplied database.
   microsandbox. Historical preparation of microsandbox inside a Cloudflare
   container added about 7 minutes per deploy in testing; Eve `0.83.0` removed
   that provider. The sandbox has unrestricted internet access.
-- **Scale:** one container instance per kept version (one per agent without
-  affinity), up to 10 versions; `workers.dev` URL only. No horizontal scaling
-  or custom domains yet.
-- **Plan:** Cloudflare Containers need the Workers Paid plan.
+- **Cloudflare scale:** one container instance per kept version (one per
+  agent without affinity), up to 10 versions; `workers.dev` URL only. No
+  horizontal scaling or custom domains yet.
+- **Cloudflare plan:** Containers need the Workers Paid plan.
 
 Return to the [documentation index](./README.md).

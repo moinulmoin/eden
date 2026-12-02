@@ -10,10 +10,7 @@ import { assertCleanImage, assertCleanRecords, assertNoSecrets, readReceipts, wa
 import { assertForeignSurvives, conversationMount, postgresImage, providerLabels, removeScoped, scope, startSandbox } from "./sandbox.mjs";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
-const dist = join(repo, "packages", "cli", "dist");
-const internalCli = join(dist, "eve-docker-cli.js");
-const publicCli = join(dist, "index.js");
-const cli = existsSync(internalCli) ? internalCli : publicCli;
+const cli = join(repo, "packages", "cli", "dist", "index.js");
 const name = "eden-live-docker-" + randomBytes(6).toString("hex");
 const authToken = randomBytes(24).toString("hex");
 const password = randomBytes(24).toString("hex");
@@ -66,10 +63,6 @@ async function eden(command, extra = [], childEnv = cliEnv, timeout) {
   let json;
   try { json = JSON.parse(result.stdout); } catch { throw new Error("Eden stdout was not exactly one JSON object."); }
   assert(json && typeof json === "object" && !Array.isArray(json), "Eden did not emit a JSON object.");
-  if (cli === publicCli && json.error?.code === "EVE_OPTION_UNKNOWN" && json.error?.message === "Unknown option --target.") {
-    summary.cliCode = stableCode(json);
-    throw new Error("This build of Eden does not support --target docker.");
-  }
   assert(json.command === "eden " + command && json.target === "docker" && json.environment === "preview" &&
     json.name === name && Array.isArray(json.checks) && Array.isArray(json.warnings), "Eden emitted an unexpected Docker result.");
   assert(json.ok === (result.exit === 0), "Eden's JSON status disagreed with its exit code.");
@@ -226,7 +219,7 @@ async function removeRecorded(kind, failures) {
 
 try {
   await step("SETUP", "Run pnpm run build, start Docker locally, and run docker pull postgres:16.", async () => {
-    assert(existsSync(publicCli), "Build the workspace with pnpm run build first.");
+    assert(existsSync(cli), "Build the workspace with pnpm run build first.");
     scratch = realpathSync(mkdtempSync(join(tmpdir(), "eden-live-docker-")));
     project = join(scratch, "project");
     const home = join(scratch, "home");
@@ -241,6 +234,8 @@ try {
       DOCKER_CONFIG: process.env.DOCKER_CONFIG ?? join(homedir(), ".docker"),
       EDEN_TELEMETRY: "off",
     };
+    const help = await run(process.execPath, [cli, "deploy", "--help"], { env, timeout: 10_000 });
+    assert(help.exit === 0 && /--target\b/u.test(help.stdout), "This build of Eden does not advertise --target.");
     assert(!process.env.DOCKER_HOST && !process.env.DOCKER_CONTEXT, "Select a local Docker context without environment overrides.");
     engineApi = engine(env);
     const context = JSON.parse(await engineApi.docker(["context", "inspect"]));
@@ -264,17 +259,12 @@ try {
   const missingDatabase = join(scratch, "without-database.env");
   writeFileSync(missingDatabase, "EVE_COMPAT_AUTH_TOKEN=" + authToken + "\n", { mode: 0o600 });
   writeFileSync(envFile, "EVE_COMPAT_AUTH_TOKEN=" + authToken + "\nWORKFLOW_POSTGRES_URL=" + postgres.postgresUrl + "\n", { mode: 0o600 });
-  const help = cli === publicCli ? await run(process.execPath, [publicCli, "deploy", "--help"], { env, timeout: 10_000 }) : undefined;
-  if (cli === internalCli || /--target\b/u.test(help?.stdout ?? "")) {
-    await step("PREFLIGHT_DAEMON", "Inspect Eden's standalone daemon refusal against the Docker CLI contract.",
-      () => refusal(["--env-file", envFile], { ...cliEnv, DOCKER_HOST: "unix://" + join(scratch, "missing.sock") },
-        "DOCKER-DAEMON", "EVE_DOCKER_DAEMON_UNAVAILABLE"));
-    await step("PREFLIGHT_POSTGRES", "Inspect Eden's standalone Postgres refusal against the Docker CLI contract.",
-      () => refusal(["--env-file", missingDatabase], cliEnv, "DOCKER-WORLD", "EVE_DOCKER_POSTGRES_UNAVAILABLE"));
-    await step("PREFLIGHT_ABSENCE", "Inspect Docker for leaked resources from a standalone refusal.", assertNoScopedResources);
-  } else {
-    steps.push({ step: "preflight", status: "deferred", reason: "Confirm Docker support at deploy before testing refusals." });
-  }
+  await step("PREFLIGHT_DAEMON", "Inspect Eden's standalone daemon refusal against the Docker CLI contract.",
+    () => refusal(["--env-file", envFile], { ...cliEnv, DOCKER_HOST: "unix://" + join(scratch, "missing.sock") },
+      "DOCKER-DAEMON", "EVE_DOCKER_DAEMON_UNAVAILABLE"));
+  await step("PREFLIGHT_POSTGRES", "Inspect Eden's standalone Postgres refusal against the Docker CLI contract.",
+    () => refusal(["--env-file", missingDatabase], cliEnv, "DOCKER-WORLD", "EVE_DOCKER_POSTGRES_UNAVAILABLE"));
+  await step("PREFLIGHT_ABSENCE", "Inspect Docker for leaked resources from a standalone refusal.", assertNoScopedResources);
   const first = await step("DEPLOY", "Build Eden with the Docker provider and rerun the harness.", () => deploy(envFile));
   let birth, sessionId;
   await step("HEALTH", "Inspect the Docker deployment and Eve's health endpoint.", async () => {

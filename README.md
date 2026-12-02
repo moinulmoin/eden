@@ -5,17 +5,18 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
 
 Deploy an existing [Vercel Eve](https://github.com/vercel/eve) agent to your
-own Cloudflare account with one command. No rewrite.
+own Cloudflare account or a local Docker engine. No rewrite.
 [eden.ideaplexa.com](https://eden.ideaplexa.com)
 
 ![eden deploy on Eve 0.81.0: live on workers.dev, a real model reply, an in-place update, then eden destroy (real run, sped up)](./docs/assets/eden-deploy.gif)
 
-Eden installs the project's npm or pinned pnpm lockfile, runs its project-local Eve
-executable, packages the real Node/Nitro server into a Cloudflare Container,
-and puts a Worker in front of it. Your Eve project stays exactly as you wrote
-it: Eden never rewrites it or swaps out its providers and services.
+Eden installs from the project's npm or pinned pnpm lockfile, runs its project-local Eve
+executable, and packages the real Node/Nitro server.
+Cloudflare is the default target: Eden runs the app in a Cloudflare
+Container behind a Worker. Your Eve project stays as you wrote it: Eden
+never rewrites it or swaps out its providers and services.
 
-What you get on your own account:
+What you get on your Cloudflare account:
 
 - your Eve server in a Cloudflare Container, with a Worker and a `workers.dev`
   URL in front
@@ -27,6 +28,8 @@ What you get on your own account:
   [registry objects](./docs/troubleshooting.md#eve_registry_objects_kept)
 
 ## Quick start
+
+### Cloudflare
 
 From inside an npm or pnpm Eve project, with Docker running:
 
@@ -45,6 +48,37 @@ it can detect before building.
 The env file holds your model key and auth secrets and lives outside the
 project. Deploy prints the live URL. Run the same command again to ship a
 change.
+
+### Docker
+
+Use a trusted local Docker Engine (stable 28 or later) with a Unix socket and
+Linux/amd64 support. No Cloudflare login or `cf` is needed. Configure the
+[Postgres World](./docs/deploy.md#durable-state-postgres-world) paired with
+Eve. Give this target its own database. In a private env file, set
+`WORKFLOW_POSTGRES_URL` to a direct, unpooled URL reachable from the
+container, not its own `127.0.0.1`. Add any model keys and Eve auth values
+the project needs.
+
+```sh
+npx -- @moinulmoin/eden preflight --target docker --name my-agent \
+  --env-file ~/.config/my-agent/docker.env --json
+npx -- @moinulmoin/eden deploy --target docker --name my-agent \
+  --env-file ~/.config/my-agent/docker.env --json
+```
+
+Read `deployment.origin` for the loopback URL. Deploy again with the same
+options to keep that URL and the conversation files. The update can
+interrupt service. To expose the app beyond the host, bring your own
+[reverse proxy](./docs/security.md#docker-security-boundary).
+
+To remove the target and its conversation volume, run the command below.
+It takes no env file and leaves Postgres alone.
+
+```sh
+npx -- @moinulmoin/eden destroy --target docker --name my-agent --json
+```
+
+See the [Docker reference](./docs/reference.md#docker-target) for details.
 
 ## Install
 
@@ -79,8 +113,8 @@ the Eden runtime, so do not force the CLI through `bunx --bun`.
 ### With a coding agent
 
 Eden ships a skill for coding agents (Claude Code, Codex, Cursor, and others):
-how to get an Eve project ready for Cloudflare, then deploy, update, and remove
-it. Point the agent at the copy that matches your installed CLI:
+how to get an Eve project ready for Cloudflare or Docker, then deploy, update,
+and remove it. Point the agent at the copy that matches your installed CLI:
 
 ```sh
 npx @moinulmoin/eden skill
@@ -100,9 +134,10 @@ nothing on Cloudflare.
 
 - macOS or Linux
 - Node `^24.22.0 || ^26.12.0`
-- a Cloudflare account on the Workers Paid plan ($5/month, required for
-  Containers)
-- a sign-in with Cloudflare's `cf` CLI, or `CLOUDFLARE_API_TOKEN` set:
+- **Cloudflare only:** a Cloudflare account on the Workers Paid plan
+  ($5/month, required for Containers)
+- **Cloudflare only:** a sign-in with Cloudflare's `cf` CLI, or
+  `CLOUDFLARE_API_TOKEN` set:
 
   ```sh
   npx cf@1.0.0-rc.6 auth login
@@ -126,6 +161,8 @@ nothing on Cloudflare.
 - the providers, credentials, databases, Workflow World, and external services
   the Eve project already needs
 
+For `--target docker`, see the [Docker requirements](./docs/reference.md#docker-target).
+
 Bun project lockfiles and native Windows are not supported yet.
 
 npm projects deploy without package-manager conversion: Eden defaults to npm
@@ -138,6 +175,10 @@ rejected. `.npmrc` is excluded from build layers, so private registries and
 installs that require project `.npmrc` configuration are not supported.
 
 ### Starting from a fresh Eve project
+
+These steps set up a Cloudflare target. For Docker, use the
+[Postgres World](./docs/deploy.md#durable-state-postgres-world) instead of the
+Cloudflare World.
 
 Eden needs Eve `0.91.0` or later; see [Eve compatibility](./docs/eve-compatibility.md)
 for the tested versions, the World each one needs, and how to redeploy an
@@ -251,7 +292,7 @@ holds it, or select that root with `--project`. If it is lost, see
 
 ## Deploy
 
-From inside the Eve project:
+For Cloudflare (the default target), run this from inside the Eve project:
 
 ```sh
 npx @moinulmoin/eden deploy --env-file ~/.config/my-agent/preview.env
@@ -315,14 +356,18 @@ Eden deploys; your Eve project still owns its:
 
 ## Limits
 
+The sandbox limits apply to both targets. The state, schedule, and scale
+details below are for Cloudflare. See [Docker target](./docs/reference.md#docker-target)
+for the Docker limits.
+
 - **Sandbox:** the agent's shell is `just-bash`, a simulated shell, not a real
   Linux VM like Vercel Sandbox. Files, `grep`/`sed`/`jq`/`sqlite3`, and `curl`
   work; `python`, `git`, `npm`, and other real programs do not. The sandbox has
   unrestricted internet access.
 - **Sandbox selection:** Eden supports only `just-bash`, including the explicit
-  `JustBashSandbox` module above. Docker, Vercel Sandbox, and other providers
-  are unsupported. A sandbox Dockerfile is not a way to run a Linux VM in Eden.
-  microsandbox applies only to older Eve releases; Eve `0.83.0` removed it.
+  `JustBashSandbox` module above. Docker and Vercel Sandbox are not supported
+  as sandbox providers. A sandbox Dockerfile is not a way to run a Linux VM
+  in Eden. Eve `0.83.0` removed microsandbox.
 - **State:** container disk survives sleep, and updates carry every
   conversation's files (up to 1 GiB compressed) through Durable Object storage.
   **Eve upgrades keep sessions on the Cloudflare World:** when a deploy changes
@@ -374,8 +419,11 @@ Things that differ from Vercel, and what Eden does about each:
 | --- | --- |
 | `eden deploy` | Deploy an Eve project to one exact target, or update a target Eden owns in place |
 | `eden destroy` | Remove one exact Eden-owned Eve deployment |
-| `eden preflight` | Build and check an Eve project locally without changing anything on Cloudflare |
+| `eden preflight` | Build and check an Eve project without publishing it |
 | `eden skill` | Print the coding-agent skill for this CLI version |
+
+`preflight`, `deploy`, and `destroy` accept `--target docker`. Omit
+`--target` or use `--target cloudflare` for Cloudflare.
 
 Run `eden <command> --help` for options and `eden --version` for the installed
 version.
@@ -482,7 +530,7 @@ The landing page at eden.ideaplexa.com lives in `site/` (Astro). Run it with
 - [Eve compatibility](./docs/eve-compatibility.md): every Eve version Eden has
   been checked against, and how
 - [Validation](./docs/validation.md): maintainer runbook for the Eve
-  compatibility gate and deployed cleanup checks
+  compatibility gate, the live Cloudflare check, and opt-in Docker validation
 
 ## License
 

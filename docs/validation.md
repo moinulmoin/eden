@@ -63,6 +63,44 @@ Stop the local service afterward:
 docker stop eden-compat-postgres
 ```
 
+## Live check on Docker
+
+Use the Node version in `.nvmrc`, the pinned pnpm version, Python 3, and a
+stable Docker Engine 28 or later running Linux containers. Select a local Docker
+context without `DOCKER_HOST` or `DOCKER_CONTEXT` overrides. From the repository
+root:
+
+```sh
+pnpm install --frozen-lockfile
+pnpm run build
+docker pull postgres:16
+node validation/live-docker/run.mjs
+```
+
+The harness runs `eden preflight`, `eden deploy`, and `eden destroy` with
+`--target docker` against the frozen `latest` fixture. It starts its own
+disposable Postgres 16 container and needs no Cloudflare login, model key, or
+existing database. It checks preflight refusals, health, bearer auth, and
+session persistence in Postgres. An update must replace the container at the
+same URL and keep a file on the conversation volume. Destroy must remove the
+target without deleting the database or unrelated resources. The harness
+cleans up its test resources and prints one JSON summary.
+
+GitHub Actions runs the same harness in the separate, non-required **Docker
+harness** workflow on pull requests and pushes to `main` that change
+`packages/cli/src/**`, `packages/runtime-cloudflare/**`, or
+`validation/live-docker/**`. It runs alongside the existing compatibility gate
+and does not run the seven-case provider suite.
+
+For the manual check, open **Actions → Docker live validation → Run workflow**.
+The optional `ref` input accepts a branch, tag, or commit. Leave it empty to
+test the dispatched commit. The harness comes from the dispatched commit even
+when you select another ref to test. If the selected code contains
+`packages/cli/test/eve-docker-live.test.ts`, the workflow also runs the seven
+cases in that file serially and logs per-case timings. This step runs even if
+the harness fails, but not if the harness was skipped or the workflow was
+canceled. The suite uses its own disposable Postgres 16 instance.
+
 ## Live check on Cloudflare
 
 Run this before a release that changes deploy, update, destroy, runtime, or
