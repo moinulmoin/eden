@@ -10,8 +10,8 @@ own Cloudflare account or a local Docker engine. No rewrite.
 
 ![eden deploy on Eve 0.81.0: live on workers.dev, a real model reply, an in-place update, then eden destroy (real run, sped up)](./docs/assets/eden-deploy.gif)
 
-Eden installs from the project's npm or pinned pnpm lockfile, runs its
-project-local Eve executable, and packages the real Node/Nitro server.
+Eden installs from the project's npm or pinned pnpm lockfile, runs its project-local Eve
+executable, and packages the real Node/Nitro server.
 Cloudflare is the default target: Eden runs the app in a Cloudflare
 Container behind a Worker. Your Eve project stays as you wrote it: Eden
 never rewrites it or swaps out its providers and services.

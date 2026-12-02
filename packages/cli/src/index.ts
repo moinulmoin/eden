@@ -204,7 +204,7 @@ Commands:
 preflight and deploy default to the current directory, the preview
 environment, and a target name derived from package.json. destroy and
 --env production always require an explicit --name.
-Use --target docker for a local Docker Engine instead of Cloudflare.
+Use --target docker for a local Docker Engine. The default is --target cloudflare.
 Run eden <preflight|deploy|destroy> --help for command-specific options.
 Run eden --version to print the installed version.
 
