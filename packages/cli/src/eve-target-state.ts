@@ -18,6 +18,34 @@ export interface EveTargetLock {
   readonly serialized: string;
 }
 
+export interface EveGenerationStateWriter {
+  writeEvidence(filename: string, contents: string): Promise<void>;
+  promote(): Promise<string>;
+}
+
+export interface EveTargetStateWriter {
+  clear(pointer: string | undefined, namedByPointer: boolean): Promise<"changed" | "uncleared" | "ok">;
+}
+
+export function eveGenerationStateWriter(
+  layout: EveTargetStateLayout,
+  generationRoot: string,
+): EveGenerationStateWriter {
+  return {
+    writeEvidence(filename, contents) {
+      if (!/^[a-z0-9][a-z0-9._-]*$/u.test(filename)) {
+        throw new TypeError("Evidence requires a single filename.");
+      }
+      return writeExclusiveEvidence(join(generationRoot, filename), contents);
+    },
+    promote: () => promoteEveTargetPointer(layout, generationRoot),
+  };
+}
+
+export function eveTargetStateWriter(layout: EveTargetStateLayout): EveTargetStateWriter {
+  return { clear: (pointer, namedByPointer) => clearEveTargetPointer(layout.targetRoot, pointer, namedByPointer) };
+}
+
 export async function acquireEveTargetLock(
   layout: EveTargetStateLayout,
   lockKey: string,
@@ -51,7 +79,7 @@ export async function releaseEveTargetLock(lock: EveTargetLock): Promise<boolean
  * Atomically re-points the target's CURRENT symlink at a promoted immutable
  * generation.
  */
-export async function promoteEveTargetPointer(
+async function promoteEveTargetPointer(
   layout: EveTargetStateLayout,
   generationRoot: string,
 ): Promise<string> {
@@ -122,7 +150,7 @@ export async function promoteEveTargetPointer(
   return currentPath;
 }
 
-export async function writeExclusiveEvidence(path: string, contents: string): Promise<void> {
+async function writeExclusiveEvidence(path: string, contents: string): Promise<void> {
   await writeFile(path, contents, {
     encoding: "utf8",
     mode: 0o600,
@@ -190,7 +218,7 @@ export async function readEvidenceFile(path: string): Promise<string | undefined
   return readFile(path, "utf8").catch(() => undefined);
 }
 
-export async function clearEveTargetPointer(
+async function clearEveTargetPointer(
   targetRoot: string,
   pointer: string | undefined,
   namedByPointer: boolean,
