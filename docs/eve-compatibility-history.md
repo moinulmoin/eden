@@ -4,6 +4,27 @@ Dated records of live runs and notes about older Eve versions. Each one
 describes what was true when it was recorded. For what Eden supports today,
 see [Eve compatibility](./eve-compatibility.md).
 
+## Cloudflare check for the public Docker target change (2026-12-02)
+
+`pnpm run check:live` passed all 18 steps on
+[`85c6745c`](https://github.com/moinulmoin/eden/commit/85c6745c60e5576e429625727b137a6deba15917),
+the code under test before this record was added. The run used macOS,
+Docker `29.8.2`, Node `24.22.3`, and `cf` `1.0.0-rc.6` with an OAuth login.
+`CLOUDFLARE_API_TOKEN` was not set. It ran from `17:16:27Z` to `17:32:26Z`
+on target `eden-live-20261202-12c464f5`, from Eve `0.91.0` to `1.5.0`.
+
+- Preflight passed 14 checks with no warnings. The interrupted fresh deploy
+  took 197.7 seconds, the same-Eve update 154.4 seconds, and the Eve upgrade
+  178.9 seconds. The update passed `VAL-LIFE-007`: the superseded image tag
+  was deleted after promotion.
+- The session and its file survived both updates and sleep. After 165
+  seconds idle, the first health request took 5.3 seconds and the server
+  process was 7 seconds old.
+- Destroy took 45.2 seconds. The readback took 7.5 seconds and found HTTP
+  404, no Worker, no secrets, and no Container application. The registry
+  held only the 15 reported objects: 12 `refused-snapshot` and three
+  `refused-singleton-artifact`, with none `accepted-still-listed`.
+
 ## Live check for release 0.16.0 (2026-11-27)
 
 Run on macOS with Docker `29.8.2`, Node `24.22.3`, against the maintainer's
