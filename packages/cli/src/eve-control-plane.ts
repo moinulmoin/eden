@@ -7,18 +7,13 @@ import {
 import {
   join,
   dirname,
-  relative,
 } from "node:path";
 import {
   lstat,
   mkdir,
   readFile,
-  readlink,
   readdir,
   realpath,
-  rename,
-  rm,
-  symlink,
   writeFile,
 } from "node:fs/promises";
 import {
@@ -74,6 +69,19 @@ import {
   type EveRuntimeInjection,
   type EveRuntimeProtectedStore,
 } from "./eve-runtime-config.js";
+import {
+  acquireEveTargetLock,
+  clearEveTargetPointer,
+  eveTargetFoldersLocal,
+  promoteEveTargetPointer,
+  readEvidenceFile,
+  readEveTargetGeneration,
+  readEveTargetPointer,
+  releaseEveTargetLock,
+  writeExclusiveEvidence,
+  type EveTargetLock,
+  type EveTargetStateLayout,
+} from "./eve-target-state.js";
 import {
   cfAuthCommand,
   cloudflareCliJson,
@@ -3102,132 +3110,48 @@ function defaultHealthRunner(): EveDeploymentHealthRunner {
 }
 
 
-interface EveTargetLock {
-  readonly path: string;
-  readonly serialized: string;
-}
-
-async function acquireEveTargetLock(
+function cloudflareTargetLayout(
   projectRoot: string,
   environment: EveCliEnvironment,
   name: string,
+): EveTargetStateLayout {
+  const artifactRoot = join(projectRoot, ".eden");
+  const deploymentRoot = join(artifactRoot, "eve-deploy");
+  const pointerKey = `${environment}-${name}`;
+  return {
+    artifactRoot,
+    deploymentRoot,
+    lockRoot: join(deploymentRoot, "locks"),
+    targetRoot: join(deploymentRoot, "targets", pointerKey),
+    pointerKey,
+    generationsRoot: join(deploymentRoot, "generations"),
+  };
+}
+
+async function acquireCloudflareTargetLock(
+  layout: EveTargetStateLayout,
+  environment: EveCliEnvironment,
+  name: string,
 ): Promise<EveTargetLock> {
-  const lockRoot = join(projectRoot, ".eden", "eve-deploy", "locks");
-  await mkdir(lockRoot, { recursive: true });
   // One lock per name: both environments of a name publish the same Worker.
-  const lockPath = join(lockRoot, `${name}.lock`);
-  const serialized = `${JSON.stringify({
-    kind: "eden.eve.deploy.lock",
-    version: 1,
-    pid: process.pid,
-    startedAt: new Date().toISOString(),
-    environment,
+  return acquireEveTargetLock(
+    layout,
     name,
-  })}\n`;
-  try {
-    await writeFile(lockPath, serialized, {
-      encoding: "utf8",
-      mode: 0o600,
-      flag: "wx",
-    });
-  } catch (error: unknown) {
-    const code = error as NodeJS.ErrnoException;
-    if (code.code === "EEXIST") {
-      throw new EveCliError({
-        code: "EVE_DEPLOY_BUSY",
-        message:
-          "Another eden run in this project folder holds the lock for this name, which is one Worker in both environments; retry after it finishes.",
-        source: "deployment-lock",
-      });
-    }
-    throw error;
-  }
-  return { path: lockPath, serialized };
-}
-
-async function releaseEveTargetLock(lock: EveTargetLock): Promise<boolean> {
-  const observed = await readFile(lock.path, "utf8").catch(() => undefined);
-  if (observed === undefined) return false;
-  if (observed !== lock.serialized) return false;
-  await rm(lock.path, { force: true });
-  return (await lstat(lock.path).catch(() => undefined)) === undefined;
-}
-
-/**
- * Atomically re-points the target's CURRENT symlink at a promoted immutable
- * generation. The pointer key is `<environment>-<name>` — the same path
- * `destroy` clears and the update ownership resolver reads.
- */
-async function promoteEveTargetPointer(
-  deploymentRoot: string,
-  pointerKey: string,
-  generationRoot: string,
-): Promise<string> {
-  const targetRoot = join(deploymentRoot, "targets", pointerKey);
-  const artifactBoundary = await realpath(dirname(deploymentRoot)).catch(
-    () => undefined,
+    () => `${JSON.stringify({
+      kind: "eden.eve.deploy.lock",
+      version: 1,
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      environment,
+      name,
+    })}\n`,
+    () => new EveCliError({
+      code: "EVE_DEPLOY_BUSY",
+      message:
+        "Another eden run in this project folder holds the lock for this name, which is one Worker in both environments; retry after it finishes.",
+      source: "deployment-lock",
+    }),
   );
-  const generationCanonical = await realpath(generationRoot).catch(
-    () => undefined,
-  );
-  if (
-    artifactBoundary === undefined ||
-    generationCanonical === undefined ||
-    (
-      generationCanonical !== artifactBoundary &&
-      !generationCanonical.startsWith(`${artifactBoundary}/`)
-    )
-  ) {
-    throw new EveCliError({
-      code: "EVE_DEPLOY_PROMOTION_FAILED",
-      message: "The immutable Eve generation escaped the Eden artifact boundary.",
-      source: "generation",
-    });
-  }
-  const generationDetails = await lstat(generationRoot).catch(() => undefined);
-  if (
-    generationDetails === undefined ||
-    !generationDetails.isDirectory() ||
-    generationDetails.isSymbolicLink()
-  ) {
-    throw new EveCliError({
-      code: "EVE_DEPLOY_PROMOTION_FAILED",
-      message: "The immutable Eve generation was unavailable for promotion.",
-      source: relative(deploymentRoot, generationRoot),
-    });
-  }
-  await mkdir(targetRoot, { recursive: true });
-  const targetRootCanonical = await realpath(targetRoot).catch(() => undefined);
-  if (targetRootCanonical === undefined || targetRootCanonical !== targetRoot) {
-    throw new EveCliError({
-      code: "EVE_DEPLOY_PROMOTION_FAILED",
-      message: "The Eve target pointer directory could not be verified safely.",
-      source: pointerKey,
-    });
-  }
-  const currentPath = join(targetRoot, "CURRENT");
-  const stagePath = join(
-    targetRoot,
-    `.CURRENT-${process.pid}-${randomUUID()}`,
-  );
-  await symlink(
-    relative(targetRoot, generationRoot),
-    stagePath,
-  );
-  try {
-    await rename(stagePath, currentPath);
-  } finally {
-    await rm(stagePath, { force: true }).catch(() => undefined);
-  }
-  const resolved = await realpath(currentPath).catch(() => undefined);
-  if (resolved !== generationCanonical) {
-    throw new EveCliError({
-      code: "EVE_DEPLOY_PROMOTION_FAILED",
-      message: "The Eve target pointer did not resolve to the promoted generation.",
-      source: pointerKey,
-    });
-  }
-  return currentPath;
 }
 
 async function writeEveDeploymentRecord(
@@ -3238,7 +3162,7 @@ async function writeEveDeploymentRecord(
   extra: Record<string, unknown> = {},
   filename = "deployment.json",
 ): Promise<void> {
-  await writeFile(
+  await writeExclusiveEvidence(
     join(candidate.generationRoot, filename),
     `${JSON.stringify({
       version: 1,
@@ -3248,11 +3172,6 @@ async function writeEveDeploymentRecord(
       container: hostConfig.container,
       ...extra,
     }, null, 2)}\n`,
-    {
-      encoding: "utf8",
-      mode: 0o600,
-      flag: "wx",
-    },
   );
 }
 
@@ -3266,7 +3185,7 @@ async function writeEveIndeterminateEvidence(
   evidence: string,
   extra: Record<string, unknown> = {},
 ): Promise<void> {
-  await writeFile(
+  await writeExclusiveEvidence(
     join(candidate.generationRoot, "deployment-attempt.json"),
     `${JSON.stringify({
       version: 1,
@@ -3277,11 +3196,6 @@ async function writeEveIndeterminateEvidence(
       evidence: safeText(evidence),
       ...extra,
     }, null, 2)}\n`,
-    {
-      encoding: "utf8",
-      mode: 0o600,
-      flag: "wx",
-    },
   );
 }
 
@@ -4118,8 +4032,7 @@ async function runEveDeployment(
     },
   );
   await promoteEveTargetPointer(
-    join(request.projectRoot, ".eden", "eve-deploy"),
-    `${request.environment}-${request.name}`,
+    cloudflareTargetLayout(request.projectRoot, request.environment, request.name),
     candidate.generationRoot,
   );
   onPromotion({
@@ -4185,8 +4098,8 @@ async function runEveDeployment(
     if (completedRetirements.length > 0) {
       // Keep the immutable deployment record as evidence, but exclude proven
       // cleanup from the next deploy's active retry set.
-      await writeFile(join(candidate.generationRoot, "completed-retirements.json"),
-        `${JSON.stringify(completedRetirements)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      await writeExclusiveEvidence(join(candidate.generationRoot, "completed-retirements.json"),
+        `${JSON.stringify(completedRetirements)}\n`);
     }
   }
   if (isUpdate && !affinityEnabled) {
@@ -5082,7 +4995,11 @@ export async function runEveControlPlane(
       });
     }
     lock = request.command === "deploy"
-      ? await acquireEveTargetLock(request.projectRoot, request.environment, request.name)
+      ? await acquireCloudflareTargetLock(
+        cloudflareTargetLayout(request.projectRoot, request.environment, request.name),
+        request.environment,
+        request.name,
+      )
       : undefined;
     collected = await collectEvePreflight(request, options);
     result = collected.result;
@@ -5241,49 +5158,8 @@ type VerifiedEveDestroyIdentity = {
   readonly name: string;
 };
 
-/**
- * What a target's CURRENT is right now: which file, and where it points.
- * Undefined when there is none. Two reads that return the same value saw
- * the same file.
- */
-async function readEveTargetPointer(targetRoot: string): Promise<string | undefined> {
-  const path = join(targetRoot, "CURRENT");
-  const details = await lstat(path, { bigint: true }).catch(() => undefined);
-  if (details === undefined) return undefined;
-  const link = details.isSymbolicLink() ? await readlink(path).catch(() => "") : "";
-  return `${details.dev}:${details.ino}:${details.ctimeNs}:${link}`;
-}
-
 const DESTROY_RECORD_OUTSIDE_PROJECT =
   "The target's deployment record is not inside this project's own .eden folder: a folder on the way to it is a symlink or could not be checked. Destroy does not follow it; nothing was read from or changed on Cloudflare.";
-
-/**
- * True when the folders destroy reads and writes for a target are this
- * project's own: none is reached through a symlink. A folder that does not
- * exist yet passes; one that cannot be checked does not.
- */
-async function eveDestroyFoldersLocal(
-  projectRoot: string,
-  environment: EveCliEnvironment,
-  name: string,
-): Promise<boolean> {
-  const deploymentRoot = join(projectRoot, ".eden", "eve-deploy");
-  for (
-    const directory of [
-      dirname(deploymentRoot),
-      deploymentRoot,
-      join(deploymentRoot, "locks"),
-      join(deploymentRoot, "targets", `${environment}-${name}`),
-      join(deploymentRoot, "generations"),
-    ]
-  ) {
-    const canonical = await realpath(directory).catch((error: NodeJS.ErrnoException) =>
-      error.code === "ENOENT" ? directory : undefined
-    );
-    if (canonical !== directory) return false;
-  }
-  return true;
-}
 
 /**
  * The target's deployment record, with CURRENT as it was when the record was
@@ -5307,17 +5183,11 @@ async function readEveDestroyRecord(
   | "outside-project"
   | undefined
 > {
-  const deploymentRoot = join(projectRoot, ".eden", "eve-deploy");
-  const targetRoot = join(deploymentRoot, "targets", `${environment}-${name}`);
-  const generationsRoot = join(deploymentRoot, "generations");
-  if (!await eveDestroyFoldersLocal(projectRoot, environment, name)) return "outside-project";
+  const layout = cloudflareTargetLayout(projectRoot, environment, name);
+  const { targetRoot, generationsRoot } = layout;
+  if (!await eveTargetFoldersLocal(layout)) return "outside-project";
   const pointer = await readEveTargetPointer(targetRoot);
-  const current = await lstat(join(targetRoot, "CURRENT")).catch(
-    () => undefined,
-  );
-  const generationRoot = current?.isSymbolicLink()
-    ? await realpath(join(targetRoot, "CURRENT")).catch(() => undefined)
-    : undefined;
+  const generationRoot = await readEveTargetGeneration(targetRoot);
   if (generationRoot === undefined) {
     const found = await readEveDestroyRecordFromGenerations(
       projectRoot,
@@ -5387,20 +5257,6 @@ async function readEveDestroyRecordFromGenerations(
     }
   }
   return undefined;
-}
-
-/**
- * The text of a deployment evidence file, only when it is a regular file in
- * a generation directory that is itself a real directory. A symlink at
- * either place could stand another project's record in for this one's.
- */
-async function readEvidenceFile(path: string): Promise<string | undefined> {
-  const [directory, file] = await Promise.all([
-    lstat(dirname(path)).catch(() => undefined),
-    lstat(path).catch(() => undefined),
-  ]);
-  if (directory?.isDirectory() !== true || file?.isFile() !== true) return undefined;
-  return readFile(path, "utf8").catch(() => undefined);
 }
 
 async function parseEveDestroyRecord(
@@ -6582,12 +6438,13 @@ export async function runEveDestroy(
   let primaryError: unknown;
   let lockReleased = true;
   try {
+    const layout = cloudflareTargetLayout(request.projectRoot, request.environment, request.name);
     // Checked before the lock, which is itself a write under .eden.
-    if (!await eveDestroyFoldersLocal(request.projectRoot, request.environment, request.name)) {
+    if (!await eveTargetFoldersLocal(layout)) {
       fail("EVE_DESTROY_RECORD_UNPROVEN", DESTROY_RECORD_OUTSIDE_PROJECT);
     }
-    const lock = await acquireEveTargetLock(
-      request.projectRoot,
+    const lock = await acquireCloudflareTargetLock(
+      layout,
       request.environment,
       request.name,
     );
@@ -6950,31 +6807,19 @@ async function runEveDestroyLocked(
       ),
     );
 
-    const targetRoot = join(
-      request.projectRoot,
-      ".eden",
-      "eve-deploy",
-      "targets",
-      `${request.environment}-${request.name}`,
+    const cleared = await clearEveTargetPointer(
+      cloudflareTargetLayout(request.projectRoot, request.environment, request.name).targetRoot,
+      record.pointer,
+      record.namedByPointer,
     );
-    const currentPath = join(targetRoot, "CURRENT");
-    // Only the CURRENT that named the record just destroyed is cleared. A
-    // check and an unlink are two steps, so a writer outside Eden's lock can
-    // still slip between them; see docs/how-it-works.md.
-    if (
-      await realpath(targetRoot).catch(() => targetRoot) !== targetRoot ||
-      await readEveTargetPointer(targetRoot) !== record.pointer
-    ) {
+    if (cleared === "changed") {
       fail(
         "EVE_DESTROY_POINTER_UNCLEARED",
         "The target's CURRENT pointer changed while destroy ran, so it was left in place. Destroy finished its deletes for the record it read at the start; the checks list them.",
         "CURRENT now names another deployment record. Open .eden/eve-deploy/targets/<env>-<name>/CURRENT and confirm that deployment is one you mean to remove. Only then rerun eden destroy with the same --project, --env, and --name; it destroys what that record names.",
       );
     }
-    // A file at CURRENT that did not name the record is not Eden's to remove.
-    if (record.namedByPointer) await rm(currentPath, { force: true });
-    const gone = await lstat(currentPath).catch(() => undefined);
-    if (record.namedByPointer && gone !== undefined) {
+    if (cleared === "uncleared") {
       fail(
         "EVE_DESTROY_POINTER_UNCLEARED",
         "The target CURRENT pointer could not be cleared after verified absence.",
