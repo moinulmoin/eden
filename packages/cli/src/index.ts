@@ -504,18 +504,18 @@ export async function runEdenCli(
       )) throw error;
       const { writeEveDockerResult } = await import("./eve-docker-command.js");
       failure = error;
-      writeEveDockerResult(telemetryCommand, json, writeStdout, { error });
+      writeEveDockerResult(telemetryCommand, json, writeStdout, stderr, { error });
       return 1;
     }
     if (parsed.kind === "help") {
       telemetryCommand = undefined;
-      stdout(eveHelpText(parsed.scope));
+      stdout(eveHelpText(parsed.scope, parsed.target));
       if (json) flushJson();
       return 0;
     }
     if (parsed.target === "docker") {
       const { runEveDockerCommand } = await import("./eve-docker-command.js");
-      const outcome = await runEveDockerCommand(parsed, options.cwd ?? process.cwd(), writeStdout);
+      const outcome = await runEveDockerCommand(parsed, options.cwd ?? process.cwd(), writeStdout, stderr);
       failure = outcome.error;
       resolved = outcome.resolved;
       return failure === undefined ? 0 : 1;

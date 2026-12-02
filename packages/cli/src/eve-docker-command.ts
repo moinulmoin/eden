@@ -88,6 +88,7 @@ export async function runEveDockerCommand(
   invocation: EveCliInvocation,
   cwd: string,
   stdout: (line: string) => void,
+  stderr: (line: string) => void,
 ): Promise<{ error: EveCliError | undefined; resolved: { eveVersion?: string; world?: string } }> {
   const { command, json } = invocation;
   let request: EveCliExecutionRequest | undefined;
@@ -249,7 +250,7 @@ export async function runEveDockerCommand(
   if (error === undefined && result === undefined) error = dockerFailure("EVE_EXECUTION_FAILED", "No Docker outcome was proved.");
   if (error !== undefined) dockerErrorCheck(checks, error);
   try {
-    writeEveDockerResult(command, json === true, stdout, { selectors: request, candidate, result, error, checks, warnings });
+    writeEveDockerResult(command, json === true, stdout, stderr, { selectors: request, candidate, result, error, checks, warnings });
   } finally {
     runtimeConfig?.dispose();
   }
@@ -260,6 +261,7 @@ export function writeEveDockerResult(
   command: EveCliCommand,
   json: boolean,
   stdout: (line: string) => void,
+  stderr: (line: string) => void,
   { selectors, candidate = null, result, error, checks = [], warnings = [] }: DockerOutcome,
 ): void {
   const output = {
@@ -283,7 +285,7 @@ export function writeEveDockerResult(
       },
     }),
   };
-  stdout(json ? JSON.stringify(output) : error === undefined
-    ? `${output.command}: Docker target ${output.name} completed.`
-    : `${error.code}: ${safeText(error.message)}\n  → ${safeText(error.remediation)}`);
+  if (json) stdout(JSON.stringify(output));
+  else if (error === undefined) stdout(`${output.command}: Docker target ${output.name} completed.`);
+  else stderr(`${error.code}: ${safeText(error.message)}\n  → ${safeText(error.remediation)}`);
 }

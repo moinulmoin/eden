@@ -30,6 +30,7 @@ export interface EveCliInvocation {
 export interface EveCliHelp {
   readonly kind: "help";
   readonly scope: EveCliCommand;
+  readonly target?: "docker";
 }
 
 export type ParsedEveInvocation = EveCliHelp | EveCliInvocation;
@@ -167,8 +168,8 @@ function eveErrorRemediation(code: string): string {
 
 export const EVE_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 
-const EVE_COMMAND_USAGE: Readonly<Record<EveCliCommand, string>> = {
-  preflight: `Usage: eden preflight [--target <cloudflare|docker>] [--project <path>] [--env <preview|production>] [--name <name>] [--env-file <path>] [--json]
+const EVE_COMMAND_USAGE: Readonly<Record<EveCliCommand, (docker: boolean) => string>> = {
+  preflight: (docker) => `Usage: eden preflight [--project <path>] [--env <preview|production>] [--name <name>] [--env-file <path>] [--json]
 
 Build and inspect an immutable local Eve candidate. Preflight is read-only toward remote resources.
 
@@ -177,25 +178,25 @@ Options:
   --project <path>     Eve project root (default: current directory)
   --env <environment>  preview or production target (default: preview)
   --name <name>        Exact target name (default: derived from the project's package.json; required for production)
-  --env-file <path>    Runtime environment file (required for Docker)
+  --env-file <path>    ${docker ? "Required runtime environment file" : "Optional opaque runtime environment file"}
   --json               Print the machine-readable result object (default: human summary)
   --help               Show this help
 `,
-  deploy: `Usage: eden deploy [--target <cloudflare|docker>] [--project <path>] [--env <preview|production>] [--name <name>] [--env-file <path>] [--json]
+  deploy: (docker) => `Usage: eden deploy [--project <path>] [--env <preview|production>] [--name <name>] [--env-file <path>] [--json]
 
-Deploy the selected Eve project to one exact target after host checks pass.
-Deploy again to update an owned target. Cloudflare keeps Durable Object data.
-Docker replaces the container and keeps its loopback origin and sessions volume.
+Deploy the selected Eve project to one exact target after host checks pass.${docker ? `
+Deploy again to replace the owned container and keep its loopback origin and conversation volume.`
+  : " When the exact target already exists and Eden's immutable record proves it owns it, deploy updates the Worker in place and keeps Durable Object data; a target Eden cannot prove it owns still fails the conflict check."}
 
 Options:
   --target <provider>  cloudflare or docker (default: cloudflare)
   --project <path>     Eve project root (default: current directory)
   --env <environment>  preview or production target (default: preview)
   --name <name>        Exact target name (default: derived from the project's package.json; required for production)
-  --env-file <path>    Runtime environment file (required for Docker)
+  --env-file <path>    ${docker ? "Required runtime environment file" : "Optional opaque runtime environment file"}
   --json               Print the machine-readable result object (default: human summary)
   --help               Show this help
-
+${docker ? "" : `
 When an update removes a superseded version and Cloudflare's registry still
 lists some of its objects, deploy adds the warning EVE_REGISTRY_OBJECTS_KEPT.
 With --json the result then lists it in warnings and adds registryObjectsKept:
@@ -206,11 +207,11 @@ Each pushed image gets a tag of its own. A same-version update deletes the
 image it replaced by its tag after promotion. When that delete cannot be
 shown, deploy still succeeds and adds the warning
 EVE_SUPERSEDED_IMAGE_NOT_DELETED; destroy tries to remove the image later.
-`,
-  destroy: `Usage: eden destroy --name <name> [--target <cloudflare|docker>] [--project <path>] [--env <preview|production>] [--json]
+`}`,
+  destroy: (docker) => `Usage: eden destroy --name <name> [--project <path>] [--env <preview|production>] [--json]
 
-Destroy only the exact owned Eve target after ownership verification.
-Docker removes the owned sessions volume and leaves the supplied Postgres database alone.
+Destroy only the exact owned Eve target after ownership verification.${docker ? `
+Docker removes the owned conversation volume and leaves the supplied Postgres database alone.` : ""}
 
 Options:
   --target <provider>  cloudflare or docker (default: cloudflare)
@@ -219,7 +220,7 @@ Options:
   --env <environment>  preview or production target (default: preview)
   --json               Print the machine-readable result object (default: human summary)
   --help               Show this help
-
+${docker ? "" : `
 Destroy deletes everything Cloudflare's registry lists for the target. The
 registry keeps some objects: it refuses to delete container snapshots and
 its own chain artifacts, and it can accept the delete of a manifest and
@@ -228,7 +229,7 @@ the warning EVE_REGISTRY_OBJECTS_KEPT. With --json the result then adds
 warnings and registryObjectsKept: one { ref, class } per object, where class
 is the registry's answer (refused-snapshot, refused-singleton-artifact, or
 accepted-still-listed).
-`,
+`}`,
 };
 
 function eveError(
@@ -324,8 +325,8 @@ Environment:
   EDEN_TELEMETRY_URL   Send the event to this endpoint instead
 `;
 
-export function eveHelpText(scope: EveCliHelp["scope"]): string {
-  return `${EVE_COMMAND_USAGE[scope].trimEnd()}\n${TELEMETRY_HELP.trimEnd()}`;
+export function eveHelpText(scope: EveCliHelp["scope"], target?: EveCliTarget): string {
+  return `${EVE_COMMAND_USAGE[scope](target === "docker").trimEnd()}\n${TELEMETRY_HELP.trimEnd()}`;
 }
 
 export function parseEveArguments(
@@ -492,7 +493,7 @@ export function parseEveArguments(
   }
 
   if (help) {
-    return { kind: "help", scope: command };
+    return { kind: "help", scope: command, ...(target === "docker" ? { target } : {}) };
   }
   const resolvedEnvironment = environment ?? "preview";
   const resolvedProjectRoot = projectRoot ?? ".";

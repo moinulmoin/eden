@@ -21,7 +21,8 @@ prints the installed version, such as `1.2.3`. Running `eden` with no
 arguments prints the same usage. An unknown command fails with
 `COMMAND_UNKNOWN`.
 
-`eden <command> --help` prints the options of that command.
+`eden <command> --help` prints the options of that command. Add
+`--target docker` for Docker-specific help.
 
 For `preflight`, `deploy`, and `destroy`, omit `--target` or pass
 `--target cloudflare` to use Cloudflare. Both forms use the same behavior
@@ -855,6 +856,7 @@ fields. Neither adds a `target` field.
 
 #### Docker results
 
+Without `--json`, Docker writes failures to stderr.
 With `--target docker --json`, stdout is exactly one object. Success exits
 with `0`; refusal or failure exits with `1`. All results have these fields:
 

@@ -134,6 +134,13 @@ route filtering, and which forwarded headers the app can trust. Do not
 expose Eve's internal queue routes, `/.well-known/workflow/v1/flow` and
 `/.well-known/workflow/v1/step`, to untrusted clients.
 
+Give each target its own Postgres database. Before bootstrap, deploy refuses
+another Eden service on the selected engine with the same fingerprint of
+the normalized host, port, and database name. Usernames, passwords, and
+query parameters are not part of the fingerprint. This is not a database
+lock. It cannot guarantee exclusivity across address aliases, simultaneous
+first deploys, or different engines.
+
 Eden manages the exact owned container, conversation volume, private
 network, and image on the recorded engine. It uses local records to prove
 ownership, not Docker labels alone. Keep those records under `.eden/` and

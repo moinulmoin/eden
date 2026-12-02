@@ -69,7 +69,8 @@ stderr go to engine logs outside Eden's redaction, so do not log secrets.
 Use real Eve authentication. If the user wants remote access, they must
 configure their own [reverse proxy](https://github.com/moinulmoin/eden/blob/main/docs/security.md#docker-security-boundary).
 
-`--json` prints exactly one object with `target: "docker"` and no Cloudflare
+Without `--json`, Docker writes failures to stderr.
+`--json` prints exactly one object to stdout with `target: "docker"` and no Cloudflare
 fields. Check the exit code and `ok`, then `checks` and `warnings`. On a
 refusal, read `error.code` and `error.remediation`. Keep any `deployment`
 evidence: deploy can report the proved promotion even when cleanup fails.

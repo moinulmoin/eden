@@ -543,10 +543,12 @@ describe("top-level Eden Deploy commands", () => {
     ["destroy", ["--env-file=unused", "--target", "docker"], "EVE_ENV_FILE_UNSUPPORTED", true],
   ] as const)("refuses %s %j with one JSON %s", async (command, flags, code, docker) => {
     const output: string[] = [];
+    const errors: string[] = [];
     await expect(runEdenCli([command, ...flags, "--json"], {
-      stdout: (line) => output.push(line), cfVersion: null,
+      stdout: (line) => output.push(line), stderr: (line) => errors.push(line), cfVersion: null,
     })).resolves.toBe(1);
     expect(output).toHaveLength(1);
+    expect(errors).toEqual([]);
     const result: unknown = JSON.parse(output[0] as string);
     expect(result).toMatchObject({
       command: `eden ${command}`, ok: false,
@@ -561,6 +563,41 @@ describe("top-level Eden Deploy commands", () => {
     } else {
       expect(result).not.toHaveProperty("target");
     }
+  });
+
+  test.each([
+    ["deploy", ["--target=docker", "--env=production"], "EVE_NAME_REQUIRED"],
+    ["preflight", ["--target", "docker"], "EVE_DOCKER_DAEMON_UNAVAILABLE"],
+  ] as const)("writes the human-readable Docker %s refusal to stderr", async (command, flags, code) => {
+    const root = await createRoot();
+    vi.stubEnv("DOCKER_CONTEXT", "");
+    vi.stubEnv("DOCKER_HOST", `unix://${join(root, "missing.sock")}`);
+    const output: string[] = [];
+    const errors: string[] = [];
+    await expect(runEdenCli([command, ...flags], {
+      cwd: root, stdout: (line) => output.push(line), stderr: (line) => errors.push(line), cfVersion: null,
+    })).resolves.toBe(1);
+    expect(output).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(new RegExp(`^${code}: .+\\n  → .+`, "u"));
+  });
+
+  test.each([
+    ["deploy", "a target Eden cannot prove it owns still fails the conflict check."],
+    ["destroy", "Destroy deletes everything Cloudflare's registry lists for the target."],
+  ] as const)("describes the selected provider in eden %s help", async (command, cloudflareText) => {
+    const help = await Promise.all([[], ["--target", "cloudflare"], ["--target=docker"]].map(async (target) => {
+      const output: string[] = [];
+      await expect(runEdenCli([command, ...target, "--help"], {
+        stdout: (line) => output.push(line), cfVersion: null,
+      })).resolves.toBe(0);
+      return output.join("\n");
+    }));
+    expect(help[0]).toBe(help[1]);
+    expect(help[0]).toContain(cloudflareText);
+    expect(help[0]).toContain("--target <provider>");
+    expect(help[2]).toContain("conversation volume");
+    expect(help[2]).not.toContain("EVE_REGISTRY_OBJECTS_KEPT");
   });
 
   test("a Docker command on an unsupported Node returns the Docker refusal before access checks", async () => {

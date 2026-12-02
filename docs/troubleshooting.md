@@ -34,14 +34,15 @@ Warnings do not stop a run. They print with an `!` and a remediation arrow:
 
 When a Cloudflare command itself fails, human output sends
 `CODE [source]: message` and a remediation arrow to stderr and exits with
-status `1`.
+status `1`. Docker also sends its human-readable failure code, message,
+and remediation to stderr.
 
 On Cloudflare, Eden reports problems it can see without building in the
 first run: the env file, Eve version, sandbox module, Cloudflare access,
 and project setup warnings.
 
 `preflight`, `deploy`, and `destroy` accept `--json`. They print one JSON
-object, including on failure. Failed runs include `error.code`,
+object to stdout, including on failure. Failed runs include `error.code`,
 `error.message`, `error.remediation`, `error.source`, and `error.diagnostics`.
 Read `error.remediation` and any failed check's `remediation` before retrying.
 Existing result fields, including `checks` and deploy `deployment` evidence,
