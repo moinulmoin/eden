@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import type { SandboxConnection, SandboxSessionContext } from "eve/sandbox/provider";
+import { Agent, fetch as undiciFetch, type Response as UndiciResponse } from "undici";
 import { isGone, replyError, sandboxError } from "./errors.js";
 
 export const MAX_FILES = 1024;
@@ -10,9 +11,11 @@ const MAX_BODY_BYTES = 48 * 1024 * 1024;
 const MAX_LINE_BYTES = 4 * Math.ceil(CHUNK_BYTES / 3) + 256;
 const WORKSPACE = "/workspace";
 const HANDLE = /^[0-9a-f]{32}$/u;
+const spawnDispatcher = new Agent({ headersTimeout: 5 * 60_000, bodyTimeout: 0 });
 const hasControl = (value: string) => [...value].some((char) => char.charCodeAt(0) < 32 || char === "\u007f");
 
 type JsonObject = Record<string, unknown>;
+type BrokerResponse = Response | UndiciResponse;
 type State = { readonly version: 1; readonly handle: string };
 type Operation = "start" | "resume" | "spawn" | "input" | "kill" | "readFile" | "writeFiles" |
   "removePath" | "stop" | "idle" | "end";
@@ -70,7 +73,7 @@ function bytes(value: unknown, max: number): Buffer {
   return decoded;
 }
 
-async function* chunks(response: Response, limit: number): AsyncGenerator<Uint8Array> {
+async function* chunks(response: BrokerResponse, limit: number): AsyncGenerator<Uint8Array> {
   const reader = response.body?.getReader();
   if (reader === undefined) throw sandboxError("INDETERMINATE");
   let count = 0;
@@ -88,7 +91,7 @@ async function* chunks(response: Response, limit: number): AsyncGenerator<Uint8A
   }
 }
 
-async function readObject(response: Response, limit: number): Promise<JsonObject> {
+async function readObject(response: BrokerResponse, limit: number): Promise<JsonObject> {
   try {
     const decoder = new TextDecoder("utf-8", { fatal: true });
     let value = "";
@@ -99,7 +102,7 @@ async function readObject(response: Response, limit: number): Promise<JsonObject
   }
 }
 
-async function* events(response: Response): AsyncGenerator<JsonObject> {
+async function* events(response: BrokerResponse): AsyncGenerator<JsonObject> {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let pending = "";
   for await (const chunk of chunks(response, MAX_BODY_BYTES)) {
@@ -119,19 +122,24 @@ async function* events(response: Response): AsyncGenerator<JsonObject> {
   if (pending + decoder.decode() !== "") throw sandboxError("INDETERMINATE");
 }
 
-async function post(operation: Operation, body: JsonObject, signal?: AbortSignal): Promise<Response> {
+async function post(operation: Operation, body: JsonObject, signal?: AbortSignal): Promise<BrokerResponse> {
   const url = URL.parse(process.env.EDEN_SANDBOX_BROKER_URL ?? "");
   const token = process.env.EDEN_SANDBOX_BROKER_TOKEN;
   if (url === null || url.protocol !== "http:" || url.href !== `${url.origin}/` ||
     token === undefined || !/^[0-9a-f]{64}$/u.test(token)) throw sandboxError("UNAUTHORIZED");
   const timeout = AbortSignal.timeout(operation === "spawn" ? 12 * 60_000 : 120_000);
-  const response = await fetch(`${url.origin}/v1/${operation}`, {
+  const endpoint = `${url.origin}/v1/${operation}`;
+  const init = {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
     body: JSON.stringify(body),
     redirect: "error",
     signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
-  }).catch(() => { throw sandboxError("INDETERMINATE"); });
+  } satisfies RequestInit;
+  const request = operation === "spawn"
+    ? undiciFetch(endpoint, { ...init, dispatcher: spawnDispatcher })
+    : fetch(endpoint, init);
+  const response = await request.catch(() => { throw sandboxError("INDETERMINATE"); });
   const contentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   if (response.status !== 200 && contentType === "application/json") {
     throw replyError((await readObject(response, 4096)).error, response.status);
