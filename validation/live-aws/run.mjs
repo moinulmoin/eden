@@ -1,0 +1,560 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
+import process from "node:process";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL, URL } from "node:url";
+import { promisify } from "node:util";
+import { engine } from "../live-docker/engine.mjs";
+import { assertCleanImage, assertCleanRecords, assertNoSecrets, watchDockerArgv } from "../live-docker/secrets.mjs";
+import { createAws, entrypoint, expiryKey, harnessTags, managerKey, managerValue, pinScope, readConfig } from "./aws.mjs";
+import {
+  assertLookalikes, createLookalike, fixtureCa, readDatabase, removeDatabase, removeLookalike,
+  startDatabase, writeRuntimeFiles,
+} from "./fixture.mjs";
+import { capture, definition, localImage, manifestDigest, proveDestroyed, restart, taskInventory } from "./native.mjs";
+import { admit, assertPersisted, checkSentinel, health, measure, pacedStream, scanLogs, writeSentinel } from "./probes.mjs";
+import { deleteOrphan, sweep } from "./sweep.mjs";
+
+const root = fileURLToPath(new URL("../..", import.meta.url));
+const internal = join(root, "packages", "cli", "dist", "eve-aws-cli.js");
+const invocation = promisify(execFile);
+const environment = "preview";
+const awsRecords = join(".eden", "eve-deploy", "providers", "aws");
+const instructions = {
+  CONFIG: "Pass --live and --config with the approved sandbox profiles, VPC, subnets and certificate.",
+  SCOPE: "Select distinct fixture and deploy principals in the approved sandbox account and region.",
+  SETUP: "Use a private scratch directory and a region represented in the bundled RDS roots.",
+  START_SWEEP: "Run sweep.mjs with --config in dry-run mode and inspect the reported identities.",
+  FIXTURE: "Check the fixture role, DB class availability and the exact fixture stack before retrying.",
+  DOCKER: "Select a local Docker context with no ambient endpoint overrides.",
+  PREFLIGHT_SCOPE: "Check the AWS preflight scope refusal against the internal CLI contract.",
+  PREFLIGHT_DB: "Check the AWS preflight refusal for a missing direct Postgres URL.",
+  PREFLIGHT_ABSENCE: "Inspect the exact stack, EFS and log groups after both preflight refusals.",
+  DEPLOY: "Build Eden with the internal AWS provider and inspect its stable deploy result before retrying.",
+  HEALTH: "Check the exact serving task, target group and ACM hostname via the ALB address.",
+  SESSION: "Check unauthenticated and bearer-authenticated session admission at the ALB.",
+  PERSISTENCE: "Check the fixture's TLS connection and the exact admitted run in Postgres.",
+  SSE: "Check that the ALB forwards paced SSE frames from one connection for more than 30 seconds.",
+  SENTINEL: "Check that the serving task can write only the fixture sentinel in the EFS session mount.",
+  UPDATE: "Inspect the replacement's digest, task, stack, origin and retained EFS before retrying.",
+  UPDATE_PERSISTENCE: "Check the sentinel and the admitted run through the replacement task.",
+  MEMORY: "Inspect the exact task exits, boot timings and one-second Eve/EFS samples before choosing a size.",
+  RESTART: "Check the exact stopped task and the healthy same-revision replacement before proceeding.",
+  SECRETS: "Inspect secret injection and fixture log delivery without printing runtime values.",
+  DESTROY: "Reconcile the exact AWS provider receipts and retry destroy without the env file.",
+  DESTROY_REPEAT: "Check the provider tombstone and fresh native proof, then retry destroy.",
+  ABSENCE: "Inspect native identities, task exits and the two expected retained resources.",
+  FOREIGN_SURVIVAL: "Inspect the original look-alike log groups and private fixture DB by exact identity.",
+  CLEANUP: "Inspect the remaining fixture or provider receipts. Remove only resources you can prove belong to this run.",
+};
+
+function problem(id, detail) {
+  return {
+    code: "AWS_LIVE_" + id, message: `The ${id.toLowerCase().replaceAll("_", " ")} step did not complete with proof.`,
+    remediation: instructions[id], ...detail,
+  };
+}
+
+export async function launchProvider({ args, options, project, env }, entry = internal) {
+  if (!existsSync(entry)) return { unavailable: true };
+  const source = `import { runEveAwsCli } from ${JSON.stringify(pathToFileURL(entry).href)};
+process.exitCode = await runEveAwsCli(process.argv.slice(2), JSON.parse(process.argv[1]));`;
+  const argv = ["--input-type=module", "-e", source, "--", JSON.stringify(options), ...args];
+  try {
+    const output = await invocation(process.execPath, argv, { cwd: project, env, timeout: 45 * 60_000, maxBuffer: 4 * 1024 * 1024 });
+    return { ...output, exit: 0 };
+  } catch (error) {
+    return { stdout: error.stdout ?? "", stderr: error.stderr ?? "", exit: typeof error.code === "number" ? error.code : null };
+  }
+}
+
+async function prepare(scratch, region) {
+  const project = join(scratch, "project");
+  await cp(join(root, "validation", "eve-compat", "latest"), project, {
+    recursive: true, filter: (path) => !["node_modules", ".eden", ".eve", ".output", ".env"].includes(path.split("/").at(-1)),
+  });
+  await cp(new URL("./fixture/agent/", import.meta.url), join(project, "agent"), { recursive: true });
+  await writeFile(join(project, "rds-roots.crt"), await fixtureCa(region), { flag: "wx", mode: 0o644 });
+  return project;
+}
+
+async function localCli(scratch, needles) {
+  assert(!process.env.DOCKER_HOST && !process.env.DOCKER_CONTEXT);
+  const env = {
+    PATH: process.env.PATH, HOME: homedir(), TMPDIR: scratch, TMP: scratch, TEMP: scratch,
+    DOCKER_CONFIG: process.env.DOCKER_CONFIG ?? join(homedir(), ".docker"), EDEN_TELEMETRY: "off",
+  };
+  const docker = engine(env);
+  const bin = join(scratch, "bin");
+  const contexts = JSON.parse(await docker.docker(["context", "inspect"]));
+  assert(contexts.length === 1 && /^unix:\/\//u.test(contexts[0]?.Endpoints?.docker?.Host ?? ""));
+  await mkdir(bin, { mode: 0o700 });
+  const watch = watchDockerArgv(bin, docker.executable, needles, env.DOCKER_CONFIG);
+  return { env: { ...env, PATH: bin + delimiter + env.PATH }, docker, dockerEnv: env, watch };
+}
+
+async function preserveReceipts(project, config, needles) {
+  const records = join(project, awsRecords);
+  if (!existsSync(records)) return;
+  assert((await lstat(records)).isDirectory() && await realpath(records) === join(await realpath(project), awsRecords));
+  await assertCleanRecords(records, needles);
+  assertNoSecrets(await readFile(config, "utf8"), needles, "AWS recovery config");
+  const recovery = await mkdtemp(join(tmpdir(), "eden-live-aws-recovery-"));
+  try {
+    const destination = join(recovery, awsRecords);
+    await mkdir(resolve(destination, ".."), { recursive: true, mode: 0o700 });
+    await cp(records, destination, { recursive: true, verbatimSymlinks: true });
+    await cp(config, join(recovery, "aws.json"));
+    await assertCleanRecords(recovery, needles);
+    return recovery;
+  } catch (error) {
+    await rm(recovery, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function providerCode(result) {
+  const code = result?.error?.code;
+  return typeof code === "string" && /^[A-Z][A-Z_0-9]{2,79}$/u.test(code) ? code : "UNRECOGNIZED_RESULT";
+}
+
+function expectedRefusal(result, check, code) {
+  assert(result.ok === false && result.candidate === null && !result.deployment &&
+    result.checks.some((item) => item.id === check && item.status === "failed") &&
+    (providerCode(result) === code || result.error?.diagnostics?.some((item) => item.code === code)) &&
+    typeof result.error?.remediation === "string" && result.error.remediation.length > 0);
+}
+
+function assertDeployment(result, scope) {
+  const d = result.deployment;
+  assert(d?.status === "deployed" && d.origin === "https://" + scope.hostname && manifestDigest.test(d.imageDigest) &&
+    typeof d.stackId === "string" && d.stackId && typeof d.taskArn === "string" && d.taskArn &&
+    typeof d.taskDefinitionArn === "string" && d.taskDefinitionArn &&
+    ["verified", "pending"].includes(d.dns?.status) && d.dns.record?.name === scope.hostname &&
+    d.dns.record.type === "CNAME" && typeof d.dns.record.value === "string" &&
+    /^[a-zA-Z0-9.-]+\.elb\.amazonaws\.com$/u.test(d.dns.record.value) &&
+    (d.dns.status === "verified" || result.warnings.some((warning) => warning.id === "EVE_AWS_DNS_PENDING")) &&
+    typeof result.candidate?.generationId === "string" && typeof result.candidate?.sourceDigest === "string" &&
+    typeof result.candidate?.outputDigest === "string" && Array.isArray(result.retained));
+  return d;
+}
+
+function assertRetention(result, inventory) {
+  const { efs, log } = inventory;
+  assert(Array.isArray(result.retained) && result.retained.every(({ id, reason }) =>
+    typeof id === "string" && id && typeof reason === "string" && reason) &&
+    result.retained.some(({ id }) => id === efs.id) &&
+    result.retained.some(({ id }) => id === log.id || id === log.name));
+}
+
+function memoryTaskOk(task) {
+  return task && !task.containers?.some(({ exitCode, reason }) => exitCode === 137 || /outofmemory|oomkilled/iu.test(reason ?? "")) &&
+    !/outofmemory|oomkilled/iu.test(task.stoppedReason ?? "");
+}
+
+async function observeStop(aws, context, signal) {
+  const cluster = context.out.ClusterArn;
+  const arn = context.active.taskArn;
+  while (!signal.aborted) {
+    const result = await aws.call("ecs", "describeTasks", { cluster, tasks: [arn] });
+    assert(result.tasks?.length === 1 && result.tasks[0].taskArn === arn && result.tasks[0].clusterArn === cluster &&
+      result.failures?.length === 0);
+    if (result.tasks[0].lastStatus === "STOPPED") return result.tasks[0];
+    await delay(750, undefined, { signal });
+  }
+  return null;
+}
+
+export async function runHarness(scope, { aws, deployAws, launch = launchProvider, setupCli = localCli, interrupted = () => false }) {
+  const runId = randomUUID();
+  const name = "eden-aws-live-" + runId.replaceAll("-", "").slice(0, 16);
+  const expiresAt = new Date(Date.now() + 6 * 60 * 60_000).toISOString();
+  const tags = harnessTags(runId, expiresAt);
+  const auth = randomBytes(24).toString("hex");
+  const sentinel = randomBytes(16).toString("hex");
+  const needles = [auth];
+  const steps = [];
+  const tracks = { lookalikes: [] };
+  const contexts = [];
+  const observed = new Map();
+  const summary = { ok: false, target: "aws", fixture: "latest", runId, steps, trials: [], deployments: [] };
+  let scratch, project, cfg, cli, runtime, providerTouched, destroyStarted, startSwept, safeRetentions, revision;
+  let providerFailure, sentinelWritten, providerAmbiguous;
+
+  async function step(id, operation) {
+    const started = Date.now();
+    providerFailure = undefined;
+    try {
+      assert(!interrupted());
+      const result = await operation();
+      assert(!interrupted());
+      steps.push({ step: id.toLowerCase(), ok: true, durationMs: Date.now() - started });
+      return result;
+    } catch (cause) {
+      const error = problem(id, providerFailure ? { providerCode: providerFailure } : undefined);
+      steps.push({ step: id.toLowerCase(), ok: false, code: error.code, durationMs: Date.now() - started });
+      summary.error = error;
+      throw cause;
+    }
+  }
+
+  async function eden(command, config, envFile, memoryMiB) {
+    const args = [command, "--target", "aws", "--aws-config", config, "--project", project,
+      "--env", environment, "--name", name, "--json", ...(envFile ? ["--env-file", envFile] : [])];
+    const options = { harnessTags: { runId, expiresAt }, ...(memoryMiB ? { harnessMemoryMiB: memoryMiB } : {}) };
+    assertNoSecrets(JSON.stringify([args, options]), needles, "Eden argv");
+    const alreadyTouched = providerTouched;
+    if (command === "deploy") providerTouched = providerAmbiguous = true;
+    const output = await launch({ command, args, options, project, env: cli.env });
+    if (output.unavailable) {
+      providerTouched = alreadyTouched;
+      providerAmbiguous = false;
+      providerFailure = "INTERNAL_PROVIDER_NOT_BUILT";
+      throw new Error("Missing internal AWS provider entry.");
+    }
+    assertNoSecrets(output.stdout + output.stderr, needles, "Eden invocation output");
+    if (cli.watch) assert(!existsSync(cli.watch.leak));
+    const parsed = JSON.parse(output.stdout);
+    assert(parsed?.command === "eden " + command && parsed.target === "aws" && parsed.environment === environment &&
+      parsed.name === name && typeof parsed.ok === "boolean" && Array.isArray(parsed.checks) && Array.isArray(parsed.warnings) &&
+      output.exit === (parsed.ok ? 0 : 1));
+    if (!parsed.ok) providerFailure = providerCode(parsed);
+    if (command === "deploy") providerAmbiguous = !parsed.ok &&
+      ["DEPLOY_INDETERMINATE", "CLEANUP_UNVERIFIED", "EVE_AWS_OWNERSHIP_UNPROVEN", "EVE_AWS_DRIFT", "EVE_DEPLOY_BUSY", "UNRECOGNIZED_RESULT"]
+        .some((code) => code === providerFailure || parsed.error?.diagnostics?.some((item) => item.code === code));
+    return parsed;
+  }
+
+  async function setRevision(next) {
+    const channel = join(project, "agent", "channels", "aws-live.ts");
+    const file = await readFile(channel, "utf8");
+    assert(file.includes(JSON.stringify(revision)));
+    await writeFile(channel, file.replace(JSON.stringify(revision), JSON.stringify(next)));
+    revision = next;
+  }
+
+  async function deploy(memoryMiB) {
+    const result = await eden("deploy", cfg, runtime.env, memoryMiB);
+    if (!result.ok && (providerFailure === "EVE_HEALTH_FAILED" || providerFailure === "EVE_DEPLOYMENT_FAILED" &&
+      result.error?.diagnostics?.some(({ code }) => code === "EVE_HEALTH_FAILED"))) providerFailure = "EVE_HEALTH_FAILED";
+    assert(result.ok);
+    const d = assertDeployment(result, scope);
+    const previous = contexts.at(-1);
+    const current = await capture(aws, scope, d, tags, name);
+    contexts.push(current);
+    if (previous) {
+      assert(d.stackId === previous.d.stackId && d.origin === previous.d.origin && d.taskArn !== previous.d.taskArn &&
+        d.imageDigest !== previous.d.imageDigest && d.taskDefinitionArn !== previous.d.taskDefinitionArn &&
+        current.efs.id === previous.efs.id && current.efs.birth === previous.efs.birth &&
+        current.log.id === previous.log.id && current.log.birth === previous.log.birth);
+    }
+    summary.deployments.push({
+      stackId: d.stackId, origin: d.origin, imageDigest: d.imageDigest, taskArn: d.taskArn, taskDefinitionArn: d.taskDefinitionArn,
+    });
+    return current;
+  }
+
+  async function rememberTasks(context) {
+    const tasks = await taskInventory(aws, scope, context);
+    for (const task of tasks) observed.set(task.taskArn, task);
+    return tasks;
+  }
+
+  async function secrets(context, memoryMiB) {
+    const observedTasks = await rememberTasks(context);
+    const definitions = new Set([...observedTasks.map((task) => task.taskDefinitionArn),
+      context.out.ServiceTaskDefinitionArn, context.out.MigrationTaskDefinitionArn, context.out.ConnectivityTaskDefinitionArn]);
+    for (const id of definitions) {
+      const td = await definition(aws, scope, id);
+      if (id === context.out.ServiceTaskDefinitionArn) {
+        const volume = td.volumes?.[0];
+        const container = td.containerDefinitions.find(({ name }) => name === "eve");
+        const mount = container?.mountPoints;
+        const secretPrefix = context.out.RuntimeSecretArn + ":";
+        assert(["WORKFLOW_POSTGRES_URL", "EVE_COMPAT_AUTH_TOKEN"].every((key) => container?.secrets?.some(({ name, valueFrom }) =>
+          name === key && valueFrom?.startsWith(secretPrefix + key + "::") && valueFrom.length > secretPrefix.length + key.length + 2)));
+        assert(Number(td.cpu) === 256 && Number(td.memory) === memoryMiB && td.volumes?.length === 1 &&
+          volume?.efsVolumeConfiguration?.fileSystemId === context.efs.id &&
+          volume.efsVolumeConfiguration.authorizationConfig?.accessPointId === context.out.AccessPointId &&
+          volume.efsVolumeConfiguration.authorizationConfig?.iam === "ENABLED" &&
+          volume.efsVolumeConfiguration.transitEncryption === "ENABLED" &&
+          mount?.length === 1 && mount[0].sourceVolume === volume.name &&
+          mount[0].containerPath === "/workspace/.eve/sandbox-cache/just-bash/sessions");
+      }
+      assertNoSecrets(JSON.stringify(td), needles, "ECS task definitions and argv");
+    }
+    assertNoSecrets(JSON.stringify(observedTasks), needles, "ECS task overrides");
+    assertNoSecrets(JSON.stringify([context.stack.row, context.members, context.efs.tags, context.log.tags]), needles, "AWS resource records");
+    assert(existsSync(cli.watch.seen) && !existsSync(cli.watch.leak));
+    await assertCleanRecords(join(project, awsRecords), needles);
+    await assertCleanImage(cli.docker, await localImage(aws, context), cli.watch.needles, cli.dockerEnv);
+    await scanLogs(aws, context.log, needles);
+  }
+
+  async function trial(memoryMiB) {
+    const started = Date.now();
+    if (contexts.length) await setRevision("eden-aws-live-resized");
+    const first = await step("DEPLOY", () => deploy(memoryMiB));
+    const ready1 = await step("HEALTH", () => health(first.d, needles));
+    const session = await step("SESSION", () => admit(first.d, auth, needles));
+    await step("PERSISTENCE", () => assertPersisted(first.d, session, auth, needles));
+    const stream = await step("SSE", () => pacedStream(first.d, auth, needles));
+    await step("SENTINEL", async () => {
+      if (sentinelWritten) await checkSentinel(first.d, auth, sentinel, revision, needles);
+      else {
+        await writeSentinel(first.d, auth, sentinel, needles);
+        sentinelWritten = true;
+      }
+    });
+    await step("SECRETS", () => secrets(first, memoryMiB));
+    const m1 = await step("MEMORY", () => measure(aws, first, ready1, memoryMiB, needles));
+    const second = await step("UPDATE", async () => {
+      await setRevision("eden-aws-live-replacement-" + memoryMiB);
+      return deploy(memoryMiB);
+    });
+    const ready2 = await step("HEALTH", () => health(second.d, needles));
+    await step("UPDATE_PERSISTENCE", async () => {
+      await checkSentinel(second.d, auth, sentinel, revision, needles);
+      await assertPersisted(second.d, session, auth, needles);
+    });
+    await step("SECRETS", () => secrets(second, memoryMiB));
+    const m2 = await step("MEMORY", () => measure(aws, second, ready2, memoryMiB, needles));
+    const ok = await step("MEMORY", async () => {
+      const tasks = await rememberTasks(second);
+      const prior = observed.get(first.active.taskArn);
+      const expected = new Set(contexts.map(({ active }) => active.taskArn));
+      return m1.ok && m2.ok && prior?.lastStatus === "STOPPED" &&
+        tasks.filter((task) => (task.createdAt?.getTime() ?? Infinity) >= started).every((task) => memoryTaskOk(task) &&
+          (task.group?.startsWith("service:") ? expected.has(task.taskArn) :
+            task.lastStatus === "STOPPED" && task.containers?.length > 0 && task.containers.every(({ exitCode }) => exitCode === 0)));
+    });
+    summary.trials.push({ memoryMiB, stream, starts: [m1, m2], ok });
+    return { ok, current: second };
+  }
+
+  async function destroy() {
+    destroyStarted = true;
+    const last = contexts.at(-1);
+    const abort = new globalThis.AbortController();
+    const stopped = last ? observeStop(aws, last, abort.signal).catch(() => null) : null;
+    let stoppedTask;
+    try {
+      const destroyed = await eden("destroy", cfg);
+      assert(destroyed.ok && destroyed.status === "destroyed" && !destroyed.deployment);
+      if (last) {
+        assertRetention(destroyed, last);
+        stoppedTask = await Promise.race([stopped, delay(10_000, null, { signal: abort.signal })]);
+        assert(stoppedTask && memoryTaskOk(stoppedTask));
+        observed.set(stoppedTask.taskArn, stoppedTask);
+      } else {
+        assert(destroyed.retained?.length === 0);
+      }
+    } finally {
+      abort.abort();
+    }
+  }
+
+  async function repeatDestroy() {
+    const again = await eden("destroy", cfg);
+    assert(again.ok && again.status === "absent" && !again.deployment);
+    assertRetention(again, contexts.at(-1));
+  }
+
+  try {
+    await step("SCOPE", async () => {
+      assert(await pinScope(aws, scope) !== await pinScope(deployAws, scope));
+    });
+    await step("SETUP", async () => {
+      scratch = await mkdtemp(join(tmpdir(), "eden-live-aws-"));
+      project = await prepare(scratch, scope.region);
+      revision = "eden-aws-live-initial";
+    });
+    await step("START_SWEEP", async () => {
+      summary.startSweep = await sweep(aws, scope, { apply: true });
+      assert(summary.startSweep.ok);
+      startSwept = true;
+    });
+    const db = await step("FIXTURE", async () => {
+      const fixture = await startDatabase(aws, scope, tracks, runId, tags);
+      needles.push(...fixture.needles);
+      summary.fixtureStackId = tracks.stack.id;
+      await createLookalike(aws, scope, tracks, `/eden/${name}-foreign-manager`, { [managerKey]: managerValue });
+      await createLookalike(aws, scope, tracks, `/eden/${name}-foreign-expiry`, { [expiryKey]: "2000-01-01T00:00:00.000Z" });
+      runtime = await writeRuntimeFiles(scratch, auth, fixture.dbUrl);
+      return fixture;
+    });
+    await step("DOCKER", async () => { cli = await setupCli(scratch, needles); });
+    cfg = join(scratch, "aws.json");
+    const {
+      profile, account, region, vpc, subnets, hostname, certificateArn, cfnRoleArn,
+    } = scope;
+    const providerConfig = { profile, account, region, vpc, subnets, hostname, certificateArn, cfnRoleArn, dbSecurityGroup: db.clientGroup };
+    await writeFile(cfg, JSON.stringify(providerConfig), { mode: 0o600, flag: "wx" });
+    const bad = join(scratch, "wrong-account.json");
+    const other = account === "000000000000" ? "999999999999" : "000000000000";
+    await writeFile(bad, JSON.stringify({
+      ...providerConfig, account: other, certificateArn: certificateArn.replace(":" + account + ":", ":" + other + ":"),
+      cfnRoleArn: cfnRoleArn?.replace(":" + account + ":", ":" + other + ":"),
+    }), { mode: 0o600, flag: "wx" });
+    const before = await step("PREFLIGHT_ABSENCE", async () => {
+      const inventory = await sweep(aws, scope, { runId });
+      assert(inventory.ok);
+      return inventory.runResources.map(({ id }) => id).sort();
+    });
+    await step("PREFLIGHT_SCOPE", async () =>
+      expectedRefusal(await eden("preflight", bad, runtime.env), "AWS-ACCESS", "EVE_AWS_SCOPE_MISMATCH"));
+    await step("PREFLIGHT_DB", async () =>
+      expectedRefusal(await eden("preflight", cfg, runtime.withoutDb), "AWS-NETWORK", "EVE_AWS_POSTGRES_UNAVAILABLE"));
+    await step("PREFLIGHT_ABSENCE", async () => {
+      const inventory = await sweep(aws, scope, { runId });
+      assert(inventory.ok);
+      assert.deepEqual(inventory.runResources.map(({ id }) => id).sort(), before);
+    });
+    let selected;
+    try { selected = await trial(512); } catch (error) {
+      if (summary.error?.providerCode !== "EVE_HEALTH_FAILED") throw error;
+      summary.trials.push({ memoryMiB: 512, ok: false, providerCode: "EVE_HEALTH_FAILED" });
+      delete summary.error;
+    }
+    if (!selected?.ok) selected = await trial(1024);
+    await step("MEMORY", () => assert(selected.ok));
+    summary.memoryMiB = summary.trials.at(-1).memoryMiB;
+    await step("RESTART", async () => {
+      const existing = new Set((await rememberTasks(selected.current)).map(({ taskArn }) => taskArn));
+      const replacement = await restart(aws, scope, selected.current);
+      const context = { ...selected.current, active: replacement };
+      contexts.push(context);
+      await health(context.d, needles);
+      await checkSentinel(context.d, auth, sentinel, revision, needles);
+      const restarted = await rememberTasks(context);
+      assert(restarted.every(({ taskArn }) => existing.has(taskArn) || taskArn === replacement.taskArn) &&
+        memoryTaskOk(observed.get(selected.current.active.taskArn)) && memoryTaskOk(observed.get(replacement.taskArn)));
+      await untilRestartLogs(context);
+      summary.restart = { before: selected.current.active.taskArn, after: replacement.taskArn };
+    });
+    await step("DESTROY", async () => {
+      await Promise.all([runtime.env, runtime.withoutDb, cli.watch.needles].map((path) => rm(path, { force: true })));
+      await destroy();
+    });
+    await step("DESTROY_REPEAT", repeatDestroy);
+    await step("ABSENCE", async () => {
+      safeRetentions = await proveDestroyed(aws, scope, contexts);
+      summary.retained = [safeRetentions.efs.id, safeRetentions.log.id];
+    });
+    await step("SECRETS", async () => {
+      await scanLogs(aws, safeRetentions.log, needles);
+      assert(!existsSync(cli.watch.leak));
+      await assertCleanRecords(join(project, awsRecords), needles);
+    });
+    await step("FOREIGN_SURVIVAL", async () => {
+      await assertLookalikes(aws, scope, tracks);
+      const db = await readDatabase(aws, scope, tracks.stack.name);
+      assert(db?.DbiResourceId === tracks.stack.databaseResource && db?.DBInstanceStatus === "available");
+    });
+    summary.ok = true;
+  } catch {
+    summary.error ??= problem("SETUP");
+  } finally {
+    const failures = [];
+    const remaining = [];
+    let recovery;
+    async function cleanup(name, operation) {
+      try { await operation(); return true; } catch { failures.push(name); return false; }
+    }
+    if (providerTouched && !providerAmbiguous && !destroyStarted) await cleanup("provider-destroy", async () => {
+      await destroy();
+      if (contexts.length) {
+        await repeatDestroy();
+        safeRetentions = await proveDestroyed(aws, scope, contexts);
+      }
+    });
+    if (providerTouched && !safeRetentions) {
+      failures.push("provider-reconciliation");
+      remaining.push({ kind: "provider", selector: environment + "/" + name, ...(contexts.length && { id: contexts.at(-1).stack.id }) });
+      await cleanup("provider-receipts", async () => { recovery = await preserveReceipts(project, cfg, needles); });
+    }
+    if (safeRetentions) {
+      for (const receipt of [safeRetentions.efs, safeRetentions.log]) {
+        if (!await cleanup("provider-retention", () => deleteOrphan(aws, scope, receipt))) {
+          remaining.push({ kind: receipt.kind, id: receipt.id });
+        }
+      }
+    }
+    if (tracks.stack) {
+      const receipt = tracks.stack;
+      if (!await cleanup("fixture-stack", () => removeDatabase(aws, scope, receipt))) {
+        remaining.push({ kind: "stack", id: receipt.id ?? receipt.name });
+      }
+    }
+    if (startSwept) await cleanup("end-sweep", async () => {
+      summary.endSweep = await sweep(aws, scope, { apply: true, runId });
+      assert(summary.endSweep.ok);
+      remaining.push(...summary.endSweep.runResources.filter(({ id }) => !remaining.some((item) => item.id === id)));
+      assert(summary.endSweep.runResources.length === 0);
+      await assertLookalikes(aws, scope, tracks);
+    });
+    for (const receipt of tracks.lookalikes) {
+      if (!await cleanup("look-alike", () => removeLookalike(aws, scope, receipt))) {
+        remaining.push({ kind: "logs", id: receipt.id });
+      }
+    }
+    if (scratch) await cleanup("scratch", () => rm(scratch, { recursive: true, force: true }));
+    summary.exits = [...observed.values()].filter((task) => task.lastStatus === "STOPPED").map((task) => ({
+      taskArn: task.taskArn, code: task.stopCode, exits: task.containers?.map(({ exitCode }) => exitCode),
+    }));
+    summary.cleanup = failures.length ? { ok: false, ...problem("CLEANUP"), failures, remaining, ...(recovery && { recovery }) } : { ok: true };
+    summary.ok &&= summary.cleanup.ok;
+    if (!summary.cleanup.ok) summary.error ??= problem("CLEANUP");
+  }
+  try { assertNoSecrets(JSON.stringify(summary), needles, "harness summary"); } catch {
+    return { ok: false, error: problem("SECRETS"), ...(summary.cleanup.ok ? { cleanup: { ok: true } } : {}) };
+  }
+  return summary;
+
+  async function untilRestartLogs(context) {
+    const id = context.active.taskArn.split("/").at(-1);
+    const end = Date.now() + 60_000;
+    do {
+      const events = await scanLogs(aws, context.log, needles);
+      if (events.some(({ logStreamName, message }) => logStreamName.endsWith("/" + id) &&
+        message.startsWith("EDEN_AWS_LIVE_SAMPLE "))) return;
+      await delay(1500);
+    } while (Date.now() < end);
+    throw new Error("Missing ECS restart logs.");
+  }
+}
+
+if (entrypoint(import.meta.url)) {
+  let result;
+  try {
+    const [enable, flag, config, ...extra] = process.argv.slice(2);
+    assert(enable === "--live" && flag === "--config" && config && !extra.length);
+    const scope = await readConfig(resolve(config), true);
+    if (!existsSync(internal)) {
+      result = { ok: false, error: problem("DEPLOY", { providerCode: "INTERNAL_PROVIDER_NOT_BUILT" }) };
+    } else {
+      let aws, deployAws;
+      try {
+        aws = await createAws(scope, scope.fixtureProfile);
+        deployAws = await createAws(scope, scope.profile);
+      } catch {
+        result = { ok: false, error: problem("SCOPE") };
+      }
+      if (!result) {
+        let stopped = false;
+        process.on("SIGINT", () => { stopped = true; });
+        process.on("SIGTERM", () => { stopped = true; });
+        result = await runHarness(scope, { aws, deployAws, interrupted: () => stopped });
+      }
+    }
+  } catch {
+    result = { ok: false, error: problem("CONFIG") };
+  }
+  process.stdout.write(JSON.stringify(result) + "\n");
+  process.exitCode = result.ok ? 0 : 1;
+}

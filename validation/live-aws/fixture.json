@@ -1,0 +1,90 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Disposable Eden live AWS PostgreSQL fixture",
+  "Parameters": {
+    "Vpc": { "Type": "AWS::EC2::VPC::Id" },
+    "Subnets": { "Type": "List<AWS::EC2::Subnet::Id>" },
+    "DatabaseId": { "Type": "String", "AllowedPattern": "eden-aws-live-[0-9a-f]{32}" }
+  },
+  "Resources": {
+    "DatabaseSubnets": {
+      "Type": "AWS::RDS::DBSubnetGroup",
+      "Properties": {
+        "DBSubnetGroupDescription": "Disposable Eden fixture subnets",
+        "SubnetIds": { "Ref": "Subnets" }
+      }
+    },
+    "DatabaseParameters": {
+      "Type": "AWS::RDS::DBParameterGroup",
+      "Properties": {
+        "Description": "Require TLS on the disposable Eden fixture",
+        "Family": "postgres16",
+        "Parameters": { "rds.force_ssl": "1" }
+      }
+    },
+    "DatabaseSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "PostgreSQL from the disposable Eden fixture client only",
+        "VpcId": { "Ref": "Vpc" }
+      }
+    },
+    "ClientSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "No ingress; disposable Eden fixture database client",
+        "VpcId": { "Ref": "Vpc" },
+        "SecurityGroupEgress": [{
+          "IpProtocol": "tcp",
+          "FromPort": 5432,
+          "ToPort": 5432,
+          "DestinationSecurityGroupId": { "Ref": "DatabaseSecurityGroup" }
+        }]
+      }
+    },
+    "DatabaseIngress": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "GroupId": { "Ref": "DatabaseSecurityGroup" },
+        "IpProtocol": "tcp",
+        "FromPort": 5432,
+        "ToPort": 5432,
+        "SourceSecurityGroupId": { "Ref": "ClientSecurityGroup" }
+      }
+    },
+    "Database": {
+      "Type": "AWS::RDS::DBInstance",
+      "DeletionPolicy": "Delete",
+      "UpdateReplacePolicy": "Delete",
+      "DependsOn": "DatabaseIngress",
+      "Properties": {
+        "DBInstanceIdentifier": { "Ref": "DatabaseId" },
+        "DBInstanceClass": "db.t4g.micro",
+        "Engine": "postgres",
+        "EngineVersion": "16",
+        "DBName": "eden",
+        "MasterUsername": "eden_fixture",
+        "ManageMasterUserPassword": true,
+        "CACertificateIdentifier": "rds-ca-rsa2048-g1",
+        "Port": "5432",
+        "AllocatedStorage": "20",
+        "StorageType": "gp3",
+        "StorageEncrypted": true,
+        "PubliclyAccessible": false,
+        "MultiAZ": false,
+        "BackupRetentionPeriod": 0,
+        "DeleteAutomatedBackups": true,
+        "DeletionProtection": false,
+        "DBSubnetGroupName": { "Ref": "DatabaseSubnets" },
+        "DBParameterGroupName": { "Ref": "DatabaseParameters" },
+        "VPCSecurityGroups": [{ "Ref": "DatabaseSecurityGroup" }],
+        "EnablePerformanceInsights": false
+      }
+    }
+  },
+  "Outputs": {
+    "DatabaseId": { "Value": { "Ref": "Database" } },
+    "DatabaseSecurityGroupId": { "Value": { "Ref": "DatabaseSecurityGroup" } },
+    "ClientSecurityGroupId": { "Value": { "Ref": "ClientSecurityGroup" } }
+  }
+}

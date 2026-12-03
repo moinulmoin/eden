@@ -1,0 +1,595 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import test from "node:test";
+import { fileURLToPath, URL } from "node:url";
+import { promisify } from "node:util";
+import { expiryKey, harnessTags, managerKey, managerValue, runKey } from "./aws.mjs";
+import { launchProvider, runHarness } from "./run.mjs";
+import { sweep } from "./sweep.mjs";
+
+const scope = {
+  account: "123456789012", region: "us-east-1", profile: "sandbox-deploy", fixtureProfile: "sandbox-fixture",
+  vpc: "vpc-0123456789abcdef0", subnets: ["subnet-0123456789abcdef1", "subnet-0123456789abcdef2"],
+  hostname: "eve.example.test", certificateArn: "arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-4444-8888-555555555555",
+};
+const uuid = "abb34f12-aaaa-4aaa-aaaa-0123456789ab";
+const tags = harnessTags(uuid, "2000-01-01T00:00:00.000Z");
+const fixturePassword = "synthetic.fixture%password.28";
+const server = "sg-0123456789abcdef1";
+const client = "sg-0123456789abcdef2";
+const writes = new Set(["createStack", "deleteStack", "createLogGroup", "deleteLogGroup", "deleteFileSystem"]);
+const skip = Symbol("default fake behavior");
+const entries = (map) => [...map.values()].map((item) => globalThis.structuredClone(item));
+const stackArn = (name) => `arn:aws:cloudformation:${scope.region}:${scope.account}:stack/${name}/${uuid}`;
+const groupArn = (name) => `arn:aws:logs:${scope.region}:${scope.account}:log-group:${name}`;
+const dbArn = (name) => `arn:aws:rds:${scope.region}:${scope.account}:db:${name}`;
+const secretArn = `arn:aws:secretsmanager:${scope.region}:${scope.account}:secret:rds!db-synthetic-abc123`;
+const fault = (name, status, message) => Object.assign(new Error(message ?? "stub fault"), {
+  name, $metadata: { httpStatusCode: status },
+});
+
+function simulation({
+  account = scope.account, region = scope.region, intercept = () => skip,
+} = {}) {
+  const stacks = new Map(), files = new Map(), groups = new Map(), databases = new Map(), removed = new Map();
+  const calls = [], sent = [];
+  const tagList = (values) => Object.entries(values).map(([Key, Value]) => ({ Key, Value }));
+  function addStack(name, values = tags, members = []) {
+    const id = stackArn(name);
+    stacks.set(id, {
+      StackId: id, StackName: name, StackStatus: "CREATE_COMPLETE", CreationTime: new Date("2026-01-01T00:00:00.000Z"),
+      Tags: tagList(values), members,
+    });
+    return id;
+  }
+  function addGroup(name, values = tags) {
+    const arn = groupArn(name);
+    groups.set(arn, { logGroupName: name, arn: arn + ":*", logGroupArn: arn, creationTime: 1770000000000, tags: { ...values } });
+    return arn;
+  }
+  function addFile(id, values = tags) {
+    files.set(id, {
+      FileSystemId: id, OwnerId: scope.account, CreationTime: new Date("2026-01-01T00:00:00.000Z"),
+      FileSystemArn: `arn:aws:elasticfilesystem:${scope.region}:${scope.account}:file-system/${id}`,
+      NumberOfMountTargets: 0, LifeCycleState: "available", Tags: tagList(values),
+    });
+    return id;
+  }
+  const state = { stacks, files, groups, databases, removed, calls, sent, addStack, addFile, addGroup };
+  function aws(principal = "AROAFIXTURE") {
+    return {
+      region,
+      async call(service, operation, input) {
+        calls.push({ service, operation, input });
+        if (writes.has(operation)) sent.push({ operation, input });
+        const override = await intercept({ service, operation, input, state });
+        if (override !== skip) return override;
+        if (operation === "getCallerIdentity") return {
+          Account: account, Arn: `arn:aws:sts::${account}:assumed-role/${principal}/test`, UserId: principal + ":test",
+        };
+        switch (operation) {
+        case "listStacks":
+          return { StackSummaries: entries(stacks) };
+        case "describeStacks": {
+          const stack = stacks.get(input.StackName) ?? removed.get(input.StackName);
+          if (!stack) throw fault("ValidationError", 400, `Stack with id ${input.StackName} does not exist`);
+          return { Stacks: [globalThis.structuredClone(stack)] };
+        }
+        case "listStackResources":
+          return { StackResourceSummaries: globalThis.structuredClone((stacks.get(input.StackName) ?? removed.get(input.StackName)).members) };
+        case "describeStackEvents": {
+          const stack = stacks.get(input.StackName) ?? removed.get(input.StackName);
+          return { StackEvents: [{
+            StackId: stack.StackId, PhysicalResourceId: stack.StackId, LogicalResourceId: stack.StackName,
+            ResourceType: "AWS::CloudFormation::Stack", ClientRequestToken: stack.token,
+            ResourceStatus: stack.StackStatus === "DELETE_COMPLETE" ? "DELETE_COMPLETE" : "CREATE_IN_PROGRESS",
+          }] };
+        }
+        case "createStack": {
+          const { StackName: name, TemplateBody, Parameters } = input;
+          const template = JSON.parse(TemplateBody);
+          const { Database, ClientSecurityGroup, DatabaseIngress } = template.Resources;
+          assert.equal(Database.DeletionPolicy, "Delete");
+          assert.equal(Database.UpdateReplacePolicy, "Delete");
+          assert.equal(Database.Properties.MultiAZ, false);
+          assert.equal(Database.Properties.PubliclyAccessible, false);
+          assert.equal(Database.Properties.BackupRetentionPeriod, 0);
+          assert.equal(Database.Properties.DeleteAutomatedBackups, true);
+          assert.equal(Database.Properties.ManageMasterUserPassword, true);
+          assert.equal(Database.Properties.EngineVersion, "16");
+          assert.equal(ClientSecurityGroup.Properties.SecurityGroupIngress, undefined);
+          assert.deepEqual(DatabaseIngress.Properties.SourceSecurityGroupId, { Ref: "ClientSecurityGroup" });
+          assert.equal(template.Resources.DatabaseParameters.Properties.Parameters["rds.force_ssl"], "1");
+          assert.equal(Parameters.find(({ ParameterKey }) => ParameterKey === "DatabaseId").ParameterValue, name);
+          assert(!TemplateBody.includes(fixturePassword));
+          const id = addStack(name, Object.fromEntries(input.Tags.map(({ Key, Value }) => [Key, Value])), [
+            ["Database", "AWS::RDS::DBInstance", name],
+            ["DatabaseSecurityGroup", "AWS::EC2::SecurityGroup", server],
+            ["ClientSecurityGroup", "AWS::EC2::SecurityGroup", client],
+          ].map(([LogicalResourceId, ResourceType, PhysicalResourceId]) => ({
+            LogicalResourceId, ResourceType, PhysicalResourceId, ResourceStatus: "CREATE_COMPLETE",
+          })));
+          const stack = stacks.get(id);
+          stack.token = input.ClientRequestToken;
+          stack.Outputs = [
+            { OutputKey: "DatabaseId", OutputValue: name },
+            { OutputKey: "DatabaseSecurityGroupId", OutputValue: server },
+            { OutputKey: "ClientSecurityGroupId", OutputValue: client },
+          ];
+          databases.set(name, {
+            DBInstanceIdentifier: name, DBInstanceArn: dbArn(name), DbiResourceId: "db-SYNTHETIC", DBInstanceStatus: "available",
+            Engine: "postgres", EngineVersion: "16.10", DBInstanceClass: "db.t4g.micro", AllocatedStorage: 20,
+            DBName: "eden", MasterUsername: "eden_fixture", MultiAZ: false, PubliclyAccessible: false,
+            BackupRetentionPeriod: 0, StorageEncrypted: true,
+            DBSubnetGroup: { VpcId: scope.vpc, Subnets: scope.subnets.map((SubnetIdentifier) => ({ SubnetIdentifier })) },
+            VpcSecurityGroups: [{ VpcSecurityGroupId: server }], CACertificateIdentifier: "rds-ca-rsa2048-g1",
+            Endpoint: { Address: "fixture.zz.us-east-1.rds.amazonaws.com", Port: 5432 }, MasterUserSecret: { SecretArn: secretArn },
+          });
+          const result = await intercept({ service, operation: "fixtureCreateCommitted", input, state });
+          if (result !== skip) return result;
+          return { StackId: id };
+        }
+        case "deleteStack": {
+          const live = stacks.get(input.StackName);
+          assert(live && input.ClientRequestToken && !input.RetainResources && !input.DeletionMode);
+          stacks.delete(input.StackName);
+          databases.delete(live.StackName);
+          removed.set(input.StackName, {
+            ...live, StackStatus: "DELETE_COMPLETE", token: input.ClientRequestToken,
+            members: live.members.map((member) => ({
+              ...member, ResourceStatus: ["AWS::EFS::FileSystem", "AWS::Logs::LogGroup"].includes(member.ResourceType)
+                ? "DELETE_SKIPPED" : "DELETE_COMPLETE",
+            })),
+          });
+          return {};
+        }
+        case "describeDBInstances":
+          if (!databases.has(input.DBInstanceIdentifier)) throw fault("DBInstanceNotFoundFault", 404);
+          return { DBInstances: [globalThis.structuredClone(databases.get(input.DBInstanceIdentifier))] };
+        case "describeDBSnapshots":
+          return { DBSnapshots: [] };
+        case "describeDBInstanceAutomatedBackups":
+          return { DBInstanceAutomatedBackups: [] };
+        case "describeSecurityGroups":
+          return { SecurityGroups: [
+            { OwnerId: scope.account, VpcId: scope.vpc, GroupId: client, IpPermissions: [] },
+            { OwnerId: scope.account, VpcId: scope.vpc, GroupId: server, IpPermissions: [{
+              IpProtocol: "tcp", FromPort: 5432, ToPort: 5432, UserIdGroupPairs: [{ GroupId: client }],
+            }] },
+          ] };
+        case "getSecretValue":
+          assert.equal(principal, "AROAFIXTURE");
+          assert.equal(input.SecretId, secretArn);
+          return { ARN: secretArn, SecretString: JSON.stringify({ username: "eden_fixture", password: fixturePassword }) };
+        case "describeSecret":
+          assert.equal(input.SecretId, secretArn);
+          if (!databases.size) throw fault("ResourceNotFoundException", 400);
+          return { ARN: secretArn };
+        case "describeFileSystems":
+          if (input.FileSystemId) {
+            const file = files.get(input.FileSystemId);
+            if (!file) throw fault("FileSystemNotFound", 404);
+            return { FileSystems: [globalThis.structuredClone(file)] };
+          }
+          return { FileSystems: entries(files) };
+        case "describeMountTargets":
+          return { MountTargets: [] };
+        case "describeAccessPoints":
+          return { AccessPoints: [] };
+        case "describeReplicationConfigurations":
+          return { Replications: [] };
+        case "deleteFileSystem":
+          assert.equal(files.delete(input.FileSystemId), true);
+          return {};
+        case "describeLogGroups":
+          assert.equal(input.logGroupNamePrefix, undefined);
+          return { logGroups: input.logGroupIdentifiers ? entries(groups).filter((item) => input.logGroupIdentifiers.includes(item.logGroupArn)) : entries(groups) };
+        case "listTagsForResource":
+          assert(groups.has(input.resourceArn));
+          return { tags: globalThis.structuredClone(groups.get(input.resourceArn).tags) };
+        case "describeSubscriptionFilters":
+          return { subscriptionFilters: [] };
+        case "describeMetricFilters":
+          return { metricFilters: [] };
+        case "createLogGroup":
+          assert(!groups.has(groupArn(input.logGroupName)));
+          addGroup(input.logGroupName, input.tags);
+          return {};
+        case "deleteLogGroup":
+          assert.equal(groups.delete(groupArn(input.logGroupName)), true);
+          return {};
+        default:
+          throw new Error("Unexpected simulated SDK command.");
+        }
+      },
+    };
+  }
+  return { ...state, aws };
+}
+
+test("sweep defaults to a complete read and does not write", async () => {
+  const sim = simulation();
+  const stack = sim.addStack("any-disposable-stack");
+  const fs = sim.addFile("fs-0123456789abcdef0");
+  const log = sim.addGroup("/unrelated-looking/expired");
+  const current = sim.addGroup("/unrelated-looking/current", { ...tags, [expiryKey]: "2999-01-01T00:00:00.000Z" });
+  sim.addGroup("/eden/manager-only", { [managerKey]: managerValue });
+  sim.addGroup("/eden/expiry-only", { [expiryKey]: tags[expiryKey] });
+  sim.addGroup("/eden/missing-run", { [managerKey]: managerValue, [expiryKey]: tags[expiryKey] });
+  const output = await sweep(sim.aws(), scope);
+  assert.equal(output.ok, true);
+  assert.equal(output.mode, "dry-run");
+  assert.equal(output.inventoryComplete, true);
+  assert.deepEqual(new Set(output.remaining.map(({ id }) => id)), new Set([stack, fs, log, current]));
+  assert.equal(output.remaining.find(({ id }) => id === current).reason, "unexpired");
+  assert.deepEqual(output.removed, []);
+  assert.deepEqual(sim.sent, []);
+});
+
+test("apply sweeps expired stacks and their retained native objects but leaves live or look-alike groups", async () => {
+  const sim = simulation();
+  const file = sim.addFile("fs-0123456789abcdef0");
+  const group = sim.addGroup("/arbitrary/retained");
+  const stack = sim.addStack("some-fixture", tags, [
+    { LogicalResourceId: "Filesystem", ResourceType: "AWS::EFS::FileSystem", PhysicalResourceId: file, ResourceStatus: "CREATE_COMPLETE" },
+    { LogicalResourceId: "Logs", ResourceType: "AWS::Logs::LogGroup", PhysicalResourceId: "/arbitrary/retained", ResourceStatus: "CREATE_COMPLETE" },
+  ]);
+  const live = sim.addGroup("/eden/unexpired", { ...tags, [expiryKey]: "2999-01-01T00:00:00.000Z" });
+  const manager = sim.addGroup("/eden/manager-only", { [managerKey]: managerValue });
+  const expiry = sim.addGroup("/eden/expiry-only", { [expiryKey]: tags[expiryKey] });
+  const run = sim.addGroup("/eden/run-only", { [runKey]: uuid });
+  const output = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(output.ok, true);
+  assert.deepEqual(output.removed, [{ kind: "stack", id: stack }, { kind: "efs", id: file }, { kind: "logs", id: group }]);
+  assert.deepEqual(output.remaining, [{ kind: "logs", id: live, reason: "unexpired" }]);
+  assert.deepEqual([...sim.groups.keys()], [live, manager, expiry, run]);
+  assert.equal(sim.stacks.size + sim.files.size, 0);
+});
+
+for (const bad of [{ account: "987654321098" }, { region: "us-west-2" }]) {
+  test(`apply refuses the wrong ${Object.keys(bad)[0]} before inventory or writes`, async () => {
+    const sim = simulation(bad);
+    sim.addStack("preview-fixture");
+    const output = await sweep(sim.aws(), scope, { apply: true });
+    assert.equal(output.ok, false);
+    assert.equal(output.error.code, "AWS_SWEEP_SCOPE");
+    assert.deepEqual(sim.sent, []);
+    assert(sim.calls.every(({ operation }) => operation === "getCallerIdentity"));
+  });
+}
+
+test("apply does not treat a missing second page as empty", async () => {
+  const sim = simulation({
+    intercept({ operation, input, state }) {
+      if (operation !== "listStacks") return skip;
+      return input.NextToken ? { NextToken: undefined } : { StackSummaries: entries(state.stacks), NextToken: "second" };
+    },
+  });
+  sim.addStack("expired-stack");
+  const output = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(output.error.code, "AWS_SWEEP_INVENTORY");
+  assert.equal(output.inventoryComplete, false);
+  assert.deepEqual(sim.sent, []);
+});
+
+test("apply follows a continuation rather than using only the first page", async () => {
+  const sim = simulation({
+    intercept({ operation, input, state }) {
+      if (operation !== "listStacks") return skip;
+      const list = entries(state.stacks);
+      if (input.NextToken === "next") return { StackSummaries: list.slice(1) };
+      return list.length === 2 ? { StackSummaries: list.slice(0, 1), NextToken: "next" } : { StackSummaries: list };
+    },
+  });
+  const first = sim.addStack("first");
+  const second = sim.addStack("second");
+  const result = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.removed.map(({ id }) => id), [first, second]);
+});
+
+test("apply does not treat AccessDenied as untagged or absent", async () => {
+  const sim = simulation({
+    intercept({ operation }) {
+      if (operation === "listTagsForResource") throw fault("AccessDeniedException", 403);
+      return skip;
+    },
+  });
+  sim.addStack("expired-stack");
+  sim.addGroup("/eden/expired");
+  const output = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(output.error.code, "AWS_SWEEP_INVENTORY");
+  assert.equal(output.inventoryComplete, false);
+  assert.deepEqual(sim.sent, []);
+});
+
+test("apply refuses a stack whose tags changed after inventory, even to another expired timestamp", async () => {
+  const sim = simulation({
+    intercept({ operation, input, state }) {
+      if (operation === "listStackResources") {
+        const changed = state.stacks.get(input.StackName).Tags.find((tag) => tag.Key === expiryKey);
+        changed.Value = "2001-01-01T00:00:00.000Z";
+      }
+      return skip;
+    },
+  });
+  const id = sim.addStack("usually-expired");
+  const output = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assert.deepEqual(output.remaining, [{ kind: "stack", id, reason: "deletion-unverified" }]);
+  assert.deepEqual(sim.sent, []);
+});
+
+test("apply rereads exact native EFS tags and rejects drift", async () => {
+  const sim = simulation({
+    intercept({ operation, input, state }) {
+      if (operation === "describeFileSystems" && input.FileSystemId) {
+        state.files.get(input.FileSystemId).Tags = [];
+      }
+      return skip;
+    },
+  });
+  sim.addFile("fs-0123456789abcdef0");
+  const output = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assert.deepEqual(sim.sent, []);
+});
+
+test("apply refuses to delete a same-name log group with a different birth", async () => {
+  const sim = simulation({
+    intercept({ operation, input, state }) {
+      if (operation === "describeLogGroups" && input.logGroupIdentifiers) {
+        state.groups.get(input.logGroupIdentifiers[0]).creationTime += 1000;
+      }
+      return skip;
+    },
+  });
+  sim.addGroup("/eden/reused-name");
+  const output = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assert.deepEqual(sim.sent, []);
+});
+
+test("apply leaves EFS with an unknown mount target", async () => {
+  const sim = simulation({
+    intercept({ operation }) {
+      if (operation === "describeMountTargets") return { MountTargets: [{ MountTargetId: "fsmt-0123456789abcdef0" }] };
+      return skip;
+    },
+  });
+  sim.addFile("fs-0123456789abcdef0");
+  const output = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assert.deepEqual(sim.sent, []);
+});
+
+test("apply does not hide a partial-tag resource from the current-run census", async () => {
+  const sim = simulation();
+  const id = sim.addGroup("/eden/current-missing-manager", { [runKey]: uuid, [expiryKey]: tags[expiryKey] });
+  const output = await sweep(sim.aws(), scope, { apply: true, runId: uuid });
+  assert.equal(output.ok, true);
+  assert.deepEqual(output.runResources, [{ kind: "logs", id }]);
+  assert.deepEqual(output.remaining, []);
+  assert.deepEqual(sim.sent, []);
+});
+
+test("apply does not delete a stack whose member inventory is incomplete", async () => {
+  const sim = simulation({
+    intercept({ operation, input }) {
+      if (operation !== "listStackResources") return skip;
+      return input.NextToken ? {} : { StackResourceSummaries: [], NextToken: "more-members" };
+    },
+  });
+  sim.addStack("incomplete-member-page");
+  const output = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(output.error.code, "AWS_SWEEP_INVENTORY");
+  assert.deepEqual(sim.sent, []);
+});
+
+test("apply refuses a stack with an ALB listener not in its membership", async () => {
+  const lb = `arn:aws:elasticloadbalancing:${scope.region}:${scope.account}:loadbalancer/app/test/11111111`;
+  const sim = simulation({
+    intercept({ operation }) {
+      if (operation === "describeListeners") return { Listeners: [{ LoadBalancerArn: lb, ListenerArn: "foreign-listener" }] };
+      if (operation === "describeTargetGroups") return { TargetGroups: [] };
+      return skip;
+    },
+  });
+  sim.addStack("has-a-foreign-listener", tags, [{
+    LogicalResourceId: "Alb", ResourceType: "AWS::ElasticLoadBalancingV2::LoadBalancer",
+    PhysicalResourceId: lb, ResourceStatus: "CREATE_COMPLETE",
+  }]);
+  const output = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assert.deepEqual(sim.sent, []);
+});
+
+test("apply refuses a native object claimed by a live stack, even when the stack itself is not tagged", async () => {
+  const sim = simulation();
+  sim.addGroup("/eden/still-attached");
+  sim.addStack("foreign-stack", {}, [
+    { LogicalResourceId: "Logs", ResourceType: "AWS::Logs::LogGroup", PhysicalResourceId: "/eden/still-attached", ResourceStatus: "CREATE_COMPLETE" },
+  ]);
+  const output = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assert.deepEqual(sim.sent, []);
+});
+
+test("apply does not infer absence after a failed post-delete read", async () => {
+  const sim = simulation({
+    intercept({ operation, input, state }) {
+      if (operation === "describeFileSystems" && input.FileSystemId && !state.files.has(input.FileSystemId)) {
+        throw fault("AccessDenied", 403);
+      }
+      return skip;
+    },
+  });
+  const id = sim.addFile("fs-0123456789abcdef0");
+  const output = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assert.deepEqual(output.removed, []);
+  assert.deepEqual(output.remaining, [{ kind: "efs", id, reason: "deletion-unverified" }]);
+  assert.deepEqual(sim.sent.map(({ operation }) => operation), ["deleteFileSystem"]);
+});
+
+test("apply refuses to count a different file system's not-found result as absence", async () => {
+  const sim = simulation({
+    intercept({ operation, input, state }) {
+      if (operation === "describeFileSystems" && input.FileSystemId && !state.files.has(input.FileSystemId)) {
+        throw fault("FileSystemNotFound", 404, "File system fs-11111111111111111 does not exist");
+      }
+      return skip;
+    },
+  });
+  const id = sim.addFile("fs-0123456789abcdef0");
+  const output = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assert.deepEqual(output.removed, []);
+  assert.deepEqual(output.remaining, [{ kind: "efs", id, reason: "deletion-unverified" }]);
+});
+
+test("the standalone harness requires an explicit live switch", async () => {
+  const runner = fileURLToPath(new URL("./run.mjs", import.meta.url));
+  const command = promisify(execFile)(process.execPath, [runner, "--config", "never-read.json"]);
+  await assert.rejects(command, (error) => error.code === 1 && JSON.parse(error.stdout).error.code === "AWS_LIVE_CONFIG" && !error.stderr);
+});
+
+test("the standalone sweeper rejects duplicate scope keys before constructing clients", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "eden-aws-offline-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const config = join(dir, "duplicate.json");
+  await writeFile(config, '{"account":"000000000000","account":"123456789012","region":"us-east-1","profile":"offline"}');
+  const entry = fileURLToPath(new URL("./sweep.mjs", import.meta.url));
+  const run = promisify(execFile)(process.execPath, [entry, "--config", config, "--apply"], {
+    env: { AWS_ENDPOINT_URL: "https://example.invalid" },
+  });
+  await assert.rejects(run, (error) => error.code === 1 && JSON.parse(error.stdout).error.code === "AWS_SWEEP_CONFIG" && !error.stderr);
+});
+
+test("a lost fixture create response is cleaned only with the exact create token", async () => {
+  const sim = simulation({
+    intercept({ operation }) {
+      if (operation === "fixtureCreateCommitted") throw new Error("The create reply was lost.");
+      return skip;
+    },
+  });
+  const result = await runHarness(scope, { aws: sim.aws(), deployAws: sim.aws("AROADEPLOY") });
+  assert.equal(result.error.code, "AWS_LIVE_FIXTURE");
+  assert.deepEqual(result.cleanup, { ok: true });
+  assert.equal(sim.stacks.size + sim.databases.size, 0);
+  assert(!sim.calls.some(({ operation }) => operation === "getSecretValue"));
+  assert.deepEqual(sim.sent.map(({ operation }) => operation), ["createStack", "deleteStack"]);
+  assert.equal(sim.sent[1].input.StackName, [...sim.removed.keys()][0]);
+});
+
+test("a matching fixture name and tags cannot substitute for a lost create token", async () => {
+  const sim = simulation({
+    intercept({ operation, input, state }) {
+      if (operation === "fixtureCreateCommitted") {
+        state.stacks.get(stackArn(input.StackName)).token = "not-this-create";
+        throw new Error("The create reply was lost.");
+      }
+      return skip;
+    },
+  });
+  const result = await runHarness(scope, { aws: sim.aws(), deployAws: sim.aws("AROADEPLOY") });
+  assert.equal(result.error.code, "AWS_LIVE_FIXTURE");
+  assert.equal(result.cleanup.ok, false);
+  assert(result.cleanup.failures.includes("fixture-stack"));
+  assert.deepEqual(sim.sent.map(({ operation }) => operation), ["createStack"]);
+  assert.equal(sim.stacks.size, 1);
+});
+
+test("an indeterminate provider result preserves checked receipts but not runtime files", async (t) => {
+  const sim = simulation();
+  const writesSeen = [];
+  let envFile;
+  const result = await runHarness(scope, {
+    aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), setupCli: () => ({ env: {} }),
+    async launch(call) {
+      const name = call.args[call.args.indexOf("--name") + 1];
+      const preflight = call.command === "preflight";
+      const scopeCheck = call.args[call.args.indexOf("--aws-config") + 1].endsWith("wrong-account.json");
+      if (!preflight) {
+        writesSeen.push(call.command);
+        const records = join(call.project, ".eden", "eve-deploy", "providers", "aws");
+        await mkdir(records, { recursive: true });
+        await writeFile(join(records, "intent.json"), JSON.stringify({ name }));
+        envFile = call.args[call.args.indexOf("--env-file") + 1];
+      }
+      return {
+        exit: 1, stderr: "", stdout: JSON.stringify({
+          command: "eden " + call.command, ok: false, target: "aws", environment: "preview", name,
+          checks: preflight ? [{ id: scopeCheck ? "AWS-ACCESS" : "AWS-NETWORK", status: "failed" }] : [],
+          warnings: [], candidate: null, error: {
+            code: preflight ? (scopeCheck ? "EVE_AWS_SCOPE_MISMATCH" : "EVE_AWS_POSTGRES_UNAVAILABLE") : "DEPLOY_INDETERMINATE",
+            remediation: "Check the fixture setup.",
+          },
+        }),
+      };
+    },
+  });
+  const recovery = result.cleanup.recovery;
+  if (recovery) t.after(() => rm(recovery, { recursive: true, force: true }));
+  assert.equal(result.error.providerCode, "DEPLOY_INDETERMINATE");
+  assert.equal(result.cleanup.ok, false);
+  assert.deepEqual(result.cleanup.failures, ["provider-reconciliation"]);
+  assert.deepEqual(writesSeen, ["deploy"]);
+  assert.equal((await stat(recovery)).mode & 0o777, 0o700);
+  assert.deepEqual(JSON.parse(await readFile(join(recovery, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")), {
+    name: result.cleanup.remaining[0].selector.split("/")[1],
+  });
+  assert(!JSON.stringify(result).includes(fixturePassword));
+  await assert.rejects(stat(envFile), { code: "ENOENT" });
+  assert.equal(sim.stacks.size + sim.groups.size + sim.databases.size, 0);
+});
+
+test("without the provider the harness reaches deploy, fails with its stable code, and empties the simulator", async () => {
+  const sim = simulation();
+  const commands = [];
+  let scratchEnv;
+  const result = await runHarness(scope, {
+    aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), setupCli: () => ({ env: {} }),
+    async launch(call) {
+      commands.push(call.command);
+      const args = call.args;
+      const file = args[args.indexOf("--env-file") + 1];
+      const env = await readFile(file, "utf8");
+      assert.equal((await stat(file)).mode & 0o777, 0o600);
+      assert(!JSON.stringify([args, call.options]).includes(fixturePassword));
+      assert.equal(sim.databases.size, 1);
+      if (call.command === "deploy") {
+        assert.equal(call.options.harnessMemoryMiB, 512);
+        scratchEnv = file;
+        assert.match(env, /WORKFLOW_POSTGRES_URL=postgresql:\/\/.*sslmode=verify-full&sslrootcert=%2Fworkspace%2Frds-roots.crt/u);
+        return launchProvider(call, join(call.project, "provider-not-built.mjs"));
+      }
+      const scopeCheck = args[args.indexOf("--aws-config") + 1].endsWith("wrong-account.json");
+      if (!scopeCheck) assert(!env.includes("WORKFLOW_POSTGRES_URL="));
+      const code = scopeCheck ? "EVE_AWS_SCOPE_MISMATCH" : "EVE_AWS_POSTGRES_UNAVAILABLE";
+      return {
+        exit: 1, stderr: "", stdout: JSON.stringify({
+          command: "eden preflight", ok: false, target: "aws", environment: "preview", name: args[args.indexOf("--name") + 1],
+          checks: [{ id: scopeCheck ? "AWS-ACCESS" : "AWS-NETWORK", status: "failed" }], warnings: [], candidate: null,
+          error: { code, remediation: "Check the fixture setup." },
+        }),
+      };
+    },
+  });
+  assert.deepEqual(commands, ["preflight", "preflight", "deploy"]);
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "AWS_LIVE_DEPLOY");
+  assert.equal(result.error.providerCode, "INTERNAL_PROVIDER_NOT_BUILT");
+  assert.ok(result.error.remediation);
+  assert.deepEqual(result.cleanup, { ok: true });
+  assert(result.startSweep.ok && result.endSweep.ok && !JSON.stringify(result).includes(fixturePassword));
+  assert.equal(sim.stacks.size + sim.files.size + sim.groups.size + sim.databases.size, 0);
+  await assert.rejects(stat(scratchEnv), { code: "ENOENT" });
+  assert.deepEqual(sim.sent.map(({ operation }) => operation), [
+    "createStack", "createLogGroup", "createLogGroup", "deleteStack", "deleteLogGroup", "deleteLogGroup",
+  ]);
+});

@@ -1,0 +1,158 @@
+# AWS live validation
+
+This directory is an opt-in harness, not a deployment workflow. Nothing here
+runs on push, on a pull request, during the normal repository checks, or from
+the public Eden CLI. The runner needs the built internal AWS provider from PR D.
+Do not run against AWS until the destructive paths have had independent review
+and the maintainer has approved the sandbox, budget alarm, and exact run.
+
+## Offline checks
+
+From the repository root, using its pinned Node and pnpm versions:
+
+```sh
+pnpm --dir validation/live-aws install --frozen-lockfile --ignore-scripts
+pnpm --dir validation/live-aws test
+```
+
+The tests use a stateful SDK stub. They need no AWS credentials, Docker, or
+network after install. They cover expiry and both one-tag look-alikes, scope,
+pagination, exact-ID and birth checks, foreign attachments, unproved absence,
+lost fixture replies, and runner cleanup without a provider. The real Eve
+fixture can also be typechecked and built offline once its pinned npm packages
+are installed. The stub and build don't verify AWS response shapes, IAM
+permissions, network wiring, task metadata, or a memory size.
+
+## Approved sandbox only
+
+Save a nonsecret JSON config outside the repo. The account and region are the
+run's explicit allowlist, not auto-detected values. Replace every example ID:
+
+```json
+{
+  "account": "123456789012",
+  "region": "us-east-1",
+  "profile": "eden-sandbox-deploy",
+  "fixtureProfile": "eden-sandbox-fixture",
+  "vpc": "vpc-0123456789abcdef0",
+  "subnets": ["subnet-0123456789abcdef1", "subnet-0123456789abcdef2"],
+  "hostname": "eve-sandbox.example.com",
+  "certificateArn": "arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-4444-8888-555555555555"
+}
+```
+
+- Use a dedicated commercial AWS sandbox and distinct non-root principals
+  configured by profile name. The SDK verifies both principals with STS. Don't
+  put AWS keys, an env file, a DB URL, or auth tokens in the config. Use the
+  standard AWS profile files and service endpoints. Credentials need to remain
+  valid through cleanup; the harness SDK pins each resolved credential set for
+  its lifetime. An optional `cfnRoleArn` pins the provider's approved
+  CloudFormation role in the same account; the fixture doesn't use it.
+- Verify the VPC, two public subnets in different AZs, regional capacity and
+  quotas before running. Use an issued ACM cert for the hostname in the selected
+  region. Eden doesn't own the VPC, subnets, certificate, or DNS. Probes connect
+  to the ALB DNS name with the configured hostname as TLS SNI and HTTP Host, so
+  a routing CNAME isn't needed and the harness never writes DNS.
+- The deploy profile needs only the approved provider grants. The fixture
+  profile needs exact stack, RDS, SG, and log-group provisioning/deletion;
+  scoped native inventory and exact reads for the provider proof; and
+  `ecs:StopTask` for the one confirmed serving task. Only the fixture profile
+  reads the RDS-managed password. Neither profile needs a Cloudflare token.
+- Use a local Docker context and Python 3 for image-layer scanning. Run from a
+  clean provider build with no ambient Docker endpoint overrides. Use a private
+  `TMPDIR` with enough space for two image generations and records. Run one
+  harness/sweeper operator at a time.
+
+After approval, build the repository, then use the explicit switch:
+
+```sh
+pnpm run build
+node validation/live-aws/run.mjs --live --config /private/path/sandbox.json
+```
+
+This spends money. It creates a private, encrypted, single-AZ PostgreSQL 16
+`db.t4g.micro` with 20 GiB of storage. Only the fixture client SG can reach
+port 5432. The RDS-managed password and a fresh application auth token go into
+mode-0600 scratch files outside the build tree. The fixture uses `verify-full`
+and the pinned regional root at `/workspace/rds-roots.crt`. The fixture DB
+must survive Eden destroy; the harness then deletes its own stack without a
+final snapshot or retained automated backups.
+
+The runner checks scoped preflight refusals, real Eve 401/202 and the exact
+persisted Postgres run over TLS, seven paced SSE frames spanning more than 30
+seconds, and a replacement digest at the same origin with the same EFS
+sentinel. It stops the exact serving ECS task and checks a healthy same-revision
+replacement. It scans CLI output, Docker argv and layers, provider records,
+native definitions, and application logs for the fixture canaries. It calls
+destroy twice with no env file, checks native absence and retentions, and
+verifies both look-alikes before removing them.
+
+The trial starts at 512 MiB and repeats at 1 GiB if the smaller trial can't
+prove the capacity gates. For each size, require two starts within 180 seconds
+after image pull, a concurrent Eve plus EFS supervisor sampled peak of at most
+80%, and no OOM or unplanned exits. Sampling is every second from Eve's
+fixture instrumentation, not before the wrapper starts Eve. Absent or
+discontinuous samples don't prove headroom. The runner makes no general
+capacity claim.
+
+## Sweep and recover
+
+Standalone sweep only needs `account`, `region`, and `profile`; if
+`fixtureProfile` is present, it uses that profile. A dry run **does call AWS**,
+but sends no delete requests:
+
+```sh
+node validation/live-aws/sweep.mjs --config /private/path/sandbox.json
+node validation/live-aws/sweep.mjs --config /private/path/sandbox.json --apply
+```
+
+Apply is destructive. The live runner uses it at both start and end. The
+sweeper considers paginated CloudFormation stacks and native EFS/log groups,
+even when a parent stack is gone. It requires all three reserved tags:
+
+| Tag | Required value |
+| --- | --- |
+| `dev.eden.harness.manager` | `eden-aws-live` |
+| `dev.eden.harness.run` | A valid v4 run UUID |
+| `dev.eden.harness.expires` | Canonical UTC timestamp at or before sweep start |
+
+No prefix is a deletion selector. It re-reads exact IDs, creation identity,
+all tags, and stack membership as applicable. Unreadable, incomplete, or
+ambiguous responses are failures, not absence. Unproved ALB registrations,
+foreign EFS attachments or replication, log filters, and live stack ownership
+block deletion. It never force-deletes a stack or purges ECR. For an expired
+provider stack blocked by a live target or nonempty ECR repository, reconcile
+its exact records via provider destroy; don't strip dependencies to make sweep
+pass.
+
+Both programs return one JSON object and exit nonzero on refusal or unproved
+cleanup. Keep the exact IDs in `remaining`, including `potentiallyBillable`
+stack members, and verify charges separately. If provider reconciliation is
+unproved, keep the local `cleanup.recovery` directory when reported. It
+contains only canary-checked AWS records and nonsecret provider config; the
+runner removes the secret files and build scratch on normal exit. Use the
+records for manual reconciliation, not blind retries. The runner reports when
+it cannot preserve safe receipts. An interrupted last run can keep billing
+until manual action or a later sweep. No background janitor runs, and the
+sandbox must reserve these tags exclusively for this harness.
+
+| Code (harness only) | What to check |
+| --- | --- |
+| `AWS_LIVE_CONFIG`, `AWS_SWEEP_CONFIG` | Fix the nonsecret config or invocation. Live requires `--live`; sweep writes require `--apply`. |
+| `AWS_LIVE_SCOPE`, `AWS_SWEEP_SCOPE` | Use the approved sandbox profiles and remove endpoint, region or certificate overrides. |
+| `AWS_LIVE_SETUP`, `AWS_LIVE_FIXTURE`, `AWS_LIVE_DOCKER` | Check private scratch space, the pinned root, fixture permissions and DB capacity, or the local Docker context. |
+| `AWS_LIVE_START_SWEEP`, `AWS_SWEEP_INVENTORY`, `AWS_SWEEP_DELETE` | Rerun sweep without `--apply`. Reconcile exact remaining identities and restore permission to read every page. |
+| `AWS_LIVE_PREFLIGHT_SCOPE`, `AWS_LIVE_PREFLIGHT_DB`, `AWS_LIVE_PREFLIGHT_ABSENCE` | Compare the refusal and native census with the internal provider contract. |
+| `AWS_LIVE_DEPLOY`, `AWS_LIVE_UPDATE` | Build the internal provider if `providerCode` is `INTERNAL_PROVIDER_NOT_BUILT`; otherwise reconcile the provider's stable result and exact resource IDs. |
+| `AWS_LIVE_HEALTH`, `AWS_LIVE_SESSION`, `AWS_LIVE_PERSISTENCE`, `AWS_LIVE_SSE` | Check the exact ALB target, certificate, Eve admission, direct TLS Postgres path, or paced stream. |
+| `AWS_LIVE_SENTINEL`, `AWS_LIVE_UPDATE_PERSISTENCE`, `AWS_LIVE_MEMORY`, `AWS_LIVE_RESTART` | Use the reported task IDs to check the EFS mount, samples, exit reasons, and same-revision replacement. |
+| `AWS_LIVE_SECRETS` | Inspect the affected surface without printing runtime values. Don't share a raw artifact. |
+| `AWS_LIVE_DESTROY`, `AWS_LIVE_DESTROY_REPEAT`, `AWS_LIVE_ABSENCE`, `AWS_LIVE_FOREIGN_SURVIVAL`, `AWS_LIVE_CLEANUP` | Preserve checked receipts. Reconcile exact native resources, required retentions, and look-alikes before retrying. |
+
+The public CA material in [`fixture/rds-roots.crt`](fixture/rds-roots.crt)
+contains the commercial-region, self-signed RSA2048 G1 roots from the
+[pinned upstream bundle](https://github.com/metabase/metabase/blob/8cda1be2676ed314edb8464db86a8f9ab43574d8/resources/certificates/rds-combined-ca-bundle.pem).
+The fixture checks SHA-256
+`ededeb143900f5350699f1b1d92a5d5bc0848c5cd6a7f66e46616489ca4f7cfe`
+before selecting exactly one region's root. It doesn't download certificates
+at runtime.
