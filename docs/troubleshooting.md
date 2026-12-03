@@ -1115,8 +1115,9 @@ the registry, with or without its tag.
 The reason names the step that failed:
 
 - `Eden could not read the registry's listing of the repository before the
-  delete.` or `… after the delete.`: a listing page was not in the form
-  the registry sends, or got no answer.
+  delete.` or `… after the delete.`: a
+  [listing page](#eve_destroy_images_retained) was unreadable or got no
+  answer.
 - `The registry did not answer a HEAD for the tag <tag> with one digest.`:
   Eden could not tie the tag to the image, so it deleted nothing.
 - `The registry answered Eden's DELETE of the tag <tag> with <status>.`:
@@ -1674,21 +1675,23 @@ An entry that appears in the listing while destroy runs gets its own
 delete. Destroy makes at most three such passes over a repository and fails
 with this code if new entries still appear after them.
 
-Destroy reads a listing only in the form Cloudflare's registry sent on
-2026-11-18. It treats a listing as unreadable, never as empty, unless every
-page:
+Destroy treats a listing as unreadable, never as empty, unless every page:
 
 - answers `200` with exactly `{"name":"<account>/<repository>","tags":[…]}`
   for the account and repository asked, with no other field and neither
   field twice;
 - lists only tags and `sha256:` digests, in ascending order, each after the
-  last entry of the page before;
-- has a `Link` header that is the request's own URL followed by
-  `?n=1000&last=<cursor>; rel=next`, where the cursor is the page's last
-  entry, and empty only on an empty page.
+  last entry of the page before.
 
-The listing must end with an empty page within 100 pages. If the registry
-changes any of this, cleanup fails with this code until Eden is updated.
+Cloudflare sent a `Link` header on every page on 2026-11-18. On
+2026-12-03 it omitted the header on the last page with entries and the
+empty page after it. Eden uses the last entry to ask for the next page
+with or without the header. If present, the header must be the request's
+own URL followed by `?n=1000&last=<cursor>; rel=next`, with the page's
+last entry as the cursor, or an empty cursor on an empty page.
+
+Only a valid empty page ends the listing, and it must arrive within
+100 pages. A short page or a missing header does not prove absence.
 
 Destroy reads the listing once more after its deletes. When that final
 listing is unreadable, destroy fails with this code and leaves the
