@@ -56,6 +56,10 @@ importers:
         version: link:../world-cloudflare
 
   packages/sandbox-docker:
+    dependencies:
+      undici:
+        specifier: 7.30.2
+        version: 7.30.2
     devDependencies:
       '@types/node':
         specifier: 24.0.0

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SandboxSession } from "eve/sandbox";
 import { defineSandboxProvider, SandboxSessionGoneError, type SandboxPrepareContext, type SandboxSessionContext } from "eve/sandbox/provider";
+import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { afterEach, expect, test, vi } from "vitest";
 import { EdenDockerSandbox } from "../src/index.js";
 
@@ -218,6 +219,55 @@ test("streams output independently, serializes bounded stdin, and kills only the
     [processId, 65_536, false], [processId, 1, false], [processId, 0, true],
   ]);
   expect(calls.filter(({ operation }) => operation === "kill").map(({ body }) => body.process)).toEqual([processId, processId]);
+});
+
+test("keeps a quiet command running past the ambient HTTP body timeout", async () => {
+  await withBroker((operation, _body, response) => {
+    if (operation === "start") {
+      send(response, { state });
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/x-ndjson" });
+    event(response, { type: "started", process: processId });
+    const timer = setTimeout(() => {
+      event(response, { type: "stdout", data: "ZG9uZQ==" });
+      event(response, { type: "exit", exitCode: 0 });
+      response.end();
+    }, 2_000);
+    response.once("close", () => clearTimeout(timer));
+  });
+  const previous = getGlobalDispatcher();
+  const ambient = new Agent({ bodyTimeout: 20 });
+  setGlobalDispatcher(ambient);
+  cleanup.push(async () => {
+    setGlobalDispatcher(previous);
+    await ambient.destroy();
+  });
+
+  const { connection } = await provider.start(session, undefined, fixture);
+  const command = await connection.spawn({ command: "quiet", workingDirectory: "/workspace", env: {} });
+  await expect(command.wait()).resolves.toEqual({ exitCode: 0 });
+  expect(await new Response(command.stdout).text()).toBe("done");
+});
+
+test("cancels a quiet command after started and closes the HTTP stream", async () => {
+  let disconnected!: () => void;
+  const closed = new Promise<void>((resolve) => { disconnected = resolve; });
+  await withBroker((operation, _body, response) => {
+    if (operation === "start") {
+      send(response, { state });
+      return;
+    }
+    response.once("close", disconnected);
+    response.writeHead(200, { "content-type": "application/x-ndjson" });
+    event(response, { type: "started", process: processId });
+  });
+  const { connection } = await provider.start(session, undefined, fixture);
+  const controller = new AbortController();
+  const command = await connection.spawn({ command: "quiet", workingDirectory: "/workspace", env: {}, signal: controller.signal });
+  controller.abort();
+  await expect(command.wait()).rejects.toMatchObject({ code: "EVE_DOCKER_SANDBOX_INDETERMINATE" });
+  await closed;
 });
 
 test("cancels before started and does not report exit zero for an incomplete stream", async () => {

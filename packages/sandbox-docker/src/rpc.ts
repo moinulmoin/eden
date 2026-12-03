@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import type { SandboxConnection, SandboxSessionContext } from "eve/sandbox/provider";
+import { Agent, type RequestInit as UndiciRequestInit } from "undici";
 import { isGone, replyError, sandboxError } from "./errors.js";
 
 export const MAX_FILES = 1024;
@@ -10,6 +11,7 @@ const MAX_BODY_BYTES = 48 * 1024 * 1024;
 const MAX_LINE_BYTES = 4 * Math.ceil(CHUNK_BYTES / 3) + 256;
 const WORKSPACE = "/workspace";
 const HANDLE = /^[0-9a-f]{32}$/u;
+const spawnDispatcher = new Agent({ headersTimeout: 5 * 60_000, bodyTimeout: 0 });
 const hasControl = (value: string) => [...value].some((char) => char.charCodeAt(0) < 32 || char === "\u007f");
 
 type JsonObject = Record<string, unknown>;
@@ -131,7 +133,8 @@ async function post(operation: Operation, body: JsonObject, signal?: AbortSignal
     body: JSON.stringify(body),
     redirect: "error",
     signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
-  }).catch(() => { throw sandboxError("INDETERMINATE"); });
+    ...(operation === "spawn" ? { dispatcher: spawnDispatcher } : {}),
+  } satisfies UndiciRequestInit).catch(() => { throw sandboxError("INDETERMINATE"); });
   const contentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   if (response.status !== 200 && contentType === "application/json") {
     throw replyError((await readObject(response, 4096)).error, response.status);

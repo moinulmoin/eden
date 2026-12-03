@@ -21,6 +21,9 @@
   "peerDependencies": {
     "eve": "1.7.0"
   },
+  "dependencies": {
+    "undici": "7.30.2"
+  },
   "devDependencies": {
     "@types/node": "24.0.0",
     "eve": "1.7.0"

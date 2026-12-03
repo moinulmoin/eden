@@ -12,6 +12,8 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- Keep quiet commands connected in the internal Docker Linux sandbox until
+  they exit or reach the deadline.
 - On file systems with stable device and inode numbers, Eden refuses to copy
   the explicit `--env-file` from another included source path on any target.
 - A project file that disappears during a read now reports `SOURCE_RACE`
