@@ -1,9 +1,9 @@
 # Security
 
-This page covers what Eden does with your secrets, what is public once you
-deploy, what Eden can touch in your Cloudflare account, where the sandbox
-stops protecting you, and the anonymous usage event Eden sends. For the overall design see
-[How Eden works](./how-it-works.md).
+This page covers what Eden does with your secrets, what is public, and what
+Eden can change. Cloudflare is the default. For `--target docker`, see the
+[Docker security boundary](#docker-security-boundary). For the overall design
+see [How Eden works](./how-it-works.md).
 
 ## Secrets and the env file
 
@@ -15,7 +15,7 @@ readable only by you:
 chmod 600 ~/.config/my-agent/preview.env
 ```
 
-How Eden handles it:
+How Eden handles it on Cloudflare:
 
 - **Validated before anything else.** The file must be a regular file (no
   symbolic links), UTF-8 `KEY=VALUE` records, and must not set names Eden
@@ -67,10 +67,10 @@ How Eden handles it:
 
 ## What is public
 
-Your agent gets a public `https://<name>.<subdomain>.workers.dev` URL. Anyone
-who finds it can send requests, so **your Eve authenticator is what protects
-the agent.** The authenticators that `eve init` generates for Vercel and
-localhost do not grant access on Cloudflare; replace the placeholder in
+On Cloudflare your agent gets a public `https://<name>.<subdomain>.workers.dev`
+URL. Anyone who finds it can send requests, so **your Eve authenticator is
+what protects the agent.** The authenticators that `eve init` generates for
+Vercel and localhost do not grant access on Cloudflare; replace the placeholder in
 `agent/channels/eve.ts` with a real
 [Eve authenticator](https://eve.dev/docs/guides/auth-and-route-protection)
 before you deploy.
@@ -113,6 +113,40 @@ users must start new ones. Their next message fails; Eve may return the generic
 "Failed to send the session message" error. Authenticated kept versions retain normal drain
 behavior. `EDEN_WORLD_TOKEN` is reserved and cannot be supplied through
 `--env-file`.
+
+## Docker security boundary
+
+Use one trusted local Docker Engine 28 or later, through a Unix socket.
+Docker administrators can inspect and change containers and read their
+environment. Docker preflight and deploy require a private `--env-file`.
+Eden passes the values through the Docker client's environment and puts
+only the variable names in Docker command arguments. No Worker secret
+store is involved. The application container's stdout and stderr go to the
+engine's default logs, outside Eden's redaction. Do not log secrets in
+your application.
+
+Eden publishes the app only at `http://127.0.0.1:<port>`. Loopback limits
+network exposure; it does not authenticate callers on the host. Use real
+Eve authentication. There is no Worker to block internal workflow routes
+or sanitize forwarded headers. If you expose the app beyond the host, you
+must supply and configure a reverse proxy. You own TLS, access control,
+route filtering, and which forwarded headers the app can trust. Do not
+expose Eve's internal queue routes, `/.well-known/workflow/v1/flow` and
+`/.well-known/workflow/v1/step`, to untrusted clients.
+
+Give each target its own Postgres database. Before bootstrap, deploy refuses
+another Eden service on the selected engine with the same fingerprint of
+the normalized host, port, and database name. Usernames, passwords, and
+query parameters are not part of the fingerprint. This is not a database
+lock. It cannot guarantee exclusivity across address aliases, simultaneous
+first deploys, or different engines.
+
+Eden manages the exact owned container, conversation volume, private
+network, and image on the recorded engine. It uses local records to prove
+ownership, not Docker labels alone. Keep those records under `.eden/` and
+do not delete resources by prefix. Destroy removes the conversation
+volume and its files. It neither reads the env file nor connects to the
+supplied Postgres database.
 
 ## The sandbox
 

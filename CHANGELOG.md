@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Run Eve on a trusted local Docker Engine 28 or later with
+  `eden <preflight|deploy|destroy> --target docker`. Preflight and deploy
+  require an explicit env file and a dedicated Postgres database. Deploy
+  keeps the loopback URL and conversation volume on updates. Destroy removes
+  that volume and leaves Postgres alone. No Cloudflare login or `cf` is
+  needed. Human-readable failures go to stderr. Failed preflights and
+  deploys include failed or blocked checks and their remediations.
+- `--target cloudflare` explicitly selects the existing default. Cloudflare
+  behavior and JSON output are unchanged, with or without the flag.
+
 ## 0.16.0 — 2026-11-27
 
 Anonymous usage telemetry, registry tag deletes sent by Eden itself, `cf`

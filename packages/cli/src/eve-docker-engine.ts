@@ -14,6 +14,12 @@ export const DOCKER_SESSIONS = "/workspace/.eve/sandbox-cache/just-bash/sessions
 export const DOCKER_PORT = "8080/tcp";
 
 const DOCKER_REMEDIATIONS: Readonly<Record<string, string>> = {
+  CLEANUP_UNVERIFIED: "Keep .eden/eve-deploy/providers/docker/ and verify only the recorded resources on the selected engine before retrying.",
+  DEPLOY_INDETERMINATE: "Keep .eden/eve-deploy/providers/docker/ and inspect the exact reservation, predecessor and replacement on the recorded engine before retrying. Do not restart an unproved service.",
+  EVE_DEPLOYMENT_FAILED: "Read the last check and the target's records under .eden/eve-deploy/providers/docker/. Resolve the cause before retrying with --target docker and the same selectors.",
+  EVE_DEPLOY_LOCK_RELEASE_UNPROVEN: "Keep .eden/eve-deploy/providers/docker/ and inspect the exact project lock and daemon reservation. Do not steal a running or stale reservation.",
+  EVE_DESTROY_ABSENCE_UNPROVEN: "Keep the Docker records and verify the recorded resources on the selected engine. Retry eden destroy --target docker with the same selectors only after resolving the cause.",
+  EVE_DESTROY_POINTER_UNCLEARED: "Check that the Docker target's directory under .eden/eve-deploy/providers/docker/ is writable, then rerun eden destroy --target docker with the same selectors.",
   EVE_DOCKER_DAEMON_UNAVAILABLE: "Start or upgrade the selected local Docker engine to version 28 or later and retry.",
   EVE_DOCKER_DATABASE_SHARED: "Give this target its own database, or destroy the other target first.",
   EVE_DOCKER_ENGINE_MISMATCH: "Select the engine recorded for this target and retry.",
@@ -22,6 +28,8 @@ const DOCKER_REMEDIATIONS: Readonly<Record<string, string>> = {
   EVE_DOCKER_PORT_UNAVAILABLE: "Free the recorded loopback port and retry; Eden won't change the origin.",
   EVE_DOCKER_OWNERSHIP_UNPROVEN: "Preserve the local evidence and inspect the exact Docker resources before retrying.",
   EVE_DOCKER_IMAGES_RETAINED: "Inspect the listed image IDs and remove them only if they are no longer needed.",
+  EVE_EXECUTION_FAILED: "Run eden preflight --target docker with the same selectors and resolve any failed checks before retrying.",
+  EVE_PREFLIGHT_FAILED: "Fix each failed check using its remediation, then rerun eden preflight --target docker with the same selectors.",
 };
 
 export function dockerFailure(code: string, message: string, remediation = DOCKER_REMEDIATIONS[code]): EveCliError {
