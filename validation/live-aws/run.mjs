@@ -17,7 +17,7 @@ import {
   startDatabase, writeRuntimeFiles,
 } from "./fixture.mjs";
 import { capture, definition, localImage, manifestDigest, proveDestroyed, restart, taskInventory } from "./native.mjs";
-import { admit, assertPersisted, checkSentinel, health, measure, pacedStream, scanLogs, writeSentinel } from "./probes.mjs";
+import * as probes from "./probes.mjs";
 import { deleteOrphan, sweep } from "./sweep.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -25,6 +25,8 @@ const internal = join(root, "packages", "cli", "dist", "eve-aws-cli.js");
 const invocation = promisify(execFile);
 const environment = "preview";
 const awsRecords = join(".eden", "eve-deploy", "providers", "aws");
+const blockedNodeEnv = new Set(["NODE_TLS_REJECT_UNAUTHORIZED", "NODE_OPTIONS"]);
+const { measure, scanLogs } = probes;
 const instructions = {
   CONFIG: "Pass --live and --config with the approved sandbox profiles, VPC, subnets and certificate.",
   SCOPE: "Select distinct fixture and deploy principals in the approved sandbox account and region.",
@@ -45,7 +47,7 @@ const instructions = {
   UPDATE_PERSISTENCE: "Check the sentinel and the admitted run through the replacement task.",
   MEMORY: "Inspect the exact task exits, boot timings and one-second Eve/EFS samples before choosing a size.",
   RESTART: "Check the exact stopped task and the healthy same-revision replacement before proceeding.",
-  SECRETS: "Inspect secret injection and fixture log delivery without printing runtime values.",
+  SECRETS: "Check ECS environment and secret names, the image config and fixture logs without printing runtime values.",
   DESTROY: "Reconcile the exact AWS provider receipts and retry destroy without the env file.",
   DESTROY_REPEAT: "Check the provider tombstone and fresh native proof, then retry destroy.",
   ABSENCE: "Inspect native identities, task exits and the two expected retained resources.",
@@ -95,7 +97,10 @@ async function localCli(scratch, needles) {
   assert(contexts.length === 1 && /^unix:\/\//u.test(contexts[0]?.Endpoints?.docker?.Host ?? ""));
   await mkdir(bin, { mode: 0o700 });
   const watch = watchDockerArgv(bin, docker.executable, needles, env.DOCKER_CONFIG);
-  return { env: { ...env, PATH: bin + delimiter + env.PATH }, docker, dockerEnv: env, watch };
+  return {
+    env: { ...env, PATH: bin + delimiter + env.PATH }, docker, watch,
+    scanImage: (id) => assertCleanImage(docker, id, watch.needles, env),
+  };
 }
 
 async function preserveReceipts(project, config, needles) {
@@ -157,6 +162,14 @@ function memoryTaskOk(task) {
     !/outofmemory|oomkilled/iu.test(task.stoppedReason ?? "");
 }
 
+function assertSafeNodeEnvironment(containers) {
+  for (const { environment = [], environmentFiles = [], secrets = [] } of containers) {
+    assert(Array.isArray(environmentFiles) && environmentFiles.length === 0 &&
+      Array.isArray(environment) && Array.isArray(secrets) &&
+      [...environment, ...secrets].every(({ name }) => typeof name === "string" && !blockedNodeEnv.has(name)));
+  }
+}
+
 async function observeStop(aws, context, signal) {
   const cluster = context.out.ClusterArn;
   const arn = context.active.taskArn;
@@ -170,7 +183,7 @@ async function observeStop(aws, context, signal) {
   return null;
 }
 
-export async function runHarness(scope, { aws, deployAws, launch = launchProvider, setupCli = localCli, interrupted = () => false }) {
+export async function runHarness(scope, { aws, deployAws, launch = launchProvider, setupCli = localCli, app = probes, interrupted = () => false }) {
   const runId = randomUUID();
   const name = "eden-aws-live-" + runId.replaceAll("-", "").slice(0, 16);
   const expiresAt = new Date(Date.now() + 6 * 60 * 60_000).toISOString();
@@ -271,6 +284,7 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
       context.out.ServiceTaskDefinitionArn, context.out.MigrationTaskDefinitionArn, context.out.ConnectivityTaskDefinitionArn]);
     for (const id of definitions) {
       const td = await definition(aws, scope, id);
+      assertSafeNodeEnvironment(td.containerDefinitions);
       if (id === context.out.ServiceTaskDefinitionArn) {
         const volume = td.volumes?.[0];
         const container = td.containerDefinitions.find(({ name }) => name === "eve");
@@ -288,11 +302,16 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
       }
       assertNoSecrets(JSON.stringify(td), needles, "ECS task definitions and argv");
     }
+    for (const task of observedTasks) assertSafeNodeEnvironment(task.overrides?.containerOverrides ?? []);
     assertNoSecrets(JSON.stringify(observedTasks), needles, "ECS task overrides");
     assertNoSecrets(JSON.stringify([context.stack.row, context.members, context.efs.tags, context.log.tags]), needles, "AWS resource records");
     assert(existsSync(cli.watch.seen) && !existsSync(cli.watch.leak));
     await assertCleanRecords(join(project, awsRecords), needles);
-    await assertCleanImage(cli.docker, await localImage(aws, context), cli.watch.needles, cli.dockerEnv);
+    const imageId = await localImage(aws, context);
+    const image = await cli.docker.inspect("image", imageId);
+    assert(image?.Id === imageId && Array.isArray(image.Config?.Env) &&
+      image.Config.Env.every((entry) => typeof entry === "string" && !blockedNodeEnv.has(entry.split("=", 1)[0])));
+    await cli.scanImage(imageId);
     await scanLogs(aws, context.log, needles);
   }
 
@@ -300,29 +319,29 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
     const started = Date.now();
     if (contexts.length) await setRevision("eden-aws-live-resized");
     const first = await step("DEPLOY", () => deploy(memoryMiB));
-    const ready1 = await step("HEALTH", () => health(first.d, needles));
-    const session = await step("SESSION", () => admit(first.d, auth, needles));
-    await step("PERSISTENCE", () => assertPersisted(first.d, session, auth, needles));
-    const stream = await step("SSE", () => pacedStream(first.d, auth, needles));
+    const ready1 = await step("HEALTH", () => app.health(first.d, needles));
+    await step("SECRETS", () => secrets(first, memoryMiB));
+    const session = await step("SESSION", () => app.admit(first.d, auth, needles));
+    await step("PERSISTENCE", () => app.assertPersisted(first.d, session, auth, needles));
+    const stream = await step("SSE", () => app.pacedStream(first.d, auth, needles));
     await step("SENTINEL", async () => {
-      if (sentinelWritten) await checkSentinel(first.d, auth, sentinel, revision, needles);
+      if (sentinelWritten) await app.checkSentinel(first.d, auth, sentinel, revision, needles);
       else {
-        await writeSentinel(first.d, auth, sentinel, needles);
+        await app.writeSentinel(first.d, auth, sentinel, needles);
         sentinelWritten = true;
       }
     });
-    await step("SECRETS", () => secrets(first, memoryMiB));
     const m1 = await step("MEMORY", () => measure(aws, first, ready1, memoryMiB, needles));
     const second = await step("UPDATE", async () => {
       await setRevision("eden-aws-live-replacement-" + memoryMiB);
       return deploy(memoryMiB);
     });
-    const ready2 = await step("HEALTH", () => health(second.d, needles));
-    await step("UPDATE_PERSISTENCE", async () => {
-      await checkSentinel(second.d, auth, sentinel, revision, needles);
-      await assertPersisted(second.d, session, auth, needles);
-    });
+    const ready2 = await step("HEALTH", () => app.health(second.d, needles));
     await step("SECRETS", () => secrets(second, memoryMiB));
+    await step("UPDATE_PERSISTENCE", async () => {
+      await app.checkSentinel(second.d, auth, sentinel, revision, needles);
+      await app.assertPersisted(second.d, session, auth, needles);
+    });
     const m2 = await step("MEMORY", () => measure(aws, second, ready2, memoryMiB, needles));
     const ok = await step("MEMORY", async () => {
       const tasks = await rememberTasks(second);
@@ -338,6 +357,7 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
   }
 
   async function destroy() {
+    await Promise.all([runtime?.env, runtime?.withoutDb, cli.watch?.needles].filter(Boolean).map((path) => rm(path, { force: true })));
     destroyStarted = true;
     const last = contexts.at(-1);
     const abort = new globalThis.AbortController();
@@ -429,18 +449,15 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
       const replacement = await restart(aws, scope, selected.current);
       const context = { ...selected.current, active: replacement };
       contexts.push(context);
-      await health(context.d, needles);
-      await checkSentinel(context.d, auth, sentinel, revision, needles);
+      await app.health(context.d, needles);
+      await app.checkSentinel(context.d, auth, sentinel, revision, needles);
       const restarted = await rememberTasks(context);
       assert(restarted.every(({ taskArn }) => existing.has(taskArn) || taskArn === replacement.taskArn) &&
         memoryTaskOk(observed.get(selected.current.active.taskArn)) && memoryTaskOk(observed.get(replacement.taskArn)));
       await untilRestartLogs(context);
       summary.restart = { before: selected.current.active.taskArn, after: replacement.taskArn };
     });
-    await step("DESTROY", async () => {
-      await Promise.all([runtime.env, runtime.withoutDb, cli.watch.needles].map((path) => rm(path, { force: true })));
-      await destroy();
-    });
+    await step("DESTROY", destroy);
     await step("DESTROY_REPEAT", repeatDestroy);
     await step("ABSENCE", async () => {
       safeRetentions = await proveDestroyed(aws, scope, contexts);

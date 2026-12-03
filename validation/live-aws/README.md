@@ -1,27 +1,27 @@
 # AWS live validation
 
-This directory is an opt-in harness, not a deployment workflow. Nothing here
-runs on push, on a pull request, during the normal repository checks, or from
-the public Eden CLI. The runner needs the built internal AWS provider from PR D.
+The live runner and sweeper are opt-in. Neither runs in CI or from the public
+Eden CLI. The live runner needs the built internal AWS provider from PR D.
 Do not run against AWS until the destructive paths have had independent review
 and the maintainer has approved the sandbox, budget alarm, and exact run.
 
 ## Offline checks
 
-From the repository root, using its pinned Node and pnpm versions:
+From the repository root with Node 24:
 
 ```sh
-pnpm --dir validation/live-aws install --frozen-lockfile --ignore-scripts
-pnpm --dir validation/live-aws test
+node --test validation/live-aws/offline.test.mjs
 ```
 
-The tests use a stateful SDK stub. They need no AWS credentials, Docker, or
-network after install. They cover expiry and both one-tag look-alikes, scope,
-pagination, exact-ID and birth checks, foreign attachments, unproved absence,
-lost fixture replies, and runner cleanup without a provider. The real Eve
-fixture can also be typechecked and built offline once its pinned npm packages
-are installed. The stub and build don't verify AWS response shapes, IAM
-permissions, network wiring, task metadata, or a memory size.
+The separate AWS harness workflow runs only this command on PRs and pushes
+to `main` that touch `validation/live-aws/`. It runs in parallel with the
+normal gate and compatibility jobs. It needs no dependency install, AWS
+credentials, Docker, or network requests from the tests. The simulator covers
+what sweep refuses, the exact writes it makes, and the harness's teardown
+after a simulated deploy. It preserves retentions when native absence can't
+be proved. The real Eve fixture can also be typechecked and built offline
+once its pinned npm packages are installed. Neither check proves live AWS
+responses, IAM permissions, network wiring, task metadata, or a memory size.
 
 ## Approved sandbox only
 
@@ -66,6 +66,7 @@ run's explicit allowlist, not auto-detected values. Replace every example ID:
 After approval, build the repository, then use the explicit switch:
 
 ```sh
+pnpm --dir validation/live-aws install --frozen-lockfile --ignore-scripts
 pnpm run build
 node validation/live-aws/run.mjs --live --config /private/path/sandbox.json
 ```
@@ -83,9 +84,13 @@ persisted Postgres run over TLS, seven paced SSE frames spanning more than 30
 seconds, and a replacement digest at the same origin with the same EFS
 sentinel. It stops the exact serving ECS task and checks a healthy same-revision
 replacement. It scans CLI output, Docker argv and layers, provider records,
-native definitions, and application logs for the fixture canaries. It calls
-destroy twice with no env file, checks native absence and retentions, and
-verifies both look-alikes before removing them.
+native definitions, and application logs for the fixture canaries. It rejects
+`NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_OPTIONS` in task environments,
+secret names, task overrides, or the local image config matched to the
+deployed ECR digest. ECS environment files are refused because their values
+aren't visible in those reads. It removes the runtime env files and canary
+list before calling destroy twice, checks native absence and retentions,
+and verifies both look-alikes before removing them.
 
 The trial starts at 512 MiB and repeats at 1 GiB if the smaller trial can't
 prove the capacity gates. For each size, require two starts within 180 seconds
@@ -116,16 +121,18 @@ even when a parent stack is gone. It requires all three reserved tags:
 | `dev.eden.harness.run` | A valid v4 run UUID |
 | `dev.eden.harness.expires` | Canonical UTC timestamp at or before sweep start |
 
-No prefix is a deletion selector. It re-reads exact IDs, creation identity,
-all tags, and stack membership as applicable. Unreadable, incomplete, or
+No prefix is a deletion selector. A parseable but non-canonical expiry is
+not selected. Sweep re-reads exact IDs, creation identity, all tags, and
+stack membership as applicable. Unreadable, incomplete, or
 ambiguous responses are failures, not absence. Native attachments or live
 stack ownership can block deletion. Before deleting a stack with an ECS
 service, sweep must see that service and its deployments at zero desired,
 running and pending tasks, with no registered ALB targets. It never scales a
 service, deregisters a target, force-deletes a stack, or purges ECR. If an
-expired provider stack isn't drained (`service-not-drained`) or ECR is
-nonempty, reconcile the exact provider records via provider destroy before
-running the harness again. Don't strip dependencies to make sweep pass.
+expired provider stack isn't drained (`AWS_SWEEP_ECS_SERVICE_NOT_DRAINED`
+or `AWS_SWEEP_ALB_TARGET_REGISTERED`) or ECR is nonempty, reconcile the exact
+provider records via provider destroy before running the harness again.
+Don't strip dependencies to make sweep pass.
 
 [CloudWatch Logs deletes by name only](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_DeleteLogGroup.html).
 The birth and tag re-read catches replacement before the check, but there is
@@ -135,7 +142,10 @@ with one operator and no other automation or writers changing harness log
 groups during sweep or cleanup.
 
 Both programs return one JSON object and exit nonzero on refusal or unproved
-cleanup. Keep the exact IDs in `remaining`, including `potentiallyBillable`
+cleanup. Sweep reports a specific `error.code`, message and remediation, and
+names the AWS operation on SDK or pagination failures without exposing AWS
+error text. If sweep stops at a selected resource, its `remaining.reason`
+is the same code. Keep the exact IDs in `remaining`, including `potentiallyBillable`
 stack members, and verify charges separately. If provider reconciliation is
 unproved, keep the local `cleanup.recovery` directory when reported. It
 contains only canary-checked AWS records and nonsecret provider config; the
@@ -147,12 +157,26 @@ run can keep billing until manual action or a later sweep. No background
 janitor runs, and the sandbox must reserve these tags exclusively for this
 harness.
 
-| Code (harness only) | What to check |
+| Sweep code | What to check |
 | --- | --- |
-| `AWS_LIVE_CONFIG`, `AWS_SWEEP_CONFIG` | Fix the nonsecret config or invocation. Live requires `--live`; sweep writes require `--apply`. |
-| `AWS_LIVE_SCOPE`, `AWS_SWEEP_SCOPE` | Use the approved sandbox profiles and remove endpoint, region or certificate overrides. |
+| `AWS_SWEEP_ARGS`, `AWS_SWEEP_CONFIG` | Pass `--config` with nonsecret JSON for the approved account, region, and profile. Add `--apply` only to delete. |
+| `AWS_SWEEP_CREDENTIALS`, `AWS_SWEEP_CLIENT_OVERRIDE`, `AWS_SWEEP_REGION_OVERRIDE`, `AWS_SWEEP_REGION_MISMATCH`, `AWS_SWEEP_ACCOUNT_MISMATCH`, `AWS_SWEEP_PRINCIPAL_UNSUPPORTED` | Use the approved sandbox profile and remove endpoint, region, or certificate overrides. |
+| `AWS_SWEEP_PAGE_ITEMS_MISSING`, `AWS_SWEEP_PAGE_CURSOR_INVALID`, `AWS_SWEEP_ACCESS_DENIED`, `AWS_SWEEP_THROTTLED`, `AWS_SWEEP_REQUEST_FAILED` | Check the named AWS operation before another dry run. Restore permissions or let throttling clear. Check the outcome before retrying a write. |
+| `AWS_SWEEP_NOT_FOUND_UNPROVEN`, `AWS_SWEEP_DELETE_REQUEST_UNVERIFIED`, `AWS_SWEEP_STACK_DELETE_UNVERIFIED`, `AWS_SWEEP_NATIVE_DELETE_UNVERIFIED` | Check the exact identity and any deletion event. Don't assume a 404, a failed request, or a deadline proves absence. |
+| `AWS_SWEEP_STACK_NOT_SETTLED`, `AWS_SWEEP_STACK_KIND_UNKNOWN`, `AWS_SWEEP_STACK_NESTED`, `AWS_SWEEP_STACK_TERMINATION_PROTECTED` | Wait for a changing stack. Leave unsupported, nested, and protected stacks to their owner. |
+| `AWS_SWEEP_ECS_SERVICE_NOT_DRAINED`, `AWS_SWEEP_ALB_TARGET_REGISTERED` | Reconcile and drain the exact provider stack with destroy; sweep won't scale or deregister it. |
+| `AWS_SWEEP_EFS_MOUNT_UNPROVEN`, `AWS_SWEEP_EFS_ACCESS_POINT_UNPROVEN`, `AWS_SWEEP_EFS_REPLICATION_PRESENT`, `AWS_SWEEP_LOG_SUBSCRIPTION_PRESENT`, `AWS_SWEEP_LOG_METRIC_FILTER_PRESENT` | Leave the native resource intact. Check the attachment, replica, or filter with its owner. |
+
+Other sweep codes identify the unproved identity, membership, attachment or
+deletion receipt. Follow their reported remediation, then dry-run before
+applying again.
+
+| Live runner code | What to check |
+| --- | --- |
+| `AWS_LIVE_CONFIG` | Fix the nonsecret config or invocation. Live requires `--live`. |
+| `AWS_LIVE_SCOPE` | Use the approved sandbox profiles and remove endpoint, region or certificate overrides. |
 | `AWS_LIVE_SETUP`, `AWS_LIVE_FIXTURE`, `AWS_LIVE_DOCKER` | Check private scratch space, the pinned root, fixture permissions and DB capacity, or the local Docker context. |
-| `AWS_LIVE_START_SWEEP`, `AWS_SWEEP_INVENTORY`, `AWS_SWEEP_DELETE` | Rerun sweep without `--apply`. Reconcile exact remaining identities and restore permission to read every page. |
+| `AWS_LIVE_START_SWEEP` | Read `startSweep.error` and run sweep without `--apply` to reconcile the exact remaining identities. |
 | `AWS_LIVE_PREFLIGHT_SCOPE`, `AWS_LIVE_PREFLIGHT_DB`, `AWS_LIVE_PREFLIGHT_ABSENCE` | Compare the refusal and native census with the internal provider contract. |
 | `AWS_LIVE_DEPLOY`, `AWS_LIVE_UPDATE` | Build the internal provider if `providerCode` is `INTERNAL_PROVIDER_NOT_BUILT`; otherwise reconcile the provider's stable result and exact resource IDs. |
 | `AWS_LIVE_HEALTH`, `AWS_LIVE_SESSION`, `AWS_LIVE_PERSISTENCE`, `AWS_LIVE_SSE` | Check the exact ALB target, certificate, Eve admission, direct TLS Postgres path, or paced stream. |

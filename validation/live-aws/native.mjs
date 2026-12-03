@@ -78,7 +78,8 @@ export async function taskInventory(aws, scope, context, { allowPropagationMiss 
       missing = true;
     }
     for (const task of result.tasks) {
-      assert(task.clusterArn === cluster && allTags(tagsOf(task.tags), context.expectedTags));
+      assert(task.clusterArn === cluster && Array.isArray(task.tags) &&
+        allTags(tagsOf(task.tags.map((tag) => ({ Key: tag?.key, Value: tag?.value }))), context.expectedTags));
       tasks.push(task);
     }
   }

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { fileURLToPath, URL } from "node:url";
@@ -28,11 +29,22 @@ const entries = (map) => [...map.values()].map((item) => globalThis.structuredCl
 const stackArn = (name) => `arn:aws:cloudformation:${scope.region}:${scope.account}:stack/${name}/${uuid}`;
 const groupArn = (name) => `arn:aws:logs:${scope.region}:${scope.account}:log-group:${name}`;
 const ecsArn = (path) => `arn:aws:ecs:${scope.region}:${scope.account}:${path}`;
+const elbArn = (path) => `arn:aws:elasticloadbalancing:${scope.region}:${scope.account}:${path}`;
 const dbArn = (name) => `arn:aws:rds:${scope.region}:${scope.account}:db:${name}`;
 const secretArn = `arn:aws:secretsmanager:${scope.region}:${scope.account}:secret:rds!db-synthetic-abc123`;
 const fault = (name, status, message) => Object.assign(new Error(message ?? "stub fault"), {
   name, $metadata: { httpStatusCode: status },
 });
+const stackMember = (LogicalResourceId, ResourceType, PhysicalResourceId) => ({
+  LogicalResourceId, ResourceType, PhysicalResourceId, ResourceStatus: "CREATE_COMPLETE",
+});
+
+function assertRefusal(result, reason, operation) {
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "AWS_SWEEP_" + reason);
+  assert.ok(result.error.message && result.error.remediation);
+  assert.equal(result.error.operation, operation);
+}
 
 function simulation({
   account = scope.account, region = scope.region, intercept = () => skip,
@@ -255,13 +267,24 @@ test("apply sweeps expired stacks and their retained native objects but leaves l
   assert.equal(sim.stacks.size + sim.files.size, 0);
 });
 
+test("apply does not select a resource with a parseable but non-canonical expiry", async () => {
+  const sim = simulation();
+  const id = sim.addGroup("/eden/non-canonical-expiry", { ...tags, [expiryKey]: "2000-01-01T00:00:00Z" });
+  const output = await sweep(sim.aws(), scope, { apply: true });
+  assert.equal(output.ok, true);
+  assert.equal(output.inventoryComplete, true);
+  assert.deepEqual(output.remaining, []);
+  assert.deepEqual(output.removed, []);
+  assert.deepEqual(sim.sent, []);
+  assert(sim.groups.has(id));
+});
+
 for (const bad of [{ account: "987654321098" }, { region: "us-west-2" }]) {
   test(`apply refuses the wrong ${Object.keys(bad)[0]} before inventory or writes`, async () => {
     const sim = simulation(bad);
     sim.addStack("preview-fixture");
     const output = await sweep(sim.aws(), scope, { apply: true });
-    assert.equal(output.ok, false);
-    assert.equal(output.error.code, "AWS_SWEEP_SCOPE");
+    assertRefusal(output, bad.account ? "ACCOUNT_MISMATCH" : "REGION_MISMATCH");
     assert.deepEqual(sim.sent, []);
     assert(sim.calls.every(({ operation }) => operation === "getCallerIdentity"));
   });
@@ -276,7 +299,7 @@ test("apply does not treat a missing second page as empty", async () => {
   });
   sim.addStack("expired-stack");
   const output = await sweep(sim.aws(), scope, { apply: true });
-  assert.equal(output.error.code, "AWS_SWEEP_INVENTORY");
+  assertRefusal(output, "PAGE_ITEMS_MISSING", "cfn.listStacks");
   assert.equal(output.inventoryComplete, false);
   assert.deepEqual(sim.sent, []);
 });
@@ -307,10 +330,62 @@ test("apply does not treat AccessDenied as untagged or absent", async () => {
   sim.addStack("expired-stack");
   sim.addGroup("/eden/expired");
   const output = await sweep(sim.aws(), scope, { apply: true });
-  assert.equal(output.error.code, "AWS_SWEEP_INVENTORY");
+  assertRefusal(output, "ACCESS_DENIED", "logs.listTagsForResource");
   assert.equal(output.inventoryComplete, false);
   assert.deepEqual(sim.sent, []);
 });
+
+for (const [reason, name, status, message] of [
+  ["THROTTLED", "ThrottlingException", 400, /AWS throttled/u],
+  ["NOT_FOUND_UNPROVEN", "NotFoundException", 404, /does not prove absence/u],
+  ["REQUEST_FAILED", "InternalServerError", 500, /read failed/u],
+]) {
+  test(`apply reports ${reason} without raw SDK text or losing prior progress`, async () => {
+    const file = "fs-0123456789abcdef0";
+    const privateText = "synthetic-private-sdk-message";
+    const sim = simulation({
+      intercept({ operation, input }) {
+        if (operation === "describeMountTargets" && input.FileSystemId === file) throw fault(name, status, privateText);
+        return skip;
+      },
+    });
+    const deleted = sim.addStack("empty-expired-stack");
+    sim.addFile(file);
+    const later = sim.addGroup("/eden/not-yet-inspected");
+    const output = await sweep(sim.aws(), scope, { apply: true });
+    assertRefusal(output, reason, "efs.describeMountTargets");
+    assert.match(output.error.message, message);
+    assert(!JSON.stringify(output).includes(privateText));
+    assert.equal(output.inventoryComplete, true);
+    assert.deepEqual(output.removed, [{ kind: "stack", id: deleted }]);
+    assert.deepEqual(output.remaining, [{ kind: "efs", id: file, reason: "AWS_SWEEP_" + reason },
+      { kind: "logs", id: later, reason: "expired" }]);
+    assert.deepEqual(sim.sent.map(({ operation }) => operation), ["deleteStack"]);
+    assert.equal(sim.sent[0].input.StackName, deleted);
+    assert(sim.files.has(file) && sim.groups.has(later));
+  });
+}
+
+for (const [reason, fields, members, message] of [
+  ["STACK_NOT_SETTLED", { StackStatus: "UPDATE_IN_PROGRESS" }, [], /still changing/u],
+  ["STACK_KIND_UNKNOWN", {}, [stackMember("Bucket", "AWS::S3::Bucket", "other-owner")], /does not manage/u],
+  ["STACK_TERMINATION_PROTECTED", { EnableTerminationProtection: true }, [], /termination protection/u],
+  ["STACK_NESTED", { ParentId: stackArn("other-owner"), RootId: stackArn("other-owner") }, [], /nested stack/u],
+]) {
+  test(`apply refuses ${reason} before any delete`, async () => {
+    const sim = simulation();
+    const id = sim.addStack("expired-stack", tags, members);
+    Object.assign(sim.stacks.get(id), fields);
+    const output = await sweep(sim.aws(), scope, { apply: true });
+    assertRefusal(output, reason);
+    assert.match(output.error.message, message);
+    assert.equal(output.inventoryComplete, true);
+    assert.deepEqual(output.remaining, [{ kind: "stack", id, reason: "AWS_SWEEP_" + reason }]);
+    assert.deepEqual(output.removed, []);
+    assert.deepEqual(sim.sent, []);
+    assert(sim.stacks.has(id));
+  });
+}
 
 test("apply refuses a stack whose tags changed after inventory, even to another expired timestamp", async () => {
   const sim = simulation({
@@ -324,8 +399,8 @@ test("apply refuses a stack whose tags changed after inventory, even to another 
   });
   const id = sim.addStack("usually-expired");
   const output = await sweep(sim.aws(), scope, { apply: true });
-  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
-  assert.deepEqual(output.remaining, [{ kind: "stack", id, reason: "deletion-unverified" }]);
+  assertRefusal(output, "STACK_CHANGED");
+  assert.deepEqual(output.remaining, [{ kind: "stack", id, reason: "AWS_SWEEP_STACK_CHANGED" }]);
   assert.deepEqual(sim.sent, []);
 });
 
@@ -340,7 +415,7 @@ test("apply rereads exact native EFS tags and rejects drift", async () => {
   });
   sim.addFile("fs-0123456789abcdef0");
   const output = await sweep(sim.aws(), scope, { apply: true });
-  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assertRefusal(output, "NATIVE_CHANGED");
   assert.deepEqual(sim.sent, []);
 });
 
@@ -355,7 +430,7 @@ test("apply refuses to delete a same-name log group with a different birth", asy
   });
   sim.addGroup("/eden/reused-name");
   const output = await sweep(sim.aws(), scope, { apply: true });
-  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assertRefusal(output, "NATIVE_CHANGED");
   assert.deepEqual(sim.sent, []);
 });
 
@@ -368,9 +443,34 @@ test("apply leaves EFS with an unknown mount target", async () => {
   });
   sim.addFile("fs-0123456789abcdef0");
   const output = await sweep(sim.aws(), scope, { apply: true });
-  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assertRefusal(output, "EFS_MOUNT_UNPROVEN");
   assert.deepEqual(sim.sent, []);
 });
+
+for (const [reason, method, page, message] of [
+  ["EFS_ACCESS_POINT_UNPROVEN", "describeAccessPoints", {
+    AccessPoints: [{ FileSystemId: "fs-0123456789abcdef0", AccessPointId: "fsap-11111111111111111" }],
+  }, /access point outside/u],
+  ["EFS_REPLICATION_PRESENT", "describeReplicationConfigurations", {
+    Replications: [{ SourceFileSystemId: "fs-0123456789abcdef0" }],
+  }, /replication configuration/u],
+  ["LOG_SUBSCRIPTION_PRESENT", "describeSubscriptionFilters", { subscriptionFilters: [{ filterName: "subscription" }] }, /subscription filter/u],
+  ["LOG_METRIC_FILTER_PRESENT", "describeMetricFilters", { metricFilters: [{ filterName: "metric" }] }, /metric filter/u],
+]) {
+  test(`apply leaves the exact native resource intact for ${reason}`, async () => {
+    const sim = simulation({ intercept: ({ operation }) => operation === method ? page : skip });
+    const kind = reason.startsWith("EFS") ? "efs" : "logs";
+    const id = kind === "efs" ? sim.addFile("fs-0123456789abcdef0") : sim.addGroup("/eden/has-a-filter");
+    const output = await sweep(sim.aws(), scope, { apply: true });
+    assertRefusal(output, reason);
+    assert.match(output.error.message, message);
+    assert.equal(output.inventoryComplete, true);
+    assert.deepEqual(output.remaining, [{ kind, id, reason: "AWS_SWEEP_" + reason }]);
+    assert.deepEqual(output.removed, []);
+    assert.deepEqual(sim.sent, []);
+    assert((kind === "efs" ? sim.files : sim.groups).has(id));
+  });
+}
 
 test("apply does not hide a partial-tag resource from the current-run census", async () => {
   const sim = simulation();
@@ -407,12 +507,12 @@ test("apply does not delete a stack whose member inventory is incomplete", async
   });
   sim.addStack("incomplete-member-page");
   const output = await sweep(sim.aws(), scope, { apply: true });
-  assert.equal(output.error.code, "AWS_SWEEP_INVENTORY");
+  assertRefusal(output, "PAGE_ITEMS_MISSING", "cfn.listStackResources");
   assert.deepEqual(sim.sent, []);
 });
 
 test("apply refuses a stack with an ALB listener not in its membership", async () => {
-  const lb = `arn:aws:elasticloadbalancing:${scope.region}:${scope.account}:loadbalancer/app/test/11111111`;
+  const lb = elbArn("loadbalancer/app/test/11111111");
   const sim = simulation({
     intercept({ operation }) {
       if (operation === "describeListeners") return { Listeners: [{ LoadBalancerArn: lb, ListenerArn: "foreign-listener" }] };
@@ -425,7 +525,7 @@ test("apply refuses a stack with an ALB listener not in its membership", async (
     PhysicalResourceId: lb, ResourceStatus: "CREATE_COMPLETE",
   }]);
   const output = await sweep(sim.aws(), scope, { apply: true });
-  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assertRefusal(output, "ALB_FOREIGN_LISTENER");
   assert.deepEqual(sim.sent, []);
 });
 
@@ -433,7 +533,7 @@ for (const scenario of ["service has work", "target group still has a registrati
   test(`apply checks stack member drain: ${scenario}`, async () => {
     const cluster = ecsArn("cluster/disposable");
     const service = ecsArn("service/disposable/eve");
-    const group = `arn:aws:elasticloadbalancing:${scope.region}:${scope.account}:targetgroup/disposable/0123456789abcdef`;
+    const group = elbArn("targetgroup/disposable/0123456789abcdef");
     const inflight = Number(scenario === "service has work");
     const hasTarget = scenario === "target group still has a registration";
     const sim = simulation({
@@ -459,8 +559,9 @@ for (const scenario of ["service has work", "target group still has a registrati
     })));
     const output = await sweep(sim.aws(), scope, { apply: true });
     if (inflight || hasTarget) {
-      assert.equal(output.error.code, "AWS_SWEEP_DELETE");
-      assert.equal(output.remaining[0].reason, "service-not-drained");
+      const reason = inflight ? "ECS_SERVICE_NOT_DRAINED" : "ALB_TARGET_REGISTERED";
+      assertRefusal(output, reason);
+      assert.equal(output.remaining[0].reason, "AWS_SWEEP_" + reason);
       assert.deepEqual(sim.sent, []);
     } else {
       assert.equal(output.ok, true);
@@ -470,8 +571,8 @@ for (const scenario of ["service has work", "target group still has a registrati
   });
 }
 
-for (const wrongId of [false, true]) {
-  test(`restart ${wrongId ? "refuses a miss for an unrequested task" : "waits for an exact listed replacement to propagate"}`, async () => {
+for (const scenario of ["exact listed replacement", "unrequested task miss", "duplicate ECS tag", "foreign ECS tag"]) {
+  test(`restart checks exact task identity: ${scenario}`, async () => {
     const cluster = ecsArn("cluster/disposable");
     const service = ecsArn("service/disposable/eve");
     const definition = ecsArn("task-definition/disposable:1");
@@ -481,6 +582,9 @@ for (const wrongId of [false, true]) {
     const out = { ClusterArn: cluster, ServiceArn: service, TargetGroupArn: "disposable-tg", OperationNonce: "unchanged" };
     let stopped = false;
     let seenMissing = false;
+    const taskTags = Object.entries(tags).map(([key, value]) => ({ key, value }));
+    if (scenario === "duplicate ECS tag") taskTags.push({ key: runKey, value: uuid });
+    if (scenario === "foreign ECS tag") taskTags.find(({ key }) => key === runKey).value = "another-run";
     const sim = simulation({
       intercept({ operation, input }) {
         if (operation === "describeServices") {
@@ -498,13 +602,13 @@ for (const wrongId of [false, true]) {
             return {
               taskArn, clusterArn: cluster, lastStatus: isStopped ? "STOPPED" : "RUNNING", desiredStatus: isStopped ? "STOPPED" : "RUNNING",
               stopCode: isStopped ? "UserInitiated" : undefined, group: "service:eve", taskDefinitionArn: definition,
-              tags: Object.entries(tags).map(([Key, Value]) => ({ Key, Value })),
+              tags: taskTags,
               containers: [{ name: "eve", imageDigest }], attachments: [{
                 type: "ElasticNetworkInterface", details: [{ name: "privateIPv4Address", value: "192.0.2.10" }],
               }],
             };
           }), failures: miss ? [{
-            arn: wrongId ? ecsArn("task/disposable/" + "3".repeat(32)) : replacement, reason: "MISSING",
+            arn: scenario === "unrequested task miss" ? ecsArn("task/disposable/" + "3".repeat(32)) : replacement, reason: "MISSING",
           }] : [] };
         }
         if (operation === "describeTargetHealth") return { TargetHealthDescriptions: [{
@@ -526,10 +630,11 @@ for (const wrongId of [false, true]) {
       stack: { id, birth: row.CreationTime.getTime(), state: row.StackStatus, tags }, out, expectedTags: tags,
       active: { taskArn: old }, d: { taskDefinitionArn: definition, imageDigest },
     });
-    if (wrongId) await assert.rejects(result, { code: "ERR_ASSERTION" });
-    else assert.equal((await result).taskArn, replacement);
-    assert(seenMissing);
-    assert.deepEqual(sim.sent.map(({ operation }) => operation), ["stopTask"]);
+    if (scenario === "exact listed replacement") assert.equal((await result).taskArn, replacement);
+    else await assert.rejects(result, { code: "ERR_ASSERTION" });
+    const mayStop = !scenario.endsWith("ECS tag");
+    assert.equal(seenMissing, mayStop);
+    assert.deepEqual(sim.sent.map(({ operation }) => operation), mayStop ? ["stopTask"] : []);
   });
 }
 
@@ -540,7 +645,7 @@ test("apply refuses a native object claimed by a live stack, even when the stack
     { LogicalResourceId: "Logs", ResourceType: "AWS::Logs::LogGroup", PhysicalResourceId: "/eden/still-attached", ResourceStatus: "CREATE_COMPLETE" },
   ]);
   const output = await sweep(sim.aws(), scope, { apply: true });
-  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assertRefusal(output, "NATIVE_STACK_MEMBER");
   assert.deepEqual(sim.sent, []);
 });
 
@@ -555,9 +660,9 @@ test("apply does not infer absence after a failed post-delete read", async () =>
   });
   const id = sim.addFile("fs-0123456789abcdef0");
   const output = await sweep(sim.aws(), scope, { apply: true });
-  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assertRefusal(output, "ACCESS_DENIED", "efs.describeFileSystems");
   assert.deepEqual(output.removed, []);
-  assert.deepEqual(output.remaining, [{ kind: "efs", id, reason: "deletion-unverified" }]);
+  assert.deepEqual(output.remaining, [{ kind: "efs", id, reason: "AWS_SWEEP_ACCESS_DENIED" }]);
   assert.deepEqual(sim.sent.map(({ operation }) => operation), ["deleteFileSystem"]);
 });
 
@@ -572,9 +677,9 @@ test("apply refuses to count a different file system's not-found result as absen
   });
   const id = sim.addFile("fs-0123456789abcdef0");
   const output = await sweep(sim.aws(), scope, { apply: true });
-  assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+  assertRefusal(output, "NOT_FOUND_UNPROVEN", "efs.describeFileSystems");
   assert.deepEqual(output.removed, []);
-  assert.deepEqual(output.remaining, [{ kind: "efs", id, reason: "deletion-unverified" }]);
+  assert.deepEqual(output.remaining, [{ kind: "efs", id, reason: "AWS_SWEEP_NOT_FOUND_UNPROVEN" }]);
 });
 
 test("the standalone harness requires an explicit live switch", async () => {
@@ -718,3 +823,244 @@ test("without the provider the harness reaches deploy, fails with its stable cod
     "createStack", "createLogGroup", "createLogGroup", "deleteStack", "deleteLogGroup", "deleteLogGroup",
   ]);
 });
+
+for (const scenario of ["definition", "override", "image", "failed admission", "unproved absence"]) {
+  test(`teardown after a simulated deploy: ${scenario}`, async (t) => {
+    const repository = "disposable";
+    const cluster = ecsArn("cluster/disposable");
+    const service = ecsArn("service/disposable/eve");
+    const definition = ecsArn("task-definition/disposable:1");
+    const migration = ecsArn("task-definition/disposable-migration:1");
+    const connectivity = ecsArn("task-definition/disposable-connectivity:1");
+    const taskArn = ecsArn("task/disposable/" + "1".repeat(32));
+    const balancer = elbArn("loadbalancer/app/disposable/11111111");
+    const target = elbArn("targetgroup/disposable/22222222");
+    const albDns = "disposable.us-east-1.elb.amazonaws.com";
+    const address = "192.0.2.10";
+    const filesystem = "fs-0123456789abcdef0";
+    const accessPoint = "fsap-0123456789abcdef0";
+    const logName = "/eden/provider-retention";
+    const log = groupArn(logName);
+    const runtimeSecret = secretArn.replace("rds!db-synthetic", "disposable");
+    const imageId = "sha256:" + "2".repeat(64);
+    const imageManifest = JSON.stringify({ schemaVersion: 2, config: { digest: imageId }, layers: [{ digest: "sha256:" + "1".repeat(64) }] });
+    const imageDigest = "sha256:" + createHash("sha256").update(imageManifest).digest("hex");
+    const unproved = scenario === "unproved absence";
+    const safeEnvironment = scenario === "failed admission" || unproved;
+    const commands = [], inspected = [], scanned = [];
+    let stackId, taskTags, fixtureId, scratch, watch, stopped = false;
+    const sim = simulation({
+      intercept({ operation, input }) {
+        switch (operation) {
+        case "describeLoadBalancers":
+          assert.deepEqual(input, { LoadBalancerArns: [balancer] });
+          if (stopped) throw fault("LoadBalancerNotFound", 400);
+          return { LoadBalancers: [{ LoadBalancerArn: balancer, DNSName: albDns, Scheme: "internet-facing", VpcId: scope.vpc }] };
+        case "describeTargetGroups":
+          assert(stopped);
+          assert.deepEqual(input, { TargetGroupArns: [target] });
+          throw fault("TargetGroupNotFound", 400);
+        case "describeTargetHealth":
+          assert.deepEqual(input, { TargetGroupArn: target });
+          return { TargetHealthDescriptions: [{ Target: { Id: address, Port: 8080 }, TargetHealth: { State: "healthy" } }] };
+        case "describeServices":
+          assert.deepEqual(input, { cluster, services: [service] });
+          return stopped ? { services: [], failures: [{ arn: service, reason: "MISSING" }] } : {
+            failures: [], services: [{
+              clusterArn: cluster, serviceArn: service, serviceName: "eve", taskDefinition: definition, status: "ACTIVE",
+              desiredCount: 1, pendingCount: 0, runningCount: 1, deployments: [{ status: "PRIMARY", rolloutState: "COMPLETED" }],
+            }],
+          };
+        case "describeClusters":
+          assert(stopped);
+          assert.deepEqual(input, { clusters: [cluster] });
+          return { clusters: [], failures: [{ arn: cluster, reason: "MISSING" }] };
+        case "listTasks":
+          assert.equal(input.cluster, cluster);
+          return { taskArns: input.desiredStatus === (stopped ? "STOPPED" : "RUNNING") ? [taskArn] : [] };
+        case "describeTasks": {
+          assert.equal(input.cluster, cluster);
+          assert.deepEqual(input.tasks, [taskArn]);
+          const status = stopped ? "STOPPED" : "RUNNING";
+          return { failures: [], tasks: [{
+            taskArn, clusterArn: cluster, group: "service:eve", taskDefinitionArn: definition, tags: taskTags,
+            lastStatus: status, desiredStatus: status, ...(stopped && { stopCode: "ServiceSchedulerInitiated" }),
+            containers: [{ name: "eve", imageDigest, ...(stopped && { exitCode: 0 }) }],
+            attachments: [{ type: "ElasticNetworkInterface", details: [{ name: "privateIPv4Address", value: address }] }],
+            overrides: scenario === "override" ? { containerOverrides: [{ name: "eve", environment: [
+              { name: "NODE_OPTIONS", value: "--trace-warnings" },
+            ] }] } : undefined,
+          }] };
+        }
+        case "describeTaskDefinition": {
+          const id = input.taskDefinition;
+          assert([definition, migration, connectivity].includes(id));
+          const container = { name: "eve" };
+          const td = { taskDefinitionArn: id, containerDefinitions: [container] };
+          if (id === definition) {
+            container.secrets = ["WORKFLOW_POSTGRES_URL", "EVE_COMPAT_AUTH_TOKEN"].map((name) => ({
+              name, valueFrom: `${runtimeSecret}:${name}::${uuid}`,
+            }));
+            container.mountPoints = [{ sourceVolume: "sessions", containerPath: "/workspace/.eve/sandbox-cache/just-bash/sessions" }];
+            td.cpu = "256";
+            td.memory = "512";
+            td.volumes = [{ name: "sessions", efsVolumeConfiguration: {
+              fileSystemId: filesystem, authorizationConfig: { accessPointId: accessPoint, iam: "ENABLED" }, transitEncryption: "ENABLED",
+            } }];
+            if (scenario === "definition") container.environment = [{ name: "NODE_TLS_REJECT_UNAUTHORIZED", value: "0" }];
+          }
+          return { taskDefinition: td, tags: taskTags };
+        }
+        case "listTaskDefinitions":
+          assert(stopped);
+          assert.deepEqual(input, { familyPrefix: repository, status: "ACTIVE" });
+          return { taskDefinitionArns: [] };
+        case "batchGetImage":
+          assert.deepEqual(input, { repositoryName: repository, imageIds: [{ imageDigest }] });
+          return { failures: [], images: [{ repositoryName: repository, imageId: { imageDigest }, imageManifest }] };
+        case "describeRepositories":
+          assert(stopped);
+          assert.deepEqual(input, { repositoryNames: [repository] });
+          if (unproved) throw fault("NotFound", 404);
+          throw fault("RepositoryNotFoundException", 400);
+        case "describeSecret":
+          if (input.SecretId !== runtimeSecret) return skip;
+          assert(stopped);
+          throw fault("ResourceNotFoundException", 400);
+        case "filterLogEvents":
+          assert.deepEqual(input, { logGroupIdentifier: log });
+          return { events: [] };
+        default:
+          return skip;
+        }
+      },
+    });
+    const foreign = sim.addGroup("/other/application", {});
+    const result = await runHarness(scope, {
+      aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"),
+      app: {
+        health: () => Date.now(),
+        admit: () => { throw new Error("Simulated admission refusal after deploy."); },
+      },
+      async setupCli(dir) {
+        scratch = dir;
+        watch = { needles: join(dir, "canaries"), seen: join(dir, "seen"), leak: join(dir, "leak") };
+        await writeFile(watch.needles, "synthetic\n", { mode: 0o600 });
+        await writeFile(watch.seen, "");
+        return {
+          env: {}, watch, scanImage: (id) => scanned.push(id),
+          docker: { inspect(kind, id) {
+            inspected.push({ kind, id });
+            return { Id: imageId, Config: { Env: scenario === "image" ? ["NODE_OPTIONS=--trace-warnings"] : ["NODE_ENV=production"] } };
+          } },
+        };
+      },
+      async launch({ command, args, options, project }) {
+        commands.push(command);
+        const name = args[args.indexOf("--name") + 1];
+        const send = (value) => ({
+          exit: value.ok ? 0 : 1, stderr: "", stdout: JSON.stringify({
+            command: "eden " + command, target: "aws", name, environment: "preview", checks: [], warnings: [], ...value,
+          }),
+        });
+        if (command === "preflight") {
+          const wrongScope = args[args.indexOf("--aws-config") + 1].endsWith("wrong-account.json");
+          return send({ ok: false, candidate: null, checks: [{ id: wrongScope ? "AWS-ACCESS" : "AWS-NETWORK", status: "failed" }],
+            error: {
+              code: wrongScope ? "EVE_AWS_SCOPE_MISMATCH" : "EVE_AWS_POSTGRES_UNAVAILABLE", remediation: "Check the fixture setup.",
+            } });
+        }
+        const retained = [filesystem, log].map((id) => ({ id, reason: "fixture retention" }));
+        if (command === "destroy") {
+          assert(!args.includes("--env-file"));
+          for (const path of [join(scratch, "runtime.env"), join(scratch, "without-db.env"), watch.needles]) {
+            await assert.rejects(stat(path), { code: "ENOENT" });
+          }
+          assert.equal(sim.databases.size, 1);
+          assert(sim.stacks.has(fixtureId) && sim.groups.has(foreign));
+          assert(sim.files.has(filesystem) && sim.groups.has(log));
+          for (const suffix of ["manager", "expiry"]) assert(sim.groups.has(groupArn(`/eden/${name}-foreign-${suffix}`)));
+          if (stopped) return send({ ok: true, status: "absent", retained });
+          await sim.aws("AROADEPLOY").call("cfn", "deleteStack", { StackName: stackId, ClientRequestToken: uuid });
+          stopped = true;
+          return send({ ok: true, status: "destroyed", retained });
+        }
+        assert.equal(command, "deploy");
+        assert.equal(dirname(project), scratch);
+        fixtureId = [...sim.stacks.keys()][0];
+        const labels = harnessTags(options.harnessTags.runId, options.harnessTags.expiresAt);
+        taskTags = Object.entries(labels).map(([key, value]) => ({ key, value }));
+        const out = {
+          DesiredCount: "1", OperationNonce: "deployed",
+          ClusterArn: cluster, ServiceArn: service, ServiceTaskDefinitionArn: definition,
+          MigrationTaskDefinitionArn: migration, ConnectivityTaskDefinitionArn: connectivity,
+          FileSystemId: filesystem, LogGroupName: logName, RuntimeSecretArn: runtimeSecret,
+          AccessPointId: accessPoint, TargetGroupArn: target, AlbDnsName: albDns,
+          RepositoryArn: `arn:aws:ecr:${scope.region}:${scope.account}:repository/${repository}`,
+          RepositoryUri: `${scope.account}.dkr.ecr.${scope.region}.amazonaws.com/${repository}`,
+        };
+        stackId = sim.addStack(name, { ...labels, "dev.eden.manager": "eden", "dev.eden.provider": "aws", "dev.eden.name": name }, [
+          stackMember("Repository", "AWS::ECR::Repository", repository),
+          stackMember("Cluster", "AWS::ECS::Cluster", "disposable"),
+          stackMember("Service", "AWS::ECS::Service", service),
+          stackMember("ServiceDefinition", "AWS::ECS::TaskDefinition", definition),
+          stackMember("FileSystem", "AWS::EFS::FileSystem", filesystem),
+          stackMember("LogGroup", "AWS::Logs::LogGroup", logName),
+          stackMember("RuntimeSecret", "AWS::SecretsManager::Secret", runtimeSecret),
+          stackMember("Alb", "AWS::ElasticLoadBalancingV2::LoadBalancer", balancer),
+          stackMember("Targets", "AWS::ElasticLoadBalancingV2::TargetGroup", target),
+        ]);
+        sim.stacks.get(stackId).Outputs = Object.entries(out).map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue }));
+        sim.addFile(filesystem, labels);
+        sim.files.get(filesystem).Encrypted = true;
+        sim.addGroup(logName, labels);
+        const records = join(project, ".eden", "eve-deploy", "providers", "aws");
+        await mkdir(records, { recursive: true });
+        await writeFile(join(records, "intent.json"), JSON.stringify({ stackId }));
+        return send({
+          ok: true, retained, candidate: { generationId: "success", sourceDigest: imageDigest, outputDigest: imageDigest },
+          deployment: {
+            status: "deployed", origin: "https://" + scope.hostname, stackId, taskArn, taskDefinitionArn: definition, imageDigest,
+            dns: { status: "verified", record: { name: scope.hostname, type: "CNAME", value: albDns } },
+          },
+        });
+      },
+    });
+    if (result.cleanup.recovery) t.after(() => rm(result.cleanup.recovery, { recursive: true, force: true }));
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, safeEnvironment ? "AWS_LIVE_SESSION" : "AWS_LIVE_SECRETS");
+    assert.deepEqual(result.deployments.map((deployment) => deployment.stackId), [stackId]);
+    assert.deepEqual(commands, ["preflight", "preflight", "deploy", "destroy", "destroy"]);
+    assert.deepEqual(inspected, scenario === "image" || safeEnvironment ? [{ kind: "image", id: imageId }] : []);
+    assert.deepEqual(scanned, safeEnvironment ? [imageId] : []);
+    assert.deepEqual(result.exits, [{ taskArn, code: "ServiceSchedulerInitiated", exits: [0] }]);
+    assert(!JSON.stringify(result).includes(fixturePassword));
+    assert.equal(sim.stacks.size + sim.databases.size, 0);
+    assert.deepEqual(sim.sent.filter(({ operation }) => operation === "deleteStack").map(({ input }) => input.StackName), [
+      stackId, fixtureId,
+    ]);
+    const name = sim.removed.get(stackId).StackName;
+    const deletedGroups = sim.sent.filter(({ operation }) => operation === "deleteLogGroup").map(({ input }) => input.logGroupName);
+    const lookalikes = [`/eden/${name}-foreign-manager`, `/eden/${name}-foreign-expiry`];
+    if (unproved) {
+      assert.equal(result.cleanup.ok, false);
+      assert.deepEqual(result.cleanup.failures, ["provider-destroy", "provider-reconciliation", "end-sweep"]);
+      assert.deepEqual(result.cleanup.remaining, [
+        { kind: "provider", id: stackId, selector: "preview/" + name }, { kind: "efs", id: filesystem }, { kind: "logs", id: log },
+      ]);
+      assert.deepEqual(JSON.parse(await readFile(join(result.cleanup.recovery, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")), { stackId });
+      assert.deepEqual(deletedGroups, lookalikes);
+      assert.deepEqual([...sim.files.keys()], [filesystem]);
+      assert.deepEqual([...sim.groups.keys()], [foreign, log]);
+      assert(!sim.sent.some(({ operation }) => operation === "deleteFileSystem"));
+    } else {
+      assert.deepEqual(result.cleanup, { ok: true });
+      assert.deepEqual(result.endSweep.runResources, []);
+      assert.deepEqual(deletedGroups, [logName, ...lookalikes]);
+      assert.deepEqual(sim.sent.filter(({ operation }) => operation === "deleteFileSystem").map(({ input }) => input.FileSystemId), [filesystem]);
+      assert.equal(sim.files.size, 0);
+      assert.deepEqual([...sim.groups.keys()], [foreign]);
+    }
+    await assert.rejects(stat(scratch), { code: "ENOENT" });
+  });
+}

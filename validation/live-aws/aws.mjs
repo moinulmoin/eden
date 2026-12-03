@@ -9,6 +9,9 @@ export const runKey = "dev.eden.harness.run";
 export const expiryKey = "dev.eden.harness.expires";
 export const managerValue = "eden-aws-live";
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+export class AwsScopeError extends Error {}
+export class AwsPageError extends Error {}
+export class EvidenceTimeout extends Error {}
 
 export function harnessTags(runId, expiresAt) {
   return { [managerKey]: managerValue, [runKey]: runId, [expiryKey]: expiresAt };
@@ -86,11 +89,13 @@ const loaders = {
 };
 
 export async function createAws(scope, profile) {
-  assert(!Object.keys(process.env).some((key) =>
-    /^(?:AWS_ENDPOINT_URL(?:_|$)|AWS_CA_BUNDLE$|AWS_CONFIG_FILE$|AWS_SHARED_CREDENTIALS_FILE$|NODE_EXTRA_CA_CERTS$)/iu.test(key)));
-  assert(process.env.NODE_TLS_REJECT_UNAUTHORIZED === undefined || process.env.NODE_TLS_REJECT_UNAUTHORIZED === "1");
+  if (Object.keys(process.env).some((key) =>
+    /^(?:AWS_ENDPOINT_URL(?:_|$)|AWS_CA_BUNDLE$|AWS_CONFIG_FILE$|AWS_SHARED_CREDENTIALS_FILE$|NODE_EXTRA_CA_CERTS$)/iu.test(key)) ||
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED !== undefined && process.env.NODE_TLS_REJECT_UNAUTHORIZED !== "1") {
+    throw new AwsScopeError("CLIENT_OVERRIDE");
+  }
   for (const key of ["AWS_REGION", "AWS_DEFAULT_REGION"]) {
-    assert(process.env[key] === undefined || process.env[key] === scope.region);
+    if (process.env[key] !== undefined && process.env[key] !== scope.region) throw new AwsScopeError("REGION_OVERRIDE");
   }
   const { fromIni } = await import("@aws-sdk/credential-providers");
   const clientConfig = {
@@ -112,13 +117,14 @@ export async function createAws(scope, profile) {
 }
 
 export async function pinScope(aws, scope) {
-  if (aws.region !== scope.region) throw new Error("SCOPE_MISMATCH");
+  if (aws.region !== scope.region) throw new AwsScopeError("REGION_MISMATCH");
   const identity = await aws.call("sts", "getCallerIdentity", {});
-  if (identity.Account !== scope.account || typeof identity.Arn !== "string" ||
+  if (identity?.Account !== scope.account) throw new AwsScopeError("ACCOUNT_MISMATCH");
+  if (typeof identity.Arn !== "string" ||
     !(identity.Arn.startsWith(`arn:aws:sts::${scope.account}:assumed-role/`) ||
       identity.Arn.startsWith(`arn:aws:iam::${scope.account}:user/`)) ||
     typeof identity.UserId !== "string" || !/^(?:AROA[A-Z0-9]+:.+|AIDA[A-Z0-9]+)$/u.test(identity.UserId)) {
-    throw new Error("SCOPE_MISMATCH");
+    throw new AwsScopeError("PRINCIPAL_UNSUPPORTED");
   }
   return identity.UserId.split(":")[0];
 }
@@ -136,12 +142,12 @@ export async function pages(aws, service, operation, input, key, requestToken = 
   let token;
   do {
     const page = await aws.call(service, operation, { ...input, ...(token === undefined ? {} : { [requestToken]: token }) });
-    assert(Array.isArray(page?.[key]), "Incomplete AWS page.");
+    if (!Array.isArray(page?.[key])) throw new AwsPageError("PAGE_ITEMS_MISSING");
     results.push(...page[key]);
     token = page[responseToken];
-    if (page.IsTruncated !== undefined) assert(page.IsTruncated === (token !== undefined), "Incomplete AWS page.");
+    if (page.IsTruncated !== undefined && page.IsTruncated !== (token !== undefined)) throw new AwsPageError("PAGE_CURSOR_INVALID");
     if (token !== undefined) {
-      assert(typeof token === "string" && token.length > 0 && seen.size < 999 && !seen.has(token), "Incomplete AWS pagination.");
+      if (typeof token !== "string" || !token || seen.size >= 999 || seen.has(token)) throw new AwsPageError("PAGE_CURSOR_INVALID");
       seen.add(token);
     }
   } while (token !== undefined);
@@ -164,7 +170,7 @@ export async function until(read, { timeout = 180_000, interval = 2_000 } = {}) 
     if (Date.now() >= end) break;
     await delay(interval);
   } while (Date.now() <= end);
-  throw new Error("Evidence did not appear before the deadline.");
+  throw new EvidenceTimeout("Evidence did not appear before the deadline.");
 }
 
 export function entrypoint(url) {
