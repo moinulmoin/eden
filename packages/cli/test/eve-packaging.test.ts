@@ -4,6 +4,7 @@ import {
 import {
   access,
   chmod,
+  lstat,
   mkdtemp,
   mkdir,
   readFile,
@@ -699,11 +700,9 @@ describe("Eve project snapshot/build boundary", () => {
     const artifacts = await createRoot("eden-eve-package-artifacts-");
     await writeProject(root);
     await writeFile(join(root, ".env"), "RUNTIME_SECRET=do-not-copy\n", "utf8");
-    await writeFile(
-      join(root, "runtime.secret"),
-      "RUNTIME_SECRET=do-not-copy\n",
-      "utf8",
-    );
+    const envFile = join(root, "runtime.secret");
+    await writeFile(envFile, "RUNTIME_SECRET=do-not-copy\n", "utf8");
+    const { dev, ino } = await lstat(envFile, { bigint: true });
     await mkdir(join(root, ".eden/generations/old"), { recursive: true });
     await writeFile(join(root, ".eden/generations/old/CURRENT"), "old\n", "utf8");
     await mkdir(join(root, "node_modules"), { recursive: true });
@@ -714,7 +713,8 @@ describe("Eve project snapshot/build boundary", () => {
       projectRoot: root,
       artifactRoot: join(artifacts, "generation-one"),
       runtimeConfig: {
-        envFilePath: join(root, "runtime.secret"),
+        envFilePath: envFile,
+        envFileIdentity: { dev, ino },
         inputIdentity: "runtime-input-v1",
         redactionRegistered: true,
       },
@@ -725,6 +725,9 @@ describe("Eve project snapshot/build boundary", () => {
     const snapshotPath = result.snapshot?.path as string;
     expect(await readFile(join(snapshotPath, "package.json"), "utf8")).toContain(
       "eve-fixture",
+    );
+    await expect(readFile(join(snapshotPath, "src/index.ts"), "utf8")).resolves.toBe(
+      "export const value = 1;\n",
     );
     await expect(readFile(join(snapshotPath, ".env"), "utf8")).rejects.toMatchObject({
       code: "ENOENT",
@@ -1631,4 +1634,3 @@ export const environment = DefaultSandbox.environment();
     expect(result.error?.remediation).toContain("pnpm-workspace.yaml");
   });
 });
-

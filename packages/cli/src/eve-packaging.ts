@@ -5,10 +5,12 @@ import {
 import {
   execFile,
 } from "node:child_process";
+import { constants } from "node:fs";
 import {
   chmod,
   lstat,
   mkdir,
+  open,
   readFile,
   readlink,
   readdir,
@@ -23,6 +25,7 @@ import { dockerInspectAbsent } from "./eve-docker-inspect.js";
 import {
   EVE_HOST_ENVIRONMENT as HOST_ENVIRONMENT,
   EVE_START_COMMAND as START_COMMAND,
+  type EveRuntimeFileIdentity,
   type EveRuntimeInputIdentity,
 } from "./eve-runtime-config.js";
 import type { EveGenerationStateWriter } from "./eve-target-state.js";
@@ -44,6 +47,7 @@ export type EvePackagingCode =
   | "DEPENDENCY_AMBIGUITY"
   | "SOURCE_RACE"
   | "EVE_BUILD_FAILED"
+  | "EVE_ENV_FILE_SOURCE_ALIAS"
   | "EVE_SANDBOX_PROVIDER"
   | "UNSUPPORTED_EVE_OUTPUT"
   | "RUNTIME_CLOSURE_INCOMPLETE"
@@ -60,6 +64,7 @@ export interface EveRuntimeConfigExclusion {
    * to exclude it from a copied snapshot and never opens or stats it.
    */
   readonly envFilePath?: string;
+  readonly envFileIdentity?: EveRuntimeFileIdentity;
   /**
    * The deployment-safety seam owns this identity. It may represent the
    * explicit env file and parsed runtime configuration without exposing values.
@@ -726,6 +731,7 @@ function isPathExcluded(
 async function readStableFile(
   path: string,
   containmentRoot?: string,
+  envFileIdentity?: EveRuntimeFileIdentity,
 ): Promise<StableFile> {
   const canonicalRoot = containmentRoot === undefined
     ? undefined
@@ -746,7 +752,7 @@ async function readStableFile(
       remediation: "Retry only after the selected source tree is quiescent.",
     });
   }
-  const before = await lstat(path).catch(() => undefined);
+  const before = await lstat(path, { bigint: true }).catch(() => undefined);
   if (
     before === undefined ||
     !before.isFile() ||
@@ -759,13 +765,47 @@ async function readStableFile(
       remediation: "Replace the input with a readable regular file inside the selected project root.",
     });
   }
-  const bytes = await readFile(path);
-  const secondRead = await readFile(path).catch(() => undefined);
-  const after = await lstat(path).catch(() => undefined);
+  const readOpenedFile = async (): Promise<Buffer | undefined> => {
+    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const opened = await handle.stat({ bigint: true });
+      if (!opened.isFile()) return undefined;
+      if (envFileIdentity !== undefined && opened.dev === envFileIdentity.dev && opened.ino === envFileIdentity.ino) {
+        throw new EvePackagingError({
+          code: "EVE_ENV_FILE_SOURCE_ALIAS",
+          subject: "runtime configuration",
+          reason: "A project source file is the same file as the explicit --env-file.",
+          remediation: "Remove hard links to the env file from the project source, then rerun the same command.",
+        });
+      }
+      if (
+        opened.dev !== before.dev ||
+        opened.ino !== before.ino ||
+        opened.size !== before.size ||
+        opened.mode !== before.mode
+      ) return undefined;
+      return await handle.readFile();
+    } finally {
+      await handle.close();
+    }
+  };
+  const bytes = await readOpenedFile().catch((error: unknown) => {
+    if (
+      typeof error === "object" && error !== null && "code" in error &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP")
+    ) return undefined;
+    throw error;
+  });
+  const secondRead = bytes === undefined ? undefined : await readOpenedFile().catch((error: unknown) => {
+    if (error instanceof EvePackagingError) throw error;
+    return undefined;
+  });
+  const after = await lstat(path, { bigint: true }).catch(() => undefined);
   const parentAfter = containmentRoot === undefined
     ? undefined
     : await realpath(dirname(path)).catch(() => undefined);
   if (
+    bytes === undefined ||
     secondRead === undefined ||
     !bytes.equals(secondRead) ||
     after === undefined ||
@@ -786,7 +826,7 @@ async function readStableFile(
   }
   return {
     bytes,
-    mode: before.mode & 0o777,
+    mode: Number(before.mode & 0o777n),
     sha256: sha256(bytes),
   };
 }
@@ -872,7 +912,7 @@ async function captureInputs(
       }
       let stable: StableFile;
       try {
-        stable = await readStableFile(candidate, root);
+        stable = await readStableFile(candidate, root, runtimeConfig?.envFileIdentity);
       } catch (error: unknown) {
         if (
           relativePath === "pnpm-lock.yaml" &&
@@ -2486,6 +2526,7 @@ async function sourceRaceErrorIfChanged(
     );
   } catch (error: unknown) {
     if (error instanceof EvePackagingError) {
+      if (error.code === "EVE_ENV_FILE_SOURCE_ALIAS") return error;
       return new EvePackagingError({
         code: "SOURCE_RACE",
         subject: error.subject,
@@ -2537,8 +2578,9 @@ export async function buildEveProjectSnapshot(
     }
     if (
       options.runtimeConfig?.envFilePath !== undefined &&
-      options.runtimeConfig.inputIdentity === undefined &&
-      options.runtimeConfig.readInputIdentity === undefined
+      (options.runtimeConfig.envFileIdentity === undefined ||
+        (options.runtimeConfig.inputIdentity === undefined &&
+          options.runtimeConfig.readInputIdentity === undefined))
     ) {
       throw new EvePackagingError({
         code: "SECRET_EXCLUSION_FAILED",

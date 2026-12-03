@@ -80,10 +80,11 @@ test("versions and failure codes outside Eden's own are accepted only as other",
 
 test("each of Eden's own failure codes is accepted", async () => {
   const { points, send } = collector();
-  for (const failureCode of ["EVE_DESTROY_RECORD_UNPROVEN", "DEPLOY_INDETERMINATE", "WORLD_MIGRATION_FAILED"]) {
+  const codes = ["EVE_DESTROY_RECORD_UNPROVEN", "DEPLOY_INDETERMINATE", "WORLD_MIGRATION_FAILED", "EVE_ENV_FILE_SOURCE_ALIAS"];
+  for (const failureCode of codes) {
     expect((await send(JSON.stringify({ ...event, failureCode }))).status).toBe(204);
   }
-  expect(points).toHaveLength(3);
+  expect(points).toHaveLength(codes.length);
 });
 
 test("a body that is not exactly the CLI's serialization gets 400 and is not written", async () => {

@@ -15,6 +15,11 @@ readable only by you:
 chmod 600 ~/.config/my-agent/preview.env
 ```
 
+Both targets exclude the explicit env-file path from the source snapshot.
+Eden stops packaging if another included source file is the same file, such
+as a hard link. The error does not report either path, the file identity, or
+any values.
+
 How Eden handles it on Cloudflare:
 
 - **Validated before anything else.** The file must be a regular file (no

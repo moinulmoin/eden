@@ -4,6 +4,7 @@ import type * as TimersPromises from "node:timers/promises";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -1103,6 +1104,50 @@ describe("top-level Eden Deploy commands", () => {
     expect(output).toHaveLength(1);
     expect(errors).toEqual([]);
     expect(operations).toEqual(["exact-target-read"]);
+  });
+
+  test("refuses a source file with the same identity as --env-file before packaging", async () => {
+    const root = await createRoot();
+    await writeFile(join(root, "package.json"), JSON.stringify({
+      name: "eve-env-fixture",
+      packageManager: "pnpm@11.21.0",
+    }));
+    await writeFile(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    const envFile = join(root, "fixture.env");
+    const sampleValue = "synthetic-env-only-value";
+    await writeFile(envFile, `FIXTURE_VALUE=${sampleValue}\n`);
+    await link(envFile, join(root, "fixture-source.txt"));
+    const build = vi.fn<EveProjectBuilder["build"]>(async () => {
+      throw new Error("A refused source file must not reach the builder.");
+    });
+    const cloudflareRead = vi.fn(unreachedCloudflareRead);
+    const output: string[] = [];
+    const errors: string[] = [];
+
+    await expect(runEdenCli(["preflight", "--env-file", envFile, "--json"], {
+      cwd: root,
+      stdout: (line) => output.push(line),
+      stderr: (line) => errors.push(line),
+      eveControlPlane: { generationId: "generation-one", builder: { build }, cloudflareRead },
+    })).resolves.toBe(1);
+
+    expect(output).toHaveLength(1);
+    expect(errors).toEqual([]);
+    expect(JSON.parse(output[0] as string)).toMatchObject({
+      ok: false,
+      candidate: null,
+      checks: expect.arrayContaining([expect.objectContaining({
+        id: "EVE_ENV_FILE_SOURCE_ALIAS",
+        status: "failed",
+        remediation: "Remove hard links to the env file from the project source, then rerun the same command.",
+      })]),
+    });
+    expect(output[0]).not.toContain(sampleValue);
+    expect(output[0]).not.toContain("fixture-source.txt");
+    expect(build).not.toHaveBeenCalled();
+    expect(cloudflareRead).not.toHaveBeenCalled();
+    await expect(lstat(join(root, ".eden/eve-deploy/generations/generation-one")))
+      .rejects.toMatchObject({ code: "ENOENT" });
   });
 
   test("rejects a source race before any exact Cloudflare read", async () => {

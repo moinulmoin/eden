@@ -385,6 +385,12 @@ starts with `.env`, and any `credentials.json`, `service-account.json`,
 `*.tfvars`, `secrets.json`, `*.pem`, and `*.key` file. Public SSH keys
 (`*.pub`) are not excluded.
 
+Keep the env file outside the project and do not hard-link it into source.
+If an included source file points to the same file as `--env-file`, packaging
+fails with `EVE_ENV_FILE_SOURCE_ALIAS`. A match on the initial pass stops Eden
+before it creates the snapshot. When Eden revalidates an already built
+candidate before deployment, a new link fails the source-change check.
+
 `SECRET_EXCLUSION_FAILED` is a different failure: it is raised when the
 generated runtime closure (installed dependencies and the `eve build` output)
 contains such a credential or environment file, or contains a symbolic link

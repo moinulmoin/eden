@@ -409,12 +409,24 @@ A reserved name in the env file fails `VAL-SEC-001` with
 as blocked: `Reserved-name validation was blocked because explicit
 environment validation failed.` Fix the `VAL-SEC-001` failure and retry.
 
+### `EVE_ENV_FILE_SOURCE_ALIAS` — a source file points to the explicit env file
+
+`A project source file is the same file as the explicit --env-file.`
+If Eden finds it on the first pass, it stops before writing a snapshot or
+running the builder. Eden also refuses a candidate if it sees a match on a
+later pass. The explicit path itself is still skipped.
+
+Remove hard links to the env file from the project source, then rerun the
+same command. Keep the env file outside the project and outside source
+control.
+
 ### `VAL-SEC-003` and `SECRET_EXCLUSION_FAILED` — the generated runtime closure carries credential material
 
 `SECRET_EXCLUSION_FAILED` fires when the **generated** runtime closure —
 `node_modules`, `.output`, or `.eve/sandbox-cache` — contains credential or
 environment material, or a symbolic link that escapes the snapshot. It does
-not fire for the source tree, which Eden excludes by name. The check id is
+not fire for the source tree, where Eden checks file names and the explicit
+env-file identity before it creates the snapshot. The check id is
 `VAL-SEC-003` when the failure comes from the snapshot stage and
 `SECRET_EXCLUSION_FAILED` when it comes from the runtime-image stage.
 

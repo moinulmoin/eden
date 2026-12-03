@@ -2,9 +2,10 @@ import {
   createHash,
   randomUUID,
 } from "node:crypto";
+import { constants, type BigIntStats } from "node:fs";
 import {
   lstat,
-  readFile,
+  open,
 } from "node:fs/promises";
 import {
   resolve,
@@ -148,12 +149,15 @@ export interface RedactedRuntimeConfigSeam {
   readonly excludedFromBuildInputs: true;
 }
 
-interface EveRuntimeFileObservation {
+export interface EveRuntimeFileIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+}
+
+interface EveRuntimeFileObservation extends EveRuntimeFileIdentity {
   readonly path: string;
-  readonly dev: number;
-  readonly ino: number;
-  readonly mode: number;
-  readonly size: number;
+  readonly mode: bigint;
+  readonly size: bigint;
   readonly bytes: Buffer;
   readonly digest: string;
 }
@@ -162,24 +166,13 @@ function sha256(value: string | Uint8Array): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function isMissingError(error: unknown): boolean {
+function fileErrorCode(error: unknown): string | undefined {
   return (
     typeof error === "object" &&
     error !== null &&
     "code" in error &&
-    (error as { readonly code?: unknown }).code === "ENOENT"
-  );
-}
-
-function isPermissionError(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    ["EACCES", "EPERM", "EISDIR"].includes(
-      String((error as { readonly code?: unknown }).code),
-    )
-  );
+    typeof error.code === "string"
+  ) ? error.code : undefined;
 }
 
 function fileObservationMatches(
@@ -207,8 +200,8 @@ function invalidPathError(
 }
 
 async function observeEnvironmentFile(path: string): Promise<EveRuntimeFileObservation> {
-  const before = await lstat(path).catch((error: unknown) => {
-    if (isMissingError(error)) {
+  const before = await lstat(path, { bigint: true }).catch((error: unknown) => {
+    if (fileErrorCode(error) === "ENOENT") {
       throw new EveRuntimeConfigError({
         code: "EVE_ENV_FILE_NOT_FOUND",
         message: "The explicit Eve environment file does not exist.",
@@ -228,34 +221,40 @@ async function observeEnvironmentFile(path: string): Promise<EveRuntimeFileObser
     );
   }
 
-  let bytes: Buffer;
-  try {
-    bytes = await readFile(path);
-  } catch (error: unknown) {
+  const matches = (observed: BigIntStats | undefined): boolean =>
+    observed !== undefined &&
+    observed.isFile() &&
+    observed.dev === before.dev &&
+    observed.ino === before.ino &&
+    observed.mode === before.mode &&
+    observed.size === before.size;
+  const readObservedFile = async (): Promise<Buffer | undefined> => {
+    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!matches(await handle.stat({ bigint: true }))) return undefined;
+      return await handle.readFile();
+    } finally {
+      await handle.close();
+    }
+  };
+  const bytes = await readObservedFile().catch((error: unknown) => {
+    const code = fileErrorCode(error) ?? "";
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(code)) return undefined;
     throw new EveRuntimeConfigError({
-      code: isPermissionError(error)
+      code: ["EACCES", "EPERM", "EISDIR"].includes(code)
         ? "EVE_ENV_FILE_UNREADABLE"
         : "EVE_ENV_FILE_INVALID",
       message: "The explicit Eve environment file could not be read safely.",
       source: EVE_ENV_FILE_SOURCE,
     });
-  }
-
-  const secondBytes = await readFile(path).catch(() => undefined);
-  const after = await lstat(path).catch((error: unknown) => {
-    if (isMissingError(error)) return undefined;
-    return undefined;
   });
+  const secondBytes = bytes === undefined ? undefined : await readObservedFile().catch(() => undefined);
+  const after = await lstat(path, { bigint: true }).catch(() => undefined);
   if (
+    bytes === undefined ||
     secondBytes === undefined ||
     !bytes.equals(secondBytes) ||
-    after === undefined ||
-    !after.isFile() ||
-    after.isSymbolicLink() ||
-    after.dev !== before.dev ||
-    after.ino !== before.ino ||
-    after.mode !== before.mode ||
-    after.size !== before.size
+    !matches(after)
   ) {
     throw new EveRuntimeConfigError({
       code: "EVE_ENV_FILE_RACE",
@@ -507,6 +506,11 @@ export class EveRuntimeConfig {
 
   get inputPath(): string {
     return this.observation.path;
+  }
+
+  get inputFileIdentity(): EveRuntimeFileIdentity {
+    const { dev, ino } = this.observation;
+    return { dev, ino };
   }
 
   toJSON(): RedactedRuntimeConfigSeam {

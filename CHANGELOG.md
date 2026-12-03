@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Eden refuses to copy hard links to the explicit `--env-file` into a source
+  snapshot on any target.
+
 ## 0.17.1 — 2026-12-03
 
 Eve `1.7.0` compatibility and Docker instructions in the npm README.
