@@ -692,6 +692,33 @@ A sandbox that never prepares a template also leaves the deployed agent
 without one. Eden ships the prepared template at `/workspace/.eve/sandbox-cache`,
 and without it Eve's sandbox tools fail on the deployed agent.
 
+### `EVE_DOCKER_SANDBOX_POLICY` — internal build refused
+
+The Docker Linux sandbox is in development and is not available in a released Eden yet.
+
+The internal Docker build check refused the selected provider, dependency
+pins, or prepared template. Restore the literal Eden Docker sandbox module
+and exact published production dependency, regenerate the lockfile with
+Eve 1.7.0 and Postgres World 5.5.2, then retry `eden preflight` on Docker.
+Released Eden still requires JustBash.
+
+The unreleased provider can also receive these broker errors. The names
+below use the `EVE_DOCKER_SANDBOX_` prefix.
+
+| Suffix | Next action |
+| --- | --- |
+| `UNAUTHORIZED` | Restore the matching Eve and broker generation. |
+| `POLICY` | Restore the supported sandbox module, protocol, and egress policy. |
+| `GONE` | Start a new Eve session. |
+| `BUSY` | Retry after the active sandbox operation finishes. |
+| `LIMIT` | Reduce sandbox work or transfer size, or end unused sessions. |
+| `TIMEOUT` | Shorten the command and run it again explicitly. |
+| `IO` | Check the sandbox path, permissions, and worker status. |
+| `DISK` | Free storage on the Docker engine. |
+| `FENCED` | Reconcile the broker and have the Docker operator restore admission. |
+| `OWNERSHIP` | Check the Docker objects against the ledger receipts before retrying. |
+| `INDETERMINATE` | Inspect the Docker engine and ledger and reconcile before retrying. |
+
 ### `UNSUPPORTED_HOST_REQUIREMENT`
 
 The project needs a host capability outside Eden's Linux/amd64 Container

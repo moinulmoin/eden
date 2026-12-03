@@ -4,6 +4,7 @@
     { "path": "./packages/world-cloudflare" },
     { "path": "./packages/runtime-cloudflare" },
     { "path": "./packages/cli" },
+    { "path": "./packages/sandbox-docker" },
     { "path": "./telemetry" }
   ]
 }

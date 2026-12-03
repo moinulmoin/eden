@@ -1,0 +1,46 @@
+name: Docker sandbox build proof
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/docker-sandbox-build.yml'
+      - 'packages/sandbox-docker/**'
+      - 'packages/cli/src/eve-docker-sandbox-build.ts'
+      - 'packages/cli/src/eve-packaging.ts'
+      - 'validation/docker-sandbox/**'
+      - 'validation/eve-compat/latest/**'
+      - 'pnpm-lock.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  socket-free-eve-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+      - name: Build and stage the unpublished provider
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm run build
+          project="$RUNNER_TEMP/eden-docker-sandbox-build"
+          mkdir "$project"
+          node validation/docker-sandbox/real-build.mjs stage "$project"
+          package="$(pnpm --filter @moinulmoin/eden-sandbox-docker pack --pack-destination "$RUNNER_TEMP" --json | jq -er .filename)"
+          pnpm --dir "$project" add --save-exact "$package"
+      - name: Prepare and verify offline with no Docker socket
+        run: |
+          project="$RUNNER_TEMP/eden-docker-sandbox-build"
+          docker run --rm --name eden-sbx-eden-58-build --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev \
+            --mount "type=bind,source=$project,target=/app" --workdir /app --env HOME=/tmp --env EVE_TELEMETRY_DISABLED=1 \
+            node:24-bookworm@sha256:cc20f01f0ea153efb1ec65804424f45637920784bba93874171d228c386fcb5f \
+            sh -eu -c 'test ! -e /var/run/docker.sock; ./node_modules/.bin/eve build'
+          node validation/docker-sandbox/real-build.mjs verify "$project"

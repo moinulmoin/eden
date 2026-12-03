@@ -1,0 +1,46 @@
+{
+  "name": "@moinulmoin/eden-sandbox-docker",
+  "version": "0.17.1",
+  "description": "Eve sandbox provider for Eden's local Docker target.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "types": "./dist/index.d.ts",
+  "module": "./dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "peerDependencies": {
+    "eve": "1.7.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.0.0",
+    "eve": "1.7.0"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --pretty false",
+    "lint": "eslint src --max-warnings 0",
+    "test": "pnpm --dir ../.. exec vitest run packages/sandbox-docker/test --maxWorkers=1",
+    "prepack": "pnpm run build"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/moinulmoin/eden.git",
+    "directory": "packages/sandbox-docker"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
