@@ -704,8 +704,10 @@ Pass `target: "docker"` and the exact `dockerProviderVersion` in its
 `sandboxPolicy`. The public `eden preflight` command does not pass that
 policy; use explicit JustBash for public preflight.
 
-The unreleased provider can also receive these broker errors. The names
-below use the `EVE_DOCKER_SANDBOX_` prefix.
+The internal broker also uses the `EVE_DOCKER_SANDBOX_` codes below.
+Use the broker and engine for the exact target. Keep the ledger if a
+mutation is uncertain. `INCOMPLETE` is returned only by private admin
+operations; the other codes can reach the provider.
 
 | Suffix | Next action |
 | --- | --- |
@@ -716,10 +718,11 @@ below use the `EVE_DOCKER_SANDBOX_` prefix.
 | `LIMIT` | Reduce sandbox work or transfer size, or end unused sessions. |
 | `TIMEOUT` | Shorten the command and run it again explicitly. |
 | `IO` | Check the sandbox path, permissions, and worker status. |
-| `DISK` | Free storage on the Docker engine. |
+| `DISK` | Free storage on the Docker engine. The storage reserve is not a per-session quota. |
 | `FENCED` | Reconcile the broker and have the Docker operator restore admission. |
 | `OWNERSHIP` | Check the Docker objects against the ledger receipts before retrying. |
-| `INDETERMINATE` | Inspect the Docker engine and ledger and reconcile before retrying. |
+| `INCOMPLETE` | Destroy the sandbox target using the exact Docker receipts before retrying. |
+| `INDETERMINATE` | Inspect the Docker engine and ledger and reconcile before retrying. Never replay an uncertain command. |
 
 ### `UNSUPPORTED_HOST_REQUIREMENT`
 
@@ -2198,27 +2201,6 @@ are not CLI deploy results.
 
 The proxy closes an already open tunnel when it hits its byte or time
 limit. It cannot send an HTTP error inside that tunnel.
-
-## Docker Linux sandbox broker codes (internal)
-
-The Docker Linux sandbox is in development and is not available in a released Eden yet.
-
-These codes come from the internal broker, not the Eden CLI. Use the exact
-broker and engine for the target. Keep the ledger if a mutation is uncertain.
-
-| Code | What to do |
-| --- | --- |
-| `EVE_DOCKER_SANDBOX_UNAUTHORIZED` | Restore the matching Eve and broker generation. |
-| `EVE_DOCKER_SANDBOX_POLICY` | Restore the supported sandbox module, protocol and egress policy. |
-| `EVE_DOCKER_SANDBOX_GONE` | Start a new Eve session. |
-| `EVE_DOCKER_SANDBOX_BUSY` | Retry after the active sandbox operation finishes. |
-| `EVE_DOCKER_SANDBOX_LIMIT` | Reduce sandbox work or transfer size, or end unused sessions. |
-| `EVE_DOCKER_SANDBOX_TIMEOUT` | Shorten the command and run it again explicitly. |
-| `EVE_DOCKER_SANDBOX_IO` | Check the sandbox path, permissions and worker status. |
-| `EVE_DOCKER_SANDBOX_DISK` | Free storage on the Docker engine. The storage reserve is not a per-session quota. |
-| `EVE_DOCKER_SANDBOX_FENCED` | Ask the Docker operator to reconcile the broker and restore admission. |
-| `EVE_DOCKER_SANDBOX_OWNERSHIP` | Check the Docker objects against the ledger receipts before retrying. |
-| `EVE_DOCKER_SANDBOX_INDETERMINATE` | Inspect the Docker engine and ledger; reconcile before retrying. Never replay an uncertain command. |
 
 ## AWS codes (internal)
 

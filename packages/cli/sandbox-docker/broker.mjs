@@ -9,11 +9,9 @@ import { Broker } from "./broker-core.mjs";
 import { Docker } from "./engine.mjs";
 import { Ledger } from "./ledger.mjs";
 import {
-  ADMIN, BROKER_PORT, CONFIG, HASH, LEDGER, TOKEN, bodyLimit, isOperation, largeOperation, matches,
+  ADMIN, ADMIN_OPS, BROKER_PORT, CONFIG, HASH, LEDGER, TOKEN, bodyLimit, isOperation, largeOperation, matches,
   parseJson, readBytes, requireThat, safeError, validateConfig, validateRequest,
 } from "./protocol.mjs";
-
-const localOps = new Set(["status", "reconcile", "canaries", "admit", "fence", "drain"]);
 
 function json(res, status, value) {
   if (res.destroyed) return;
@@ -104,9 +102,11 @@ export async function serve(configuration, token, options = {}) {
   const admin = createServer(httpOptions, async (req, res) => {
     try {
       const op = req.url?.slice(1);
-      requireThat(req.method === "POST" && localOps.has(op));
+      requireThat(req.method === "POST" && ADMIN_OPS.has(op));
       const data = op === "canaries" ? await jsonBody(req, 8192) : undefined;
-      json(res, 200, await broker.serial(() => broker.admin(op, data)));
+      const payload = op === "status" ? broker.status() : op === "drain" ? await broker.drain() :
+        await broker.serial(() => broker.admin(op, data));
+      json(res, 200, payload);
     } catch (error) {
       fail(res, error);
     }
@@ -137,26 +137,43 @@ export async function serve(configuration, token, options = {}) {
       }
     }).finally(() => { sweeping = false; });
   }, options.sweepMs ?? 15_000).unref();
+  let closing;
   return {
     port: server.address().port,
-    close: async () => {
+    close: () => {
+      if (closing) return closing;
       clearInterval(sweep);
-      await Promise.all([admin, server].map((listener) => new Promise((resolve) => {
+      const writes = ledger.close();
+      for (const command of broker.active.values()) command.controller.abort();
+      closing = Promise.all([writes, ...[admin, server].map((listener) => new Promise((resolve) => {
         listener.close(resolve);
         listener.closeAllConnections();
-      })));
+      }))]);
+      return closing;
     },
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+export async function runBroker(options = {}) {
+  const stopping = new AbortController();
+  process.on("SIGTERM", () => {
+    if (stopping.signal.aborted) return;
+    setTimeout(() => process.exit(1), 7500).unref();
+    stopping.abort();
+  });
   try {
     process.umask(0o077);
     const mounts = await readFile("/proc/self/mountinfo", "utf8");
     requireThat(mounts.split("\n").some((line) => line.split(" ")[4] === LEDGER), "OWNERSHIP");
-    await serve(parseJson(Buffer.from(process.env[CONFIG] ?? "")), process.env[TOKEN]);
+    if (stopping.signal.aborted) return;
+    const service = await serve(parseJson(Buffer.from(process.env[CONFIG] ?? "")), process.env[TOKEN], options);
+    if (!stopping.signal.aborted) await once(stopping.signal, "abort");
+    await service.close();
+    process.exit(0);
   } catch (error) {
     process.stderr.write(`${JSON.stringify({ error: safeError(error).wire })}\n`);
     process.exitCode = 1;
   }
 }
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await runBroker();

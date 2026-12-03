@@ -22,9 +22,12 @@ export const INPUT_LIMIT = 64 * 1024;
 export const FILE_LIMIT = 1024;
 export const WORKER_LIMIT = 4;
 export const SESSION_LIMIT = 64;
+export const CANARY_LIMIT = 2;
 export const IDLE_MS = 5 * 60_000;
 export const COMMAND_MS = 10 * 60_000;
 export const FILE_MS = 60_000;
+export const ADMIN_OPS = new Set(["status", "reconcile", "canaries", "admit", "fence", "drain", "disk", "promotion"]);
+export const IDENTITY_FIELDS = ["version", "engineId", "projectId", "environment", "name", "instance", "egress"];
 
 export const hash = (value) => createHash("sha256").update(value).digest("hex");
 export const nonce = () => randomBytes(16).toString("hex");
@@ -44,6 +47,7 @@ const errors = {
   DISK: [507, "The Docker storage reserve was reached.", "Free storage on the Docker engine."],
   FENCED: [503, "The broker is not admitting this request.", "Reconcile the broker and restore admission from the Docker operator."],
   OWNERSHIP: [409, "The broker could not prove exact sandbox ownership.", "Check the Docker objects against the ledger receipts before retrying."],
+  INCOMPLETE: [409, "The sandbox ledger has a contained, incomplete workspace.", "Destroy the sandbox target using the exact Docker receipts before retrying."],
   INDETERMINATE: [503, "The outcome could not be proved from Docker and the ledger.", "Inspect the Docker engine and ledger; reconcile before retrying."],
 };
 
@@ -86,14 +90,23 @@ const state = (value) => fields(value, ["version", "handle"]) && value.version =
 export const absolutePath = (path) => clean(path) && Buffer.byteLength(path) <= 1024 &&
   (path === ROOT || (path.startsWith(`${ROOT}/`) && canonicalParts(path.slice(ROOT.length + 1))));
 
-export function validateConfig(value) {
-  requireThat(fields(value, ["version", "engineId", "projectId", "environment", "name", "instance", "egress", "workerImageId", "proxyIpc"]) &&
-    value.version === 1 && matches(value.engineId, /^[a-zA-Z0-9:_-]{8,128}$/u) &&
+export function identityOf(value) {
+  return Object.fromEntries(IDENTITY_FIELDS.map((field) => [field, value[field]]));
+}
+
+export function validateIdentity(value, kind = "POLICY") {
+  requireThat(fields(value, IDENTITY_FIELDS) && value.version === 1 && matches(value.engineId, /^[a-zA-Z0-9:_-]{8,128}$/u) &&
     matches(value.projectId, HASH) && ["preview", "production"].includes(value.environment) &&
     matches(value.name, /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u) && matches(value.instance, NONCE) &&
-    EGRESS.has(value.egress) && matches(value.workerImageId, IMAGE) &&
+    EGRESS.has(value.egress), kind);
+  return value;
+}
+
+export function validateConfig(value) {
+  requireThat(fields(value, [...IDENTITY_FIELDS, "workerImageId", "proxyIpc"]) && matches(value.workerImageId, IMAGE) &&
     (value.egress === "none" ? value.proxyIpc === null :
       fields(value.proxyIpc, ["birth"]) && matches(value.proxyIpc.birth, NONCE)));
+  validateIdentity(identityOf(value));
   return value;
 }
 

@@ -27,6 +27,7 @@ export async function fakeEngine(socketPath) {
   const execs = new Map();
   const faults = {
     createVolume: false, createWorker: false, deleteVolume: false, blockedDelete: false, blockedKill: false, pauseVolume: null,
+    pauseList: null, workerRemoved: null, startWorker: false,
   };
   let pinned = engineId;
   let n = 0;
@@ -45,6 +46,8 @@ export async function fakeEngine(socketPath) {
     const url = new URL(req.url, "http://engine.invalid");
     const path = decodeURIComponent(url.pathname.slice(api.length));
     const filters = JSON.parse(url.searchParams.get("filters") ?? "{}");
+    const label = filters.label?.[0]?.split("=");
+    const hasLabel = (labels) => !label || labels?.[label[0]] === label[1];
     const collect = async () => {
       const parts = [];
       for await (const part of req) parts.push(part);
@@ -60,14 +63,18 @@ export async function fakeEngine(socketPath) {
         return marshal(res, 200, { Id: workerImage, Os: "linux", Config: { Env: imageEnv, Labels: {} } });
       }
       if (req.method === "GET" && path === "/volumes") return marshal(res, 200, {
-        Volumes: [...volumes.values()].filter((v) => v.Name.includes(filters.name?.[0] ?? "")),
+        Volumes: [...volumes.values()].filter((v) => v.Name.includes(filters.name?.[0] ?? "") && hasLabel(v.Labels)),
       });
-      if (req.method === "GET" && path === "/containers/json") return marshal(res, 200,
-        [...containers.values()].filter((c) => filters.name ? c.Name.includes(filters.name[0]) :
-          c.Mounts.some((m) => m.Type === "volume" && m.Name === filters.volume[0]))
-          .map(({ Id, Name, Mounts }) => ({ Id, Names: [Name], Mounts })));
+      if (req.method === "GET" && path === "/containers/json") {
+        if (faults.pauseList) await faults.pauseList(filters);
+        return marshal(res, 200, [...containers.values()].filter((c) => hasLabel(c.Config.Labels) &&
+          (!filters.name || c.Name.includes(filters.name[0])) &&
+          (!filters.volume || c.Mounts.some((m) => m.Type === "volume" && m.Name === filters.volume[0])))
+          .map(({ Id, Name, Mounts, Config }) => ({ Id, Names: [Name], Mounts, Labels: Config.Labels })));
+      }
       if (req.method === "POST" && path === "/volumes/create") {
         const body = await collect();
+        if (faults.createVolume === "absent") return marshal(res, 500);
         const { Name, Driver, DriverOpts, Labels } = body;
         const value = { Name, Driver, Scope: "local", Labels, Options: DriverOpts, files: new Map() };
         if (!volumes.has(Name)) volumes.set(Name, value);
@@ -77,6 +84,7 @@ export async function fakeEngine(socketPath) {
       }
       if (req.method === "POST" && path === "/containers/create") {
         const body = await collect();
+        if (faults.createWorker === "absent") return marshal(res, 500);
         const Id = idOf(++n);
         const { image, Image, HostConfig, ...options } = body;
         if (image || !Image) return marshal(res, 400);
@@ -113,6 +121,7 @@ export async function fakeEngine(socketPath) {
         if (!target) return marshal(res, 404);
         if (req.method === "GET" && op === "json") return marshal(res, 200, target);
         if (req.method === "POST" && op === "start") {
+          if (faults.startWorker) return marshal(res, 500);
           target.State.Running = true;
           return marshal(res, 204);
         }
@@ -128,6 +137,7 @@ export async function fakeEngine(socketPath) {
         }
         if (req.method === "DELETE" && !target.State.Running) {
           containers.delete(target.Id);
+          faults.workerRemoved?.(target);
           return marshal(res, 204);
         }
       }

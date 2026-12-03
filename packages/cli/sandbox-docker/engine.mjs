@@ -29,10 +29,12 @@ export class Docker {
     this.images = new Map();
   }
 
-  async call(method, path, data, { absent = false, statuses = [200, 201, 204] } = {}) {
+  async call(method, path, data, { absent = false, statuses = [200, 201, 204], signal } = {}) {
+    requireThat(!signal?.aborted, "INDETERMINATE");
     const body = data === undefined ? undefined : JSON.stringify(data);
+    const timeout = AbortSignal.timeout(TIMEOUT);
     const options = {
-      method, path: API + path, socketPath: this.socket, agent: false, signal: AbortSignal.timeout(TIMEOUT),
+      method, path: API + path, socketPath: this.socket, agent: false, signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: body === undefined ? {} : { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
     };
     try {
@@ -54,8 +56,8 @@ export class Docker {
     }
   }
 
-  async pin(capabilities = false) {
-    const info = await this.call("GET", "/info");
+  async pin(capabilities = false, signal) {
+    const info = await this.call("GET", "/info", undefined, { signal });
     requireThat(info.ID === this.config.engineId && info.OSType === "linux", "OWNERSHIP",
       "The socket does not identify the recorded Linux Docker engine.");
     if (capabilities) {
@@ -82,42 +84,63 @@ export class Docker {
     };
   }
 
-  inspectContainer(name) {
-    return this.call("GET", `/containers/${encoded(name)}/json`, undefined, { absent: true });
+  inspectContainer(name, signal) {
+    return this.call("GET", `/containers/${encoded(name)}/json`, undefined, { absent: true, signal });
   }
 
-  inspectVolume(name) {
-    return this.call("GET", `/volumes/${encoded(name)}`, undefined, { absent: true });
+  inspectVolume(name, signal) {
+    return this.call("GET", `/volumes/${encoded(name)}`, undefined, { absent: true, signal });
   }
 
-  listContainers(key, value) {
-    return this.call("GET", `/containers/json?all=1&filters=${selector(key, value)}`);
+  listContainers(key, value, signal) {
+    return this.call("GET", `/containers/json?all=1&filters=${selector(key, value)}`, undefined, { signal });
   }
 
-  async consumers(name) {
-    const listed = await this.listContainers("volume", name);
+  async consumers(name, signal) {
+    const listed = await this.listContainers("volume", name, signal);
     requireThat(Array.isArray(listed) && listed.every((item) => matches(item.Id, HASH) && Array.isArray(item.Mounts)), "INDETERMINATE");
     return listed.filter((item) => item.Mounts.some((mount) => mount.Type === "volume" && mount.Name === name))
       .map((item) => item.Id);
   }
 
-  async inventory(rows) {
+  async inventory(rows, signal, disputed) {
     const workerPrefix = `${this.name("worker")}-`;
     const volumePrefix = `${this.name("workspace")}-`;
-    const containers = await this.listContainers("name", workerPrefix);
-    const volumes = await this.call("GET", `/volumes?filters=${selector("name", volumePrefix)}`);
-    requireThat(Array.isArray(containers) && (volumes.Volumes === null || Array.isArray(volumes.Volumes)), "INDETERMINATE");
-    for (const item of containers) {
-      for (const name of item.Names ?? []) {
-        if (!name.startsWith(`/${workerPrefix}`)) continue;
-        const row = rows.get(name.slice(workerPrefix.length + 1));
-        requireThat(row?.worker?.stage === "created" && row.worker.id === item.Id, "OWNERSHIP");
+    const label = `dev.eden.instance=${this.config.instance}`;
+    const labeled = (labels, role) => labels?.["dev.eden.instance"] === this.config.instance && labels["dev.eden.role"] === role;
+    const [workerNames, workerLabels, volumeNames, volumeLabels] = await Promise.all([
+      this.listContainers("name", workerPrefix, signal), this.listContainers("label", label, signal),
+      this.call("GET", `/volumes?filters=${selector("name", volumePrefix)}`, undefined, { signal }),
+      this.call("GET", `/volumes?filters=${selector("label", label)}`, undefined, { signal }),
+    ]);
+    for (const containers of [workerNames, workerLabels]) {
+      requireThat(Array.isArray(containers), "INDETERMINATE");
+      for (const item of containers) {
+        requireThat(matches(item?.Id, HASH) && Array.isArray(item.Names) && item.Names.every((name) => typeof name === "string"),
+          "INDETERMINATE");
+        const names = item.Names.filter((name) => name.startsWith(`/${workerPrefix}`));
+        if (names.length === 0 && !labeled(item.Labels, "worker")) continue;
+        requireThat(names.length === 1, "OWNERSHIP");
+        const hash = names[0].slice(workerPrefix.length + 1);
+        if (disputed?.has(hash)) continue;
+        const row = rows.get(hash);
+        requireThat(row?.worker?.stage === "created" && row.worker.id === item.Id &&
+          Object.entries(this.labels("worker", row.worker.birth, hash)).every(([key, value]) => item.Labels?.[key] === value),
+        "OWNERSHIP");
       }
     }
-    for (const item of volumes.Volumes ?? []) {
-      if (!item.Name.startsWith(volumePrefix)) continue;
-      const row = rows.get(item.Name.slice(volumePrefix.length));
-      requireThat(row?.volume === "created", "OWNERSHIP");
+    for (const volumes of [volumeNames, volumeLabels]) {
+      requireThat(volumes?.Volumes === null || Array.isArray(volumes?.Volumes), "INDETERMINATE");
+      for (const item of volumes.Volumes ?? []) {
+        requireThat(typeof item?.Name === "string", "INDETERMINATE");
+        if (!item.Name.startsWith(volumePrefix) && !labeled(item.Labels, "workspace")) continue;
+        requireThat(item.Name.startsWith(volumePrefix), "OWNERSHIP");
+        const hash = item.Name.slice(volumePrefix.length);
+        if (disputed?.has(hash)) continue;
+        const row = rows.get(hash);
+        requireThat(row?.volume === "created", "OWNERSHIP");
+        this.verifyVolume(item, "workspace", row.birth, row.hash);
+      }
     }
   }
 
@@ -130,10 +153,10 @@ export class Docker {
     if (birth !== null) this.verifyVolume(await this.inspectVolume(this.name("proxy-ipc")), "proxy-ipc", birth);
   }
 
-  async workspace(row, workerId) {
+  async workspace(row, workerId, signal) {
     const name = this.name("workspace", row.hash);
-    const volume = await this.inspectVolume(name);
-    const consumers = await this.consumers(name);
+    const volume = await this.inspectVolume(name, signal);
+    const consumers = await this.consumers(name, signal);
     requireThat(consumers.every((id) => workerId !== undefined && id === workerId) &&
       (workerId === undefined || consumers.length === 1), "OWNERSHIP");
     if (!volume) {
@@ -185,9 +208,9 @@ export class Docker {
     };
   }
 
-  async image(id) {
+  async image(id, signal) {
     if (!this.images.has(id)) {
-      const image = await this.call("GET", `/images/${encoded(id)}/json`);
+      const image = await this.call("GET", `/images/${encoded(id)}/json`, undefined, { signal });
       requireThat(matches(id, IMAGE) && image.Id === id && image.Os === "linux" &&
         Array.isArray(image.Config?.Env) && empty(image.Config.Volumes), "OWNERSHIP",
       "The exact worker image configuration could not be proved.");
@@ -196,9 +219,9 @@ export class Docker {
     return this.images.get(id);
   }
 
-  async verifyWorker(row, actual) {
+  async verifyWorker(row, actual, signal) {
     const spec = this.workerSpec(row);
-    const image = await this.image(spec.Image);
+    const image = await this.image(spec.Image, signal);
     const { Config: config, State: state, HostConfig: host, Mounts: mounts, NetworkSettings: net } = actual;
     requireThat(config && state && host && net && actual.Image === spec.Image && actual.Id === row.worker.id &&
       actual.Name === `/${this.name("worker", row.hash)}` &&
@@ -226,13 +249,34 @@ export class Docker {
     return actual;
   }
 
-  async worker(row) {
-    const named = await this.inspectContainer(this.name("worker", row.hash));
+  async worker(row, signal) {
+    const named = await this.inspectContainer(this.name("worker", row.hash), signal);
     const id = row.worker?.stage === "created" ? row.worker.id : undefined;
-    const found = id === undefined ? undefined : await this.inspectContainer(id);
+    const found = id === undefined ? undefined : await this.inspectContainer(id, signal);
     if (!named && !found) return undefined;
     requireThat(found && named?.Id === id, "OWNERSHIP");
-    return this.verifyWorker(row, found);
+    return this.verifyWorker(row, found, signal);
+  }
+
+  async recoverCreate(row) {
+    const named = await this.inspectContainer(this.name("worker", row.hash));
+    if (row.volume === "intent") {
+      requireThat(!named, "OWNERSHIP");
+      const volume = await this.workspace({ ...row, volume: "created" });
+      return { volume: volume ? "created" : "not-created" };
+    }
+    requireThat(row.worker?.stage === "intent", "INDETERMINATE");
+    if (!named) {
+      await this.workspace(row);
+      return { worker: { ...row.worker, stage: "not-created" } };
+    }
+    requireThat(matches(named.Id, HASH), "INDETERMINATE");
+    const worker = { ...row.worker, stage: "created", id: named.Id };
+    const recovered = { ...row, worker };
+    requireThat(await this.worker(recovered), "INDETERMINATE");
+    requireThat(await this.workspace(recovered, worker.id), "OWNERSHIP");
+    await this.proxy(worker.proxyBirth);
+    return { worker };
   }
 
   async createWorker(row) {
@@ -251,18 +295,18 @@ export class Docker {
     requireThat((await this.worker(row))?.State.Running, "INDETERMINATE");
   }
 
-  async removeWorker(row) {
-    await this.pin();
-    const worker = await this.worker(row);
+  async removeWorker(row, signal) {
+    await this.pin(false, signal);
+    const worker = await this.worker(row, signal);
     if (!worker) return;
     if (worker.State.Running) {
-      await this.call("POST", `/containers/${worker.Id}/kill?signal=SIGKILL`).catch(() => {});
-      const after = await this.worker(row);
+      await this.call("POST", `/containers/${worker.Id}/kill?signal=SIGKILL`, undefined, { signal }).catch(() => {});
+      const after = await this.worker(row, signal);
       if (!after) return;
       requireThat(!after.State.Running, "INDETERMINATE");
     }
-    await this.call("DELETE", `/containers/${worker.Id}?v=false&force=false`, undefined, { absent: true }).catch(() => {});
-    requireThat(!(await this.worker(row)), "INDETERMINATE");
+    await this.call("DELETE", `/containers/${worker.Id}?v=false&force=false`, undefined, { absent: true, signal }).catch(() => {});
+    requireThat(!(await this.worker(row, signal)), "INDETERMINATE");
   }
 
   async exec(worker, args, stdin, signal, env = []) {
@@ -270,7 +314,7 @@ export class Docker {
       Cmd: [NODE, `${PROGRAM}/worker-exec.mjs`, ...args],
       User: "1000:1000", WorkingDir: ROOT, Privileged: false, Tty: false,
       AttachStdin: stdin, AttachStdout: true, AttachStderr: true, Env: env,
-    })).Id;
+    }, { signal })).Id;
     requireThat(matches(id, HASH) && !signal.aborted, "INDETERMINATE");
     const body = JSON.stringify({ Detach: false, Tty: false });
     const socket = await new Promise((resolve, reject) => {
@@ -304,7 +348,7 @@ export class Docker {
       socket,
       frames: dockerFrames(socket),
       finished: async () => {
-        const status = await this.call("GET", `/exec/${id}/json`);
+        const status = await this.call("GET", `/exec/${id}/json`, undefined, { signal });
         requireThat(status.ID === id && status.ContainerID === worker && status.Running === false &&
           status.ExitCode === 0, "INDETERMINATE");
       },

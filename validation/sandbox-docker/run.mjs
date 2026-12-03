@@ -20,6 +20,7 @@ const volumes = new Set();
 const networks = new Map();
 const images = new Map();
 const tokens = [];
+const canarySessions = ["canary-a", "canary-b"];
 let broker, workerImage, config, rpc;
 
 assert.ok(["sandbox", "sandbox-measure"].includes(suite), "Select a dispatch-only sandbox suite.");
@@ -80,8 +81,31 @@ function removeContainer(name, id) {
   assert.ok(missing("container", id));
 }
 
-function admin(op) {
-  return JSON.parse(docker(["exec", broker, "node", "/opt/eden-sandbox/admin.mjs", op]));
+function admin(op, data) {
+  return JSON.parse(docker(["exec", ...(data === undefined ? [] : ["-i"]), broker, "node", "/opt/eden-sandbox/admin.mjs", op],
+    data === undefined ? {} : { input: JSON.stringify(data) }));
+}
+
+function readOffline(image, ledger) {
+  const name = prefix + "ledger-reader";
+  const id = docker(["create", "--interactive", "--name", name, "--label", proofLabel,
+    "--network", "none", "--read-only", "--mount", `type=volume,source=${ledger},target=/var/lib/eden-sandbox,readonly,volume-nocopy`,
+    "--entrypoint", "/usr/local/bin/node", image, "/opt/eden-sandbox/offline.mjs", "inventory"]);
+  assert.match(id, /^[a-f0-9]{64}$/u);
+  containers.set(name, id);
+  const mounts = JSON.parse(docker(["container", "inspect", "--format", "{{json .Mounts}}", id]));
+  assert.equal(mounts.length, 1);
+  assert.equal(mounts[0].Name, ledger);
+  assert.equal(mounts[0].Destination, "/var/lib/eden-sandbox");
+  assert.equal(mounts[0].RW, false);
+  const { version, engineId, projectId, environment, name: target, instance, egress } = config;
+  const identity = { version, engineId, projectId, environment, name: target, instance, egress };
+  const lines = docker(["start", "--attach", "--interactive", id], { input: JSON.stringify(identity) });
+  assert.equal(docker(["container", "inspect", "--format", "{{.State.ExitCode}}", id]), "0");
+  const records = lines.split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(records[0].identity, identity);
+  removeContainer(name, id);
+  return records;
 }
 
 async function startBroker(role, image, ledger) {
@@ -260,6 +284,20 @@ async function offline() {
   await invoke("resume", { session: "A", state: a });
   assert.notEqual(worker("A"), oldWorker);
   assert.deepEqual(await invoke("readFile", { session: "A", state: a, path }), { data });
+  const running = await spawn("A", a, "printf draining; exec sleep 300");
+  assert.equal(text([(await running.stream.next()).value]), "draining");
+  const beforeDrain = admin("status");
+  const drainingWorker = worker("A");
+  assert.equal(beforeDrain.active, 1);
+  const drained = admin("drain");
+  assert.equal(drained.admission, "fenced");
+  assert.equal(drained.active, 0);
+  assert.ok(drained.epoch > beforeDrain.epoch);
+  assert.equal((await collect(running.stream)).at(-1).error.code, "EVE_DOCKER_SANDBOX_IO");
+  assert.ok(missing("container", drainingWorker));
+  assert.ok(!missing("volume", names("A").workspace));
+  await invoke("resume", { session: "A", state: a }, 503, "FENCED");
+  assert.equal(admin("admit").admission, "open");
   await invoke("removePath", { session: "A", state: a, path: "/workspace/nested", force: false, recursive: true });
   assert.deepEqual(await invoke("readFile", { session: "A", state: a, path }), { data: null });
   await invoke("end", { session: "A", state: null });
@@ -273,6 +311,36 @@ async function offline() {
   assert.equal(docker(["exec", foreign, "/bin/cat", "/workspace/foreign"]), "survivor");
   assert.ok(!missing("volume", foreignVolume));
   proof.push(["Fenced broker restart, reconciliation, stop, end and foreign survival", "pass"]);
+  assert.equal(admin("canaries", { sessions: canarySessions }).admission, "canaries");
+  const receipts = [];
+  for (const session of canarySessions) {
+    const { state } = await invoke("start", { session, template: template() });
+    const id = worker(session);
+    await invoke("end", { session, state });
+    receipts.push({ id, birth: state.handle, hash: digest(JSON.stringify([config.instance, "eden-docker", session])) });
+    assert.ok(missing("container", id) && missing("container", names(session).worker));
+    assert.ok(missing("volume", names(session).workspace));
+  }
+  const fenced = admin("fence");
+  assert.deepEqual(admin("disk"), { version: 1, minBytes: 1_073_741_824, minInodes: 16_384 });
+  const promotion = admin("promotion");
+  assert.equal(promotion.epoch, fenced.epoch);
+  assert.deepEqual(promotion.canaries.map((row) => ({
+    id: row.worker.id, birth: row.birth, hash: row.hash,
+  })), receipts);
+  assert.deepEqual(admin("status"), fenced);
+  const beforeStop = performance.now();
+  docker(["stop", "--time", "10", broker]);
+  assert.ok(performance.now() - beforeStop < 10_000, "Broker did not exit within the Docker stop timeout.");
+  assert.equal(docker(["container", "inspect", "--format", "{{.State.ExitCode}}", broker]), "0");
+  removeContainer(prefix + "replacement", broker);
+  const inventory = readOffline(image, ledger);
+  assert.equal(inventory[0].epoch, fenced.epoch);
+  assert.deepEqual(inventory[0].canaries, receipts.map((receipt) => receipt.hash));
+  assert.deepEqual(inventory.at(-1), { type: "complete", records: 4 });
+  const exported = new Map(inventory.slice(1, -1).map(({ row }) => [row.hash, row]));
+  for (const row of promotion.canaries) assert.deepEqual(exported.get(row.hash), row);
+  proof.push(["Fenced drain, exact canary absences, graceful SIGTERM and offline ledger export", "pass"]);
 }
 
 function measure() {
@@ -309,11 +377,14 @@ async function cleanup() {
   };
   if (broker && !missing("container", broker)) {
     await attempt(async () => {
-      if (!["A", "B"].some((session) => !missing("volume", names(session).workspace))) return;
+      const exists = (session) => !missing("volume", names(session).workspace);
+      const canaries = canarySessions.some(exists);
+      if (!canaries && !["A", "B"].some(exists)) return;
       admin("drain");
       admin("reconcile");
-      admin("admit");
-      for (const session of ["A", "B"]) await invoke("end", { session, state: null });
+      if (canaries) admin("canaries", { sessions: canarySessions });
+      else admin("admit");
+      for (const session of canaries ? canarySessions : ["A", "B"]) await invoke("end", { session, state: null });
     });
   }
   for (const [name, id] of [...containers].reverse()) await attempt(() => removeContainer(name, id));

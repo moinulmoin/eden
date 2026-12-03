@@ -1,7 +1,7 @@
-import { statfs } from "node:fs/promises";
-
+import { diskAvailable, diskThresholds } from "./disk.mjs";
+import { hasCreateIntent, requireReceipts, reservesWorker, retainsWorkspace } from "./ledger.mjs";
 import {
-  BODY_LIMIT, CALL_ENV, COMMAND_MS, FILE_MS, IDLE_MS, INPUT_LIMIT, MiB, OUTPUT_LIMIT, SESSION_LIMIT, WORKER_LIMIT,
+  BODY_LIMIT, CALL_ENV, CANARY_LIMIT, COMMAND_MS, FILE_MS, IDLE_MS, INPUT_LIMIT, MiB, OUTPUT_LIMIT, SESSION_LIMIT, WORKER_LIMIT,
   SandboxError, base64, fields, nonce, parseJson, readTemplate, requireThat, safeError, sessionHash, sessionId, stateOf,
 } from "./protocol.mjs";
 
@@ -9,12 +9,19 @@ const newRow = (hash, birth, templateKey, phase, volume) => ({ version: 1, hash,
 const interrupted = () => new SandboxError("IO");
 const workerCrashed = () => new SandboxError("INDETERMINATE");
 
+function beforeDeadline(promise, signal) {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(workerCrashed());
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+    void promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
 export class Broker {
   constructor(config, ledger, engine, {
-    now = () => performance.now(), commandMs = COMMAND_MS, idleMs = IDLE_MS, disk = async () => {
-      const fs = await statfs(ledger.root, { bigint: true });
-      return fs.bavail * fs.bsize >= BigInt(1024 * MiB) && fs.ffree >= 16_384n;
-    },
+    now = () => performance.now(), commandMs = COMMAND_MS, idleMs = IDLE_MS, drainMs = 120_000,
+    disk = () => diskAvailable(ledger.root),
   } = {}) {
     this.config = config;
     this.ledger = ledger;
@@ -22,9 +29,11 @@ export class Broker {
     this.now = now;
     this.idleMs = idleMs;
     this.commandMs = commandMs;
+    this.drainMs = drainMs;
     this.disk = disk;
     this.tail = Promise.resolve();
     this.reconciled = false;
+    this.draining = false;
     this.lastUsed = new Map();
     this.active = new Map();
   }
@@ -40,17 +49,21 @@ export class Broker {
   }
 
   assertAdmitted(op, hash) {
+    requireThat(!this.ledger.closed, "FENCED");
     requireThat(!this.ledger.failed, "INDETERMINATE");
     if (["input", "kill"].includes(op) && this.active.has(hash)) return;
-    requireThat(this.reconciled && (this.ledger.meta.admission === "open" ||
+    requireThat(!this.draining && this.reconciled && (this.ledger.meta.admission === "open" ||
       (this.ledger.meta.admission === "canaries" && this.ledger.meta.canaries.includes(hash))), "FENCED");
+    const row = this.ledger.rows.get(hash);
+    if (row) requireReceipts(row);
   }
 
   status() {
+    const reconciled = this.reconciled && !this.ledger.failed && !this.ledger.closed;
     return {
       epoch: this.ledger.meta.epoch,
-      admission: this.reconciled && !this.ledger.failed ? this.ledger.meta.admission : "fenced",
-      reconciled: this.reconciled && !this.ledger.failed,
+      admission: reconciled ? this.ledger.meta.admission : "fenced",
+      reconciled,
       active: this.active.size,
     };
   }
@@ -61,8 +74,15 @@ export class Broker {
   }
 
   async admin(op, data) {
-    if (op === "status") return this.status();
-    if (op === "fence" || op === "drain" || op === "reconcile") await this.ledger.admission("fenced");
+    requireThat(!this.ledger.closed, "FENCED");
+    requireThat(!this.draining, "BUSY");
+    if (op === "disk") {
+      await this.engine.pin();
+      requireThat(await this.disk(), "DISK");
+      return diskThresholds;
+    }
+    if (op === "promotion") return this.promotion();
+    if (op === "fence" || op === "reconcile") await this.ledger.admission("fenced");
     if (op === "reconcile") {
       this.reconciled = false;
       requireThat(this.active.size === 0, "BUSY");
@@ -70,24 +90,20 @@ export class Broker {
       await this.engine.image(this.config.workerImageId);
       await this.engine.proxy(this.config.proxyIpc?.birth ?? null);
       for (const row of this.ledger.rows.values()) {
-        requireThat(row.volume !== "intent" && row.worker?.stage !== "intent", "INDETERMINATE");
+        if (!hasCreateIntent(row)) continue;
+        let recovered;
+        try {
+          recovered = await this.engine.recoverCreate(row);
+        } catch (error) {
+          if (!["OWNERSHIP", "INDETERMINATE"].includes(safeError(error).kind)) throw error;
+          continue;
+        }
+        await this.engine.pin();
+        await this.ledger.write(row, recovered);
       }
-      await this.engine.inventory(this.ledger.rows);
-      for (const row of this.ledger.rows.values()) {
-        if (row.phase === "ended") continue;
-        const worker = await this.engine.worker(row);
-        await this.engine.workspace(row, worker?.Id);
-      }
-      for (const row of this.ledger.rows.values()) {
-        if (row.worker?.stage === "created") await this.stopWorker(row);
-      }
-      this.reconciled = true;
-    }
-    if (op === "drain") {
-      await this.engine.pin();
-      for (const row of this.ledger.rows.values()) {
-        if (row.worker?.stage === "created") await this.stopWorker(row, interrupted());
-      }
+      await this.stopInventory(undefined, true);
+      await this.checkInventory(undefined, true, true);
+      this.reconciled = !this.draining;
     }
     if (op === "canaries" || op === "admit") {
       requireThat(this.reconciled, "FENCED");
@@ -95,7 +111,8 @@ export class Broker {
       const previous = this.ledger.meta.canaries;
       const unfinished = previous.some((hash) => this.ledger.rows.get(hash)?.phase !== "ended");
       if (op === "canaries") {
-        requireThat(fields(data, ["sessions"]) && Array.isArray(data.sessions) && [1, 2].includes(data.sessions.length) &&
+        requireThat(fields(data, ["sessions"]) && Array.isArray(data.sessions) &&
+          data.sessions.length > 0 && data.sessions.length <= CANARY_LIMIT &&
           data.sessions.every(sessionId) && new Set(data.sessions).size === data.sessions.length);
         const canaries = data.sessions.map((session) => this.hash(session));
         if (unfinished) {
@@ -112,6 +129,85 @@ export class Broker {
     return this.status();
   }
 
+  async checkInventory(signal, quiescent = false, isolateDisputed = false) {
+    requireThat(!this.ledger.failed && !signal?.aborted, "INDETERMINATE");
+    await this.engine.pin(false, signal);
+    let incomplete = false;
+    const disputed = new Set();
+    for (const row of this.ledger.rows.values()) {
+      if (isolateDisputed && hasCreateIntent(row)) {
+        disputed.add(row.hash);
+        continue;
+      }
+      requireReceipts(row);
+      if (row.phase === "ended") continue;
+      const worker = await this.engine.worker(row, signal);
+      const workspace = await this.engine.workspace(row, worker?.Id, signal);
+      requireThat(!quiescent || (!worker && row.worker?.stage !== "created"), "INDETERMINATE");
+      incomplete ||= retainsWorkspace(row) && (row.phase !== "ready" || !workspace);
+    }
+    await this.engine.inventory(this.ledger.rows, signal, disputed);
+    await this.engine.pin(false, signal);
+    requireThat(!signal?.aborted, "INDETERMINATE");
+    return incomplete;
+  }
+
+  async stopInventory(signal, isolateDisputed = false) {
+    await this.checkInventory(signal, false, isolateDisputed);
+    for (const row of this.ledger.rows.values()) {
+      if (row.worker?.stage === "created") await this.stopWorker(row, interrupted(), signal);
+    }
+  }
+
+  drain() {
+    requireThat(!this.ledger.closed, "FENCED");
+    requireThat(!this.draining, "BUSY");
+    const signal = AbortSignal.timeout(this.drainMs);
+    const previouslyReconciled = this.reconciled;
+    this.draining = true;
+    this.reconciled = false;
+    const work = this.drainToQuiescence(signal, previouslyReconciled).finally(() => { this.draining = false; });
+    return beforeDeadline(work, signal);
+  }
+
+  async drainToQuiescence(signal, previouslyReconciled) {
+    const active = await this.serial(async () => {
+      await this.ledger.admission("fenced");
+      const commands = [...this.active.values()];
+      await this.stopInventory(signal);
+      return commands;
+    });
+    await beforeDeadline(Promise.all(active.map((command) => command.completion.promise)), signal);
+    return this.serial(async () => {
+      requireThat(this.active.size === 0, "BUSY");
+      const incomplete = await this.checkInventory(signal, true);
+      requireThat(!incomplete, "INCOMPLETE");
+      this.reconciled = previouslyReconciled;
+      return this.status();
+    });
+  }
+
+  async promotion() {
+    const status = this.status();
+    requireThat(status.reconciled && status.admission === "fenced", "FENCED");
+    requireThat(status.active === 0, "BUSY");
+    requireThat(this.ledger.meta.canaries.length === CANARY_LIMIT, "INDETERMINATE");
+    const canaries = this.ledger.meta.canaries.map((hash) => this.ledger.rows.get(hash));
+    requireThat(canaries.every((row) => row?.phase === "ended" && row.volume === "removed" && row.worker?.stage === "removed"),
+      "INDETERMINATE");
+    await this.engine.pin();
+    for (const row of canaries) {
+      const [named, exact, workspace] = await Promise.all([
+        this.engine.worker(row), this.engine.inspectContainer(row.worker.id), this.engine.workspace(row),
+      ]);
+      requireThat(!named && !exact && !workspace, "OWNERSHIP");
+    }
+    await this.engine.inventory(this.ledger.rows);
+    await this.engine.pin();
+    requireThat(!this.draining, "BUSY");
+    return { version: 1, ...status, canaries };
+  }
+
   async checkSpace() {
     if (await this.disk()) return;
     for (const row of this.ledger.rows.values()) {
@@ -121,7 +217,7 @@ export class Broker {
   }
 
   async sweep() {
-    if (!this.reconciled || this.ledger.failed) return;
+    if (!this.reconciled || this.ledger.failed || this.ledger.closed || this.draining) return;
     await this.engine.pin();
     await this.checkSpace();
     for (const row of this.ledger.rows.values()) {
@@ -135,6 +231,7 @@ export class Broker {
     requireThat(row, "GONE");
     requireThat(row.birth === state?.handle, "OWNERSHIP");
     requireThat(row.phase !== "ended" && row.phase !== "ending", "GONE");
+    requireThat(row.volume !== "not-created", "GONE");
     requireThat(row.phase === "ready", "INDETERMINATE");
     return row;
   }
@@ -152,7 +249,7 @@ export class Broker {
     }
     requireThat(!this.active.has(row.hash), "BUSY");
     if (row.worker?.stage === "created") row = await this.stopWorker(row);
-    await this.reserveWorker();
+    await this.reserveWorker(row.hash);
     await this.engine.pin();
     row = await this.ledger.write(row, {
       worker: {
@@ -167,10 +264,16 @@ export class Broker {
     return row;
   }
 
-  async reserveWorker() {
-    const retained = [...this.ledger.rows.values()].filter((item) => item.worker && item.worker.stage !== "removed");
+  async reserveWorker(hash) {
+    const { canaries } = this.ledger.meta;
+    const canary = canaries.includes(hash);
+    const limit = canary ? CANARY_LIMIT : WORKER_LIMIT;
+    const retained = [];
+    for (const row of this.ledger.rows.values()) {
+      if (reservesWorker(row) && canaries.includes(row.hash) === canary) retained.push(row);
+    }
     let reserved = retained.length;
-    if (reserved >= WORKER_LIMIT) {
+    if (reserved >= limit) {
       for (const item of retained) {
         if (item.worker.stage !== "created" || this.active.has(item.hash)) continue;
         const state = await this.engine.worker(item);
@@ -179,22 +282,23 @@ export class Broker {
         reserved--;
       }
     }
-    requireThat(reserved < WORKER_LIMIT, "LIMIT");
+    requireThat(reserved < limit, "LIMIT");
   }
 
   async start(hash, template) {
     const files = readTemplate(template, this.config.egress);
     const existing = this.ledger.rows.get(hash);
-    if (existing) {
+    if (existing && !(existing.phase === "creating" && existing.volume === "not-created")) {
       requireThat(existing.phase !== "ended" && existing.phase !== "ending", "GONE");
       requireThat(existing.phase === "ready", "INDETERMINATE");
       await this.ensureWorker(existing);
       return { state: stateOf(existing.birth) };
     }
-    const retained = [...this.ledger.rows.values()].filter((item) => item.phase !== "ended");
+    let retained = 0;
+    for (const row of this.ledger.rows.values()) if (retainsWorkspace(row)) retained++;
     const canary = this.ledger.meta.admission === "canaries";
-    requireThat(retained.length < SESSION_LIMIT + (canary ? 2 : 0), "LIMIT");
-    await this.reserveWorker();
+    requireThat(retained < SESSION_LIMIT + (canary ? CANARY_LIMIT : 0), "LIMIT");
+    await this.reserveWorker(hash);
     requireThat(!await this.engine.inspectContainer(this.engine.name("worker", hash)), "OWNERSHIP");
     let row = newRow(hash, nonce(), template.templateKey, "creating", "intent");
     await this.engine.workspace(row);
@@ -208,7 +312,7 @@ export class Broker {
     return { state: stateOf(row.birth) };
   }
 
-  async stopWorker(row, terminal) {
+  async stopWorker(row, terminal, signal) {
     requireThat(row.worker?.stage !== "intent", "INDETERMINATE");
     const command = this.active.get(row.hash);
     if (command && terminal !== undefined && command.outcome === undefined) {
@@ -216,10 +320,10 @@ export class Broker {
       command.controller.abort();
     }
     try {
-      const worker = await this.engine.worker(row);
-      await this.engine.workspace(row, worker?.Id);
+      const worker = await this.engine.worker(row, signal);
+      await this.engine.workspace(row, worker?.Id, signal);
       if (row.worker?.stage === "created") {
-        await this.engine.removeWorker(row);
+        await this.engine.removeWorker(row, signal);
         row = await this.ledger.write(row, { worker: { ...row.worker, stage: "removed" } });
       }
       this.lastUsed.delete(row.hash);
@@ -244,7 +348,7 @@ export class Broker {
     }
     requireThat(state === null || row.birth === state.handle, "OWNERSHIP");
     if (row.phase === "ended" || (op === "idle" && this.active.has(hash))) return {};
-    requireThat(row.volume !== "intent" && row.worker?.stage !== "intent", "INDETERMINATE");
+    requireReceipts(row);
     if (op === "end" && row.phase !== "ending") row = await this.ledger.write(row, { phase: "ending" });
     row = await this.stopWorker(row, interrupted());
     if (op === "end") {
@@ -326,24 +430,26 @@ export class Broker {
     this.assertAdmitted("input", hash);
     const command = this.commandFor(hash, body);
     requireThat(command.stdin && command.socket?.writable && !command.socket.destroyed && !command.eof, "IO");
-    requireThat(!command.inputBusy, "BUSY");
-    command.inputBusy = true;
+    requireThat(!command.inputTask, "BUSY");
+    const control = AbortSignal.any([signal, command.controller.signal]);
+    control.throwIfAborted();
     command.eof = body.eof;
+    const written = new Promise((resolve, reject) => {
+      const abort = () => reject(interrupted());
+      control.addEventListener("abort", abort, { once: true });
+      const done = (error) => {
+        control.removeEventListener("abort", abort);
+        if (error) reject(interrupted());
+        else resolve();
+      };
+      if (body.eof) command.socket.end(done);
+      else command.socket.write(body.data, done);
+    });
+    command.inputTask = written;
     try {
-      await new Promise((resolve, reject) => {
-        const abort = () => reject(interrupted());
-        signal.throwIfAborted();
-        signal.addEventListener("abort", abort, { once: true });
-        const done = (error) => {
-          signal.removeEventListener("abort", abort);
-          if (error) reject(interrupted());
-          else resolve();
-        };
-        if (body.eof) command.socket.end(done);
-        else command.socket.write(body.data, done);
-      });
+      await written;
     } finally {
-      command.inputBusy = false;
+      command.inputTask = undefined;
     }
     return {};
   }
@@ -357,7 +463,7 @@ export class Broker {
       await this.engine.pin();
       await this.checkSpace();
       const row = await this.ensureWorker(this.existing(hash, body.state));
-      const value = { id: nonce(), stdin: body.stdin, row, controller: new AbortController() };
+      const value = { id: nonce(), stdin: body.stdin, row, controller: new AbortController(), completion: Promise.withResolvers() };
       this.active.set(hash, value);
       return value;
     });
@@ -376,9 +482,12 @@ export class Broker {
       outcome = deadline.aborted ? new SandboxError("TIMEOUT") : signal.aborted ? interrupted() : safeError(error);
     } finally {
       exec?.close();
+      command.controller.abort();
+      await command.inputTask?.catch(() => {});
     }
     return this.serial(async () => {
       try {
+        if (this.ledger.closed) return interrupted();
         if (command.outcome !== undefined) return command.outcome;
         if (outcome instanceof SandboxError) {
           await this.stopWorker(command.row, outcome);
@@ -388,6 +497,7 @@ export class Broker {
         return outcome;
       } finally {
         this.active.delete(hash);
+        command.completion.resolve();
       }
     });
   }

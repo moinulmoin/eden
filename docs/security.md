@@ -648,8 +648,17 @@ administrators can inspect both the broker and its workers.
 
 Worker files use separate Docker volumes. A worker shares the engine's
 kernel, so this is not a boundary for hostile tenants. Limits stop compute,
-not disk growth between samples. An ambiguous Docker resource is neither
-adopted nor removed; keep the ledger for reconciliation.
+not disk growth between samples. A lost create reply is recovered only from
+the exact name, stored birth, complete configuration and allowed consumers.
+A disputed Docker object is neither adopted nor removed. Keep the ledger.
+
+Drain fences admission, checks receipts before stopping workers, and checks
+the inventory and workspace consumers again before it reports success.
+Reconcile does not make an incomplete workspace usable. An offline ledger
+read requires the writer to be stopped and the exact volume mounted read-only
+without a Docker socket. Use the snapshot only after its complete record and a
+successful exit. It does not authorize Docker removal on its own.
+An unresolved create remains an intent in the offline snapshot.
 
 ## AWS template security boundary (internal)
 

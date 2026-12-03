@@ -1,10 +1,10 @@
 import { request } from "node:http";
 
-import { ADMIN, parseJson, readBytes, requireThat, safeError } from "./protocol.mjs";
+import { ADMIN, ADMIN_OPS, parseJson, readBytes, requireThat, safeError } from "./protocol.mjs";
 
 try {
   const op = process.argv[2];
-  requireThat(process.argv.length === 3 && ["status", "reconcile", "canaries", "admit", "fence", "drain"].includes(op));
+  requireThat(process.argv.length === 3 && ADMIN_OPS.has(op));
   const body = op === "canaries" ? await readBytes(process.stdin, 8192) : undefined;
   const response = await new Promise((resolve, reject) => {
     const req = request({
