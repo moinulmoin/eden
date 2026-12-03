@@ -383,7 +383,7 @@ These are the codes you will see:
 | `EVE_ENV_FILE_ENCODING` | The file is not valid UTF-8 text. | Re-save the file as UTF-8. |
 | `EVE_ENV_FILE_MALFORMED` | A line is not a valid assignment; the message names the line number. | Fix the malformed line. Use `KEY=VALUE` records only. |
 | `EVE_ENV_FILE_DUPLICATE` | The same variable is defined more than once; the message names the variable. | Keep one definition per variable. |
-| `EVE_ENV_FILE_RACE` | The file changed while Eden was reading or validating it. | Retry with a quiescent file. |
+| `EVE_ENV_FILE_RACE` | The env file vanished or changed while Eden was reading or validating it. | Rerun the same command with a stable env file. |
 | `EVE_ENV_RESERVED_VARIABLE` | The file tries to override a reserved host variable; the message names it. | Remove the reserved name (see [Reserved names](./reference.md#reserved-names)). Never set `EVE_DEV`, `VERCEL`, `VERCEL_ENV`, or `VERCEL_TARGET_ENV`: they switch Eve into development mode and can let unauthenticated callers in. `EDEN_EVE_RUNTIME_REVISION` is host-owned too; it passes this check but fails the publish step with `EVE_HOST_CONFIG_INVALID` (the Worker-side check is `HOST_READINESS_UNPROVEN`). |
 
 Keep the file outside source control, with the directory at mode `700` and
@@ -416,9 +416,15 @@ If Eden finds it on the first pass, it stops before writing a snapshot or
 running the builder. Eden also refuses a candidate if it sees a match on a
 later pass. The explicit path itself is still skipped.
 
-Remove hard links to the env file from the project source, then rerun the
-same command. Keep the env file outside the project and outside source
-control.
+Move the env file out of the project, or remove hard links to it from the
+project source, then rerun the same command.
+
+### `VAL-CROSS-004` and `SOURCE_RACE` — project inputs changed
+
+A file that vanishes during a source read is a source race, as is a change
+to checked project inputs during packaging or candidate verification.
+Discard the stale candidate and rerun the same command once the project,
+lockfile and env file are stable.
 
 ### `VAL-SEC-003` and `SECRET_EXCLUSION_FAILED` — the generated runtime closure carries credential material
 

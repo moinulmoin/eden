@@ -1139,7 +1139,7 @@ describe("top-level Eden Deploy commands", () => {
       checks: expect.arrayContaining([expect.objectContaining({
         id: "EVE_ENV_FILE_SOURCE_ALIAS",
         status: "failed",
-        remediation: "Remove hard links to the env file from the project source, then rerun the same command.",
+        remediation: "Move the env file out of the project, or remove hard links to it from the project source, then rerun the same command.",
       })]),
     });
     expect(output[0]).not.toContain(sampleValue);

@@ -64,7 +64,7 @@ export interface EveRuntimeConfigExclusion {
    * to exclude it from a copied snapshot and never opens or stats it.
    */
   readonly envFilePath?: string;
-  readonly envFileIdentity?: EveRuntimeFileIdentity;
+  readonly envFileIdentity?: { readonly dev: number | bigint; readonly ino: number | bigint };
   /**
    * The deployment-safety seam owns this identity. It may represent the
    * explicit env file and parsed runtime configuration without exposing values.
@@ -770,12 +770,13 @@ async function readStableFile(
     try {
       const opened = await handle.stat({ bigint: true });
       if (!opened.isFile()) return undefined;
-      if (envFileIdentity !== undefined && opened.dev === envFileIdentity.dev && opened.ino === envFileIdentity.ino) {
+      if (envFileIdentity !== undefined &&
+        BigInt(opened.dev) === envFileIdentity.dev && BigInt(opened.ino) === envFileIdentity.ino) {
         throw new EvePackagingError({
           code: "EVE_ENV_FILE_SOURCE_ALIAS",
           subject: "runtime configuration",
           reason: "A project source file is the same file as the explicit --env-file.",
-          remediation: "Remove hard links to the env file from the project source, then rerun the same command.",
+          remediation: "Move the env file out of the project, or remove hard links to it from the project source, then rerun the same command.",
         });
       }
       if (
@@ -847,6 +848,11 @@ async function captureInputs(
     }
     return undefined;
   })();
+  const envFileIdentity = runtimeConfig?.envFileIdentity;
+  const envInode = BigInt(envFileIdentity?.ino ?? 0n);
+  const protectedFile = envFileIdentity === undefined || envInode === 0n
+    ? undefined
+    : { dev: BigInt(envFileIdentity.dev), ino: envInode };
   const files: CapturedFile[] = [];
   const excludedRelativePaths: string[] = [];
 
@@ -912,7 +918,7 @@ async function captureInputs(
       }
       let stable: StableFile;
       try {
-        stable = await readStableFile(candidate, root, runtimeConfig?.envFileIdentity);
+        stable = await readStableFile(candidate, root, protectedFile);
       } catch (error: unknown) {
         if (
           relativePath === "pnpm-lock.yaml" &&
