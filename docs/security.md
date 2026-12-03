@@ -183,6 +183,57 @@ authored Eve code. Treat seeds as files shipped in the image and do not put
 secrets in them. The runtime client sends its bearer only to the configured
 broker origin and does not follow redirects.
 
+### Docker Linux sandbox egress
+
+The Docker Linux sandbox is in development and is not available in a released Eden yet.
+
+Each worker has a loopback interface and no Docker network. It cannot
+connect directly to the host gateway, the app, Postgres, the broker, or
+another worker. HTTPS modes give it a loopback relay to Eden's proxy over
+a read-only socket mount. The proxy has its own outbound network, no TCP
+listener, and no app or Docker credentials. If the proxy is down, there
+is no direct fallback.
+
+Only the proxy writes to the IPC volume. A worker with UID/GID
+`1000:1000` can connect to the socket through its read-only mount but
+cannot write files or replace the socket there. The proxy never unlinks a
+socket left behind by an earlier process at startup.
+
+- `none` is the default. There is no proxy, relay, or worker egress,
+  including DNS.
+- `registries` allows CONNECT on port 443 only to `github.com`,
+  `registry.npmjs.org`, `pypi.org`, and `files.pythonhosted.org`.
+  It checks the name at CONNECT time and refuses other names before DNS.
+  This limits the addresses the proxy dials, not the sites a worker can
+  reach. The proxy does not inspect TLS, so other sites served at those
+  addresses on the same networks can still be reached.
+- `public` allows CONNECT on port 443 to DNS names with only global
+  unicast answers. It cannot see when an operator routes a globally
+  numbered address internally, for example through a VPN or to a host
+  service. Use `registries` or `none` when that matters. Do not enable
+  `public` if either engine proof or the independent network review fails.
+
+Both HTTPS modes refuse IP literals and reject the entire DNS answer if
+even one A or AAAA address is private, loopback, link-local, shared,
+multicast, a known transition or metadata address, or otherwise
+special-purpose. The proxy connects to the address it checked, without
+looking up the name again. It retries a timed-out A or AAAA lookup once
+within the connection deadline. It checks all returned addresses before
+retrying or dialing. It does not retry other DNS errors or refused answers.
+A redirect that opens a new tunnel must pass the same checks.
+
+The proxy allows 64 active connections and 384 admitted starts per minute
+for the whole target, not per worker. One worker can exhaust the shared
+budget and leave others with `EVE_DOCKER_SANDBOX_EGRESS_BUSY`. Bytes and
+tunnel lifetime are also bounded.
+
+CONNECT carries opaque bytes. The proxy does not intercept TLS, check
+SNI, or inspect paths, headers, or content inside a tunnel. It does not log
+destinations or credentials. Either HTTPS mode still allows exfiltration
+to reachable services and installing malicious packages. The worker
+shares the host kernel through Docker, so this is not isolation for
+hostile tenants.
+
 ## What Eden can change in your Cloudflare account
 
 Eden acts through your `cf` sign-in (`npx cf@1.0.0-rc.6 auth whoami`), or

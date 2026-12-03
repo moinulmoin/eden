@@ -1,0 +1,39 @@
+name: Docker sandbox egress proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag, or commit to prove (empty uses the dispatched commit)
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox-egress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Enable pinned pnpm and install workspace dependencies
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      - name: Prove the packed proxy and worker relay
+        env:
+          PROOF_PREFIX: eden-sbx-eden-60-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          git rev-parse HEAD
+          node validation/docker-sandbox-egress/run.mjs "$PROOF_PREFIX"
