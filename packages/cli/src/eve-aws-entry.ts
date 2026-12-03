@@ -15,6 +15,7 @@ function runEveAwsEntry(start: readonly [string, ...string[]]): void {
     process.getBuiltinModule("node:fs")!;
   const { open } = process.getBuiltinModule("node:fs/promises")!;
   const { createRequire } = process.getBuiltinModule("node:module")!;
+  const { isIP } = process.getBuiltinModule("node:net")!;
   const { constants: { signals } } = process.getBuiltinModule("node:os")!;
   const { dirname, isAbsolute, join } = process.getBuiltinModule("node:path")!;
   const { setTimeout: delay } = process.getBuiltinModule("node:timers/promises")!;
@@ -129,12 +130,16 @@ function runEveAwsEntry(start: readonly [string, ...string[]]): void {
     const sslModes = url.searchParams.getAll("sslmode");
     const roots = url.searchParams.getAll("sslrootcert");
     if (!["postgres:", "postgresql:"].includes(url.protocol) || !url.hostname || url.hostname.includes("%") ||
-        url.pathname.length <= 1 || url.hash ||
+        isIP(url.hostname.replace(/^\[|\]$/gu, "")) !== 0 || !url.username || url.pathname.length <= 1 || url.hash ||
         ["host", "port", "ssl", "sslkey", "sslcert", "sslnegotiation"].some((name) => url.searchParams.has(name)) ||
         sslModes.length !== 1 || sslModes[0] !== "verify-full" ||
-        roots.length > 1 || process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") throw new Error();
+        roots.length > 1 || process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0" ||
+        Object.keys(process.env).some((name) =>
+          /^(?:PG(?:HOST(?:ADDR)?|PORT|DATABASE|USER|PASS(?:WORD|FILE)|SERVICE(?:FILE)?|SSL.*|OPTIONS|REPLICATION|BINARY|CLIENT_ENCODING|APPNAME|CONNECT_TIMEOUT)|NODE_PG_FORCE_NATIVE)$/u.test(name),
+        )) throw new Error();
+    url.port ||= "5432";
     const worldUrl = url.href;
-    const host = url.hostname.replace(/^\[(.*)\]$/u, "$1");
+    const host = url.hostname;
     const ssl: ConnectionOptions = {
       rejectUnauthorized: true,
       checkServerIdentity: (_name, certificate) => checkServerIdentity(host, certificate),

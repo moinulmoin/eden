@@ -102,9 +102,13 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     return (args[0] === "logs" ? stdout + stderr : stdout).trim();
   }
 
-  function findNamed(kind: "container" | "network", name: string): Promise<string> {
+  function find(kind: "container" | "network", filter: string): Promise<string> {
     return docker([kind, "ls", ...(kind === "container" ? ["-a"] : []), "--no-trunc",
-      "--filter", `name=^${kind === "container" ? "/" : ""}${name}$`, "--format", "{{.ID}}"]);
+      "--filter", filter, "--format", "{{.ID}}"]);
+  }
+
+  function findNamed(kind: "container" | "network", name: string): Promise<string> {
+    return find(kind, `name=^${kind === "container" ? "/" : ""}${name}$`);
   }
 
   async function create(imageId: string, options: string[], command: string[], values?: NodeJS.ProcessEnv): Promise<string> {
@@ -130,14 +134,27 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
 
   async function remove(name: string, planned: { imageId: string; id?: string }): Promise<void> {
     const id = planned.id ?? await findNamed("container", name);
-    if (id) {
-      expect(id).toMatch(idPattern);
+    if (id) expect(id).toMatch(idPattern);
+    if (id && await find("container", `id=${id}`)) {
       await proveContainer(name, planned.imageId, id);
-      await docker(["container", "rm", "--force", "--volumes", id]);
-      expect(await docker(["container", "ls", "-a", "--no-trunc", "--filter", `id=${id}`, "--format", "{{.ID}}"])).toBe("");
+      await docker(["container", "rm", "--force", "--volumes", id]).catch(() => undefined);
+      expect(await find("container", `id=${id}`)).toBe("");
     }
     expect(await findNamed("container", name)).toBe("");
     containers.delete(name);
+  }
+
+  async function removeNetwork(): Promise<void> {
+    if (!networkPlanned) return;
+    const id = network || await findNamed("network", networkName);
+    if (id) expect(id).toMatch(idPattern);
+    if (id && await find("network", `id=${id}`)) {
+      expect(await docker(["network", "inspect", "--format", `{{.Id}} {{.Name}} {{index .Labels "${label}"}}`, id]))
+        .toBe(`${id} ${networkName} ${nonce}`);
+      await docker(["network", "rm", id]).catch(() => undefined);
+      expect(await find("network", `id=${id}`)).toBe("");
+    }
+    expect(await findNamed("network", networkName)).toBe("");
   }
 
   const adminArgs = () => ["exec", db, "psql", "-wqAt", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1"];
@@ -151,10 +168,11 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     "--mount", `type=bind,src=${join(root, "tree.cjs")},dst=/tree.cjs,readonly`,
   ];
 
-  async function task(mode: "serve" | "migrate", options: { init?: boolean; tree?: boolean; dbUrl?: string } = {}) {
+  async function task(mode: "serve" | "migrate", options: { init?: boolean; tree?: boolean; dbUrl?: string; pgPort?: boolean } = {}) {
     return create(image, [
       ...(options.init === false ? [] : ["--init"]),
       "--platform=linux/amd64", "--env", "WORKFLOW_POSTGRES_URL", "--env", "WORKFLOW_LOCAL_BASE_URL=http://127.0.0.1:8080",
+      ...(options.pgPort ? ["--env", "PGPORT=5432"] : []),
       "--mount", `type=bind,src=${join(root, "db.crt")},dst=/eden-db.crt,readonly`,
       ...(options.tree ? [...mountsForTree(), "--env", "FENCE_TEST_LINGER=yes"] : []),
       "--entrypoint", "node",
@@ -172,7 +190,9 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     expect(owner).toMatch(/^\d+$/u);
     const started = performance.now();
     await exit(await task(mode, { tree: mode === "serve" }), 75, busy);
-    expect(performance.now() - started).toBeGreaterThanOrEqual(60_000);
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(60_000);
+    expect(elapsed).toBeLessThan(65_000);
     expect(await sql(lockPidSql)).toBe(owner);
   }
 
@@ -307,8 +327,9 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     writeFileSync(join(root, "tree.cjs"), startupTree);
     expect(await findNamed("network", networkName)).toBe("");
     networkPlanned = true;
-    network = await docker(["network", "create", "--internal", "--label", `${label}=${nonce}`, networkName]);
-    expect(network).toMatch(idPattern);
+    const networkId = await docker(["network", "create", "--internal", "--label", `${label}=${nonce}`, networkName]);
+    expect(networkId).toMatch(idPattern);
+    network = networkId;
     db = await create(dbImage, [
       "--network-alias", dbHost, "--network-alias", alternateHost, "--env", "POSTGRES_PASSWORD",
       "--mount", "type=tmpfs,target=/var/lib/postgresql/data", "--mount", `type=bind,src=${tls},dst=/cert,readonly`,
@@ -326,22 +347,15 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
   afterAll(async () => {
     try {
       const clean = await Promise.allSettled([...containers].map(([name, planned]) => remove(name, planned)));
+      clean.push(...await Promise.allSettled([removeNetwork()]));
       for (const attempt of clean) if (attempt.status === "rejected") throw attempt.reason;
-      if (networkPlanned && !network) network = await findNamed("network", networkName);
-      if (network) {
-        expect(network).toMatch(idPattern);
-        expect(await docker(["network", "inspect", "--format", `{{.Id}} {{.Name}} {{index .Labels "${label}"}}`, network]))
-          .toBe(`${network} ${networkName} ${nonce}`);
-        await docker(["network", "rm", network]);
-        expect(await docker(["network", "ls", "--no-trunc", "--filter", `id=${network}`, "--format", "{{.ID}}"])).toBe("");
-      }
       if (imageBefore) expect(await snapshot()).toBe(imageBefore);
     } catch (error) {
       console.info("Unverified fixture identities:", { nonce, networkName, network, image, containers: [...containers] });
       throw error;
     } finally {
       try {
-        if (discardRuntime !== undefined) expect(await discardRuntime()).toBe(true);
+        if (discardRuntime !== undefined) expect(await discardRuntime(), `Could not discard exact runtime image ${image}`).toBe(true);
       } finally {
         if (root) rmSync(root, { recursive: true, force: true });
       }
@@ -357,6 +371,8 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     await exit(downgrade, 75, busy);
     const ambiguous = await task("serve", { tree: true, dbUrl: `${url}&application_name=two words` });
     await exit(ambiguous, 75, busy);
+    const override = await task("serve", { tree: true, pgPort: true });
+    await exit(override, 75, busy);
     const migration = await task("migrate");
     await exit(migration, 0, "");
     expect(await sql("SELECT to_regclass('workflow_drizzle.workflow_migrations') IS NOT NULL")).toBe("t");

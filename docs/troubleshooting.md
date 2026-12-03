@@ -2156,8 +2156,9 @@ Docker commands.
 ### `EVE_AWS_FENCE_FAILED`
 
 Keep the service down. Check the recorded task and its direct
-`WORKFLOW_POSTGRES_URL` before retrying. Use a URL with
-`sslmode=verify-full` and a certificate trusted by the task.
+`WORKFLOW_POSTGRES_URL` before retrying. Use a DNS hostname and
+`sslmode=verify-full` with a certificate trusted by the task. Put the
+connection settings in the URL, not separate `PG*` variables.
 
 - `EDEN_AWS_FENCE_BUSY` (exit 75) means the wrapper could not prove it
   acquired the lock or that the task init reaps processes. Check that
