@@ -637,6 +637,20 @@ telemetry for that run and changes nothing.
 The collector cannot tell an Eden install from anyone else posting the same
 shape, so its counts are not authenticated.
 
+## Docker Linux sandbox broker security boundary (internal)
+
+The Docker Linux sandbox is in development and is not available in a released Eden yet.
+
+The broker holds the Docker socket and has daemon-admin authority. Its
+generation bearer lets Eve operate on any session on that target. Workers
+do not get the bearer, Docker socket, or Eve's environment. Docker
+administrators can inspect both the broker and its workers.
+
+Worker files use separate Docker volumes. A worker shares the engine's
+kernel, so this is not a boundary for hostile tenants. Limits stop compute,
+not disk growth between samples. An ambiguous Docker resource is neither
+adopted nor removed; keep the ledger for reconciliation.
+
 ## AWS template security boundary (internal)
 
 The AWS target is in development and is not available in a released Eden yet.

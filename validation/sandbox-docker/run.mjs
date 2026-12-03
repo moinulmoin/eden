@@ -1,0 +1,355 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { appendFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+import { b64, collect, command, digest, events, eventually, rpcAt, template } from "./client.mjs";
+
+const here = fileURLToPath(new URL(".", import.meta.url));
+const context = fileURLToPath(new URL("../../packages/cli/sandbox-docker", import.meta.url));
+const nonce = () => randomBytes(16).toString("hex");
+const marker = randomBytes(6).toString("hex");
+const prefix = `eden-sbx-EDEN-59-${marker}-`;
+const imagePrefix = prefix.toLowerCase();
+const proofLabel = `dev.eden.proof=${marker}`;
+const suite = process.env.EDEN_DOCKER_SANDBOX_SUITE;
+const proof = [];
+const containers = new Map();
+const volumes = new Set();
+const networks = new Map();
+const images = new Map();
+const tokens = [];
+let broker, workerImage, config, rpc;
+
+assert.ok(["sandbox", "sandbox-measure"].includes(suite), "Select a dispatch-only sandbox suite.");
+assert.equal(process.platform, "linux", "This harness runs on the Linux runner, not the paired device.");
+
+function docker(args, options = {}) {
+  try {
+    return execFileSync("docker", args, {
+      encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], timeout: 30_000, maxBuffer: 4 * 1024 * 1024, ...options,
+    }).trim();
+  } catch (error) {
+    const value = String(error.stderr || error.code || "Docker command failed").trim();
+    const safe = tokens.reduce((last, token) => last.replaceAll(token, "[redacted]"), value);
+    throw new Error(`docker ${args[0]}: ${safe}`);
+  }
+}
+
+function missing(kind, ref) {
+  try {
+    docker([kind, "inspect", "--format", "{{json .}}", ref]);
+    return false;
+  } catch (error) {
+    if (!/No such (?:object|container|volume|network|image)/iu.test(error.message)) throw error;
+    return true;
+  }
+}
+
+function build(role) {
+  const tag = imagePrefix + role;
+  docker(["build", "--tag", tag, "--file", `${context}/${role}.Dockerfile`, context], { timeout: 300_000 });
+  const id = docker(["image", "inspect", "--format", "{{.Id}}", tag]);
+  assert.match(id, /^sha256:[a-f0-9]{64}$/u);
+  images.set(tag, id);
+  return id;
+}
+
+function createVolume(role) {
+  const name = prefix + role;
+  assert.equal(docker(["volume", "create", "--label", proofLabel, name]), name);
+  assert.equal(docker(["volume", "inspect", "--format", '{{index .Labels "dev.eden.proof"}}', name]), marker);
+  volumes.add(name);
+  return name;
+}
+
+function launch(role, args, options) {
+  const name = prefix + role;
+  const id = docker(["run", "--detach", "--name", name, "--label", proofLabel, ...args], options);
+  assert.match(id, /^[a-f0-9]{64}$/u);
+  containers.set(name, id);
+  return id;
+}
+
+function removeContainer(name, id) {
+  if (!missing("container", id)) {
+    assert.equal(docker(["container", "inspect", "--format", "{{.Name}}", id]), "/" + name);
+    docker(["container", "rm", "-f", id]);
+  }
+  assert.ok(missing("container", id));
+}
+
+function admin(op) {
+  return JSON.parse(docker(["exec", broker, "node", "/opt/eden-sandbox/admin.mjs", op]));
+}
+
+async function startBroker(role, image, ledger) {
+  const token = randomBytes(32).toString("hex");
+  tokens.push(token);
+  broker = launch(role, [
+    "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,size=16m", "--publish", "127.0.0.1::17800",
+    "--mount", "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock",
+    "--mount", `type=volume,source=${ledger},target=/var/lib/eden-sandbox`,
+    "--mount", `type=bind,source=${here}proof-broker.mjs,target=/opt/eden-sandbox/proof-broker.mjs,readonly`,
+    "--env", "EDEN_SANDBOX_BROKER_TOKEN", "--env", "EDEN_SANDBOX_BROKER_CONFIG", "--env", "EDEN_SANDBOX_PROOF_PREFIX",
+    "--env", "EDEN_SANDBOX_PROOF_APP_ONLY", "--entrypoint", "/usr/bin/flock", image, "--nonblock", "--no-fork",
+    "/var/lib/eden-sandbox/.writer.lock", "/usr/local/bin/node", "/opt/eden-sandbox/proof-broker.mjs",
+  ], {
+    env: { ...process.env, EDEN_SANDBOX_BROKER_TOKEN: token, EDEN_SANDBOX_BROKER_CONFIG: JSON.stringify(config),
+      EDEN_SANDBOX_PROOF_PREFIX: prefix, EDEN_SANDBOX_PROOF_APP_ONLY: "must-not-cross" },
+  });
+  const address = docker(["port", broker, "17800/tcp"]);
+  assert.match(address, /^127\.0\.0\.1:\d+$/u);
+  await eventually(() => {
+    try { return admin("status"); } catch { return false; }
+  }, 10_000, 100);
+  rpc = rpcAt("http://" + address, token);
+  return rpcAt("http://" + address, tokens.at(-2) ?? "wrong");
+}
+
+async function invoke(op, body, status = 200, code) {
+  const response = await rpc(op, body, AbortSignal.timeout(40_000));
+  const value = await response.json();
+  assert.equal(response.status, status, `${op}: ${JSON.stringify(value)}`);
+  if (code) assert.equal(value.error.code, `EVE_DOCKER_SANDBOX_${code}`);
+  return value;
+}
+
+async function spawn(session, state, script, options) {
+  const response = await rpc("spawn", command(session, state, script, options), AbortSignal.timeout(60_000));
+  if (response.status !== 200) throw new Error(`spawn ${response.status}: ${await response.text()}`);
+  const stream = events(response);
+  const first = (await stream.next()).value;
+  assert.equal(first.type, "started");
+  return { stream, process: first.process };
+}
+
+function text(lines, type = "stdout") {
+  return Buffer.concat(lines.filter((item) => item.type === type).map((item) => Buffer.from(item.data, "base64"))).toString();
+}
+
+async function shell(session, state, script, options) {
+  const { stream } = await spawn(session, state, script, options);
+  const lines = await collect(stream);
+  assert.deepEqual(lines.at(-1), { type: "exit", exitCode: 0 }, text(lines, "stderr"));
+  return text(lines).trim();
+}
+
+function names(session) {
+  const hash = digest(JSON.stringify([config.instance, "eden-docker", session]));
+  const key = digest(`${config.environment}\n${config.name}`).slice(0, 24);
+  return Object.fromEntries(["worker", "workspace"].map((role) => [role, `${prefix}eden-docker-${role}-${key}-${config.instance}-${hash}`]));
+}
+
+function worker(session) {
+  const name = names(session).worker;
+  const observed = docker(["container", "inspect", "--format", "{{.Id}} {{.Name}}", name]).split(" ");
+  assert.equal(observed[1], "/" + name);
+  assert.match(observed[0], /^[a-f0-9]{64}$/u);
+  return observed[0];
+}
+
+const effective = `const fs = require("node:fs");
+const read = (path) => fs.readFileSync(path, "utf8").trim();
+const cg = (name) => read("/sys/fs/cgroup/" + name);
+const root = read("/proc/self/mountinfo").split("\\n").find((line) => line.split(" ")[4] === "/").split(" ")[5];
+const tmp = fs.statfsSync("/tmp");
+console.log(JSON.stringify({
+  uid: process.getuid(), gid: process.getgid(), cpu: cg("cpu.max"), memory: cg("memory.max"), swap: cg("memory.swap.max"),
+  pids: cg("pids.max"), sec: read("/proc/self/status").split("\\n").filter((line) => /^(CapEff|Seccomp|NoNewPrivs):/.test(line)),
+  root, tmp: tmp.bsize * tmp.blocks, interfaces: fs.readdirSync("/sys/class/net"), home: process.env.HOME,
+  socket: fs.existsSync("/var/run/docker.sock"), appEnv: ["EDEN_SANDBOX_BROKER_CONFIG", "EDEN_SANDBOX_BROKER_TOKEN",
+    "EDEN_SANDBOX_PROOF_APP_ONLY", "OPENAI_API_KEY", "WORKFLOW_POSTGRES_URL", "HTTPS_PROXY", "https_proxy"].some((name) => name in process.env)
+}));`;
+const quoted = (script) => "'" + script.replaceAll("'", "'\\''") + "'";
+
+function verifyLimits(result, offline) {
+  const [cpu, period] = result.cpu.split(" ").map(Number);
+  assert.ok(cpu > 0 && cpu === period);
+  assert.deepEqual([result.uid, result.gid, result.memory, result.swap, result.pids], [1000, 1000, "1073741824", "0", "256"]);
+  assert.ok(result.root.split(",").includes("ro"));
+  assert.equal(result.tmp, 128 * 1024 * 1024);
+  assert.deepEqual(Object.fromEntries(result.sec.map((line) => line.split(/:\s*/u))), {
+    CapEff: "0000000000000000", NoNewPrivs: "1", Seccomp: "2",
+  });
+  if (offline) assert.deepEqual(result.interfaces, ["lo"]);
+  assert.equal(result.home, "/workspace/.home");
+  assert.equal(result.socket, false);
+  assert.equal(result.appEnv, false);
+}
+
+async function offline() {
+  const ledger = createVolume("ledger");
+  const foreignVolume = createVolume("foreign");
+  const foreign = launch("foreign", ["--network", "none", "--mount", `type=volume,source=${foreignVolume},target=/workspace`,
+    "--entrypoint", "/bin/bash", workerImage, "-lc", "printf survivor > /workspace/foreign; exec sleep 300"]);
+  const image = build("broker");
+  await startBroker("broker", image, ledger);
+  await invoke("start", { session: "A", template: template() }, 503, "FENCED");
+  assert.equal(admin("reconcile").admission, "fenced");
+  assert.equal(admin("admit").admission, "open");
+  const a = (await invoke("start", { session: "A", template: template() })).state;
+  const b = (await invoke("start", { session: "B", template: template("B") })).state;
+  const path = "/workspace/nested/hello.bin";
+  const data = b64([0, 255, 1, 2, 10]);
+  await invoke("writeFiles", { session: "A", state: a, files: [{ path, data }] });
+  assert.deepEqual(await invoke("readFile", { session: "A", state: a, path }), { data });
+  assert.deepEqual(await invoke("readFile", { session: "B", state: b, path }), { data: null });
+  await invoke("readFile", { session: "B", state: a, path }, 404, "GONE");
+  assert.equal(await shell("A", a, "cat \"$HOME/.agents/skills/demo/SKILL.md\""), "demo");
+  await shell("A", a, "ln -s /etc /workspace/escape");
+  await invoke("readFile", { session: "A", state: a, path: "/workspace/escape/passwd" }, 422, "IO");
+  await invoke("writeFiles", { session: "A", state: a, files: [{ path: "/workspace/escape/spoof", data }] }, 422, "IO");
+  await invoke("removePath", { session: "A", state: a, path: "/workspace/escape", force: false, recursive: true });
+  proof.push(["Seeds, binary files, session isolation and no-follow traversal", "pass"]);
+
+  const limits = JSON.parse(await shell("A", a, `node -e ${quoted(effective)}`));
+  verifyLimits(limits, true);
+  const tools = await shell("A", a, "node --version; npm --version; git --version; python3 --version; uname -m");
+  proof.push(["Offline worker limits, only lo, no daemon socket or app env", "pass"], ["Worker tools", tools.replaceAll("\n", "; ")]);
+
+  const live = await spawn("A", a, "printf out; printf err >&2; IFS= read -r line; printf '%s:%s' \"$line\" \"$CALL_ONLY\"; exit 7",
+    { stdin: true, env: { CALL_ONLY: "explicit" } });
+  const first = await live.stream.next();
+  assert.ok(["stdout", "stderr"].includes(first.value.type), "Output must arrive before stdin EOF");
+  await invoke("input", { session: "A", state: a, process: live.process, data: b64("provided\n"), eof: false });
+  await invoke("input", { session: "A", state: a, process: live.process, data: "", eof: true });
+  const output = [first.value, ...await collect(live.stream)];
+  assert.equal(text(output), "outprovided:explicit");
+  assert.equal(text(output, "stderr"), "err");
+  assert.deepEqual(output.at(-1), { type: "exit", exitCode: 7 });
+
+  const id = worker("A");
+  const kill = await spawn("A", a, "setsid sleep 300 </dev/null >/dev/null 2>&1 & printf ready; exec sleep 300");
+  assert.equal(text([(await kill.stream.next()).value]), "ready");
+  await invoke("kill", { session: "A", state: a, process: kill.process });
+  assert.deepEqual(await collect(kill.stream), [{ type: "exit", exitCode: 137 }]);
+  assert.ok(missing("container", id));
+  assert.deepEqual(await invoke("resume", { session: "A", state: a }), { state: a });
+  const external = await spawn("A", a, "printf alive; exec sleep 300");
+  assert.equal(text([(await external.stream.next()).value]), "alive");
+  const killed = worker("A");
+  docker(["kill", killed]);
+  assert.equal((await collect(external.stream)).at(-1).error.code, "EVE_DOCKER_SANDBOX_INDETERMINATE");
+  assert.ok(missing("container", killed));
+  assert.deepEqual(await invoke("resume", { session: "A", state: a }), { state: a });
+  assert.deepEqual(await invoke("readFile", { session: "A", state: a, path }), { data });
+  proof.push(["Observed streaming, stdin, nonzero exit, kill and worker death", "pass"]);
+
+  await invoke("stop", { session: "B", state: b });
+  await invoke("idle", { session: "B", state: null });
+  assert.ok(missing("container", names("B").worker));
+  assert.ok(!missing("volume", names("B").workspace));
+  const before = admin("status");
+  const oldWorker = worker("A");
+  docker(["kill", broker]);
+  removeContainer(prefix + "broker", broker);
+  const stale = await startBroker("replacement", image, ledger);
+  const boot = admin("status");
+  assert.equal(boot.reconciled, false);
+  assert.ok(boot.epoch > before.epoch);
+  const forbidden = await stale("resume", { session: "A", state: a });
+  assert.equal(forbidden.status, 401);
+  await forbidden.body.cancel();
+  await invoke("resume", { session: "A", state: a }, 503, "FENCED");
+  assert.equal(worker("A"), oldWorker);
+  assert.equal(admin("reconcile").admission, "fenced");
+  assert.ok(missing("container", oldWorker));
+  assert.equal(admin("admit").admission, "open");
+  await invoke("resume", { session: "A", state: a });
+  assert.notEqual(worker("A"), oldWorker);
+  assert.deepEqual(await invoke("readFile", { session: "A", state: a, path }), { data });
+  await invoke("removePath", { session: "A", state: a, path: "/workspace/nested", force: false, recursive: true });
+  assert.deepEqual(await invoke("readFile", { session: "A", state: a, path }), { data: null });
+  await invoke("end", { session: "A", state: null });
+  await invoke("end", { session: "A", state: a });
+  await invoke("end", { session: "B", state: b });
+  await invoke("resume", { session: "A", state: a }, 404, "GONE");
+  for (const session of ["A", "B"]) {
+    assert.ok(missing("container", names(session).worker));
+    assert.ok(missing("volume", names(session).workspace));
+  }
+  assert.equal(docker(["exec", foreign, "/bin/cat", "/workspace/foreign"]), "survivor");
+  assert.ok(!missing("volume", foreignVolume));
+  proof.push(["Fenced broker restart, reconciliation, stop, end and foreign survival", "pass"]);
+}
+
+function measure() {
+  const name = prefix + "measurement-network";
+  const network = docker(["network", "create", "--label", proofLabel, name]);
+  assert.match(network, /^[a-f0-9]{64}$/u);
+  networks.set(name, network);
+  const data = createVolume("measurement-data");
+  const id = launch("measurement", [
+    "--network", network, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+    "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777,size=128m", "--ipc", "private", "--shm-size", "64m",
+    "--cgroupns", "private", "--cpus", "1", "--memory", "1g", "--memory-swap", "1g", "--pids-limit", "256",
+    "--mount", `type=volume,source=${data},target=/workspace`, workerImage, "none",
+  ]);
+  verifyLimits(JSON.parse(docker(["exec", id, "node", "-e", effective])), false);
+  const beforeGit = performance.now();
+  docker(["exec", id, "git", "clone", "--depth", "1", "https://github.com/octocat/Hello-World.git", "/workspace/hello"],
+    { timeout: 120_000 });
+  const gitMs = Math.round(performance.now() - beforeGit);
+  const commit = docker(["exec", id, "git", "-C", "/workspace/hello", "rev-parse", "--short=12", "HEAD"]);
+  const beforeNpm = performance.now();
+  docker(["exec", id, "npm", "install", "--no-audit", "--no-fund", "--ignore-scripts", "--no-package-lock", "is-number@7.0.0"],
+    { timeout: 120_000 });
+  const npmMs = Math.round(performance.now() - beforeNpm);
+  assert.equal(docker(["exec", id, "node", "-p", "require('is-number/package.json').version"]), "7.0.0");
+  proof.push(["Measurement only, temporary bridge with direct egress", "not sandbox egress evidence"],
+    ["git shallow clone octocat/Hello-World", `${gitMs} ms (${commit})`], ["npm install is-number@7.0.0", `${npmMs} ms`]);
+}
+
+async function cleanup() {
+  const failures = [];
+  const attempt = async (operation) => {
+    try { await operation(); } catch (error) { failures.push(error.message); }
+  };
+  if (broker && !missing("container", broker)) {
+    await attempt(async () => {
+      if (!["A", "B"].some((session) => !missing("volume", names(session).workspace))) return;
+      admin("drain");
+      admin("reconcile");
+      admin("admit");
+      for (const session of ["A", "B"]) await invoke("end", { session, state: null });
+    });
+  }
+  for (const [name, id] of [...containers].reverse()) await attempt(() => removeContainer(name, id));
+  for (const name of volumes) await attempt(() => {
+    assert.equal(docker(["volume", "inspect", "--format", '{{index .Labels "dev.eden.proof"}}', name]), marker);
+    docker(["volume", "rm", name]);
+    assert.ok(missing("volume", name));
+  });
+  for (const [name, id] of networks) await attempt(() => {
+    assert.equal(docker(["network", "inspect", "--format", "{{.Name}}", id]), name);
+    docker(["network", "rm", id]);
+    assert.ok(missing("network", id));
+  });
+  for (const [tag, id] of images) await attempt(() => {
+    assert.equal(docker(["image", "inspect", "--format", "{{.Id}}", tag]), id);
+    docker(["image", "rm", tag]);
+    assert.ok(missing("image", tag));
+  });
+  assert.equal(failures.length, 0, failures.join("\n"));
+}
+
+try {
+  const engine = docker(["info", "--format", "{{.ID}} {{.ServerVersion}} {{.Architecture}} {{.CgroupVersion}}"]).split(" ");
+  proof.push(["Engine / architecture / cgroup", engine.slice(1).join(" ")]);
+  workerImage = build("worker");
+  config = {
+    version: 1, engineId: engine[0], projectId: digest(prefix), environment: "preview", name: "proof",
+    instance: nonce(), egress: "none", workerImageId: workerImage, proxyIpc: null,
+  };
+  if (suite === "sandbox") await offline();
+  else measure();
+} finally {
+  await cleanup();
+  proof.push(["Scoped proof resource cleanup", "pass"]);
+  for (const [name, value] of proof) console.log(`${name}: ${value}`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### ${suite}\n\n${proof.map(([name, value]) => `- ${name}: ${value}`).join("\n")}\n`);
+  }
+}

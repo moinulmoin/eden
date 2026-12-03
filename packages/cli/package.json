@@ -30,6 +30,9 @@
     "dist/**/*.d.ts",
     "dist/SKILL.md",
     "dist/docker-sandbox-egress/Dockerfile",
+    "sandbox-docker/*.mjs",
+    "sandbox-docker/*.Dockerfile",
+    "sandbox-docker/worker-init.c",
     "LICENSE",
     "NOTICE"
   ],

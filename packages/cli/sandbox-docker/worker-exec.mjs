@@ -1,0 +1,66 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { constants } from "node:os";
+
+import { BODY_LIMIT, COMMAND_MS, HOME, INPUT_LIMIT, parseJson, readBytes } from "./protocol.mjs";
+import { directory, workspaceOperation } from "./workspace.mjs";
+
+async function emit(event) {
+  if (!process.stdout.write(`${JSON.stringify(event)}\n`)) await once(process.stdout, "drain");
+}
+
+async function command(cwd, script, env, useStdin) {
+  const path = await directory(cwd);
+  const timer = setTimeout(() => process.kill(1, "SIGUSR1"), COMMAND_MS).unref();
+  try {
+    const { PATH, LANG, TERM, TMPDIR, HTTPS_PROXY, https_proxy } = process.env;
+    const child = spawn("/bin/bash", ["-lc", script], {
+      cwd: `/proc/${process.pid}/fd/${path.fd}`,
+      env: {
+        ...Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:https?_proxy|all_proxy|no_proxy)$/iu.test(key))),
+        HOME, PATH, LANG, TERM, TMPDIR, HTTPS_PROXY, https_proxy,
+      },
+      stdio: [useStdin ? "pipe" : "ignore", "pipe", "pipe"],
+    });
+    const closed = once(child, "close");
+    closed.catch(() => {});
+    const ready = once(child, "spawn");
+    if (useStdin) {
+      child.stdin.on("error", () => {});
+      process.stdin.pipe(child.stdin);
+    }
+    await ready;
+    await emit({ type: "started" });
+    const output = async (stream, type) => {
+      for await (const data of stream) {
+        for (let i = 0; i < data.length; i += INPUT_LIMIT) {
+          await emit({ type, data: data.subarray(i, i + INPUT_LIMIT).toString("base64") });
+        }
+      }
+    };
+    const [[exitCode, signal]] = await Promise.all([
+      closed, output(child.stdout, "stdout"), output(child.stderr, "stderr"),
+    ]);
+    if (useStdin) {
+      process.stdin.unpipe(child.stdin);
+      process.stdin.pause();
+      process.stdin.destroy();
+    }
+    await emit({ type: "exit", exitCode: exitCode ?? (128 + constants.signals[signal]) });
+  } finally {
+    clearTimeout(timer);
+    await path.close();
+  }
+}
+
+try {
+  if (process.argv[2] === "files") {
+    await emit(await workspaceOperation(parseJson(await readBytes(process.stdin, BODY_LIMIT))));
+  } else if (process.argv[2] === "command") {
+    await command(process.argv[3], process.argv[4], JSON.parse(process.argv[5]), process.argv[6] === "stdin");
+  } else {
+    process.exitCode = 1;
+  }
+} catch {
+  process.exitCode = 1;
+}
