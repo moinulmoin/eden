@@ -114,7 +114,7 @@ async function logGroup(aws, scope, row) {
 export async function readLogGroup(aws, scope, id) {
   const name = arnSuffix(scope, "logs", id, /^log-group:[.\-/_#a-zA-Z0-9]{1,512}$/u)?.slice("log-group:".length);
   assert(name);
-  const rows = await pages(aws, "logs", "describeLogGroups", { logGroupIdentifiers: [id] }, "logGroups", "nextToken");
+  const rows = await pages(aws, "logs", "describeLogGroups", { logGroupIdentifiers: [name] }, "logGroups", "nextToken");
   if (!rows.length) return null;
   assert(rows.length === 1 && rows[0].logGroupName === name);
   return logGroup(aws, scope, rows[0]);
@@ -133,25 +133,46 @@ function unchanged(before, after) {
     sameTags(before.tags, after.tags);
 }
 
+async function assertDrainedServices(aws, scope, members) {
+  for (const { id } of members.filter(({ type }) => type === "AWS::ECS::Service")) {
+    const suffix = arnSuffix(scope, "ecs", id, /^service\/[\w-]+\/[\w-]+$/u);
+    assert(suffix, "The ECS service is out of scope.");
+    const [, name] = suffix.split("/");
+    const cluster = `arn:aws:ecs:${scope.region}:${scope.account}:cluster/${name}`;
+    assert(members.some((member) => member.type === "AWS::ECS::Cluster" && (member.id === name || member.id === cluster)),
+      "The ECS service's cluster is not in the stack.");
+    const { services, failures } = await aws.call("ecs", "describeServices", { cluster, services: [id] });
+    assert(Array.isArray(failures) && failures.length === 0 && services?.length === 1 &&
+      services[0].serviceArn === id && services[0].clusterArn === cluster, "The exact ECS service could not be read.");
+    const { desiredCount, runningCount, pendingCount, deployments } = services[0];
+    if (desiredCount !== 0 || runningCount !== 0 || pendingCount !== 0 || !Array.isArray(deployments) ||
+      deployments.some((item) => item.desiredCount !== 0 || item.runningCount !== 0 || item.pendingCount !== 0)) {
+      throw new Error("The ECS service is not drained.", { cause: "service-not-drained" });
+    }
+  }
+}
+
 async function assertAlbAttachments(aws, scope, members) {
-  const active = members.filter(({ status }) => !["DELETE_COMPLETE", "DELETE_SKIPPED"].includes(status));
-  const contains = (type, id) => active.some((member) => member.type === "AWS::ElasticLoadBalancingV2::" + type && member.id === id);
-  for (const { id } of active.filter(({ type }) => type === "AWS::ElasticLoadBalancingV2::LoadBalancer")) {
+  const contains = (type, id) => members.some((member) => member.type === "AWS::ElasticLoadBalancingV2::" + type && member.id === id);
+  for (const { id } of members.filter(({ type }) => type === "AWS::ElasticLoadBalancingV2::LoadBalancer")) {
     assert(arnSuffix(scope, "elasticloadbalancing", id, /^loadbalancer\/app\/[\w-]+\/[0-9a-f]+$/u));
     const listeners = await pages(aws, "elb", "describeListeners", { LoadBalancerArn: id }, "Listeners", "Marker", "NextMarker");
     const groups = await pages(aws, "elb", "describeTargetGroups", { LoadBalancerArn: id }, "TargetGroups", "Marker", "NextMarker");
     assert(groups.every(({ TargetGroupArn }) => contains("TargetGroup", TargetGroupArn)));
-    for (const { TargetGroupArn } of groups) {
-      assert(arnSuffix(scope, "elasticloadbalancing", TargetGroupArn, /^targetgroup\/[\w-]+\/[0-9a-f]+$/u));
-      const health = await aws.call("elb", "describeTargetHealth", { TargetGroupArn });
-      assert(health.TargetHealthDescriptions?.length === 0, "An ALB target group still has registered targets.");
-    }
     for (const { ListenerArn, LoadBalancerArn } of listeners) {
       assert(LoadBalancerArn === id && contains("Listener", ListenerArn));
       const rules = await pages(aws, "elb", "describeRules", { ListenerArn }, "Rules", "Marker", "NextMarker");
       assert(rules.filter(({ IsDefault }) => IsDefault === true).length === 1 &&
         rules.every(({ RuleArn, IsDefault }) => contains("ListenerRule", RuleArn) ||
           IsDefault === true && typeof RuleArn === "string" && RuleArn.startsWith(ListenerArn.replace(":listener/", ":listener-rule/") + "/")));
+    }
+  }
+  for (const { id } of members.filter(({ type }) => type === "AWS::ElasticLoadBalancingV2::TargetGroup")) {
+    assert(arnSuffix(scope, "elasticloadbalancing", id, /^targetgroup\/[\w-]+\/[0-9a-f]+$/u));
+    const health = await aws.call("elb", "describeTargetHealth", { TargetGroupArn: id });
+    assert(Array.isArray(health.TargetHealthDescriptions), "The target health inventory is incomplete.");
+    if (health.TargetHealthDescriptions.length > 0) {
+      throw new Error("An ALB target group still has registered targets.", { cause: "service-not-drained" });
     }
   }
 }
@@ -186,9 +207,11 @@ export async function deleteStack(aws, scope, receipt) {
   await pinScope(aws, scope);
   const members = await stackMembers(aws, receipt.id);
   assert(members.every((member) => stackKinds.has(member.type)), "The stack has an unknown resource kind.");
-  await assertAlbAttachments(aws, scope, members);
-  for (const { type, id, status } of members) {
-    if (!id || ["DELETE_COMPLETE", "DELETE_SKIPPED"].includes(status)) continue;
+  const active = members.filter(({ status }) => !["DELETE_COMPLETE", "DELETE_SKIPPED"].includes(status));
+  await assertDrainedServices(aws, scope, active);
+  await assertAlbAttachments(aws, scope, active);
+  for (const { type, id } of active) {
+    if (!id) continue;
     if (type === "AWS::EFS::FileSystem") await assertNativeAttachments(aws, scope, "efs", id, members);
     if (type === "AWS::Logs::LogGroup") await assertNativeAttachments(aws, scope, "logs", id);
   }
@@ -301,14 +324,22 @@ export async function sweep(aws, scope, { apply = false, now = Date.now(), runId
     if (apply) {
       phase = "DELETE";
       for (const item of eligible) {
-        if (Date.parse(item.tags[expiryKey]) > now) continue;
         const report = result.remaining.find(({ kind, id }) => kind === item.kind && id === item.id);
+        if (runId !== undefined && item.tags[runKey] === runId) {
+          report.reason = "current-run";
+          continue;
+        }
+        if (Date.parse(item.tags[expiryKey]) > now) continue;
         report.reason = "deletion-unverified";
-        if (item.kind === "stack") await deleteStack(aws, scope, item);
-        else await deleteOrphan(aws, scope, item);
+        try {
+          if (item.kind === "stack") await deleteStack(aws, scope, item);
+          else await deleteOrphan(aws, scope, item);
+        } catch (error) {
+          if (error.cause === "service-not-drained") report.reason = error.cause;
+          throw error;
+        }
         result.removed.push(identify(item));
         result.remaining = result.remaining.filter((entry) => entry !== report);
-        if (result.runResources) result.runResources = result.runResources.filter(({ id }) => id !== item.id);
       }
     }
     result.ok = true;

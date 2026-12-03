@@ -51,12 +51,12 @@ export async function capture(aws, scope, d, expectedTags, name) {
   const log = await readLogGroup(aws, scope, logArn(scope, out.LogGroupName));
   assert(efs && efs.row.Encrypted === true && log && allTags(efs.tags, expectedTags) && allTags(log.tags, expectedTags));
   const context = { stack, members, out, efs, log, repository, expectedTags, d };
-  const active = await servingTask(aws, scope, context, d.taskArn);
+  const active = await servingTask(aws, scope, context, { expected: d.taskArn });
   assert(active, "The reported task is not serving.");
   return { ...context, active };
 }
 
-export async function taskInventory(aws, scope, context) {
+export async function taskInventory(aws, scope, context, { allowPropagationMiss = false } = {}) {
   const { ClusterArn: cluster } = context.out;
   const desired = await pages(aws, "ecs", "listTasks", { cluster, desiredStatus: "RUNNING" }, "taskArns", "nextToken");
   const stopped = await pages(aws, "ecs", "listTasks", { cluster, desiredStatus: "STOPPED" }, "taskArns", "nextToken");
@@ -65,20 +65,27 @@ export async function taskInventory(aws, scope, context) {
   assert(receipt.every((arn) => arnSuffix(scope, "ecs", arn, ecsTask) &&
     arn.split("/").at(-2) === cluster.split("/").at(-1)));
   const tasks = [];
+  let missing = false;
   for (let offset = 0; offset < receipt.length; offset += 100) {
     const batch = receipt.slice(offset, offset + 100);
     const result = await aws.call("ecs", "describeTasks", { cluster, tasks: batch, include: ["TAGS"] });
-    assert(result.failures?.length === 0 && result.tasks?.length === batch.length &&
-      new Set(result.tasks.map((task) => task.taskArn)).size === batch.length);
+    assert(Array.isArray(result.failures) && Array.isArray(result.tasks));
+    const replies = [...result.tasks.map(({ taskArn }) => taskArn), ...result.failures.map(({ arn }) => arn)];
+    assert(replies.length === batch.length && new Set(replies).size === batch.length && replies.every((arn) => batch.includes(arn)));
+    if (result.failures.length > 0) {
+      assert(allowPropagationMiss && result.failures.every(({ reason }) => reason === "MISSING"),
+        "The exact ECS task inventory could not be read.");
+      missing = true;
+    }
     for (const task of result.tasks) {
-      assert(batch.includes(task.taskArn) && task.clusterArn === cluster && allTags(tagsOf(task.tags), context.expectedTags));
+      assert(task.clusterArn === cluster && allTags(tagsOf(task.tags), context.expectedTags));
       tasks.push(task);
     }
   }
-  return tasks;
+  return missing ? null : tasks;
 }
 
-export async function servingTask(aws, scope, context, expected) {
+async function servingTask(aws, scope, context, { expected, tasks } = {}) {
   const { ClusterArn: cluster, ServiceArn: service, TargetGroupArn } = context.out;
   const described = await aws.call("ecs", "describeServices", { cluster, services: [service] });
   assert(described.failures?.length === 0 && described.services?.length === 1);
@@ -86,7 +93,7 @@ export async function servingTask(aws, scope, context, expected) {
   assert(svc.serviceArn === service && svc.clusterArn === cluster && svc.taskDefinition === context.d.taskDefinitionArn);
   if (svc.status !== "ACTIVE" || svc.desiredCount !== 1 || svc.runningCount !== 1 || svc.pendingCount !== 0 ||
     svc.deployments?.length !== 1 || svc.deployments[0].status !== "PRIMARY" || svc.deployments[0].rolloutState !== "COMPLETED") return null;
-  const tasks = await taskInventory(aws, scope, context);
+  tasks ??= await taskInventory(aws, scope, context);
   const live = tasks.filter((task) => task.lastStatus !== "STOPPED");
   if (live.length !== 1 || live[0].lastStatus !== "RUNNING" || live[0].desiredStatus !== "RUNNING") return null;
   const [task] = live;
@@ -110,7 +117,7 @@ export async function restart(aws, scope, context) {
   assert(now && now.birth === context.stack.birth && now.changed === context.stack.changed &&
     now.state === context.stack.state && sameTags(now.tags, context.stack.tags) &&
     stackOutputs(now).OperationNonce === context.out.OperationNonce);
-  const old = await servingTask(aws, scope, context, context.active.taskArn);
+  const old = await servingTask(aws, scope, context, { expected: context.active.taskArn });
   assert(old);
   await pinScope(aws, scope);
   const reply = await aws.call("ecs", "stopTask", {
@@ -118,9 +125,9 @@ export async function restart(aws, scope, context) {
   });
   assert(reply.task?.taskArn === old.taskArn);
   return until(async () => {
-    const tasks = await taskInventory(aws, scope, context);
-    if (!tasks.some((task) => task.taskArn === old.taskArn && task.lastStatus === "STOPPED" && task.stopCode === "UserInitiated")) return false;
-    const task = await servingTask(aws, scope, context);
+    const tasks = await taskInventory(aws, scope, context, { allowPropagationMiss: true });
+    if (!tasks?.some((task) => task.taskArn === old.taskArn && task.lastStatus === "STOPPED" && task.stopCode === "UserInitiated")) return false;
+    const task = await servingTask(aws, scope, context, { tasks });
     return task && task.taskArn !== old.taskArn && task;
   }, { timeout: 360_000, interval: 3000 });
 }

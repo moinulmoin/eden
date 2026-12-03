@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath, URL } from "node:url";
 import { promisify } from "node:util";
 import { expiryKey, harnessTags, managerKey, managerValue, runKey } from "./aws.mjs";
+import { restart } from "./native.mjs";
 import { launchProvider, runHarness } from "./run.mjs";
 import { sweep } from "./sweep.mjs";
 
@@ -21,11 +22,12 @@ const tags = harnessTags(uuid, "2000-01-01T00:00:00.000Z");
 const fixturePassword = "synthetic.fixture%password.28";
 const server = "sg-0123456789abcdef1";
 const client = "sg-0123456789abcdef2";
-const writes = new Set(["createStack", "deleteStack", "createLogGroup", "deleteLogGroup", "deleteFileSystem"]);
+const writes = new Set(["createStack", "deleteStack", "createLogGroup", "deleteLogGroup", "deleteFileSystem", "stopTask"]);
 const skip = Symbol("default fake behavior");
 const entries = (map) => [...map.values()].map((item) => globalThis.structuredClone(item));
 const stackArn = (name) => `arn:aws:cloudformation:${scope.region}:${scope.account}:stack/${name}/${uuid}`;
 const groupArn = (name) => `arn:aws:logs:${scope.region}:${scope.account}:log-group:${name}`;
+const ecsArn = (path) => `arn:aws:ecs:${scope.region}:${scope.account}:${path}`;
 const dbArn = (name) => `arn:aws:rds:${scope.region}:${scope.account}:db:${name}`;
 const secretArn = `arn:aws:secretsmanager:${scope.region}:${scope.account}:secret:rds!db-synthetic-abc123`;
 const fault = (name, status, message) => Object.assign(new Error(message ?? "stub fault"), {
@@ -187,7 +189,10 @@ function simulation({
           return {};
         case "describeLogGroups":
           assert.equal(input.logGroupNamePrefix, undefined);
-          return { logGroups: input.logGroupIdentifiers ? entries(groups).filter((item) => input.logGroupIdentifiers.includes(item.logGroupArn)) : entries(groups) };
+          if (input.logGroupIdentifiers) {
+            assert(input.logGroupIdentifiers.every((name) => !name.startsWith("arn:")), "Same-account AWS accepts names only.");
+          }
+          return { logGroups: input.logGroupIdentifiers ? entries(groups).filter((item) => input.logGroupIdentifiers.includes(item.logGroupName)) : entries(groups) };
         case "listTagsForResource":
           assert(groups.has(input.resourceArn));
           return { tags: globalThis.structuredClone(groups.get(input.resourceArn).tags) };
@@ -343,7 +348,7 @@ test("apply refuses to delete a same-name log group with a different birth", asy
   const sim = simulation({
     intercept({ operation, input, state }) {
       if (operation === "describeLogGroups" && input.logGroupIdentifiers) {
-        state.groups.get(input.logGroupIdentifiers[0]).creationTime += 1000;
+        state.groups.get(groupArn(input.logGroupIdentifiers[0])).creationTime += 1000;
       }
       return skip;
     },
@@ -377,6 +382,22 @@ test("apply does not hide a partial-tag resource from the current-run census", a
   assert.deepEqual(sim.sent, []);
 });
 
+test("end reconciliation never sweeps the current run even when it is expired", async () => {
+  const sim = simulation();
+  const keep = [
+    sim.addStack("current-run-unproved"),
+    sim.addFile("fs-0123456789abcdef0"),
+    sim.addGroup("/eden/current-run-unproved"),
+  ];
+  const remove = sim.addGroup("/eden/other-expired-run", { ...tags, [runKey]: "abb34f12-aaaa-4aaa-aaaa-0123456789ac" });
+  const output = await sweep(sim.aws(), scope, { apply: true, runId: uuid });
+  assert.equal(output.ok, true);
+  assert.deepEqual(output.remaining.map(({ id, reason }) => [id, reason]), keep.map((id) => [id, "current-run"]));
+  assert.deepEqual(output.runResources.map(({ id }) => id), keep);
+  assert.deepEqual(output.removed, [{ kind: "logs", id: remove }]);
+  assert.deepEqual(sim.sent.map(({ operation }) => operation), ["deleteLogGroup"]);
+});
+
 test("apply does not delete a stack whose member inventory is incomplete", async () => {
   const sim = simulation({
     intercept({ operation, input }) {
@@ -407,6 +428,110 @@ test("apply refuses a stack with an ALB listener not in its membership", async (
   assert.equal(output.error.code, "AWS_SWEEP_DELETE");
   assert.deepEqual(sim.sent, []);
 });
+
+for (const scenario of ["service has work", "target group still has a registration", "service and target group are drained"]) {
+  test(`apply checks stack member drain: ${scenario}`, async () => {
+    const cluster = ecsArn("cluster/disposable");
+    const service = ecsArn("service/disposable/eve");
+    const group = `arn:aws:elasticloadbalancing:${scope.region}:${scope.account}:targetgroup/disposable/0123456789abcdef`;
+    const inflight = Number(scenario === "service has work");
+    const hasTarget = scenario === "target group still has a registration";
+    const sim = simulation({
+      intercept({ operation, input }) {
+        if (operation === "describeServices") {
+          assert.deepEqual(input, { cluster, services: [service] });
+          const counts = { desiredCount: inflight, pendingCount: inflight, runningCount: 0 };
+          return { failures: [], services: [{ clusterArn: cluster, serviceArn: service, ...counts, deployments: [counts] }] };
+        }
+        if (operation === "describeTargetHealth") {
+          assert.deepEqual(input, { TargetGroupArn: group });
+          return { TargetHealthDescriptions: hasTarget ? [{ Target: { Id: "192.0.2.10", Port: 8080 } }] : [] };
+        }
+        return skip;
+      },
+    });
+    const id = sim.addStack("deployment", tags, [
+      ["Cluster", "AWS::ECS::Cluster", "disposable"],
+      ["Service", "AWS::ECS::Service", service],
+      ["TargetGroup", "AWS::ElasticLoadBalancingV2::TargetGroup", group],
+    ].map(([LogicalResourceId, ResourceType, PhysicalResourceId]) => ({
+      LogicalResourceId, ResourceType, PhysicalResourceId, ResourceStatus: "CREATE_COMPLETE",
+    })));
+    const output = await sweep(sim.aws(), scope, { apply: true });
+    if (inflight || hasTarget) {
+      assert.equal(output.error.code, "AWS_SWEEP_DELETE");
+      assert.equal(output.remaining[0].reason, "service-not-drained");
+      assert.deepEqual(sim.sent, []);
+    } else {
+      assert.equal(output.ok, true);
+      assert.deepEqual(output.removed, [{ kind: "stack", id }]);
+      assert.deepEqual(sim.sent.map(({ operation }) => operation), ["deleteStack"]);
+    }
+  });
+}
+
+for (const wrongId of [false, true]) {
+  test(`restart ${wrongId ? "refuses a miss for an unrequested task" : "waits for an exact listed replacement to propagate"}`, async () => {
+    const cluster = ecsArn("cluster/disposable");
+    const service = ecsArn("service/disposable/eve");
+    const definition = ecsArn("task-definition/disposable:1");
+    const old = ecsArn("task/disposable/" + "1".repeat(32));
+    const replacement = ecsArn("task/disposable/" + "2".repeat(32));
+    const imageDigest = "sha256:" + "0".repeat(64);
+    const out = { ClusterArn: cluster, ServiceArn: service, TargetGroupArn: "disposable-tg", OperationNonce: "unchanged" };
+    let stopped = false;
+    let seenMissing = false;
+    const sim = simulation({
+      intercept({ operation, input }) {
+        if (operation === "describeServices") {
+          return { failures: [], services: [{
+            serviceArn: service, serviceName: "eve", clusterArn: cluster, taskDefinition: definition,
+            status: "ACTIVE", desiredCount: 1, runningCount: 1, pendingCount: 0, deployments: [{ status: "PRIMARY", rolloutState: "COMPLETED" }],
+          }] };
+        }
+        if (operation === "listTasks") return { taskArns: input.desiredStatus === "RUNNING" ? [stopped ? replacement : old] : stopped ? [old] : [] };
+        if (operation === "describeTasks") {
+          const miss = stopped && !seenMissing;
+          if (miss) seenMissing = true;
+          return { tasks: input.tasks.filter((id) => !miss || id !== replacement).map((taskArn) => {
+            const isStopped = stopped && taskArn === old;
+            return {
+              taskArn, clusterArn: cluster, lastStatus: isStopped ? "STOPPED" : "RUNNING", desiredStatus: isStopped ? "STOPPED" : "RUNNING",
+              stopCode: isStopped ? "UserInitiated" : undefined, group: "service:eve", taskDefinitionArn: definition,
+              tags: Object.entries(tags).map(([Key, Value]) => ({ Key, Value })),
+              containers: [{ name: "eve", imageDigest }], attachments: [{
+                type: "ElasticNetworkInterface", details: [{ name: "privateIPv4Address", value: "192.0.2.10" }],
+              }],
+            };
+          }), failures: miss ? [{
+            arn: wrongId ? ecsArn("task/disposable/" + "3".repeat(32)) : replacement, reason: "MISSING",
+          }] : [] };
+        }
+        if (operation === "describeTargetHealth") return { TargetHealthDescriptions: [{
+          Target: { Id: "192.0.2.10", Port: 8080 }, TargetHealth: { State: "healthy" },
+        }] };
+        if (operation === "stopTask") {
+          assert.equal(input.cluster, cluster);
+          assert.equal(input.task, old);
+          stopped = true;
+          return { task: { taskArn: old } };
+        }
+        return skip;
+      },
+    });
+    const id = sim.addStack("disposable");
+    const row = sim.stacks.get(id);
+    row.Outputs = [{ OutputKey: "OperationNonce", OutputValue: out.OperationNonce }];
+    const result = restart(sim.aws(), scope, {
+      stack: { id, birth: row.CreationTime.getTime(), state: row.StackStatus, tags }, out, expectedTags: tags,
+      active: { taskArn: old }, d: { taskDefinitionArn: definition, imageDigest },
+    });
+    if (wrongId) await assert.rejects(result, { code: "ERR_ASSERTION" });
+    else assert.equal((await result).taskArn, replacement);
+    assert(seenMissing);
+    assert.deepEqual(sim.sent.map(({ operation }) => operation), ["stopTask"]);
+  });
+}
 
 test("apply refuses a native object claimed by a live stack, even when the stack itself is not tagged", async () => {
   const sim = simulation();

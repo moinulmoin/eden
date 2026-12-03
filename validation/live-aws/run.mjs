@@ -493,9 +493,8 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
     }
     if (startSwept) await cleanup("end-sweep", async () => {
       summary.endSweep = await sweep(aws, scope, { apply: true, runId });
-      assert(summary.endSweep.ok);
-      remaining.push(...summary.endSweep.runResources.filter(({ id }) => !remaining.some((item) => item.id === id)));
-      assert(summary.endSweep.runResources.length === 0);
+      remaining.push(...(summary.endSweep.runResources ?? []).filter(({ id }) => !remaining.some((item) => item.id === id)));
+      assert(summary.endSweep.ok && summary.endSweep.runResources.length === 0);
       await assertLookalikes(aws, scope, tracks);
     });
     for (const receipt of tracks.lookalikes) {

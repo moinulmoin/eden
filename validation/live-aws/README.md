@@ -118,23 +118,34 @@ even when a parent stack is gone. It requires all three reserved tags:
 
 No prefix is a deletion selector. It re-reads exact IDs, creation identity,
 all tags, and stack membership as applicable. Unreadable, incomplete, or
-ambiguous responses are failures, not absence. Unproved ALB registrations,
-foreign EFS attachments or replication, log filters, and live stack ownership
-block deletion. It never force-deletes a stack or purges ECR. For an expired
-provider stack blocked by a live target or nonempty ECR repository, reconcile
-its exact records via provider destroy; don't strip dependencies to make sweep
-pass.
+ambiguous responses are failures, not absence. Native attachments or live
+stack ownership can block deletion. Before deleting a stack with an ECS
+service, sweep must see that service and its deployments at zero desired,
+running and pending tasks, with no registered ALB targets. It never scales a
+service, deregisters a target, force-deletes a stack, or purges ECR. If an
+expired provider stack isn't drained (`service-not-drained`) or ECR is
+nonempty, reconcile the exact provider records via provider destroy before
+running the harness again. Don't strip dependencies to make sweep pass.
+
+[CloudWatch Logs deletes by name only](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_DeleteLogGroup.html).
+The birth and tag re-read catches replacement before the check, but there is
+no service-side birth precondition. A same-name replacement between that read
+and deletion could lose its logs. Use this only in the dedicated sandbox
+with one operator and no other automation or writers changing harness log
+groups during sweep or cleanup.
 
 Both programs return one JSON object and exit nonzero on refusal or unproved
 cleanup. Keep the exact IDs in `remaining`, including `potentiallyBillable`
 stack members, and verify charges separately. If provider reconciliation is
 unproved, keep the local `cleanup.recovery` directory when reported. It
 contains only canary-checked AWS records and nonsecret provider config; the
-runner removes the secret files and build scratch on normal exit. Use the
-records for manual reconciliation, not blind retries. The runner reports when
-it cannot preserve safe receipts. An interrupted last run can keep billing
-until manual action or a later sweep. No background janitor runs, and the
-sandbox must reserve these tags exclusively for this harness.
+runner removes the secret files and build scratch on normal exit. The final
+sweep reports current-run leftovers without deleting them, even when they
+have expired. Use the records for manual reconciliation, not blind retries.
+The runner reports when it cannot preserve safe receipts. An interrupted last
+run can keep billing until manual action or a later sweep. No background
+janitor runs, and the sandbox must reserve these tags exclusively for this
+harness.
 
 | Code (harness only) | What to check |
 | --- | --- |
