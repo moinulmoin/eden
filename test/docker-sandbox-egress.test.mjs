@@ -41,11 +41,11 @@ async function exchange(target, request) {
   return response;
 }
 
-function denial(response, status, code) {
+function denial(response, status, code, remediation = expect.any(String)) {
   expect(response).toMatch(new RegExp("^HTTP/1\\.1 " + status + " "));
   expect(JSON.parse(response.split("\r\n\r\n")[1])).toEqual({
     code: prefix + code,
-    remediation: expect.any(String),
+    remediation,
   });
 }
 
@@ -92,6 +92,49 @@ test("none cannot start an egress listener, even when invoked directly", async (
     stderr: expect.stringMatching(/^\{"code":"EVE_DOCKER_SANDBOX_EGRESS_PROXY_START","remediation":"[^"]+"\}\n$/u),
   });
   await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("the proxy readiness command requires a bounded Unix protocol reply", async ({ onTestFinished }) => {
+  let resolutions = 0;
+  const live = await fixture(onTestFinished, "registries", {
+    newResolver() {
+      resolutions++;
+      return records([], []);
+    },
+  });
+  const exec = promisify(execFile);
+  const probe = (path) => exec(process.execPath, [
+    "packages/cli/docker-sandbox-egress/proxy.mjs", "--check", path,
+  ], { timeout: 3000 });
+  const notReady = {
+    code: 1,
+    stdout: "",
+    stderr: expect.stringMatching(/^\{"code":"EVE_DOCKER_SANDBOX_EGRESS_PROXY_NOT_READY","remediation":"[^"]+"\}\n$/u),
+  };
+  expect(await probe(live.path)).toEqual({ stdout: "", stderr: "" });
+  expect(resolutions).toBe(0);
+  await expect(probe(live.path + "-missing")).rejects.toMatchObject(notReady);
+
+  const sockets = new Set();
+  const path = live.path + "-not-ready";
+  let requests = 0;
+  const server = createServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    socket.on("error", () => socket.destroy());
+    socket.once("data", () => {
+      if (++requests === 1) socket.end("HTTP/1.1 400 Bad Request\r\n\r\n{}");
+    });
+  }).listen(path);
+  await once(server, "listening");
+  onTestFinished(async () => {
+    server.close();
+    for (const socket of sockets) socket.destroy();
+    await once(server, "close");
+  });
+  await expect(probe(path)).rejects.toMatchObject(notReady);
+  await expect(probe(path)).rejects.toMatchObject(notReady);
+  expect(requests).toBe(2);
 });
 
 test("registries only resolves the four allowed authorities, without a DNS search suffix", async ({ onTestFinished }) => {
@@ -225,6 +268,71 @@ test("mixed, empty, and incomplete DNS answers fail closed even for allowed regi
   expect(dials).toBe(0);
 });
 
+test.for([
+  ["dials the checked literal", [v4], 200],
+  ["checks all addresses in the retry", [v4, "10.0.0.1"], 403],
+  ["does not try a third time", null, 502],
+])("after a DNS timeout the proxy %s", async ([, answer, status], { onTestFinished }) => {
+  const queries = [];
+  const dialed = [];
+  const dial = await origin(onTestFinished, (socket) => socket.end("checked"));
+  let aQueries = 0;
+  const target = await fixture(onTestFinished, "registries", {
+    newResolver: () => ({
+      ...records([], []),
+      async resolve4(name) {
+        queries.push([4, name]);
+        if (++aQueries === 1 || !answer) throw Object.assign(new Error(), { code: "ETIMEOUT" });
+        return answer;
+      },
+      async resolve6(name) {
+        queries.push([6, name]);
+        return [v6];
+      },
+    }),
+    dial(address) {
+      dialed.push(address);
+      return dial();
+    },
+  });
+  const reply = await exchange(target, connect("pypi.org:443"));
+  if (status === 200) expect(reply).toBe("HTTP/1.1 200 Connection Established\r\n\r\nchecked");
+  else denial(reply, status, status === 403 ? "DESTINATION" : "UPSTREAM");
+  expect(queries).toEqual([[4, "pypi.org."], [6, "pypi.org."], [4, "pypi.org."]]);
+  expect(dialed).toEqual(status === 200 ? [{ host: v4, family: 4 }] : []);
+});
+
+test.for([
+  ["a refused answer", null, false],
+  ["a refused partial answer", null, true],
+  ["NXDOMAIN", "ENOTFOUND", true],
+  ["SERVFAIL", "ESERVFAIL", true],
+])("CONNECT does not retry %s into an allowed answer", async ([, code, otherTimedOut], { onTestFinished }) => {
+  let aQueries = 0;
+  let aaaaQueries = 0;
+  let dials = 0;
+  const target = await fixture(onTestFinished, "public", {
+    newResolver: () => ({
+      ...records([], []),
+      async resolve4() {
+        if (++aQueries > 1) return [v4];
+        if (code) throw Object.assign(new Error(), { code });
+        return [v4, "10.0.0.1"];
+      },
+      async resolve6() {
+        if (++aaaaQueries === 1 && otherTimedOut) throw Object.assign(new Error(), { code: "ETIMEOUT" });
+        return [v6];
+      },
+    }),
+    dial() {
+      dials++;
+      throw new Error("unexpected test dial");
+    },
+  });
+  denial(await exchange(target, connect("example.test:443")), code ? 502 : 403, code ? "UPSTREAM" : "DESTINATION");
+  expect([aQueries, aaaaQueries, dials]).toEqual([1, 1, 0]);
+});
+
 test("a fresh CONNECT rechecks DNS but the first dial gets the already-checked literal", async ({ onTestFinished }) => {
   let lookups = 0;
   const seen = [];
@@ -324,7 +432,7 @@ test.for(["registries", "public"])("%s rechecks the new CONNECT after a redirect
   expect(queries).toEqual(policy === "public" ? ["pypi.org.", "refused.test."] : ["pypi.org."]);
 });
 
-test("the relay is IPv4 loopback only and forwards to the Unix socket or closes", async ({ onTestFinished }) => {
+test("the relay is IPv4 loopback only and requires the live Unix proxy", async ({ onTestFinished }) => {
   const dialed = [];
   const dial = await origin(onTestFinished, (socket) => socket.pipe(socket));
   const target = await fixture(onTestFinished, "public", {
@@ -341,9 +449,7 @@ test("the relay is IPv4 loopback only and forwards to the Unix socket or closes"
   expect(await exchange(through, connect("example.test:443") + "hello"))
     .toBe("HTTP/1.1 200 Connection Established\r\n\r\nhello");
   expect(dialed).toEqual([{ host: v6, family: 6 }]);
-  const absent = await startEgressRelay(target.path + "-absent", 0);
-  onTestFinished(() => absent.close());
-  expect(await exchange({ host: "127.0.0.1", port: absent.address.port }, connect("example.test:443"))).toBe("");
+  await expect(startEgressRelay(target.path + "-absent", 0)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 const smallBounds = {
@@ -352,6 +458,7 @@ const smallBounds = {
 };
 
 test("the proxy caps connections in use, starts per minute, and combined tunneled bytes", async ({ onTestFinished }) => {
+  const remediation = "Wait a minute and retry. If it persists, ask the target operator to reduce egress load.";
   const dial = await origin(onTestFinished, (socket) => socket.pipe(socket));
   const target = await fixture(onTestFinished, "public", {
     newResolver: () => records([v4], []),
@@ -363,12 +470,12 @@ test("the proxy caps connections in use, starts per minute, and combined tunnele
   await once(first.socket, "connect");
   first.socket.write(connect("example.test:443"));
   expect(String((await once(first.socket, "data"))[0])).toMatch(/^HTTP\/1\.1 200 /u);
-  denial(await exchange(target, connect("example.test:443")), 503, "BUSY");
+  denial(await exchange(target, connect("example.test:443")), 503, "BUSY", remediation);
   first.socket.end("12345");
   expect(await first.response).toBe("HTTP/1.1 200 Connection Established\r\n\r\n");
   expect(await exchange(target, connect("example.test:443") + "1234"))
     .toBe("HTTP/1.1 200 Connection Established\r\n\r\n1234");
-  denial(await exchange(target, connect("example.test:443")), 503, "BUSY");
+  denial(await exchange(target, connect("example.test:443")), 503, "BUSY", remediation);
 });
 
 test("a partial request and an open tunnel have absolute deadlines", async ({ onTestFinished }) => {

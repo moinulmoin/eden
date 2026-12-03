@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks";
 import process from "node:process";
 import { clearTimeout, setTimeout } from "node:timers";
 import { connectHostname, resolveDestination } from "./policy.mjs";
-import { checkSocketPath, forward, listen } from "./sockets.mjs";
+import { checkProxyReady, checkSocketPath, forward, listen } from "./sockets.mjs";
 
 const limits = Object.freeze({
   headerBytes: 8192,
@@ -22,7 +22,7 @@ const failures = {
   blocked: ["403 Forbidden", "DESTINATION", "Choose an allowed HTTPS destination on port 443."],
   headerLimit: ["431 Request Header Fields Too Large", "HEADER_LIMIT", "Reduce the CONNECT headers."],
   upstream: ["502 Bad Gateway", "UPSTREAM", "Check the destination's DNS and HTTPS availability."],
-  busy: ["503 Service Unavailable", "BUSY", "Close unused tunnels and retry after a minute."],
+  busy: ["503 Service Unavailable", "BUSY", "Wait a minute and retry. If it persists, ask the target operator to reduce egress load."],
   timeout: ["504 Gateway Timeout", "TIMEOUT", "Retry with a responsive HTTPS destination."],
 };
 const endOfHeaders = Buffer.from("\r\n\r\n");
@@ -103,7 +103,7 @@ export async function startEgressProxy(socketPath, policy, {
     async function open(name) {
       try {
         resolver = newResolver();
-        const address = await resolveDestination(resolver, name);
+        const address = await resolveDestination(resolver, name, () => phase === "connect" && !client.destroyed);
         if (phase !== "connect" || client.destroyed) return;
         if (!address) {
           deny("blocked");
@@ -178,15 +178,22 @@ export async function startEgressProxy(socketPath, policy, {
 }
 
 if (import.meta.main) {
+  const [policy, path] = process.argv.slice(2);
+  const check = policy === "--check";
   try {
-    const [policy, path] = process.argv.slice(2);
-    process.umask(0o177);
-    const proxy = await startEgressProxy(path, policy);
-    for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => void proxy.close());
+    if (check) {
+      await checkProxyReady(path);
+    } else {
+      process.umask(0o177);
+      const proxy = await startEgressProxy(path, policy);
+      for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => void proxy.close());
+    }
   } catch {
     process.stderr.write(JSON.stringify({
-      code: "EVE_DOCKER_SANDBOX_EGRESS_PROXY_START",
-      remediation: "Check the HTTPS policy and start the proxy with a fresh, owned IPC volume.",
+      code: check ? "EVE_DOCKER_SANDBOX_EGRESS_PROXY_NOT_READY" : "EVE_DOCKER_SANDBOX_EGRESS_PROXY_START",
+      remediation: check
+        ? "Check that the proxy is running on the exact owned IPC volume and retry the Unix probe."
+        : "Check the HTTPS policy and start the proxy with a fresh, owned IPC volume.",
     }) + "\n");
     process.exitCode = 1;
   }

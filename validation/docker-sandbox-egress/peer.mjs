@@ -3,18 +3,18 @@ import { Buffer } from "node:buffer";
 import { createSocket } from "node:dgram";
 import { Resolver } from "node:dns/promises";
 import { once } from "node:events";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { networkInterfaces } from "node:os";
 import process from "node:process";
 import { setTimeout } from "node:timers";
-import { startEgressRelay } from "./relay.mjs";
 
 const ipc = "/run/eden-proxy";
 const socketPath = ipc + "/proxy.sock";
 const relayPort = 17801;
 const peerPort = 17802;
 const relayUrl = "http://127.0.0.1:" + relayPort;
+const relay = { host: "127.0.0.1", port: relayPort };
 
 async function endpoint(host, port, onConnection = () => {}) {
   const server = createServer((socket) => {
@@ -31,19 +31,25 @@ async function resolverWitness() {
     .find((address) => address.family === "IPv4" && !address.internal).address;
   const dns = createSocket("udp4");
   const privateV4 = Buffer.from(ipv4.split(".").map(Number));
+  let droppedQuery = false;
   const typeRecords = (kind, type) => {
-    if (type === 1) return kind === "private" ? [privateV4] : [Buffer.from([93, 184, 216, 34]), privateV4];
+    if (type === 1) return kind === "mixed" ? [Buffer.from([93, 184, 216, 34]), privateV4] : [privateV4];
     if (type === 28) return [
       Buffer.from(kind === "private" ? "fd000000000000000000000000000001" : "26062800022000010000000000000001", "hex"),
     ];
     return [];
   };
   dns.on("message", (query, peer) => {
-    for (const kind of ["private", "mixed"]) {
+    for (const kind of ["private", "mixed", "timeout"]) {
       const name = Buffer.concat([Buffer.from([kind.length]), Buffer.from(kind), Buffer.from("\x04test\x00")]);
       const offset = 12 + name.length;
       if (query.length < offset + 4 || !query.subarray(12, offset).equals(name)) continue;
       const type = query.readUInt16BE(offset);
+      if (kind === "timeout" && type === 1 && !droppedQuery) {
+        droppedQuery = true;
+        process.stdout.write("timeout dropped 1\n");
+        return;
+      }
       const answers = typeRecords(kind, type).map((bytes) => Buffer.concat([
         Buffer.from([0xc0, 0x0c, 0, type, 0, 1, 0, 0, 0, 1, 0, bytes.length]), bytes,
       ]));
@@ -75,13 +81,13 @@ function canConnect(options) {
   });
 }
 
-function connectStatus(target, authority) {
+function connectStatus(target, authority, timeout = 5000) {
   const socket = createConnection(target);
   let data = "";
   socket.on("data", (chunk) => { data += chunk.toString("ascii"); });
   socket.on("error", () => socket.destroy());
   socket.once("connect", () => socket.end("CONNECT " + authority + " HTTP/1.0\r\n\r\n"));
-  socket.setTimeout(5000, () => socket.destroy());
+  socket.setTimeout(timeout, () => socket.destroy());
   return new Promise((resolve) => {
     socket.once("close", () => resolve(Number(/^HTTP\/1\.1 ([0-9]{3}) /u.exec(data)?.[1] ?? 0)));
   });
@@ -96,21 +102,21 @@ if (command === "listen") {
   await resolverWitness();
 } else if (command === "dns-probe") {
   for (const name of ["private.test", "mixed.test"]) {
-    assert.equal(await connectStatus({ path: socketPath }, name + ":443"), 403, name + " must be refused");
+    assert.equal(await connectStatus(relay, name + ":443"), 403, name + " must be refused");
   }
+  assert.equal(await connectStatus(relay, "timeout.test:443", 11_000), 403, "retried DNS answer must be checked");
 } else if (command === "worker") {
-  const role = second;
-  if (role === "peer") {
+  if (first === "peer") {
     writeFileSync("/tmp/peer-marker", "one worker only");
     await endpoint("127.0.0.1", peerPort);
   }
-  if (first !== "none") await startEgressRelay(socketPath, relayPort);
   process.stdout.write("ready\n");
   setTimeout(() => process.exit(0), 600_000);
 } else if (command === "probe") {
   const policy = first;
   const targets = JSON.parse(second);
   assert.equal(process.getuid(), 1000);
+  assert.equal(process.getgid(), 1000);
   const addresses = Object.values(networkInterfaces()).flat();
   assert.ok(addresses.some((address) => address.address === "127.0.0.1"));
   assert.ok(addresses.every((address) => address.internal), "only loopback may be present");
@@ -130,7 +136,6 @@ if (command === "listen") {
     assert.equal(process.env.https_proxy, relayUrl);
     assert.deepEqual(readdirSync(ipc), ["proxy.sock"]);
     assert.throws(() => writeFileSync(ipc + "/should-not-exist", "fixture", { flag: "wx" }), { code: "EROFS" });
-    const relay = { host: "127.0.0.1", port: relayPort };
     for (const [role, host, port] of targets) {
       for (const candidatePort of new Set([443, port])) {
         assert.equal(await connectStatus(relay, host + ":" + candidatePort), 403, "proxied reachability: " + role);
@@ -142,7 +147,11 @@ if (command === "listen") {
     }
   }
 } else if (command === "proxy-down") {
-  assert.equal(await connectStatus({ host: "127.0.0.1", port: relayPort }, "github.com:443"), 0);
+  assert.throws(() => lstatSync(socketPath), { code: "ENOENT" });
+  assert.equal(await canConnect(relay), true, "relay still listens after proxy shutdown");
+  assert.equal(await connectStatus(relay, "github.com:443"), 0);
+} else if (command === "relay-live") {
+  assert.equal(await connectStatus(relay, "example.org:443"), 403);
 } else {
   throw new Error("Unknown fixture action");
 }

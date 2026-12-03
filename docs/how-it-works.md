@@ -524,9 +524,37 @@ relay inside each worker listens only on IPv4 loopback. It forwards to
 one Unix socket in a read-only worker mount. The separate proxy owns
 that socket and its outbound network. It resolves the CONNECT hostname,
 checks both address families, then dials a checked IP on port 443. The
-relay has no direct connection path. See [the egress security
-boundary](./security.md#docker-linux-sandbox-egress) for what the three
-policies do and don't stop.
+proxy can retry a timed-out DNS lookup once within the same ten-second
+connection deadline. The relay has no direct connection path. See
+[the egress security boundary](./security.md#docker-linux-sandbox-egress)
+for what the three policies do and don't stop.
+
+The proxy mounts a fresh local volume at `/run/eden-proxy`. Docker copies
+the image directory into it with owner `1000:1000` and mode `0755`.
+Do not disable copy-up or mount the new volume in workers first. The
+proxy listens at `/run/eden-proxy/proxy.sock` with mode `0600`. Probe the
+running proxy with
+`node /opt/eden-egress/proxy.mjs --check /run/eden-proxy/proxy.sock`.
+The probe allows one second for a bounded Unix round trip. It sends
+`OPTIONS * HTTP/1.0` and expects the proxy's fixed `400 Bad Request`
+response with the `BAD_CONNECT` code. It does not resolve a name, dial
+upstream, or prove volume ownership. A socket file alone does not show
+that a proxy is ready.
+
+The worker copies `relay.mjs` and `sockets.mjs` from the installed CLI's
+`dist/docker-sandbox-egress/` into one directory. Run `node relay.mjs`
+with no arguments. It writes `ready\n` to stdout only after the live
+Unix probe and the bind to `127.0.0.1:17801` succeed. A startup failure
+exits nonzero without that line. Both `HTTPS_PROXY` and `https_proxy`
+point to `http://127.0.0.1:17801`. The worker does not run a relay or
+mount the IPC volume in `none` mode.
+
+On SIGTERM, the proxy closes its listener and connections and removes
+its socket. SIGKILL leaves the socket behind. The proxy refuses to start
+over that path and does not unlink it. Replace the IPC volume with a
+fresh one. The deployment transaction must verify ownership and
+consumers before retiring the old volume; proxy readiness does not do
+that.
 
 ## Limits
 

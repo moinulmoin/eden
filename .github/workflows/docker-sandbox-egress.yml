@@ -26,7 +26,10 @@ jobs:
         with:
           node-version-file: .nvmrc
 
-      - name: Prove Docker worker egress and isolation
+      - name: Install workspace dependencies
+        run: corepack pnpm install --frozen-lockfile
+
+      - name: Prove the packed proxy and worker relay
         env:
           PROOF_PREFIX: eden-sbx-eden-60-${{ github.run_id }}-${{ github.run_attempt }}
         run: |

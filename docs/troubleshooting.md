@@ -2189,10 +2189,11 @@ are not CLI deploy results.
 | `EVE_DOCKER_SANDBOX_EGRESS_DESTINATION` | Choose an allowed HTTPS destination on port 443. |
 | `EVE_DOCKER_SANDBOX_EGRESS_HEADER_LIMIT` | Reduce the CONNECT headers. |
 | `EVE_DOCKER_SANDBOX_EGRESS_UPSTREAM` | Check the destination's DNS and HTTPS availability. |
-| `EVE_DOCKER_SANDBOX_EGRESS_BUSY` | Close unused tunnels and retry after a minute. |
+| `EVE_DOCKER_SANDBOX_EGRESS_BUSY` | Wait a minute and retry. If it persists, ask the target operator to reduce egress load. |
 | `EVE_DOCKER_SANDBOX_EGRESS_TIMEOUT` | Retry with a responsive HTTPS destination. |
 | `EVE_DOCKER_SANDBOX_EGRESS_PROXY_START` | Check the HTTPS policy and start the proxy with a fresh, owned IPC volume. |
-| `EVE_DOCKER_SANDBOX_EGRESS_RELAY_START` | Check the proxy socket path and free the worker's loopback relay port. |
+| `EVE_DOCKER_SANDBOX_EGRESS_PROXY_NOT_READY` | Check that the proxy is running on the exact owned IPC volume and retry the Unix probe. |
+| `EVE_DOCKER_SANDBOX_EGRESS_RELAY_START` | Verify the live proxy socket and free the worker's loopback relay port. |
 | `EVE_DOCKER_SANDBOX_ISOLATION` | Check Docker, disk space, and the failed fixture step; rerun the egress proof. |
 
 The proxy closes an already open tunnel when it hits its byte or time

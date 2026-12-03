@@ -194,11 +194,19 @@ a read-only socket mount. The proxy has its own outbound network, no TCP
 listener, and no app or Docker credentials. If the proxy is down, there
 is no direct fallback.
 
+Only the proxy writes to the IPC volume. A worker with UID/GID
+`1000:1000` can connect to the socket through its read-only mount but
+cannot write files or replace the socket there. The proxy never unlinks a
+socket left behind by an earlier process at startup.
+
 - `none` is the default. There is no proxy, relay, or worker egress,
   including DNS.
 - `registries` allows CONNECT on port 443 only to `github.com`,
   `registry.npmjs.org`, `pypi.org`, and `files.pythonhosted.org`.
-  Other names are refused before DNS.
+  It checks the name at CONNECT time and refuses other names before DNS.
+  This limits the addresses the proxy dials, not the sites a worker can
+  reach. The proxy does not inspect TLS, so other sites served at those
+  addresses on the same networks can still be reached.
 - `public` allows CONNECT on port 443 to DNS names with only global
   unicast answers. It cannot see when an operator routes a globally
   numbered address internally, for example through a VPN or to a host
@@ -209,8 +217,15 @@ Both HTTPS modes refuse IP literals and reject the entire DNS answer if
 even one A or AAAA address is private, loopback, link-local, shared,
 multicast, a known transition or metadata address, or otherwise
 special-purpose. The proxy connects to the address it checked, without
-looking up the name again. A redirect that opens a new tunnel must pass
-the same checks. Tunnel starts, concurrency, bytes, and time are bounded.
+looking up the name again. It retries a timed-out A or AAAA lookup once
+within the connection deadline. It checks all returned addresses before
+retrying or dialing. It does not retry other DNS errors or refused answers.
+A redirect that opens a new tunnel must pass the same checks.
+
+The proxy allows 64 active connections and 384 admitted starts per minute
+for the whole target, not per worker. One worker can exhaust the shared
+budget and leave others with `EVE_DOCKER_SANDBOX_EGRESS_BUSY`. Bytes and
+tunnel lifetime are also bounded.
 
 CONNECT carries opaque bytes. The proxy does not intercept TLS, check
 SNI, or inspect paths, headers, or content inside a tunnel. It does not log

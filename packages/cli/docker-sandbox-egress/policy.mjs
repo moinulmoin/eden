@@ -59,22 +59,32 @@ export function connectHostname(policy, authority) {
   return name;
 }
 
-export async function resolveDestination(resolver, name) {
-  const absent = (error) => {
-    if (error.code === "ENODATA") return [];
-    throw error;
-  };
-  const [v4, v6] = await Promise.all([
-    resolver.resolve4(name + ".").catch(absent),
-    resolver.resolve6(name + ".").catch(absent),
-  ]);
-  if (v4.length + v6.length > 64) return null;
-  if (v4.some((address) => isIP(address) !== 4 || excluded.check(address))) return null;
-  if (v6.some((address) =>
-    isIP(address) !== 6 || address.includes("%") || !globalV6.check(address, "ipv6") ||
-    excluded.check(address, "ipv6"),
-  )) return null;
-  if (v4.length) return { host: v4[0], family: 4 };
-  if (v6.length) return { host: v6[0], family: 6 };
-  return null;
+export async function resolveDestination(resolver, name, isPending) {
+  async function query(method) {
+    try {
+      return await resolver[method](name + ".");
+    } catch (error) {
+      if (error.code === "ENODATA") return [];
+      if (error.code === "ETIMEOUT") return null;
+      throw error;
+    }
+  }
+
+  let v4 = null, v6 = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    [v4, v6] = await Promise.all([v4 ?? query("resolve4"), v6 ?? query("resolve6")]);
+    if ((v4?.length ?? 0) + (v6?.length ?? 0) > 64) return null;
+    if (v4?.some((address) => isIP(address) !== 4 || excluded.check(address))) return null;
+    if (v6?.some((address) =>
+      isIP(address) !== 6 || address.includes("%") || !globalV6.check(address, "ipv6") ||
+      excluded.check(address, "ipv6"),
+    )) return null;
+    if (v4 && v6) {
+      if (v4.length) return { host: v4[0], family: 4 };
+      if (v6.length) return { host: v6[0], family: 6 };
+      return null;
+    }
+    if (!isPending()) return null;
+  }
+  throw new Error("DNS lookup timed out");
 }

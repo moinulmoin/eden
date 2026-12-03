@@ -1,12 +1,34 @@
 import { Buffer } from "node:buffer";
 import { once } from "node:events";
-import { createServer } from "node:net";
+import { createConnection, createServer } from "node:net";
 import { isAbsolute } from "node:path";
+
+export const proxySocketPath = "/run/eden-proxy/proxy.sock";
 
 export function checkSocketPath(path) {
   if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0") ||
       Buffer.byteLength(path) > 103) {
     throw new Error("Invalid Unix socket path");
+  }
+}
+
+export async function checkProxyReady(path) {
+  checkSocketPath(path);
+  const socket = createConnection({ path, signal: globalThis.AbortSignal.timeout(1000) });
+  try {
+    socket.end("OPTIONS * HTTP/1.0\r\n\r\n");
+    let response = "";
+    for await (const chunk of socket) {
+      if (response.length + chunk.length > 1024) throw new Error("Invalid proxy readiness response");
+      response += chunk.toString("latin1");
+    }
+    const body = response.indexOf("\r\n\r\n");
+    if (body < 0 || !response.startsWith("HTTP/1.1 400 Bad Request\r\n") ||
+        JSON.parse(response.slice(body + 4))?.code !== "EVE_DOCKER_SANDBOX_EGRESS_BAD_CONNECT") {
+      throw new Error("Invalid proxy readiness response");
+    }
+  } finally {
+    socket.destroy();
   }
 }
 
