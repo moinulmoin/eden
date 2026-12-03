@@ -157,8 +157,15 @@ npx -- @moinulmoin/eden deploy --target docker --name my-agent \
 ```
 
 Read `deployment.origin` for the loopback URL. Deploy again with the same
-options to keep that URL and the conversation files. The update can
-interrupt service. To expose the app beyond the host, bring your own
+options and database to keep that URL, the conversation volume, and
+replayable session history. After an Eve version upgrade, new messages to
+existing sessions on Docker's Postgres World return
+[HTTP 409 `session_stranded`](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade),
+so start new sessions. Eve's documented behavior is to keep sessions on
+skill and code updates that stay on the same Eve version.
+
+The update can interrupt service. To expose the app beyond the host,
+bring your own
 [reverse proxy](https://github.com/moinulmoin/eden/blob/main/docs/security.md#docker-security-boundary).
 
 To remove the target and its conversation volume, run the command below.
