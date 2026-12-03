@@ -109,6 +109,10 @@ test("renders stable, retained infrastructure and registers the candidate at zer
   if (first.phase !== "foundation" || candidate.phase !== "candidate") throw new Error("Unexpected AWS stack phase");
   expect(first).toMatchSnapshot("foundation");
   const { Service, ServiceDefinition, ConnectivityDefinition, MigrationDefinition, ...base } = candidate.template.Resources;
+  for (const definition of [ServiceDefinition, MigrationDefinition]) {
+    expect(definition?.Properties).toMatchObject({ ContainerDefinitions: [{ LinuxParameters: { InitProcessEnabled: true } }] });
+  }
+  expect(ConnectivityDefinition?.Properties).toMatchObject({ ContainerDefinitions: [expect.not.objectContaining({ LinuxParameters: expect.anything() })] });
   expect(base).toEqual(first.template.Resources);
   expect(candidate.template.Parameters).toEqual(first.template.Parameters);
   expect({

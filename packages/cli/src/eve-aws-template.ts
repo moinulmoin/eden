@@ -336,6 +336,7 @@ function candidateResources(input: AwsStackInput, candidate: AwsCandidateInput) 
         EntryPoint: ["node", "--input-type=commonjs", "-e", mode === "probe" ? candidate.connectivitySource : candidate.entrySource, "--"],
         Command: [mode],
         StopTimeout: 30,
+        ...(mode === "probe" ? {} : { LinuxParameters: { InitProcessEnabled: true } }),
         RestartPolicy: { Enabled: false },
         Secrets: (serving ? [...candidate.secretKeys].sort() : [DB_URL]).map((key) => ({
           Name: key,
