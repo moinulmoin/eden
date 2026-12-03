@@ -6,7 +6,8 @@ Run on a trusted local Linux Docker Engine 28 or later, or OrbStack on
 macOS. Use Node 24 with Corepack and run from the repository root:
 
 ```sh
-corepack pnpm install --frozen-lockfile
+corepack enable
+pnpm install --frozen-lockfile
 node validation/docker-sandbox-egress/run.mjs eden-sbx-local-proof
 ```
 

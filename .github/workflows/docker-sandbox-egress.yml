@@ -26,8 +26,10 @@ jobs:
         with:
           node-version-file: .nvmrc
 
-      - name: Install workspace dependencies
-        run: corepack pnpm install --frozen-lockfile
+      - name: Enable pinned pnpm and install workspace dependencies
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
 
       - name: Prove the packed proxy and worker relay
         env:
