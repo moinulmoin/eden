@@ -30,7 +30,9 @@ instead. Both targets accept `--target=value` as well as `--target value`.
    first deploys or different engines.
 3. Put a direct, unpooled `WORKFLOW_POSTGRES_URL` in a private env file,
    together with model and Eve auth values. The URL must work from the
-   container; its `127.0.0.1` is not the Docker host. Do not rely on shell
+   container; its `127.0.0.1` is not the Docker host. Use a fixed Postgres
+   address and port: a randomly published port changed after an OrbStack
+   restart and the agent kept trying the old port. Do not rely on shell
    variables or `DATABASE_URL`. Pass the file on both commands:
 
    ```sh

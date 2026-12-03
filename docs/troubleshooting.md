@@ -2105,6 +2105,13 @@ database must support a `LISTEN`/`NOTIFY` round trip.
 If the disposable preflight database could not start, check the local Docker
 engine and its available storage.
 
+If a running deployment starts logging `ECONNREFUSED` after an OrbStack
+restart, check whether Postgres is still listening at the address and port
+in `WORKFLOW_POSTGRES_URL`. Publish a fixed host port (for example,
+`--publish 127.0.0.1:32797:5432`) because a random port can change on restart.
+In the soak, restoring Postgres to its original endpoint let the agent
+container retry and recover on its own.
+
 ### `EVE_DOCKER_DATABASE_SHARED`
 
 Give this target its own database, or destroy the other target first. Each

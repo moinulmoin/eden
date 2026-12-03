@@ -330,9 +330,12 @@ first deploys, or different engines.
   session history. After an Eve version upgrade, new messages to old sessions
   on Docker's Postgres World return
   [HTTP 409 `session_stranded`](./troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade),
-  so start new sessions. Eve's documented behavior is to keep sessions on
-  skill and code updates that stay on the same Eve version. Eden stops the
-  old service before migration, so an update can interrupt service.
+  so start new sessions. A same-version Docker redeploy tested with Eden
+  `0.17.1`, Eve `1.7.0`, and Postgres World `5.5.2` kept the session usable
+  after an instructions change: history replayed, a new turn returned
+  HTTP 202, and the agent recalled the first turn and read its old file.
+  Eden stops the old service before migration, so an update can interrupt
+  service.
 - **Destroy** removes the exact owned resources, including the conversation
   volume. It rejects `--env-file`, does not connect to Postgres, and leaves
   the database in place. A repeat after verified destroy reports `absent`.
