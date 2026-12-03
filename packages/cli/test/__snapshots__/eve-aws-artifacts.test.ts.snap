@@ -695,11 +695,14 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                   "elasticloadbalancing:CreateLoadBalancer",
                 ],
                 "Condition": {
-                  "ForAllValues:ArnEquals": {
+                  "ForAllValues:StringEqualsIgnoreCase": {
                     "elasticloadbalancing:Subnet": [
-                      "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-11223344",
-                      "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-55667788",
+                      "subnet-11223344",
+                      "subnet-55667788",
                     ],
+                  },
+                  "Null": {
+                    "elasticloadbalancing:Subnet": "false",
                   },
                   "StringEquals": {
                     "aws:RequestTag/dev.eden.environment": "preview",
@@ -2034,11 +2037,14 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             "elasticloadbalancing:CreateLoadBalancer",
           ],
           "Condition": {
-            "ForAllValues:ArnEquals": {
+            "ForAllValues:StringEqualsIgnoreCase": {
               "elasticloadbalancing:Subnet": [
-                "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-11223344",
-                "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-55667788",
+                "subnet-11223344",
+                "subnet-55667788",
               ],
+            },
+            "Null": {
+              "elasticloadbalancing:Subnet": "false",
             },
             "StringEquals": {
               "aws:RequestTag/dev.eden.environment": "preview",

@@ -506,6 +506,12 @@ function expectGrantConditions({ Action, Resource, Condition }: AwsIamStatement,
         condition.toEqual(action === "ec2:DeleteNetworkInterface"
           ? { ArnEquals: { "ec2:Subnet": subnetArns, "ec2:Vpc": vpcArn }, ...viaCloudFormation }
           : delegated ? viaCloudFormation : undefined);
+      } else if (action === "elasticloadbalancing:CreateLoadBalancer") {
+        condition.toEqual({
+          StringEquals: { ...requestTags, "elasticloadbalancing:Scheme": "internet-facing" },
+          "ForAllValues:StringEqualsIgnoreCase": { "elasticloadbalancing:Subnet": config.subnets },
+          Null: { "elasticloadbalancing:Subnet": "false" },
+        });
       } else if (action === "iam:PassRole") {
         condition.toEqual({ StringEquals: { "iam:PassedToService": scope === roleArn ? "cloudformation.amazonaws.com" : "ecs-tasks.amazonaws.com" } });
       } else if (action === "iam:CreateRole" || action === "iam:PutRolePolicy") {

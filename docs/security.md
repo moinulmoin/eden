@@ -585,6 +585,9 @@ CloudFormation service role. The service role and both ECS roles require
 separately approved permissions boundaries. The deployer policies cannot edit
 those boundaries.
 
+In both modes, the load balancer creation grant requires subnet IDs in the
+request. Every ID must match a subnet in the AWS config.
+
 In either mode, a deployer can indirectly access runtime secrets by replacing
 application code. AWS administrators can read or change resources they already
 control. Application stdout and stderr are outside Eden's redaction.

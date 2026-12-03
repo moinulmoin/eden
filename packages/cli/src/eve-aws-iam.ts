@@ -172,7 +172,8 @@ function iam(input: AwsStackInput) {
     allow("elasticfilesystem", "TagResource UntagResource", [fileSystems, accessPoints], { StringEquals: resourceTags }),
     allow("elasticloadbalancing", "CreateLoadBalancer", alb, {
       StringEquals: { ...requestTags, "elasticloadbalancing:Scheme": "internet-facing" },
-      "ForAllValues:ArnEquals": { "elasticloadbalancing:Subnet": subnets },
+      "ForAllValues:StringEqualsIgnoreCase": { "elasticloadbalancing:Subnet": config.subnets },
+      Null: { "elasticloadbalancing:Subnet": "false" },
     }),
     allow("elasticloadbalancing", "DeleteLoadBalancer ModifyLoadBalancerAttributes", alb, { StringEquals: resourceTags }),
     allow("elasticloadbalancing", "CreateTargetGroup ModifyTargetGroupAttributes DeleteTargetGroup", targetGroup),
