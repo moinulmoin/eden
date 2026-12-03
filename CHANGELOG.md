@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 — 2026-12-03
+
+Local Docker deployments for Eve, Eve `1.6.1` compatibility, and restored
+Cloudflare registry cleanup.
 
 ### Added
 
