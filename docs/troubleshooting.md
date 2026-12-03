@@ -2131,8 +2131,10 @@ doesn't force image deletion or prune shared images.
 
 ## AWS codes (internal)
 
-The AWS target is not yet exposed in the CLI. These codes describe the AWS
-contract. They do not change Cloudflare or Docker commands.
+The AWS target is in development and is not available in a released Eden yet.
+
+These codes describe the AWS contract. They do not change Cloudflare or
+Docker commands.
 
 | Code | What to do |
 | --- | --- |

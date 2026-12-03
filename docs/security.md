@@ -566,12 +566,14 @@ shape, so its counts are not authenticated.
 
 ## AWS template security boundary (internal)
 
-The AWS templates are not an exposed deployment target. They use private ECR
-and reference secret keys by version in ECS. They contain no runtime values,
-and the migration and connectivity task definitions receive only the database
-variable. The execution role can read the target secret to inject it. The
-serving task role can mount and write only its conversation file system through
-its access point. One-shot jobs have no task role or file system mount.
+The AWS target is in development and is not available in a released Eden yet.
+
+The templates use private ECR and reference secret keys by version in ECS.
+They contain no runtime values, and the migration and connectivity task
+definitions receive only the database variable. The execution role can read
+the target secret to inject it. The serving task role can mount and write
+only its conversation file system through its access point. One-shot jobs
+have no task role or file system mount.
 
 The default deployer uses scoped grants, but it needs an identity that can
 create the two ECS roles and author their inline policies. Treat that identity
