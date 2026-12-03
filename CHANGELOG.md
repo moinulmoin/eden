@@ -14,6 +14,11 @@
 - `--target cloudflare` explicitly selects the existing default. Cloudflare
   behavior and JSON output are unchanged, with or without the flag.
 
+### Changed
+
+- Eve `1.6.1` with `@workflow/world-postgres` `5.5.1` is now the latest
+  tested pair. The minimum supported versions are unchanged.
+
 ## 0.16.0 — 2026-11-27
 
 Anonymous usage telemetry, registry tag deletes sent by Eden itself, `cf`

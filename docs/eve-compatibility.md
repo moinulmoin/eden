@@ -22,24 +22,25 @@ for what happens to running sessions.
 | Eve | Postgres World | Cloudflare World | Tested |
 | --- | --- | --- | --- |
 | `0.91.0`, the oldest supported | `@workflow/world-postgres` `5.0.5` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
-| `1.5.0`, the latest tested | `@workflow/world-postgres` `5.5.0` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
+| `1.6.1`, the latest tested | `@workflow/world-postgres` `5.5.1` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
 
-Versions between the two, such as `1.3.0` and `1.4.0`, are still accepted by
-`eden preflight` and `eden deploy`, but the gate no longer tests them. A
-project on `1.3.0` needs no change to keep deploying. Eve `1.5.0` needs no
-change in Eden or in the Cloudflare World. It bundles Workflow `5.8.0`,
-including `@workflow/world` `5.4.0`, the version `@workflow/world-postgres`
-`5.5.0` pins. With the Postgres World, move to `5.5.0` together with Eve
-`1.5.0`. Its migration adds a rate limit table, and Eve's release notes ask
-projects to run the World's `bootstrap` before deploying; `eden deploy`
-already runs it before it publishes.
+Versions between the two, such as `1.5.0`, are still accepted by
+`eden preflight` and `eden deploy`, but the gate no longer tests them.
+Eve `1.6.1` still bundles Workflow core `5.8.0` and
+`@workflow/world` `5.4.0`. Postgres World `5.5.1` uses
+`@workflow/world` `5.4.1`, on the same compatible version line. It adds no
+schema migration over `5.5.0`. If upgrading from an older Postgres World,
+`eden deploy` runs the World's `bootstrap` before starting the new version.
+
+Projects that use Eve's experimental MCP event subscriptions need to switch
+to the new `eve__search` and `eve__subscribe` tools. See the
+[Eve 1.6.0 changelog](https://github.com/vercel/eve/blob/eve%401.6.0/packages/eve/CHANGELOG.md#160).
 
 Eve `1.5.0` no longer sets `WORKFLOW_SPEC_VERSION=9`, so new runs use the
-spec version the World declares. The Postgres World `5.5.0` declares spec 10.
-The Cloudflare World declares spec 8 in every release, so its runs stay on
-Workflow's earlier execution engine, nothing in Eve `1.5.0` needs more from
-it, and only `rateLimit` from `eve/experimental/workflow`, which needs a
-spec 10 run, cannot be used there.
+spec version the World declares. The Postgres World `5.5.1` declares spec 10.
+The Cloudflare World declares spec 8, so its runs stay on Workflow's earlier
+execution engine. `rateLimit` from `eve/experimental/workflow` needs a
+spec 10 run and cannot be used there.
 
 Eve `1.3.0` changes one thing for sessions started before Eve `1.0`. Its
 release notes say that on a World without deployment affinity, a message
@@ -60,7 +61,7 @@ From `1.0.0-rc.6`, Eve refuses to start a session unless the World creates the
 session's run and its start hook together. Older Worlds fail every new session
 with HTTP 500, so preflight stops them with `EVE_WORLD_PAIRING`.
 
-New Eve `1.5.0` projects pin `engines.node` to `26.x`. Eden builds and runs
+New Eve `1.6.1` projects pin `engines.node` to `26.x`. Eden builds and runs
 every project on Node.js `24.17.0`, which Eve still supports, so the pin needs
 no change.
 
