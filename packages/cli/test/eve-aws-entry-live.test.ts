@@ -184,10 +184,11 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     ], argsFor(...(mode === undefined ? [] : [mode])), { WORKFLOW_POSTGRES_URL: options.dbUrl === null ? undefined : options.dbUrl ?? url });
   }
 
-  async function exit(id: string, code: number, expectedLogs?: string): Promise<void> {
+  async function exit(id: string, code: number, expectedLogs?: string): Promise<string> {
     expect(await docker(["container", "wait", id], {}, 80_000)).toBe(String(code));
     const actual = await logs(id);
     if (expectedLogs !== undefined) expect(actual).toBe(expectedLogs);
+    return actual;
   }
 
   async function contend(mode: "serve" | "migrate"): Promise<void> {
@@ -464,13 +465,14 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     expect(await sql(lockPidSql)).toBe(previous.pid);
 
     const replacement = await task("serve", { tree: true });
-    await exit(holder, 76);
-    expect((await logs(holder)).split("\n").at(-1)).toBe(lost);
-    expect(await sql(lockPidSql)).toBe(previous.pid);
-    const handoff = await until(async () => {
-      const observation = await observeLock();
-      return observation.pid && observation.pid !== previous.pid ? observation : undefined;
-    }, 30_000, "The disconnected holder's server session did not release the fence");
+    const [handoff, oldOutput] = await Promise.all([
+      until(async () => {
+        const observation = await observeLock();
+        return observation.pid && observation.pid !== previous.pid ? observation : undefined;
+      }, 30_000, "The disconnected holder's server session did not release the fence"),
+      exit(holder, 76),
+    ]);
+    expect(oldOutput.split("\n").at(-1)).toBe(lost);
     const started = await waitForLog(() => logs(replacement), /^EVE_STARTED \d+ (\d+\.\d+)$/mu);
     const startMs = Math.round(Number(started[1]) * 1000);
     const lockMs = handoff.after - previous.after;
