@@ -181,8 +181,6 @@ vi.mock("node:https", async (importOriginal) => {
             answer = {
               status: 200,
               body: JSON.stringify({ name: `${account}/${repository}`, tags }),
-              // The form observed on 2026-11-18: the request's URL, then a second query.
-              link: `https://registry.cloudflare.com${String(options.path)}?n=1000&last=${tags.at(-1) ?? ""}; rel=next`,
             };
           }
           if (answer === "error" || answer === "stall") {
@@ -2819,8 +2817,12 @@ describe("eden destroy", () => {
       pageSize,
       listing: (repository, _nth, last) => {
         const entries = fakeRegistry.listed(repository).filter((entry) => last === null || entry > last).slice(0, pageSize);
-        if (entries.length === 0 ? linkOnEmpty : linkOnEntries) return undefined;
-        return { status: 200, body: page(entries, last).body };
+        const { status, body, link } = page(entries, last);
+        return {
+          status,
+          body,
+          ...((entries.length === 0 ? linkOnEmpty : linkOnEntries) ? { link: `https://registry.cloudflare.com${link}` } : {}),
+        };
       },
     });
     expect(exitCode).toBe(0);

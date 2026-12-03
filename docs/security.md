@@ -213,13 +213,14 @@ cannot read that listing. `eden deploy` fails `VAL-LIFE-007` when it cannot
 prove that everything else in the repository is gone, which includes a
 listing it cannot read. The one exception is the image a same-version update
 replaced: when its delete cannot be shown, deploy succeeds with the warning
-`EVE_SUPERSEDED_IMAGE_NOT_DELETED`. A listing counts as read only when every page is
-exactly in the form the registry sent on 2026-11-18: the recorded account
-and the repository asked for, entries in ascending order, and a `Link`
-header that continues from the page's last entry and is empty only after
-an empty page, within 100 pages. An answer that names a field twice is
-refused, for a listing and for a refusal alike. Eden cannot tell a stale answer from a
-current one when both pass these checks.
+`EVE_SUPERSEDED_IMAGE_NOT_DELETED`. A listing counts as read only when
+every page names the recorded account and the repository asked for, lists
+entries in ascending order after the page before, and ends with an empty
+page, within 100 pages. A `Link` header is optional. When the registry
+sends one, it must continue from the page's last entry and be empty only
+after an empty page, or Eden refuses the listing. An answer that names a
+field twice is refused, for a listing and for a refusal alike. Eden
+cannot tell a stale answer from a current one when both pass these checks.
 Eden does not store or print the credential.
 
 ### What Eden can and cannot read

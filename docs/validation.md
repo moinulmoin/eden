@@ -155,11 +155,11 @@ What it does, in order:
     target remains. It reads the registry's catalog, which also shows
     manifests that have no tag. It uses a pull-only credential and checks it
     against the account the deploy result named, if one was recorded. It
-    starts just before the target's repositories, reads pages of 25 entries,
-    tries a page up to
-    four times, and fails unless it reaches the first repository after
-    the target's or the catalog's end. The only registry objects that may remain
-    are the exact ones destroy reported in `EVE_REGISTRY_OBJECTS_KEPT`, and
+    starts just before the target's repositories and reads pages of 25
+    entries, with up to four tries per page. It asks after the last entry
+    of each page until the catalog returns an empty one, and counts only
+    the target's entries. The only registry objects that may remain are
+    the exact ones destroy reported in `EVE_REGISTRY_OBJECTS_KEPT`, and
     none of them may be `accepted-still-listed`. The
     destroy step lists them, and the final JSON object has them in
     `registryObjectsKept`.
