@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Eve `1.7.0` with `@workflow/world-postgres` `5.5.2` is now the latest
+  tested pair. The minimum supported versions are unchanged.
+
 ## 0.17.0 — 2026-12-03
 
 Local Docker deployments for Eve, Eve `1.6.1` compatibility, and restored

@@ -9,14 +9,14 @@ importers:
   .:
     dependencies:
       '@workflow/world-postgres':
-        specifier: 5.5.1
-        version: 5.5.1(@types/pg@8.23.1)(sql.js@1.15.2)(supports-color@7.2.0)(typescript@5.9.3)
+        specifier: 5.5.2
+        version: 5.5.2(@types/pg@8.23.1)(sql.js@1.15.2)(supports-color@7.2.0)(typescript@5.9.3)
       ai:
         specifier: 7.0.173
         version: 7.0.173(zod@4.5.4)
       eve:
-        specifier: 1.6.1
-        version: 1.6.1(ai@7.0.173(zod@4.5.4))(just-bash@3.6.1(supports-color@7.2.0))
+        specifier: 1.7.0
+        version: 1.7.0(ai@7.0.173(zod@4.5.4))(just-bash@3.6.1(supports-color@7.2.0))
       just-bash:
         specifier: 3.6.1
         version: 3.6.1(supports-color@7.2.0)
@@ -281,8 +281,8 @@ packages:
       '@opentelemetry/api':
         optional: true
 
-  '@workflow/world-postgres@5.5.1':
-    resolution: {integrity: sha512-06iadXDxuGyBKnMdI2UqUhcsBzKZCXakhuPoQiO/utNmMOeusAU6hNbNoJTkcw5EY+WJpa1qqjdN9wcAJKApOg==}
+  '@workflow/world-postgres@5.5.2':
+    resolution: {integrity: sha512-F9P/pAbEfb4TYtRi0kcY0KB71LO4GLAvGRkDIIfDwOtEovGCeB5qC7SahkDE/PH6Py3U1svhn1La6GT3f0Jg7Q==}
     hasBin: true
 
   '@workflow/world@5.4.1':
@@ -488,8 +488,8 @@ packages:
     resolution: {integrity: sha512-WUj2qlxaQtO4g6Pq5c29GTcWGDyd8itL8zTlipgECz3JesAiiOKotd8JU6otB3PACgG6xkJUyVhboMS+bje/jA==}
     engines: {node: '>=6'}
 
-  eve@1.6.1:
-    resolution: {integrity: sha512-vKpAP7mvS9KgOPB5wBAD2qBHgPJCPaWjiGi5nrBBcXD7/cmO9C8VKd3Z8YYyUcxytAh8pcGRPWZbBt5t3vy3Zg==}
+  eve@1.7.0:
+    resolution: {integrity: sha512-LkhC0Db2vmA98SoIXKsimvHk0f/xmfYp9Sjr/GER64XmjI93IGmjdWMVzv+2xagtzCa+nFDrK81v8q8uySPzOQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -1099,7 +1099,7 @@ snapshots:
       undici: 7.30.2
       zod: 4.6.7
 
-  '@workflow/world-postgres@5.5.1(@types/pg@8.23.1)(sql.js@1.15.2)(supports-color@7.2.0)(typescript@5.9.3)':
+  '@workflow/world-postgres@5.5.2(@types/pg@8.23.1)(sql.js@1.15.2)(supports-color@7.2.0)(typescript@5.9.3)':
     dependencies:
       '@workflow/errors': 5.2.1
       '@workflow/utils': 5.1.1
@@ -1253,7 +1253,7 @@ snapshots:
 
   escalade@3.2.0: {}
 
-  eve@1.6.1(ai@7.0.173(zod@4.5.4))(just-bash@3.6.1(supports-color@7.2.0)):
+  eve@1.7.0(ai@7.0.173(zod@4.5.4))(just-bash@3.6.1(supports-color@7.2.0)):
     dependencies:
       ai: 7.0.173(zod@4.5.4)
       nitro: 3.0.261103-rc
