@@ -491,6 +491,8 @@ does not read an env file or connect to Postgres.
 
 ## AWS container fence (internal)
 
+The AWS target is in development and is not available in a released Eden yet.
+
 The AWS task entry point uses the same verified image as the other targets.
 Before it runs Eve or the Postgres World setup script, it takes a fixed
 session lock in the target database and holds it for at least 15 seconds.

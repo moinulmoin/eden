@@ -65,6 +65,8 @@ docker stop eden-compat-postgres
 
 ## AWS fence check
 
+The AWS target is in development and is not available in a released Eden yet.
+
 With a local Docker Engine that runs `linux/amd64`, a local `postgres:16`
 image, OpenSSL, and a built workspace, run:
 

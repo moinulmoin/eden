@@ -602,11 +602,14 @@ or DNS. Destroy retains the conversation file system and seven days of logs.
 Nothing. Eden builds your project and Eve's own files as they are; it patches
 neither.
 
-## AWS container logs
+## AWS container entry and logs (internal)
+
+The AWS target is in development and is not available in a released Eden yet.
 
 The AWS wrapper reads its database URL from the task environment, not its
-arguments. Put the username, password, DNS hostname, and database in the URL. The
-port defaults to 5432; separate Postgres connection variables are refused.
+arguments. Put the username, password, DNS hostname, and database in the URL.
+The port defaults to 5432. The wrapper refuses separate Postgres connection
+variables.
 The fence verifies the server certificate and endpoint name. Use a trusted
 CA bundle; an explicit `sslrootcert` must be an absolute path to a regular,
 nonsymlink PEM file up to 1 MiB.
