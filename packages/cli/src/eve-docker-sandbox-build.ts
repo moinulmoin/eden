@@ -6,7 +6,7 @@ import type { EveCliTarget } from "./eve.js";
 
 export const DOCKER_SANDBOX_PACKAGE = "@moinulmoin/eden-sandbox-docker";
 export const DOCKER_SANDBOX_POLICY_CODE = "EVE_DOCKER_SANDBOX_POLICY";
-export const DOCKER_SANDBOX_REMEDIATION = "Restore the literal Eden Docker sandbox module and exact published production dependency, regenerate the lockfile with Eve 1.7.0 and Postgres World 5.5.2, then retry eden preflight on Docker.";
+export const DOCKER_SANDBOX_REMEDIATION = "Restore the literal Eden Docker sandbox module and exact published production dependency. Regenerate the lockfile with Eve 1.7.0 and Postgres World 5.5.2, then rerun the internal Docker snapshot build.";
 
 const PROVIDER = "eden-docker";
 export const DOCKER_SANDBOX_EVE_VERSION = "1.7.0";

@@ -206,7 +206,7 @@ describe("Eve Docker Linux sandbox packaging", () => {
     const result = await buildEveProjectSnapshot({ ...project, builder: build, sandboxPolicy: POLICY });
     expect(result).toMatchObject({
       deployable: false, candidate: null, returnCode: "EVE_DOCKER_SANDBOX_POLICY",
-      error: { remediation: expect.stringContaining("then retry eden preflight") },
+      error: { remediation: expect.stringContaining("rerun the internal Docker snapshot build") },
     });
     expect(build.build).not.toHaveBeenCalled();
   });
@@ -243,7 +243,7 @@ describe("Eve Docker Linux sandbox packaging", () => {
     });
     expect(result).toMatchObject({
       deployable: false, candidate: null, returnCode: "EVE_DOCKER_SANDBOX_POLICY",
-      error: { remediation: expect.stringContaining("then retry eden preflight") },
+      error: { remediation: expect.stringContaining("rerun the internal Docker snapshot build") },
     });
   });
 });

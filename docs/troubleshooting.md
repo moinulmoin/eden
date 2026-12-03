@@ -699,8 +699,10 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 The internal Docker build check refused the selected provider, dependency
 pins, or prepared template. Restore the literal Eden Docker sandbox module
 and exact published production dependency, regenerate the lockfile with
-Eve 1.7.0 and Postgres World 5.5.2, then retry `eden preflight` on Docker.
-Released Eden still requires JustBash.
+Eve 1.7.0 and Postgres World 5.5.2, and rerun `buildEveProjectSnapshot`.
+Pass `target: "docker"` and the exact `dockerProviderVersion` in its
+`sandboxPolicy`. The public `eden preflight` command does not pass that
+policy; use explicit JustBash for public preflight.
 
 The unreleased provider can also receive these broker errors. The names
 below use the `EVE_DOCKER_SANDBOX_` prefix.
