@@ -598,19 +598,20 @@ server_tls_ca_file = /tmp/db.crt
 
   test.each(["backend termination", "network loss"] as const)("SIGKILLs every group member on %s", async (fault) => {
     const { running, members } = await startTree(false);
+    const pid = fault === "backend termination" ? await sql(lockPidSql) : undefined;
+    if (pid !== undefined) expect(pid).toMatch(/^\d+$/u);
     const started = performance.now();
     try {
-      if (fault === "network loss") {
+      if (pid === undefined) {
         await docker(["pause", db]);
       } else {
-        const pid = await sql(lockPidSql);
-        expect(pid).toMatch(/^\d+$/u);
         expect(await sql(`SELECT pg_terminate_backend(${pid})`)).toBe("t");
       }
       const status = await until(async () => Promise.race([running.status, delay(50, undefined)]),
         7800, "The process group did not stop in the heartbeat bound");
-      const elapsed = Math.round(performance.now() - started);
-      console.info(`Fence ${fault}: ${elapsed} ms to exit`);
+      const elapsed = performance.now() - started;
+      console.info(`Fence ${fault}: ${Math.round(elapsed)} ms to exit`);
+      expect(elapsed).toBeLessThanOrEqual(7800);
       expect(status).toBe(76);
       expect(running.output().split("\n").at(-1)).toBe(lost);
       expect(await members()).toBe("");

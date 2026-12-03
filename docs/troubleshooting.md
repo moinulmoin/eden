@@ -2169,10 +2169,11 @@ variables. Check the task's fence marker:
 - `EDEN_AWS_FENCE_CONNECT` (exit 75) means the wrapper could not establish or
   verify a database session before acquiring the lock. Check credentials,
   certificate trust and hostname, and the task network before retrying.
-- `EDEN_AWS_FENCE_KEEPALIVE` (exit 75) means the session did not prove the
-  required TCP settings before acquiring the lock. Use a direct Postgres
-  endpoint that applies session keepalives (5-second idle, 2-second interval,
-  5 probes) and a 15-second `tcp_user_timeout` when the server exposes it.
+- `EDEN_AWS_FENCE_KEEPALIVE` (exit 75) means the connected session's setup
+  query failed or did not prove the required TCP settings. Check that the
+  direct Postgres endpoint accepts session setup and applies keepalives
+  (5-second idle, 2-second interval, 5 probes) and a 15-second
+  `tcp_user_timeout` when the server exposes it.
 - `EDEN_AWS_FENCE_POOLED` (exit 75) means the wrapper found a reused session
   or could not prove it still owned the session before taking the lock.
   Set `WORKFLOW_POSTGRES_URL` to the direct Postgres endpoint and retry.
