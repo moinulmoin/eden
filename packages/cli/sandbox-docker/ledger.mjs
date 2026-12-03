@@ -43,7 +43,8 @@ function verifyRow(value, hash, egress) {
     creating: ["intent", "created", "not-created"], ready: ["created"],
     ending: ["created", "removed", "not-created"], ended: ["removed", "not-created"],
   };
-  requireThat(matches(value.birth, NONCE) && matches(value.templateKey, HASH) && Object.hasOwn(phases, value.phase) &&
+  requireThat(matches(value.birth, NONCE) && matches(value.templateKey, HASH) &&
+    typeof value.phase === "string" && Object.hasOwn(phases, value.phase) &&
     phases[value.phase].includes(value.volume), "INDETERMINATE");
   if (value.worker === null) {
     requireThat(value.phase !== "ready", "INDETERMINATE");
@@ -93,6 +94,11 @@ async function* scan(root, identity, initialize) {
     for await (const entry of await opendir(root)) {
       if (entry.name === "identity.json" || entry.name === ".writer.lock") {
         requireThat(entry.isFile(), "INDETERMINATE");
+        continue;
+      }
+      if (initialize && stored !== undefined && /^\.pending-[a-f0-9]{32}$/u.test(entry.name)) {
+        const staged = await lstat(join(root, entry.name), { bigint: true });
+        requireThat(staged.isFile() && staged.nlink === 1n && staged.size <= 8192n, "INDETERMINATE");
         continue;
       }
       const match = /^session-([a-f0-9]{64})\.json$/u.exec(entry.name);

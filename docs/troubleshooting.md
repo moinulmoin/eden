@@ -724,6 +724,11 @@ operations; the other codes can reach the provider.
 | `INCOMPLETE` | Destroy the sandbox target using the exact Docker receipts before retrying. |
 | `INDETERMINATE` | Inspect the Docker engine and ledger and reconcile before retrying. Never replay an uncertain command. |
 
+Reconcile does not replay a failed seed. After the broker verifies the
+receipts and admits the affected session, call `POST /v1/end` on the broker
+for that session with `state: null`. Then start a new Eve session. Do not
+reuse the old session ID.
+
 ### `UNSUPPORTED_HOST_REQUIREMENT`
 
 The project needs a host capability outside Eden's Linux/amd64 Container

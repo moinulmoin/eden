@@ -572,14 +572,21 @@ their containers and volumes are absent.
 Production has four worker slots. The broker reserves two additional slots
 for the authorized canary sessions.
 
+Worker file paths have a 255-byte limit per component. Replacing a regular
+file keeps its ordinary permission bits. New files use mode `0600`. The
+32 KiB command environment limit counts the decoded names and values.
+The worker sets `HOME`, `PATH`, `LANG`, `TERM`, `TMPDIR`, and the
+proxy environment itself.
+
 The disk preflight checks at least 1 GiB of free space. It also checks for
 16,384 free inodes on file systems that report an inode total. It does not
 stop workers. The broker's separate pressure sweep may stop workers, but it
 does not delete workspaces.
 
 On SIGTERM the broker closes admission and lets its current ledger write
-settle before it exits. A replacement starts fenced and reconciles the
-receipted workers before opening admission.
+settle. It exits with status 1 if shutdown takes longer than 7.5 seconds.
+A replacement starts fenced from validated committed receipts. It does not
+apply or delete staged writes left behind by an interrupted broker.
 
 ## Limits
 

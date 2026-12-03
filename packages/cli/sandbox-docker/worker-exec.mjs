@@ -9,7 +9,7 @@ async function emit(event) {
   if (!process.stdout.write(`${JSON.stringify(event)}\n`)) await once(process.stdout, "drain");
 }
 
-async function command(cwd, script, env, useStdin) {
+async function command(cwd, script, entries, useStdin) {
   const path = await directory(cwd);
   const timer = setTimeout(() => process.kill(1, "SIGUSR1"), COMMAND_MS).unref();
   try {
@@ -17,7 +17,7 @@ async function command(cwd, script, env, useStdin) {
     const child = spawn("/bin/bash", ["-lc", script], {
       cwd: `/proc/${process.pid}/fd/${path.fd}`,
       env: {
-        ...Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:https?_proxy|all_proxy|no_proxy)$/iu.test(key))),
+        ...Object.fromEntries(entries.filter(([key]) => !/^(?:https?_proxy|all_proxy|no_proxy)$/iu.test(key))),
         HOME, PATH, LANG, TERM, TMPDIR, HTTPS_PROXY, https_proxy,
       },
       stdio: [useStdin ? "pipe" : "ignore", "pipe", "pipe"],
@@ -57,9 +57,11 @@ try {
   if (process.argv[2] === "files") {
     await emit(await workspaceOperation(parseJson(await readBytes(process.stdin, BODY_LIMIT))));
   } else if (process.argv[2] === "command") {
-    const env = JSON.parse(process.env[CALL_ENV]);
+    const values = Buffer.from(process.env[CALL_ENV], "base64").toString("utf8").split("\0");
     delete process.env[CALL_ENV];
-    await command(process.argv[3], process.argv[4], env, process.argv[5] === "stdin");
+    const entries = [];
+    for (let i = 0; i + 1 < values.length; i += 2) entries.push([values[i], values[i + 1]]);
+    await command(process.argv[3], process.argv[4], entries, process.argv[5] === "stdin");
   } else {
     process.exitCode = 1;
   }

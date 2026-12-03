@@ -81,7 +81,7 @@ function clean(value) {
   return true;
 }
 const canonicalParts = (path) => path.length > 0 && !path.includes("\\") &&
-  path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
+  path.split("/").every((part) => part !== "" && part !== "." && part !== ".." && Buffer.byteLength(part) <= 255);
 
 export const sessionId = (value) => clean(value) && value.length > 0 && Buffer.byteLength(value) <= 1024;
 export const sessionHash = (instance, session) => hash(JSON.stringify([instance, "eden-docker", session]));
@@ -164,7 +164,7 @@ const requests = {
 export const isOperation = (name) => Object.hasOwn(requests, name);
 export const largeOperation = (op) => op === "start" || op === "writeFiles";
 export const bodyLimit = (op) => largeOperation(op) ? BODY_LIMIT :
-  op === "spawn" ? 512 * 1024 : op === "input" ? 96 * 1024 : 8 * 1024;
+  op === "spawn" ? 640 * 1024 : op === "input" ? 96 * 1024 : 8 * 1024;
 
 export function validateRequest(op, value) {
   requireThat(isOperation(op) && fields(value, requests[op]) && sessionId(value.session));
@@ -172,10 +172,11 @@ export function validateRequest(op, value) {
   if (op === "spawn") {
     requireThat(utf8(value.command) && !value.command.includes("\0") && absolutePath(value.cwd) &&
       record(value.env) && typeof value.stdin === "boolean");
-    requireThat(Buffer.byteLength(value.command) <= INPUT_LIMIT && Object.keys(value.env).length <= 128 &&
-      Buffer.byteLength(JSON.stringify(value.env)) <= 32 * 1024, "LIMIT");
-    requireThat(Object.entries(value.env).every(([key, val]) =>
+    const env = Object.entries(value.env);
+    requireThat(Buffer.byteLength(value.command) <= INPUT_LIMIT && env.length <= 128, "LIMIT");
+    requireThat(env.every(([key, val]) =>
       matches(key, /^[a-zA-Z_][a-zA-Z0-9_]*$/u) && utf8(val) && !val.includes("\0")));
+    requireThat(env.reduce((sum, [key, val]) => sum + Buffer.byteLength(key) + Buffer.byteLength(val), 0) <= 32 * 1024, "LIMIT");
   }
   if (op === "input" || op === "kill") requireThat(matches(value.process, NONCE));
   if (op === "input") {

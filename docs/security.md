@@ -659,6 +659,8 @@ read requires the writer to be stopped and the exact volume mounted read-only
 without a Docker socket. Use the snapshot only after its complete record and a
 successful exit. It does not authorize Docker removal on its own.
 An unresolved create remains an intent in the offline snapshot.
+The offline reader refuses staged ledger writes. A restarting broker
+preserves them and starts fenced from the validated committed records.
 
 ## AWS template security boundary (internal)
 

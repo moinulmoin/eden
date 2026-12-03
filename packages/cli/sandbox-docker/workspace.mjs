@@ -75,6 +75,7 @@ async function write(path, bytes) {
     try {
       try {
         await file.writeFile(bytes);
+        if (before) await file.chmod(before.mode & 0o777);
         await file.sync();
       } finally {
         await file.close();

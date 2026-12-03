@@ -130,6 +130,7 @@ export class Docker {
       }
     }
     for (const volumes of [volumeNames, volumeLabels]) {
+      requireThat(volumes?.Warnings == null || (Array.isArray(volumes.Warnings) && volumes.Warnings.length === 0), "INDETERMINATE");
       requireThat(volumes?.Volumes === null || Array.isArray(volumes?.Volumes), "INDETERMINATE");
       for (const item of volumes.Volumes ?? []) {
         requireThat(typeof item?.Name === "string", "INDETERMINATE");

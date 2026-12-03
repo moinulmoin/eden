@@ -210,10 +210,22 @@ export class Broker {
 
   async checkSpace() {
     if (await this.disk()) return;
+    const pressure = new SandboxError("DISK");
+    let failure;
     for (const row of this.ledger.rows.values()) {
-      if (row.worker?.stage === "created") await this.stopWorker(row, new SandboxError("DISK"));
+      if (this.ledger.failed || this.ledger.closed) break;
+      if (row.worker?.stage !== "created") continue;
+      try {
+        await this.stopWorker(row, pressure);
+      } catch (error) {
+        failure ??= error;
+      }
     }
-    throw new SandboxError("DISK");
+    if (failure) {
+      await this.quarantine();
+      throw failure;
+    }
+    throw pressure;
   }
 
   async sweep() {
@@ -290,7 +302,8 @@ export class Broker {
     const existing = this.ledger.rows.get(hash);
     if (existing && !(existing.phase === "creating" && existing.volume === "not-created")) {
       requireThat(existing.phase !== "ended" && existing.phase !== "ending", "GONE");
-      requireThat(existing.phase === "ready", "INDETERMINATE");
+      requireThat(existing.phase === "ready", "INDETERMINATE",
+        "The workspace did not finish creation. End the incomplete session and start a new Eve session.");
       await this.ensureWorker(existing);
       return { state: stateOf(existing.birth) };
     }
@@ -431,14 +444,10 @@ export class Broker {
     const command = this.commandFor(hash, body);
     requireThat(command.stdin && command.socket?.writable && !command.socket.destroyed && !command.eof, "IO");
     requireThat(!command.inputTask, "BUSY");
-    const control = AbortSignal.any([signal, command.controller.signal]);
-    control.throwIfAborted();
+    requireThat(!signal.aborted && !command.controller.signal.aborted, "IO");
     command.eof = body.eof;
     const written = new Promise((resolve, reject) => {
-      const abort = () => reject(interrupted());
-      control.addEventListener("abort", abort, { once: true });
       const done = (error) => {
-        control.removeEventListener("abort", abort);
         if (error) reject(interrupted());
         else resolve();
       };
@@ -473,9 +482,10 @@ export class Broker {
     let outcome;
     try {
       requireThat(!control.aborted, "IO");
+      const env = Buffer.from(Object.entries(body.env).flat().join("\0")).toString("base64");
       exec = await this.engine.exec(command.row.worker.id, [
         "command", body.cwd, body.command, body.stdin ? "stdin" : "closed",
-      ], body.stdin, control, [`${CALL_ENV}=${JSON.stringify(body.env)}`]);
+      ], body.stdin, control, [`${CALL_ENV}=${env}`]);
       command.socket = exec.socket;
       outcome = await commandEvents(exec, command.id, (event) => send(event, control), control);
     } catch (error) {

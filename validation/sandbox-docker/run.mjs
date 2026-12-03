@@ -19,7 +19,9 @@ const containers = new Map();
 const volumes = new Set();
 const networks = new Map();
 const images = new Map();
+const observedWorkers = new Set();
 const tokens = [];
+const productionSessions = ["A", "B"];
 const canarySessions = ["canary-a", "canary-b"];
 let broker, workerImage, config, rpc;
 
@@ -63,6 +65,13 @@ function createVolume(role) {
   assert.equal(docker(["volume", "inspect", "--format", '{{index .Labels "dev.eden.proof"}}', name]), marker);
   volumes.add(name);
   return name;
+}
+
+function removeVolume(name) {
+  assert.equal(docker(["volume", "inspect", "--format", '{{index .Labels "dev.eden.proof"}}', name]), marker);
+  docker(["volume", "rm", name]);
+  assert.ok(missing("volume", name));
+  volumes.delete(name);
 }
 
 function launch(role, args, options) {
@@ -171,7 +180,21 @@ function worker(session) {
   const observed = docker(["container", "inspect", "--format", "{{.Id}} {{.Name}}", name]).split(" ");
   assert.equal(observed[1], "/" + name);
   assert.match(observed[0], /^[a-f0-9]{64}$/u);
+  observedWorkers.add(observed[0]);
   return observed[0];
+}
+
+function removeLedger(ledger, cleanupFailed = false) {
+  const remaining = [];
+  for (const session of [...productionSessions, ...canarySessions]) {
+    const { worker, workspace } = names(session);
+    if (!missing("container", worker)) remaining.push(worker);
+    if (!missing("volume", workspace)) remaining.push(workspace);
+  }
+  for (const id of observedWorkers) if (!missing("container", id)) remaining.push(id);
+  assert.ok(!cleanupFailed && remaining.length === 0, `Retained ledger ${ledger}; ${remaining.length ?
+    `remaining session resources: ${remaining.join(", ")}` : "earlier cleanup did not complete"}`);
+  removeVolume(ledger);
 }
 
 const effective = `const fs = require("node:fs");
@@ -219,6 +242,13 @@ async function offline() {
   const data = b64([0, 255, 1, 2, 10]);
   await invoke("writeFiles", { session: "A", state: a, files: [{ path, data }] });
   assert.deepEqual(await invoke("readFile", { session: "A", state: a, path }), { data });
+  assert.equal(await shell("A", a, "stat -c %a nested/hello.bin"), "600");
+  await shell("A", a, "touch executable && chmod 751 executable");
+  await invoke("writeFiles", { session: "A", state: a, files: [{
+    path: "/workspace/executable", data: b64("#!/bin/bash\nprintf updated\n"),
+  }] });
+  assert.equal(await shell("A", a, "stat -c %a executable && ./executable"), "751\nupdated");
+  proof.push(["New files use mode 0600 and replacements preserve executable mode", "pass"]);
   assert.deepEqual(await invoke("readFile", { session: "B", state: b, path }), { data: null });
   await invoke("readFile", { session: "B", state: a, path }, 409, "OWNERSHIP");
   assert.equal(await shell("A", a, "cat \"$HOME/.agents/skills/demo/SKILL.md\""), "demo");
@@ -230,8 +260,14 @@ async function offline() {
 
   const limits = JSON.parse(await shell("A", a, `node -e ${quoted(effective)}`));
   verifyLimits(limits, true);
-  const tools = await shell("A", a, "node --version; npm --version; git --version; python3 --version; uname -m");
+  const tools = await shell("A", a, "node --version && npm --version && git --version && python3 --version && uname -m");
   proof.push(["Offline worker limits, only lo, no daemon socket or app env", "pass"], ["Worker tools", tools.replaceAll("\n", "; ")]);
+
+  const envValue = "\u0001".repeat(32 * 1024 - 1);
+  const envDigest = 'require("node:crypto").createHash("sha256").update(process.env.X).digest("hex")';
+  assert.equal(await shell("A", a, `node -p ${quoted(envDigest)}`, { env: { X: envValue } }), digest(envValue));
+  assert.equal(await shell("A", a, 'printf "%s" "$TMPDIR"', { env: { TMPDIR: "/workspace" } }), "/tmp");
+  proof.push(["Decoded command environment boundary and fixed worker defaults", "pass"]);
 
   const live = await spawn("A", a, "printf out; printf err >&2; IFS= read -r line; printf '%s:%s' \"$line\" \"$CALL_ONLY\"; exit 7",
     { stdin: true, env: { CALL_ONLY: "explicit" } });
@@ -269,6 +305,9 @@ async function offline() {
   const oldWorker = worker("A");
   docker(["kill", broker]);
   removeContainer(prefix + "broker", broker);
+  assert.throws(() => removeLedger(ledger), /Retained ledger .*remaining session resources/u);
+  assert.ok(!missing("volume", ledger));
+  proof.push(["Proof cleanup retains the ledger while a session survives a broker crash", "pass"]);
   const stale = await startBroker("replacement", image, ledger);
   const boot = admin("status");
   assert.equal(boot.reconciled, false);
@@ -304,7 +343,7 @@ async function offline() {
   await invoke("end", { session: "A", state: a });
   await invoke("end", { session: "B", state: b });
   await invoke("resume", { session: "A", state: a }, 404, "GONE");
-  for (const session of ["A", "B"]) {
+  for (const session of productionSessions) {
     assert.ok(missing("container", names(session).worker));
     assert.ok(missing("volume", names(session).workspace));
   }
@@ -379,26 +418,24 @@ async function cleanup() {
     await attempt(async () => {
       const exists = (session) => !missing("volume", names(session).workspace);
       const canaries = canarySessions.some(exists);
-      if (!canaries && !["A", "B"].some(exists)) return;
+      if (!canaries && !productionSessions.some(exists)) return;
       admin("drain");
       admin("reconcile");
       if (canaries) admin("canaries", { sessions: canarySessions });
       else admin("admit");
-      for (const session of canaries ? canarySessions : ["A", "B"]) await invoke("end", { session, state: null });
+      for (const session of canaries ? canarySessions : productionSessions) await invoke("end", { session, state: null });
     });
   }
   for (const [name, id] of [...containers].reverse()) await attempt(() => removeContainer(name, id));
-  for (const name of volumes) await attempt(() => {
-    assert.equal(docker(["volume", "inspect", "--format", '{{index .Labels "dev.eden.proof"}}', name]), marker);
-    docker(["volume", "rm", name]);
-    assert.ok(missing("volume", name));
-  });
+  const ledger = prefix + "ledger";
+  for (const name of volumes) if (name !== ledger) await attempt(() => removeVolume(name));
   for (const [name, id] of networks) await attempt(() => {
     assert.equal(docker(["network", "inspect", "--format", "{{.Name}}", id]), name);
     docker(["network", "rm", id]);
     assert.ok(missing("network", id));
   });
-  for (const [tag, id] of images) await attempt(() => {
+  if (volumes.has(ledger)) await attempt(() => removeLedger(ledger, failures.length > 0));
+  if (!volumes.has(ledger)) for (const [tag, id] of images) await attempt(() => {
     assert.equal(docker(["image", "inspect", "--format", "{{.Id}}", tag]), id);
     docker(["image", "rm", tag]);
     assert.ok(missing("image", tag));

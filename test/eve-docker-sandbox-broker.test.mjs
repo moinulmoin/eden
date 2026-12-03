@@ -1,11 +1,13 @@
 import { spawnSync } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 
 import { b64, collect, command, digest, events, eventually, rpcAt, template } from "../validation/sandbox-docker/client.mjs";
 import { serve } from "../packages/cli/sandbox-docker/broker.mjs";
@@ -60,7 +62,12 @@ async function fixture(options = {}) {
   return {
     engine, rpc, invoke, admin, config, ledgerPath,
     offline: () => broker.close(),
-    unauthorized: (op) => rpcAt(`http://127.0.0.1:${broker.port}`, "wrong")(op, null),
+    rawStart: async (body, token = auth) => {
+      const res = await fetch(`http://127.0.0.1:${broker.port}/v1/start`, {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body,
+      });
+      return { status: res.status, body: await res.json() };
+    },
     restart: async () => { await broker.close(); broker = await start(); },
     open: async () => {
       expect((await admin("reconcile")).status).toBe(200);
@@ -111,8 +118,8 @@ const started = async (f, req, signal) => {
 
 it("authenticates before parsing and accepts only the local admission actions", async () => {
   const f = await fixture();
-  const unauthorized = await f.unauthorized("start");
-  error({ status: unauthorized.status, body: await unauthorized.json() }, 401, "UNAUTHORIZED");
+  error(await f.rawStart("{", "wrong"), 401, "UNAUTHORIZED");
+  error(await f.rawStart("{"), 400, "POLICY");
   error(await f.invoke("start", { session: "A", template: template() }), 503, "FENCED");
   error(await f.invoke("admit", {}), 400, "POLICY");
   error(await f.admin("admit"), 503, "FENCED");
@@ -137,6 +144,11 @@ it("authenticates before parsing and accepts only the local admission actions", 
   forged.seeds[0].sha256 = digest("not the seed");
   error(await f.invoke("start", { session: "bad-seed", template: forged }), 400, "POLICY");
   expect(f.workspace("bad-seed")).toBeUndefined();
+  const oversized = template();
+  oversized.seeds[0].path = "é".repeat(128);
+  error(await f.invoke("start", { session: "oversized-seed", template: oversized }), 400, "POLICY");
+  expect(f.workspace("oversized-seed")).toBeUndefined();
+  expect(f.worker("oversized-seed")).toBeUndefined();
 });
 
 it("serializes duplicate starts, seeds skills once and isolates handles and binary files", async () => {
@@ -378,6 +390,67 @@ it("streams binary stdout and stderr, ordered stdin, and an observed nonzero exi
   expect(await collect(opened.stream)).toEqual([{ type: "stdout", data: b64("foo") }, { type: "exit", exitCode: 7 }]);
 });
 
+it("keeps a pending stdin write busy after its HTTP client disconnects", async () => {
+  const f = await fixture();
+  await f.open();
+  const state = await f.first("A");
+  const opened = await started(f, command("A", state, "raw", { stdin: true }));
+  await opened.stream.next();
+  await opened.stream.next();
+  const first = Buffer.from("first chunk still flushing");
+  const body = { session: "A", state, process: opened.process, data: b64(first), eof: false };
+  const held = Promise.withResolvers();
+  const flushed = Promise.withResolvers();
+  let release;
+  const send = Socket.prototype.write;
+  const write = vi.spyOn(Socket.prototype, "write").mockImplementation(function (data, ...args) {
+    if (!Buffer.isBuffer(data) || !data.equals(first)) return send.call(this, data, ...args);
+    const done = args.pop();
+    release = () => {
+      release = undefined;
+      send.call(this, data, ...args, (error) => { done(error); flushed.resolve(); });
+    };
+    held.resolve();
+    return false;
+  });
+  const closed = Promise.withResolvers();
+  const requests = channel("http.server.request.start");
+  const observe = ({ request, response }) => {
+    if (request.url === "/v1/input") response.once("close", closed.resolve);
+  };
+  requests.subscribe(observe);
+  try {
+    const controller = new AbortController();
+    const input = f.rpc("input", body, controller.signal).catch((error) => error);
+    await held.promise;
+    controller.abort();
+    expect(await input).toMatchObject({ name: "AbortError" });
+    await closed.promise;
+    error(await f.invoke("input", { ...body, data: b64("second") }), 409, "BUSY");
+    release();
+    await flushed.promise;
+    expect((await f.invoke("input", { ...body, data: b64("second") })).status).toBe(200);
+    expect((await f.invoke("input", { ...body, data: "", eof: true })).status).toBe(200);
+    expect(await collect(opened.stream)).toEqual([
+      { type: "stdout", data: b64(first.toString() + "second") }, { type: "exit", exitCode: 7 },
+    ]);
+  } finally {
+    release?.();
+    requests.unsubscribe(observe);
+    write.mockRestore();
+  }
+});
+
+it("counts decoded environment bytes rather than JSON escapes", async () => {
+  const f = await fixture();
+  await f.open();
+  const state = await f.first("A");
+  const value = "\\".repeat(32 * 1024 - 1);
+  const opened = await started(f, command("A", state, "done", { env: { X: value } }));
+  expect((await collect(opened.stream)).at(-1)).toEqual({ type: "exit", exitCode: 0 });
+  error(await f.invoke("spawn", command("A", state, "done", { env: { X: value + "a" } })), 413, "LIMIT");
+});
+
 it("binds commands to the matching birth and refuses a second command until kill is proved", async () => {
   const f = await fixture();
   await f.open();
@@ -491,6 +564,23 @@ it("bounds concurrent compute and stops on idle or disk pressure without deletin
   expect((await f.invoke("end", { session: "A", state: a })).status).toBe(200);
 });
 
+it("stops other proved workers under pressure and fences without touching a disputed worker", async () => {
+  let available = true;
+  const f = await fixture({ disk: async () => available, sweepMs: 60_000 });
+  await f.open();
+  await f.first("A");
+  const b = await f.first("B");
+  const disputed = f.worker("A");
+  disputed.HostConfig.ReadonlyRootfs = false;
+  available = false;
+  error(await f.invoke("resume", { session: "B", state: b }), 409, "OWNERSHIP");
+  expect(f.worker("A")).toBe(disputed);
+  expect(disputed.State.Running).toBe(true);
+  expect(f.worker("B")).toBeUndefined();
+  expect(f.engine.volumes.size).toBe(2);
+  expect((await f.admin("status")).body).toMatchObject({ admission: "fenced", reconciled: false });
+});
+
 it("drains live work, verifies the fenced epoch, and retains the exact workspaces", async () => {
   const f = await fixture();
   await f.open();
@@ -510,6 +600,22 @@ it("drains live work, verifies the fenced epoch, and retains the exact workspace
   error(await f.invoke("resume", { session: "A", state: a }), 503, "FENCED");
   expect((await f.admin("admit")).status).toBe(200);
   expect((await f.invoke("readFile", { session: "A", state: a, path: "/workspace/born.txt" })).body).toEqual({ data: b64("first") });
+});
+
+it("does not use a volume listing with warnings as drain proof", async () => {
+  const f = await fixture();
+  await f.open();
+  await f.first("A");
+  const worker = f.worker("A");
+  f.engine.faults.volumeWarnings = ["Local volumes could not be fully listed"];
+  error(await f.admin("drain"), 503, "INDETERMINATE");
+  expect((await f.admin("status")).body).toMatchObject({ admission: "fenced", reconciled: false });
+  expect(f.worker("A")).toBe(worker);
+  expect(worker.State.Running).toBe(true);
+  f.engine.faults.volumeWarnings = [];
+  await f.open();
+  expect(f.worker("A")).toBeUndefined();
+  expect(f.workspace("A")).toBeDefined();
 });
 
 it("reserves two canary workers beyond all four production slots and retains both reservations on restart", async () => {
@@ -611,7 +717,11 @@ it.each(["pauseVolume", "pauseList"])("bounds drain while %s is stalled and leav
     if (birth) await entered.promise;
     const drain = f.admin("drain");
     if (!birth) await entered.promise;
-    expect((await f.admin("status")).body).toMatchObject({ admission: "fenced", reconciled: false });
+    const fenced = await eventually(async () => {
+      const { body } = await f.admin("status");
+      return body.admission === "fenced" && body;
+    }, 350);
+    expect(fenced).toMatchObject({ admission: "fenced", reconciled: false });
     error(await drain, 503, "INDETERMINATE");
   } finally {
     release.resolve();
@@ -651,6 +761,22 @@ it.each(["creating", "ending"])("contains an incomplete %s row without adopting 
     worker: { stage: "removed", id: expect.stringMatching(/^[a-f0-9]{64}$/u) },
   } });
   expect(records[2]).toEqual({ type: "complete", records: 1 });
+});
+
+it("does not reseed a failed birth and allows explicit end before starting a new session", async () => {
+  const f = await fixture();
+  await f.open();
+  f.engine.faults.writeFiles = true;
+  error(await f.invoke("start", { session: "A", template: template() }), 422, "IO");
+  f.engine.faults.writeFiles = false;
+  await f.open();
+  const retry = await f.invoke("start", { session: "A", template: template() });
+  error(retry, 503, "INDETERMINATE");
+  expect(retry.body.error.message).toContain("End the incomplete session and start a new Eve session.");
+  expect((await f.invoke("end", { session: "A", state: null })).status).toBe(200);
+  expect(f.workspace("A")).toBeUndefined();
+  error(await f.invoke("start", { session: "A", template: template() }), 404, "GONE");
+  expect(await f.first("B")).toMatchObject({ version: 1 });
 });
 
 it("proves two ended canary births at the fenced epoch, including absence by exact worker ID", async () => {
@@ -780,7 +906,25 @@ it("streams a complete offline inventory beyond the workspace limit without modi
   expect(await readEntries()).toEqual(before);
 });
 
-it.each(["pending write", "malformed receipt", "wrong identity", "missing identity"])(
+it("restarts fenced with committed receipts and preserves an interrupted write as evidence", async () => {
+  const f = await fixture();
+  await f.open();
+  const state = await f.first("A");
+  const pending = join(f.ledgerPath, `.pending-${"1".repeat(32)}`);
+  const before = (await f.admin("status")).body;
+  await f.offline();
+  await writeFile(pending, '{"uncommitted":');
+  await f.restart();
+  const boot = (await f.admin("status")).body;
+  expect(boot).toMatchObject({ admission: "fenced", reconciled: false });
+  expect(boot.epoch).toBeGreaterThan(before.epoch);
+  error(await f.invoke("resume", { session: "A", state }), 503, "FENCED");
+  await f.open();
+  expect((await f.invoke("readFile", { session: "A", state, path: "/workspace/born.txt" })).body).toEqual({ data: b64("first") });
+  expect(await readFile(pending, "utf8")).toBe('{"uncommitted":');
+});
+
+it.each(["pending write", "malformed receipt", "non-string phase", "wrong identity", "missing identity"])(
   "never completes or initializes an offline inventory with %s", async (fault) => {
     const f = await fixture();
     await f.offline();
@@ -788,6 +932,12 @@ it.each(["pending write", "malformed receipt", "wrong identity", "missing identi
     const identity = identityFor(f.config);
     if (fault === "pending write") await writeFile(join(path, `.pending-${"1".repeat(32)}`), "");
     if (fault === "malformed receipt") await writeFile(join(path, `session-${"2".repeat(64)}.json`), '{"version":1}\n');
+    if (fault === "non-string phase") {
+      const hash = "2".repeat(64);
+      await writeFile(join(path, `session-${hash}.json`), JSON.stringify({
+        version: 1, hash, birth: "3".repeat(32), templateKey: "4".repeat(64), phase: ["ended"], volume: "removed", worker: null,
+      }) + "\n");
+    }
     if (fault === "wrong identity") identity.instance = "0".repeat(32);
     if (fault === "missing identity") {
       path = join(path, "empty");

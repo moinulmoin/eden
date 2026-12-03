@@ -27,7 +27,7 @@ export async function fakeEngine(socketPath) {
   const execs = new Map();
   const faults = {
     createVolume: false, createWorker: false, deleteVolume: false, blockedDelete: false, blockedKill: false, pauseVolume: null,
-    pauseList: null, workerRemoved: null, startWorker: false,
+    pauseList: null, workerRemoved: null, startWorker: false, volumeWarnings: null, writeFiles: false,
   };
   let pinned = engineId;
   let n = 0;
@@ -64,6 +64,7 @@ export async function fakeEngine(socketPath) {
       }
       if (req.method === "GET" && path === "/volumes") return marshal(res, 200, {
         Volumes: [...volumes.values()].filter((v) => v.Name.includes(filters.name?.[0] ?? "") && hasLabel(v.Labels)),
+        Warnings: faults.volumeWarnings,
       });
       if (req.method === "GET" && path === "/containers/json") {
         if (faults.pauseList) await faults.pauseList(filters);
@@ -181,7 +182,12 @@ export async function fakeEngine(socketPath) {
     if (mode === "files") {
       socket.on("end", () => {
         const body = JSON.parse(Buffer.concat(input));
-        if (body.op === "writeFiles") for (const file of body.files) workspace.set(file.path, file.data);
+        if (body.op === "writeFiles") {
+          for (const file of body.files) {
+            workspace.set(file.path, file.data);
+            if (faults.writeFiles) return end({ error: "IO" });
+          }
+        }
         if (body.op === "readFile") return end({ data: workspace.get(body.path) ?? null });
         if (body.op === "removePath" && !workspace.delete(body.path) && !body.force) return end({ error: "IO" });
         end({});
