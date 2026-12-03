@@ -2129,6 +2129,28 @@ doesn't force image deletion or prune shared images.
   privileges. Follow the reported remediation before retrying. Do not
   restart the old service against a potentially migrated database.
 
+## AWS codes (internal)
+
+The AWS target is in development and is not available in a released Eden yet.
+
+These codes describe the AWS contract. They do not change Cloudflare or
+Docker commands.
+
+| Code | What to do |
+| --- | --- |
+| `EVE_AWS_CONFIG_INVALID` | Correct the named field in the nonsecret AWS config and retry. Use a single JSON object with the documented fields. Do not add credentials or endpoints. |
+| `EVE_AWS_ACCESS_FAILED` | Restore the selected AWS credentials and local Docker access, then rerun preflight. |
+| `EVE_AWS_SCOPE_MISMATCH` | Select the recorded AWS account, region and role before retrying. Check that the certificate ARN uses that account and region. |
+| `EVE_AWS_NETWORK_INVALID` | Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight. The subnets must be in different availability zones. |
+| `EVE_AWS_WORLD_REQUIRED` | Configure compiled `@workflow/world-postgres` paired with Eve and rerun preflight. |
+| `EVE_AWS_POSTGRES_UNAVAILABLE` | Supply a direct TLS Postgres endpoint reachable from both task subnets, then deploy again. Check the certificate and `LISTEN`/`NOTIFY`; do not use a transaction pooler. |
+| `EVE_AWS_OWNERSHIP_UNPROVEN` | Preserve local receipts and reconcile the exact stack and resources before retrying. A matching name or tag is not proof. |
+| `EVE_AWS_DRIFT` | Restore the recorded resource configuration or reconcile the listed native IDs before retrying. Do not delete or adopt a foreign resource. |
+| `EVE_AWS_FENCE_FAILED` | Keep the service down and check the recorded task and direct Postgres connection before retrying. A lock timeout alone does not prove another target owns the database. |
+| `EVE_AWS_DATABASE_SHARED` | Give this target its own database or stop the independently proved other target before retrying. |
+| `EVE_AWS_DNS_PENDING` | Set the returned DNS-only CNAME and verify the hostname. Eden proved the load balancer worked, not that the public name worked. |
+| `EVE_AWS_DATA_RETAINED` | Review the listed file systems, logs and external resources. Remove them separately only if no longer needed. Retained AWS resources can still cost money. |
+
 ## Before you ask for help
 
 Keep the output of `eden --version` and the preflight for your target:
