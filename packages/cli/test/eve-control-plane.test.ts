@@ -181,8 +181,6 @@ vi.mock("node:https", async (importOriginal) => {
             answer = {
               status: 200,
               body: JSON.stringify({ name: `${account}/${repository}`, tags }),
-              // The form observed on 2026-11-18: the request's URL, then a second query.
-              link: `https://registry.cloudflare.com${String(options.path)}?n=1000&last=${tags.at(-1) ?? ""}; rel=next`,
             };
           }
           if (answer === "error" || answer === "stall") {
@@ -2630,8 +2628,8 @@ describe("eden destroy", () => {
     ["is empty and has another field", { ...page([]), body: JSON.stringify({ ...(JSON.parse(page([]).body) as object), next: "" }) }],
     ["is empty and says another page follows an entry", page([], null, { cursor: manifest("f") })],
     ["has entries and says that no page follows", page(["candidate"], null, { cursor: "" })],
-    ["has no Link header", { status: 200, body: page([]).body }],
     ["has a Link header in a form the registry was not seen to send", { ...page([]), link: `<${page([]).link.replace("; rel=next", "")}>; rel="next"` }],
+    ["has a Link header for another host", { ...page([]), link: `https://registry.example${page([]).link}` }],
     ["has a Link header for another repository", { ...page([]), link: page([]).link.replace(destroyRegistryRepository, secondRepository) }],
     ["has a Link header that is not one next page", { ...page([]), link: page([]).link.replace("rel=next", "rel=prev") }],
     ["has a Link header without a cursor", { ...page([]), link: page([]).link.replace("&last=; rel=next", "; rel=next") }],
@@ -2656,6 +2654,8 @@ describe("eden destroy", () => {
     ["has entries, says that no page follows, and then ends", (last: string | null) => last === null ? page(["candidate"], null, { cursor: "" }) : page([], last), 3],
     ["goes backwards on its second page", (last: string | null) => last === null ? page(["rootfs-set-a"]) : page(["candidate"], last), 6],
     ["fails on its second page", (last: string | null) => last === null ? undefined : { status: 500, body: "" }, 6],
+    ["omits Link and then returns 500", (last: string | null) => last === null ? { status: 200, body: page(["candidate"]).body } : { status: 500, body: "" }, 6],
+    ["omits Link and then returns a malformed page", (last: string | null) => last === null ? { status: 200, body: page(["candidate"]).body } : { status: 200, body: page(null, last).body }, 6],
     ["repeats its first page", (last: string | null) => page(["candidate"], last), 6],
     // Each page has one more tag, so the listing stops at its limit of 100 pages.
     ["never ends", (last: string | null) => page([`tag-${String(Number(last?.slice(4) ?? 0) + 1).padStart(4, "0")}`], last), 300],
@@ -2804,14 +2804,29 @@ describe("eden destroy", () => {
     expect(tagDeletes()).toEqual(tags.map((tag) => `${destroyRegistryRepository}:${tag}`));
   });
 
-  test("reads a listing that takes several pages", async () => {
+  test.each([
+    ["every page", true, true],
+    ["only the empty page", false, true],
+    ["no page", false, false],
+  ] as const)("reads several registry pages with a Link header on %s", async (_name, linkOnEntries, linkOnEmpty) => {
     const { root } = await createDeployedFixture();
     const tags = ["candidate", "rootfs-set-a", "rootfs-set-b", "rootfs-set-c", "rootfs-set-d"];
-    const { exitCode } = await destroyAgainstFakeRegistry(root, {
+    const pageSize = 2;
+    const { exitCode, output } = await destroyAgainstFakeRegistry(root, {
       entries: { [destroyRegistryRepository]: tags },
-      pageSize: 2,
+      pageSize,
+      listing: (repository, _nth, last) => {
+        const entries = fakeRegistry.listed(repository).filter((entry) => last === null || entry > last).slice(0, pageSize);
+        const { status, body, link } = page(entries, last);
+        return {
+          status,
+          body,
+          ...((entries.length === 0 ? linkOnEmpty : linkOnEntries) ? { link: `https://registry.cloudflare.com${link}` } : {}),
+        };
+      },
     });
     expect(exitCode).toBe(0);
+    expect(JSON.parse(output[0] as string)).toMatchObject({ ok: true, status: "destroyed" });
     expect(tagDeletes()).toEqual(tags.map((tag) => `${destroyRegistryRepository}:${tag}`));
     // Three pages and the empty one that ends a listing, for destroy's first
     // read and again for the cleanup; a DELETE per tag; then one empty

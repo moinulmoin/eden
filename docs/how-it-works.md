@@ -426,6 +426,11 @@ so absence is proven at the time of the last read.
 Destroy tries to delete everything
 Cloudflare's registry lists for the target's repositories: every tag, and
 every `sha256:` entry, which the registry lists for each manifest.
+Eden asks for entries after the last one it read until the registry
+returns a valid empty page. A missing `Link` header or a short page does
+not end the listing. When a header is present, it must agree with the
+page. Eden does not follow it.
+
 Cloudflare keeps three kinds of object (observed on 2026-11-18). Its
 registry refuses to delete a container snapshot. It refuses to delete the
 chain artifact that Cloudflare makes for each pushed image. And it can

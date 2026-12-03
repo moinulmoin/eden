@@ -20,6 +20,12 @@
   tested pair. The minimum supported versions are unchanged.
 - The website now shows both deployment targets and includes a Docker quick start.
 
+### Fixed
+
+- Restore Cloudflare destroy and update cleanup after the registry stopped
+  sending a pagination header on the last page. Eden still reads until it
+  gets an empty page.
+
 ## 0.16.0 — 2026-11-27
 
 Anonymous usage telemetry, registry tag deletes sent by Eden itself, `cf`
