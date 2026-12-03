@@ -489,6 +489,23 @@ verifies the exact owned resources and their absence before clearing the
 current deployment. It deletes the conversation volume and its files but
 does not read an env file or connect to Postgres.
 
+## Limits
+
+- **Sandbox:** `just-bash`, a simulated shell. Files, `grep`/`sed`/`jq`/
+  `sqlite3`, and `curl` work; `python`, `git`, `npm`, and other real programs
+  do not. Eve prepares its sandbox during `eve build`. Eden's builder has no
+  Docker daemon, so projects must
+  [explicitly select `JustBashSandbox`](./deploy.md#sandbox-setup); its
+  production default does not fall back. Other providers are unsupported.
+  On older Eve releases, Eden hid `/dev/kvm` to avoid selecting
+  microsandbox. Historical preparation of microsandbox inside a Cloudflare
+  container added about 7 minutes per deploy in testing; Eve `0.83.0` removed
+  that provider. The sandbox has unrestricted internet access.
+- **Cloudflare scale:** one container instance per kept version (one per
+  agent without affinity), up to 10 versions; `workers.dev` URL only. No
+  horizontal scaling or custom domains yet.
+- **Cloudflare plan:** Containers need the Workers Paid plan.
+
 ## AWS container fence (internal)
 
 The AWS target is in development and is not available in a released Eden yet.
@@ -513,22 +530,5 @@ Give each target its own database and conversation storage. This is not a
 hard distributed fence: if a task cannot run its wrapper long enough to
 notice a lost lock, it may still be writing when another task starts.
 Processes outside the wrapper do not participate in the lock.
-
-## Limits
-
-- **Sandbox:** `just-bash`, a simulated shell. Files, `grep`/`sed`/`jq`/
-  `sqlite3`, and `curl` work; `python`, `git`, `npm`, and other real programs
-  do not. Eve prepares its sandbox during `eve build`. Eden's builder has no
-  Docker daemon, so projects must
-  [explicitly select `JustBashSandbox`](./deploy.md#sandbox-setup); its
-  production default does not fall back. Other providers are unsupported.
-  On older Eve releases, Eden hid `/dev/kvm` to avoid selecting
-  microsandbox. Historical preparation of microsandbox inside a Cloudflare
-  container added about 7 minutes per deploy in testing; Eve `0.83.0` removed
-  that provider. The sandbox has unrestricted internet access.
-- **Cloudflare scale:** one container instance per kept version (one per
-  agent without affinity), up to 10 versions; `workers.dev` URL only. No
-  horizontal scaling or custom domains yet.
-- **Cloudflare plan:** Containers need the Workers Paid plan.
 
 Return to the [documentation index](./README.md).
