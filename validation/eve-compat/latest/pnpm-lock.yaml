@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@workflow/world-postgres':
-        specifier: 5.5.1
-        version: 5.5.1(@types/pg@8.23.1)(sql.js@1.15.2)(supports-color@7.2.0)(typescript@5.9.3)
+        specifier: 5.5.2
+        version: 5.5.2(@types/pg@8.23.1)(sql.js@1.15.2)(supports-color@7.2.0)(typescript@5.9.3)
       ai:
         specifier: 7.0.173
         version: 7.0.173(zod@4.5.4)
@@ -281,8 +281,8 @@ packages:
       '@opentelemetry/api':
         optional: true
 
-  '@workflow/world-postgres@5.5.1':
-    resolution: {integrity: sha512-06iadXDxuGyBKnMdI2UqUhcsBzKZCXakhuPoQiO/utNmMOeusAU6hNbNoJTkcw5EY+WJpa1qqjdN9wcAJKApOg==}
+  '@workflow/world-postgres@5.5.2':
+    resolution: {integrity: sha512-F9P/pAbEfb4TYtRi0kcY0KB71LO4GLAvGRkDIIfDwOtEovGCeB5qC7SahkDE/PH6Py3U1svhn1La6GT3f0Jg7Q==}
     hasBin: true
 
   '@workflow/world@5.4.1':
@@ -1099,7 +1099,7 @@ snapshots:
       undici: 7.30.2
       zod: 4.6.7
 
-  '@workflow/world-postgres@5.5.1(@types/pg@8.23.1)(sql.js@1.15.2)(supports-color@7.2.0)(typescript@5.9.3)':
+  '@workflow/world-postgres@5.5.2(@types/pg@8.23.1)(sql.js@1.15.2)(supports-color@7.2.0)(typescript@5.9.3)':
     dependencies:
       '@workflow/errors': 5.2.1
       '@workflow/utils': 5.1.1
