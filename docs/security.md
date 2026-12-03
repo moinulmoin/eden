@@ -573,11 +573,19 @@ variable. The execution role can read the target secret to inject it. The
 serving task role can mount and write only its conversation file system through
 its access point. One-shot jobs have no task role or file system mount.
 
-A deployer can indirectly access runtime secrets by replacing application
-code. AWS administrators can read or change resources they already control.
-Application stdout and stderr are outside Eden's redaction. In bounded mode,
-the CloudFormation service role and both ECS roles require separately approved
-permissions boundaries. The deployer policies cannot edit those boundaries.
+The default deployer uses scoped grants, but it needs an identity that can
+create the two ECS roles and author their inline policies. Treat that identity
+as an administrator of the AWS account. The role names do not limit the
+permissions the caller can assign to them.
+
+Use bounded mode for least privilege. It moves provisioning to a separate
+CloudFormation service role. The service role and both ECS roles require
+separately approved permissions boundaries. The deployer policies cannot edit
+those boundaries.
+
+In either mode, a deployer can indirectly access runtime secrets by replacing
+application code. AWS administrators can read or change resources they already
+control. Application stdout and stderr are outside Eden's redaction.
 
 Each target needs a dedicated Postgres database. The session lock used by
 participating processes is not a hard distributed fence. The AWS template

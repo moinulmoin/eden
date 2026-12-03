@@ -190,6 +190,8 @@ function foundation(input: AwsStackInput) {
       GroupName: names.efsSecurityGroup,
       GroupDescription: "Eden EFS mount targets",
       SecurityGroupIngress: [{ IpProtocol: "tcp", FromPort: 2049, ToPort: 2049, SourceSecurityGroupId: ref("TaskSecurityGroup") }],
+      // EFS mount targets don't use outbound rules. This explicit rule prevents
+      // CloudFormation from adding default allow-all IPv4 and IPv6 egress.
       SecurityGroupEgress: [{ IpProtocol: "icmp", FromPort: 252, ToPort: 86, CidrIp: "255.255.255.255/32" }],
       Tags: cfnTags(input, "efs-security-group"),
     }),

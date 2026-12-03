@@ -36,7 +36,7 @@ exports[`quiesce and activation use the committed template and cannot resend an 
 }
 `;
 
-exports[`renders least-privilege caller documents, and moves provisioning into a bounded role 1`] = `
+exports[`renders scoped caller documents and moves provisioning into a bounded role 1`] = `
 {
   "bootstrap": {
     "AWSTemplateFormatVersion": "2010-09-09",
