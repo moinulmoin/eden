@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.17.0 — 2026-12-03
+
+Local Docker deployments for Eve, Eve `1.6.1` compatibility, and restored
+Cloudflare registry cleanup.
 
 ### Added
 
@@ -18,6 +21,13 @@
 
 - Eve `1.6.1` with `@workflow/world-postgres` `5.5.1` is now the latest
   tested pair. The minimum supported versions are unchanged.
+- The website now shows both deployment targets and includes a Docker quick start.
+
+### Fixed
+
+- Restore Cloudflare destroy and update cleanup after the registry stopped
+  sending a pagination header on the last page. Eden still reads until it
+  gets an empty page.
 
 ## 0.16.0 — 2026-11-27
 

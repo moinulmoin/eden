@@ -20,6 +20,7 @@ import { version } from "../version";
       <a href="#commands">Commands</a>
       <a href="#requirements">Requirements</a>
       <a href="#telemetry">Telemetry</a>
+      <a href="#docker">Docker</a>
       <a href={links.docs}>Docs</a>
     </nav>
     <div class="nav__actions">
@@ -128,6 +129,16 @@ import { version } from "../version";
 
   .nav__cta-short {
     display: none;
+  }
+
+  @media (900px < width <= 1200px) {
+    .nav__inner {
+      padding-inline: 20px;
+    }
+
+    .nav__links {
+      gap: 12px;
+    }
   }
 
   @media (max-width: 900px) {

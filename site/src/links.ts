@@ -10,6 +10,8 @@ export const links = {
   telemetry: `${repo}#telemetry`,
   telemetrySecurity: `${repo}/blob/main/docs/security.md#telemetry`,
   telemetryCollector: `${repo}/tree/main/telemetry`,
+  postgresWorld: `${repo}/blob/main/docs/deploy.md#durable-state-postgres-world`,
+  dockerSecurity: `${repo}/blob/main/docs/security.md#docker-security-boundary`,
   npm: "https://www.npmjs.com/package/@moinulmoin/eden",
   ideaplexa: "https://ideaplexa.com",
 };

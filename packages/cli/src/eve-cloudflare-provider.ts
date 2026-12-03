@@ -4265,17 +4265,17 @@ function exactJson(text: string): unknown {
 /**
  * The entries of one page of the registry's listing of a repository, read
  * from the answer to a GET of `path`. Empty for the page that ends the
- * listing. Undefined unless the answer is exactly what Cloudflare's registry
- * was seen to send on 2026-11-18:
+ * listing. A usable page has:
  * - status 200 and the body `{"name":"<account>/<repository>","tags":[…]}`,
  *   with nothing else in it and neither field twice;
  * - each entry a tag or a `sha256:` digest, in ascending order, and after
- *   `after`, the last entry of the page before;
- * - a Link header that is the request's own URL with `?n=<n>&last=<cursor>`
- *   appended and `; rel=next`, where the cursor is this page's last entry,
- *   and empty exactly when the page is empty.
- * Every reader of the listing goes through this, so an answer that says
- * anything else, or contradicts itself, is never taken as a listing.
+ *   `after`, the last entry of the page before.
+ * Cloudflare sent a Link header on every page on 2026-11-18. On 2026-12-03
+ * it omitted it on the last page with entries and the empty page after it.
+ * When present, Link must still be the request's own URL with
+ * `?n=<n>&last=<cursor>; rel=next` appended, with this page's last entry as
+ * the cursor, or an empty cursor on an empty page. A contradictory answer
+ * returns undefined.
  */
 function registryListingPage(
   response: { readonly status: number; readonly body: string; readonly link?: string } | undefined,
@@ -4297,10 +4297,11 @@ function registryListingPage(
     }
     previous = tag;
   }
-  const next = `${path}?n=${REGISTRY_PAGE_ENTRIES}&last=${tags.length === 0 ? "" : previous}; rel=next`;
-  return response.link === next || response.link === `https://${CLOUDFLARE_REGISTRY_HOST}${next}`
-    ? tags as readonly string[]
-    : undefined;
+  if (response.link !== undefined) {
+    const next = `${path}?n=${REGISTRY_PAGE_ENTRIES}&last=${tags.length === 0 ? "" : previous}; rel=next`;
+    if (response.link !== next && response.link !== `https://${CLOUDFLARE_REGISTRY_HOST}${next}`) return undefined;
+  }
+  return tags as readonly string[];
 }
 
 /** `repository:tag`, or `repository@sha256:…` for a manifest's own entry. */
@@ -4562,7 +4563,7 @@ function cloudflareRegistry(cf: CloudflareCliRunner): CloudflareRegistry {
   return {
     list: async (accountId, repository, deadline) => {
       const entries: string[] = [];
-      // The registry pages by the last entry of the page before and ends with an empty page.
+      // Ask after the last entry ourselves. Only an empty page ends the listing.
       for (let page = 0; page < 100; page += 1) {
         const last = entries.at(-1);
         const rest = `tags/list?n=${REGISTRY_PAGE_ENTRIES}${last === undefined ? "" : `&last=${encodeURIComponent(last)}`}`;
