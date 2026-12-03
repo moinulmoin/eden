@@ -1,0 +1,67 @@
+---
+import CopyCommand from "./CopyCommand.astro";
+import { links } from "../links";
+
+const preflight = String.raw`npx -- @moinulmoin/eden preflight --target docker --name my-agent \
+  --env-file ~/.config/my-agent/docker.env --json`;
+const deploy = String.raw`npx -- @moinulmoin/eden deploy --target docker --name my-agent \
+  --env-file ~/.config/my-agent/docker.env --json`;
+---
+
+<section class="section" id="docker" aria-labelledby="docker-title">
+  <div class="wrap">
+    <div class="section-head">
+      <div>
+        <span class="tag">07 · Docker</span>
+        <h2 id="docker-title" class="section-title">Run Eve on your own machine.</h2>
+      </div>
+      <p class="section-intro">
+        Run the same Eve agent in one always-on container, even on a VPS. Use a trusted local Docker
+        Engine (stable 28 or later) with a Unix socket and Linux/amd64 support. No Cloudflare account needed.
+      </p>
+    </div>
+
+    <div class="docker-quickstart card">
+      <h3>Docker quick start</h3>
+      <p>
+        <a href={links.postgresWorld}>Set up Postgres World</a> with a dedicated database for workflow
+        state. Put its direct, unpooled <code>WORKFLOW_POSTGRES_URL</code> and any required app secrets
+        in a private env file. The URL must be reachable from the container. Run these from your Eve project:
+      </p>
+      <CopyCommand command={preflight} label="Copy Docker preflight command" />
+      <CopyCommand command={deploy} label="Copy Docker deploy command" />
+      <p>
+        Read <code>deployment.origin</code> for the localhost URL. To expose it beyond
+        the host, <a href={links.dockerSecurity}>set up your own reverse proxy</a>.
+        Redeploy with the same options to keep the URL and the named volume with your chats.
+        Updates can interrupt service.
+      </p>
+      <p>To remove the container and its chat volume, run destroy. It leaves Postgres alone.</p>
+      <CopyCommand command="npx -- @moinulmoin/eden destroy --target docker --name my-agent --json" label="Copy Docker destroy command" />
+    </div>
+  </div>
+</section>
+
+<style>
+  .docker-quickstart {
+    display: grid;
+    gap: 16px;
+    padding: clamp(16px, 3vw, 32px);
+  }
+
+  .docker-quickstart h3,
+  .docker-quickstart p {
+    margin: 0;
+  }
+
+  .docker-quickstart :global(.cmd) {
+    height: auto;
+    min-height: 52px;
+    padding-block: 6px;
+  }
+
+  .docker-quickstart :global(.cmd__text) {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+</style>

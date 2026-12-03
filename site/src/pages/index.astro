@@ -9,13 +9,14 @@ import Stays from "../components/Stays.astro";
 import Commands from "../components/Commands.astro";
 import Requirements from "../components/Requirements.astro";
 import Telemetry from "../components/Telemetry.astro";
+import Docker from "../components/Docker.astro";
 import FinalCta from "../components/FinalCta.astro";
 import Footer from "../components/Footer.astro";
 ---
 
 <Base
-  title="Eden: deploy your Eve agent to your own Cloudflare"
-  description="Eden deploys an existing Vercel Eve project to your own Cloudflare account with one command. No rewrite, and your Eve source stays exactly as you wrote it."
+  title="Eden: deploy your Eve agent to Cloudflare or Docker"
+  description="Deploy an existing Vercel Eve project to your own Cloudflare account or Docker. No rewrite needed."
 >
   <Nav />
   <main>
@@ -27,6 +28,7 @@ import Footer from "../components/Footer.astro";
     <Commands />
     <Requirements />
     <Telemetry />
+    <Docker />
     <FinalCta />
   </main>
   <Footer />
