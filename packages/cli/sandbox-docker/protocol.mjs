@@ -47,8 +47,9 @@ const errors = {
 };
 
 export class SandboxError extends Error {
-  constructor(kind) {
-    const [status, message, remediation] = errors[kind] ?? errors.INDETERMINATE;
+  constructor(kind, detail) {
+    const [status, defaultMessage, remediation] = errors[kind] ?? errors.INDETERMINATE;
+    const message = detail ?? defaultMessage;
     super(message);
     this.kind = kind;
     this.status = status;
@@ -56,8 +57,8 @@ export class SandboxError extends Error {
   }
 }
 
-export function requireThat(value, kind = "POLICY") {
-  if (!value) throw new SandboxError(kind);
+export function requireThat(value, kind = "POLICY", detail) {
+  if (!value) throw new SandboxError(kind, detail);
 }
 
 export const safeError = (error) => error instanceof SandboxError ? error : new SandboxError("INDETERMINATE");

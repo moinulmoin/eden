@@ -2,8 +2,8 @@ import { connect, createServer } from "node:net";
 
 import { IPC, RELAY_PORT } from "./protocol.mjs";
 
-const relay = createServer((client) => {
-  const upstream = connect(`${IPC}/proxy.sock`);
+const relay = createServer({ allowHalfOpen: true }, (client) => {
+  const upstream = connect({ path: `${IPC}/proxy.sock`, allowHalfOpen: true });
   const close = () => {
     client.destroy();
     upstream.destroy();

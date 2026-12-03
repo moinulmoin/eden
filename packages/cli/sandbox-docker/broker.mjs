@@ -54,6 +54,7 @@ function requestHandler(broker, token) {
       op = route;
       requests++;
       if (largeOperation(op)) large++;
+      if (req.headers.expect === "100-continue") res.writeContinue();
       const body = validateRequest(op, await jsonBody(req, bodyLimit(op)));
       requireThat(!abort.signal.aborted, "IO");
       if (op === "spawn") {
@@ -108,7 +109,9 @@ export async function serve(configuration, token, options = {}) {
       fail(res, error);
     }
   });
-  const server = createServer(httpOptions, requestHandler(broker, token));
+  const handler = requestHandler(broker, token);
+  const server = createServer(httpOptions, handler);
+  server.on("checkContinue", handler);
   try {
     admin.listen(adminPath);
     await once(admin, "listening");

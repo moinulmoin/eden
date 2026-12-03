@@ -56,12 +56,14 @@ export class Docker {
 
   async pin(capabilities = false) {
     const info = await this.call("GET", "/info");
-    requireThat(info.ID === this.config.engineId && info.OSType === "linux", "OWNERSHIP");
+    requireThat(info.ID === this.config.engineId && info.OSType === "linux", "OWNERSHIP",
+      "The socket does not identify the recorded Linux Docker engine.");
     if (capabilities) {
       const version = /^(\d+)\.\d+\.\d+(?:[-+][\w.+-]+)?$/u.exec(info.ServerVersion);
       requireThat(version && Number(version[1]) >= 28 && !/(?:rc|beta|alpha|dev)/iu.test(info.ServerVersion) &&
         info.MemoryLimit === true && info.SwapLimit === true && info.PidsLimit === true && info.CPUCfsQuota === true &&
-        info.SecurityOptions?.some((item) => /^name=seccomp,profile=(?:builtin|default)$/u.test(item)), "POLICY");
+        info.SecurityOptions?.some((item) => /^name=seccomp,profile=(?:builtin|default)$/u.test(item)), "POLICY",
+      "The engine lacks the supported version, default seccomp, or a required cgroup limit.");
     }
   }
 
@@ -187,7 +189,8 @@ export class Docker {
     if (!this.images.has(id)) {
       const image = await this.call("GET", `/images/${encoded(id)}/json`);
       requireThat(matches(id, IMAGE) && image.Id === id && image.Os === "linux" &&
-        Array.isArray(image.Config?.Env) && empty(image.Config.Volumes), "OWNERSHIP");
+        Array.isArray(image.Config?.Env) && empty(image.Config.Volumes), "OWNERSHIP",
+      "The exact worker image configuration could not be proved.");
       this.images.set(id, image.Config);
     }
     return this.images.get(id);

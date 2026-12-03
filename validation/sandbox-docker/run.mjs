@@ -31,7 +31,7 @@ function docker(args, options = {}) {
       encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], timeout: 30_000, maxBuffer: 4 * 1024 * 1024, ...options,
     }).trim();
   } catch (error) {
-    const value = String(error.stderr || error.code || "Docker command failed").trim();
+    const value = String(error.stderr || error.stdout || error.code || "Docker command failed").trim();
     const safe = tokens.reduce((last, token) => last.replaceAll(token, "[redacted]"), value);
     throw new Error(`docker ${args[0]}: ${safe}`);
   }
@@ -42,7 +42,7 @@ function missing(kind, ref) {
     docker([kind, "inspect", "--format", "{{json .}}", ref]);
     return false;
   } catch (error) {
-    if (!/No such (?:object|container|volume|network|image)/iu.test(error.message)) throw error;
+    if (!/No such (?:object|container|volume|network|image)|\b(?:container|volume|network|image) \S+ not found\b/iu.test(error.message)) throw error;
     return true;
   }
 }
@@ -335,9 +335,12 @@ async function cleanup() {
   assert.equal(failures.length, 0, failures.join("\n"));
 }
 
+let failure;
 try {
   const engine = docker(["info", "--format", "{{.ID}} {{.ServerVersion}} {{.Architecture}} {{.CgroupVersion}}"]).split(" ");
   proof.push(["Engine / architecture / cgroup", engine.slice(1).join(" ")]);
+  proof.push(["Engine limits / security", docker(["info", "--format",
+    "{{.MemoryLimit}} {{.SwapLimit}} {{.CPUCfsQuota}} {{.PidsLimit}} {{json .SecurityOptions}}"])]);
   workerImage = build("worker");
   config = {
     version: 1, engineId: engine[0], projectId: digest(prefix), environment: "preview", name: "proof",
@@ -345,11 +348,17 @@ try {
   };
   if (suite === "sandbox") await offline();
   else measure();
-} finally {
+} catch (error) {
+  failure = error;
+}
+try {
   await cleanup();
   proof.push(["Scoped proof resource cleanup", "pass"]);
-  for (const [name, value] of proof) console.log(`${name}: ${value}`);
-  if (process.env.GITHUB_STEP_SUMMARY) {
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### ${suite}\n\n${proof.map(([name, value]) => `- ${name}: ${value}`).join("\n")}\n`);
-  }
+} catch (error) {
+  failure = failure ? new AggregateError([failure, error], "Sandbox proof and cleanup failed") : error;
 }
+for (const [name, value] of proof) console.log(`${name}: ${value}`);
+if (process.env.GITHUB_STEP_SUMMARY) {
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### ${suite}\n\n${proof.map(([name, value]) => `- ${name}: ${value}`).join("\n")}\n`);
+}
+if (failure) throw failure;
