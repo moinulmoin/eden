@@ -6,7 +6,7 @@ export const EVE_AWS_REFUSED_ENV_KEYS = Object.freeze([
   "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "SSL_CERT_FILE", "SSL_CERT_DIR",
 ] as const);
 
-type LockRow = { pid: number; held: boolean };
+type LockRow = { pid: number; held: boolean | null };
 type LockClient = {
   connect(): Promise<void>;
   query<Row>(text: string, values: string[]): Promise<{ rows: Row[] }>;
@@ -26,6 +26,7 @@ function runEveAwsEntry(startArgs: readonly string[], refusedKeys: readonly stri
   }
 
   const { spawn } = process.getBuiltinModule("node:child_process")!;
+  const { randomBytes } = process.getBuiltinModule("node:crypto")!;
   const { constants: { O_NONBLOCK, O_NOFOLLOW, O_RDONLY }, readFileSync, realpathSync, writeSync } =
     process.getBuiltinModule("node:fs")!;
   const { open } = process.getBuiltinModule("node:fs/promises")!;
@@ -38,17 +39,24 @@ function runEveAwsEntry(startArgs: readonly string[], refusedKeys: readonly stri
 
   const key = (0x4544454e00000001n).toString();
   const keepaliveValues = ["5", "2", "5", "15000"];
-  const keepalive = "SELECT pg_catalog.pg_backend_pid() AS pid, ARRAY[" +
-    "pg_catalog.set_config('tcp_keepalives_idle', $1, false), " +
-    "pg_catalog.set_config('tcp_keepalives_interval', $2, false), " +
-    "pg_catalog.set_config('tcp_keepalives_count', $3, false), " +
-    "CASE WHEN pg_catalog.current_setting('tcp_user_timeout', true) IS NOT NULL " +
-    "THEN pg_catalog.set_config('tcp_user_timeout', $4, false) END] AS settings";
-  const acquire = "SELECT pg_catalog.pg_backend_pid() AS pid, pg_catalog.pg_try_advisory_lock($1::bigint) AS held";
-  const heartbeat = "SELECT pg_catalog.pg_backend_pid() AS pid, EXISTS (" +
-    "SELECT FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND pid = pg_catalog.pg_backend_pid() " +
+  const pid = "pg_catalog.pg_backend_pid()";
+  const selectBackend = "SELECT " + pid + " AS pid, ";
+  const sessionNonce = "pg_catalog.current_setting('eden.aws_fence_nonce', true)";
+  const sessionLock = "SELECT FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND pid = " + pid + " " +
     "AND classid = ($1::bigint >> 32)::oid AND objid = ($1::bigint & 4294967295)::oid AND objsubid = 1 " +
-    "AND mode = 'ExclusiveLock' AND granted) AS held";
+    "AND granted";
+  const prepare = selectBackend + "CASE WHEN NULLIF(" + sessionNonce + ", '') IS NULL AND NOT EXISTS (" +
+    sessionLock + ") THEN ARRAY[" +
+    "pg_catalog.set_config('eden.aws_fence_nonce', $2, false), " +
+    "pg_catalog.set_config('tcp_keepalives_idle', $3, false), " +
+    "pg_catalog.set_config('tcp_keepalives_interval', $4, false), " +
+    "pg_catalog.set_config('tcp_keepalives_count', $5, false), " +
+    "CASE WHEN pg_catalog.current_setting('tcp_user_timeout', true) IS NOT NULL " +
+    "THEN pg_catalog.set_config('tcp_user_timeout', $6, false) END] END AS settings";
+  const acquire = selectBackend + "CASE WHEN " + pid + " = $2::int AND " + sessionNonce + " = $3 " +
+    "AND NOT EXISTS (" + sessionLock + ") THEN pg_catalog.pg_try_advisory_lock($1::bigint) END AS held";
+  const heartbeat = selectBackend + "(" + sessionNonce + " = $2 AND EXISTS (" + sessionLock +
+    " AND mode = 'ExclusiveLock')) AS held";
 
   let acquired = false;
   let failed = false;
@@ -79,7 +87,7 @@ function runEveAwsEntry(startArgs: readonly string[], refusedKeys: readonly stri
     check();
   }
 
-  function fenceFailed(refusal: "CONFIG" | "CONNECT" | "KEEPALIVE" | "BUSY" | "INIT" = "CONNECT"): void {
+  function fenceFailed(refusal: "CONFIG" | "CONNECT" | "KEEPALIVE" | "POOLED" | "BUSY" | "INIT" = "CONNECT"): void {
     if (failed) return;
     failed = true;
     outcome = { code: acquired ? 76 : 75, kill: true };
@@ -197,32 +205,44 @@ function runEveAwsEntry(startArgs: readonly string[], refusedKeys: readonly stri
       return fenceFailed("INIT");
     }
 
-    const world = realpathSync("/workspace/node_modules/@workflow/world-postgres/package.json");
-    let childArgs = [join(dirname(world), "bin", "setup.js")];
-    if (mode === "serve") {
-      const eve = realpathSync("/workspace/node_modules/eve/package.json");
-      const { bin } = JSON.parse(readFileSync(eve, "utf8")) as { bin?: { eve?: unknown } };
-      if (typeof bin?.eve !== "string" || !bin.eve) throw new Error();
-      childArgs = [join(dirname(eve), bin.eve), ...startArgs];
+    let childArgs: string[];
+    let client: LockClient;
+    try {
+      const world = realpathSync("/workspace/node_modules/@workflow/world-postgres/package.json");
+      if (mode === "serve") {
+        const eve = realpathSync("/workspace/node_modules/eve/package.json");
+        const { bin } = JSON.parse(readFileSync(eve, "utf8")) as { bin?: { eve?: unknown } };
+        if (typeof bin?.eve !== "string" || !bin.eve) return fenceFailed("CONFIG");
+        childArgs = [realpathSync(join(dirname(eve), bin.eve)), ...startArgs];
+      } else {
+        childArgs = [realpathSync(join(dirname(world), "bin", "setup.js"))];
+      }
+      const { Client } = createRequire(world)("pg") as {
+        Client: new (config: {
+          connectionString: string; ssl: ConnectionOptions; keepAlive: boolean; keepAliveInitialDelayMillis: number;
+        }) => LockClient;
+      };
+      client = new Client({
+        connectionString: config.connectionString, ssl: config.ssl, keepAlive: true, keepAliveInitialDelayMillis: 5_000,
+      });
+    } catch {
+      return fenceFailed("CONFIG");
     }
-    const { Client } = createRequire(world)("pg") as {
-      Client: new (config: {
-        connectionString: string; ssl: ConnectionOptions; keepAlive: boolean; keepAliveInitialDelayMillis: number;
-      }) => LockClient;
-    };
-    const client = new Client({
-      connectionString: config.connectionString, ssl: config.ssl, keepAlive: true, keepAliveInitialDelayMillis: 5_000,
-    });
     client.on("error", () => fenceFailed());
     client.on("end", () => fenceFailed());
     await before(Math.min(deadline, performance.now() + 5000), () => client.connect());
+    const nonce = randomBytes(16).toString("hex");
     let backend: number;
     try {
       const { rows: [row] } = await before(Math.min(deadline, performance.now() + 5000),
-        () => client.query<{ pid: number; settings: (string | null)[] }>(keepalive, keepaliveValues));
-      if (row === undefined || !Number.isInteger(row.pid) || !Array.isArray(row.settings) ||
-          row.settings.length !== keepaliveValues.length ||
-          row.settings.some((value, i) => value !== keepaliveValues[i] && !(i === 3 && value === null))) {
+        () => client.query<{ pid: number; settings: (string | null)[] | null }>(prepare, [key, nonce, ...keepaliveValues]));
+      if (row === undefined || !Number.isInteger(row.pid)) return fenceFailed("KEEPALIVE");
+      if (row.settings === null) return fenceFailed("POOLED");
+      if (!Array.isArray(row.settings)) return fenceFailed("KEEPALIVE");
+      const [owner, ...settings] = row.settings;
+      if (owner !== nonce) return fenceFailed("POOLED");
+      if (settings.length !== keepaliveValues.length ||
+          settings.some((value, i) => value !== keepaliveValues[i] && !(i === 3 && value === null))) {
         return fenceFailed("KEEPALIVE");
       }
       backend = row.pid;
@@ -231,8 +251,9 @@ function runEveAwsEntry(startArgs: readonly string[], refusedKeys: readonly stri
     }
     for (;;) {
       const { rows: [row] } = await before(Math.min(deadline, performance.now() + 5000),
-        () => client.query<LockRow>(acquire, [key]));
-      if (row?.pid !== backend) throw new Error();
+        () => client.query<LockRow>(acquire, [key, String(backend), nonce]));
+      if (row === undefined) throw new Error();
+      if (row.pid !== backend || row.held === null) return fenceFailed("POOLED");
       if (row.held === true) break;
       if (row.held !== false) throw new Error();
       const remaining = Math.ceil(deadline - performance.now());
@@ -244,7 +265,7 @@ function runEveAwsEntry(startArgs: readonly string[], refusedKeys: readonly stri
     const startAt = performance.now() + 15_000;
     while (!failed) {
       const sent = performance.now();
-      const { rows: [row] } = await before(sent + 5000, () => client.query<LockRow>(heartbeat, [key]));
+      const { rows: [row] } = await before(sent + 5000, () => client.query<LockRow>(heartbeat, [key, nonce]));
       if (row?.pid !== backend || row?.held !== true) throw new Error();
       if (sent >= startAt && child === undefined) {
         child = spawn(process.execPath, childArgs, {

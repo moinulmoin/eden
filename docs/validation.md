@@ -67,15 +67,19 @@ docker stop eden-compat-postgres
 
 The AWS target is in development and is not available in a released Eden yet.
 
-With a local Docker Engine that runs `linux/amd64`, a local `postgres:16`
-image, OpenSSL, and a built workspace, run:
+With a local Docker Engine that runs `linux/amd64`, OpenSSL, and a built
+workspace, pull the images listed in the [AWS fence
+workflow](../.github/workflows/live-aws-fence.yml), then run:
 
 ```sh
 EDEN_TEST_AWS_FENCE=1 pnpm exec vitest run packages/cli/test/eve-aws-entry-live.test.ts
 ```
 
-This builds the stock Eve image and starts a disposable Postgres 16 container.
-It exercises the AWS entry override without contacting AWS or Cloudflare.
+This builds the stock Eve image and starts disposable Postgres 16 and
+PgBouncer 1.25.2 containers. It exercises the AWS entry override without
+contacting AWS or Cloudflare. It checks that a transaction-pooled contender
+refuses a reused session without starting Eve. A session-pooled contender
+on a separate session waits for the lock and reports it busy.
 It disconnects a holder's test network and checks that a replacement takes
 the lock within 30 seconds and starts its child within 45 seconds.
 The default suite skips it. The manual **AWS fence validation** workflow

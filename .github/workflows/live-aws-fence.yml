@@ -35,8 +35,10 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm run build
 
-      - name: Pull Postgres 16 for the disposable fixture
-        run: docker pull postgres:16
+      - name: Pull Postgres 16 and PgBouncer 1.25.2 for the disposable fixture
+        run: |
+          docker pull postgres:16
+          docker pull edoburu/pgbouncer@sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340
 
       - name: Run the real Linux fence suite
         env:

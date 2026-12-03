@@ -516,15 +516,20 @@ executable's absolute path. It does not use the image's shell shim or look
 up a launcher on `PATH`.
 Before it runs Eve or the Postgres World setup script, it takes a fixed
 session lock in the target database and holds it for at least 15 seconds.
-Before acquiring the lock, it enables client TCP keepalive and sets and
-checks keepalive on the same Postgres session. The server settings target
+Use a direct Postgres connection. A transaction pooler can hand a task a
+server session that still holds another task's lock.
+Before taking the lock, the wrapper claims a fresh session with a random
+nonce. It refuses a session that already has a nonce or the lock. It
+checks the nonce and backend before every lock attempt.
+The wrapper enables client TCP keepalive and sets and checks server-side
+keepalive while claiming the session. The server settings target
 about 15 seconds to notice a dead connection, so a disconnected holder does
 not wait for the server's default timeout. They cannot bound a stopped server.
-It checks that same session and lock every two seconds. A failed check or a
-five-second query timeout kills the child process group. Both task definitions
-enable the container init. The wrapper checks that it reaps an orphaned
-process before starting Eve or setup. On normal stop it keeps the lock until
-the kernel reports that the child process group is gone.
+It checks the backend, nonce, and lock every two seconds in one query. A
+failed check or a five-second query timeout kills the child process group.
+Both task definitions enable the container init. The wrapper checks that it
+reaps an orphaned process before starting Eve or setup. On normal stop it
+keeps the lock until the kernel reports that the child process group is gone.
 
 Give each target its own database and conversation storage. This is not a
 hard distributed fence: if a task cannot run its wrapper long enough to

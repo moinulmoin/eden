@@ -22,6 +22,8 @@ const busy = "EDEN_AWS_FENCE_BUSY";
 const config = "EDEN_AWS_FENCE_CONFIG";
 const connect = "EDEN_AWS_FENCE_CONNECT";
 const lost = "EDEN_AWS_FENCE_LOST";
+const pooled = "EDEN_AWS_FENCE_POOLED";
+const pgbouncer = "edoburu/pgbouncer@sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340";
 const runtimeNode = "/usr/local/bin/node";
 const startupTree = `
 const { spawn } = require("node:child_process");
@@ -72,8 +74,10 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
   const networkName = `eden-aws-fence-${nonce}`;
   const password = randomBytes(24).toString("hex");
   const dbHost = "eden-fence-db";
+  const poolHost = "eden-fence-pool";
   const alternateHost = "eden-fence-wrong-name";
   const url = `postgres://postgres:${password}@${dbHost}:5432/postgres?sslmode=verify-full&sslrootcert=/eden-db.crt`;
+  const poolUrl = url.replace(dbHost, poolHost);
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
   const containers = new Map<string, { imageId: string; id?: string }>();
   let root = "";
@@ -82,8 +86,11 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
   let networkPlanned = false;
   let db = "";
   let image = "";
+  let poolImage = "";
   let entrySource = "";
+  let evePackagePath = "";
   let eveCliPath = "";
+  let worldPackagePath = "";
   let imageBefore = "";
   let serial = 0;
   let discardRuntime: (() => Promise<boolean>) | undefined;
@@ -173,33 +180,69 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
   ];
 
   async function task(mode: "serve" | "migrate" | undefined,
-    options: { init?: boolean; tree?: boolean; dbUrl?: string | null; env?: string[] } = {}) {
+    options: { init?: boolean; tree?: boolean; dbUrl?: string | null; env?: string[]; without?: "eve" | "world" } = {}) {
+    const masked = options.without === "eve" ? evePackagePath : worldPackagePath;
     return create(image, [
       ...(options.init === false ? [] : ["--init"]),
       "--platform=linux/amd64", "--env", "WORKFLOW_POSTGRES_URL", "--env", "WORKFLOW_LOCAL_BASE_URL=http://127.0.0.1:8080",
       ...(options.env ?? []).flatMap((assignment) => ["--env", assignment]),
       "--mount", `type=bind,src=${join(root, "db.crt")},dst=/eden-db.crt,readonly`,
+      ...(options.without ? ["--mount", `type=bind,src=${join(root, "empty")},dst=${masked},readonly`] : []),
       ...(options.tree ? [...mountsForTree(), "--env", "FENCE_TEST_LINGER=yes"] : []),
       "--entrypoint", runtimeNode,
     ], argsFor(...(mode === undefined ? [] : [mode])), { WORKFLOW_POSTGRES_URL: options.dbUrl === null ? undefined : options.dbUrl ?? url });
   }
 
-  async function exit(id: string, code: number, expectedLogs?: string): Promise<string> {
-    expect(await docker(["container", "wait", id], {}, 80_000)).toBe(String(code));
+  async function exit(id: string, code: number, expectedLogs?: string, timeout = 80_000): Promise<string> {
+    expect(await docker(["container", "wait", id], {}, timeout)).toBe(String(code));
     const actual = await logs(id);
     if (expectedLogs !== undefined) expect(actual).toBe(expectedLogs);
     return actual;
   }
 
-  async function contend(mode: "serve" | "migrate"): Promise<void> {
+  async function contend(mode: "serve" | "migrate", dbUrl = url): Promise<void> {
     const owner = await sql(lockPidSql);
     expect(owner).toMatch(/^\d+$/u);
     const started = performance.now();
-    await exit(await task(mode, { tree: mode === "serve" }), 75, busy);
+    await exit(await task(mode, { tree: mode === "serve", dbUrl }), 75, busy);
     const elapsed = performance.now() - started;
     expect(elapsed).toBeGreaterThanOrEqual(60_000);
     expect(elapsed).toBeLessThan(65_000);
     expect(await sql(lockPidSql)).toBe(owner);
+  }
+
+  async function startPool(mode: "transaction" | "session"): Promise<string> {
+    const path = join(root, `pool-${mode}.ini`);
+    writeFileSync(path, `[databases]
+postgres = host=${dbHost} port=5432 dbname=postgres
+
+[pgbouncer]
+listen_addr = 0.0.0.0
+listen_port = 5432
+unix_socket_dir =
+auth_type = scram-sha-256
+auth_file = /tmp/users.txt
+pool_mode = ${mode}
+default_pool_size = ${mode === "transaction" ? 1 : 2}
+client_tls_sslmode = require
+client_tls_key_file = /tmp/db.key
+client_tls_cert_file = /tmp/db.crt
+server_tls_sslmode = verify-full
+server_tls_ca_file = /tmp/db.crt
+`);
+    const pool = await create(poolImage, [
+      "--network-alias", poolHost, "--user", "0:0", "--env", "POSTGRES_PASSWORD",
+      "--mount", `type=bind,src=${path},dst=/pool.ini,readonly`,
+      "--mount", `type=bind,src=${join(root, "tls")},dst=/cert,readonly`, "--entrypoint", "/bin/sh",
+    ], ["-ceu",
+      "install -o postgres -m 600 /cert/db.key /tmp/db.key; install -m 644 /cert/db.crt /tmp/db.crt; " +
+      "install -m 644 /pool.ini /tmp/pool.ini; " +
+      'umask 077; printf \'"postgres" "%s"\\n\' "$POSTGRES_PASSWORD" > /tmp/users.txt; chown postgres /tmp/users.txt; ' +
+      "unset POSTGRES_PASSWORD; exec /usr/bin/pgbouncer -u postgres /tmp/pool.ini",
+    ], { POSTGRES_PASSWORD: password });
+    await until(() => docker(["exec", pool, "pg_isready", "-t", "1", "-h", "127.0.0.1", "-U", "postgres"])
+      .catch(() => undefined), 10_000, "PgBouncer did not accept TCP connections");
+    return pool;
   }
 
   async function observeLock() {
@@ -239,13 +282,13 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     };
   }
 
-  async function startTree(linger: boolean) {
+  async function startTree(linger: boolean, dbUrl = url) {
     const anchor = await create(image, [
       "--init", "--platform=linux/amd64", "--env", "WORKFLOW_POSTGRES_URL", ...mountsForTree(),
       ...(linger ? ["--env", "FENCE_TEST_LINGER=yes"] : []),
       "--mount", `type=bind,src=${join(root, "db.crt")},dst=/eden-db.crt,readonly`,
       "--entrypoint", "node",
-    ], ["-e", "setInterval(() => {}, 1000)"], { WORKFLOW_POSTGRES_URL: url });
+    ], ["-e", "setInterval(() => {}, 1000)"], { WORKFLOW_POSTGRES_URL: dbUrl });
     const running = attached([
       "exec", anchor, "sh", "-ceu", 'printf "WRAPPER %s\\n" "$$"; exec node "$@"', "fence", ...argsFor("serve"),
     ]);
@@ -281,6 +324,8 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     const engineId = await docker(["info", "--format", "{{.ID}}"]);
     const dbImage = await docker(["image", "inspect", "--format", "{{.Id}}", "postgres:16"]);
     expect(dbImage).toMatch(/^sha256:[a-f0-9]{64}$/u);
+    poolImage = await docker(["image", "inspect", "--format", "{{.Id}}", pgbouncer]);
+    expect(poolImage).toMatch(/^sha256:[a-f0-9]{64}$/u);
     const assertPinned = async () => { expect(await docker(["info", "--format", "{{.ID}}"])).toBe(engineId); };
     const writer = { writeEvidence: async (name: string, contents: string) =>
       writeFileSync(join(root, name), contents, { flag: "wx", mode: 0o600 }) };
@@ -302,6 +347,9 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     }
     const candidate = built.candidate;
     const evePackage = join(candidate.snapshotRoot, "node_modules/eve");
+    evePackagePath = join("/workspace", relative(candidate.snapshotRoot, realpathSync(evePackage)));
+    worldPackagePath = join("/workspace", relative(candidate.snapshotRoot,
+      realpathSync(join(candidate.snapshotRoot, "node_modules/@workflow/world-postgres"))));
     const { bin } = JSON.parse(readFileSync(join(evePackage, "package.json"), "utf8")) as { bin: { eve: string } };
     const eveBin = relative(candidate.snapshotRoot, realpathSync(join(evePackage, bin.eve)));
     expect(eveBin).toMatch(/^node_modules\//u);
@@ -331,9 +379,10 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     mkdirSync(tls, { mode: 0o700 });
     await exec("openssl", [
       "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", `/CN=${dbHost}`,
-      "-addext", `subjectAltName=DNS:${dbHost}`, "-keyout", join(tls, "db.key"), "-out", join(tls, "db.crt"),
+      "-addext", `subjectAltName=DNS:${dbHost},DNS:${poolHost}`, "-keyout", join(tls, "db.key"), "-out", join(tls, "db.crt"),
     ], { env });
     cpSync(join(tls, "db.crt"), join(root, "db.crt"));
+    mkdirSync(join(root, "empty"));
     writeFileSync(join(root, "eve"), 'void import("/tree.cjs");\n');
     writeFileSync(join(root, "tree.cjs"), startupTree);
     expect(await findNamed("network", networkName)).toBe("");
@@ -414,6 +463,48 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     await exit(service, 0);
     await until(async () => (await sql(lockPidSql)) === "" ? true : undefined, 3000, "Eve did not release its fence on stop");
   }, 130_000);
+
+  test("reports missing Eve and World packages as configuration errors", async () => {
+    await exit(await task("serve", { without: "eve" }), 75, config);
+    await exit(await task("migrate", { without: "world" }), 75, config);
+  }, 25_000);
+
+  test("refuses reuse of a transaction-pooled session and kills the holder when its nonce is reset", async () => {
+    const pool = await startPool("transaction");
+    const holder = await startTree(false, poolUrl);
+    const owner = await sql(lockPidSql);
+    expect(owner).toMatch(/^\d+$/u);
+
+    await exit(await task("serve", { tree: true, dbUrl: poolUrl }), 75, pooled, 10_000);
+    expect(await sql(lockPidSql)).toBe(owner);
+    expect((await holder.members()).split("\n")).toHaveLength(3);
+
+    const started = performance.now();
+    expect(await docker([
+      "exec", pool, "/bin/sh", "-ceu",
+      'export PGPASSWORD="$POSTGRES_PASSWORD" PGSSLMODE=verify-full PGSSLROOTCERT=/tmp/db.crt; ' +
+      'exec psql -wqAt -h "$1" -U postgres -d postgres -v ON_ERROR_STOP=1 -c "RESET eden.aws_fence_nonce; SELECT pg_backend_pid()"',
+      "pool-psql", poolHost,
+    ])).toBe(owner);
+    expect(await until(() => Promise.race([holder.running.status, delay(50, undefined)]),
+      7800, "The process group did not stop after losing its session nonce")).toBe(76);
+    const elapsed = Math.round(performance.now() - started);
+    expect(elapsed).toBeLessThan(8000);
+    expect((await holder.read()).split("\n").at(-1)).toBe(lost);
+    expect(await holder.members()).toBe("");
+    expect(await sql(lockPidSql)).toBe(owner);
+    await exit(await task("serve", { tree: true, dbUrl: poolUrl }), 75, pooled, 10_000);
+    console.info(`Fence nonce reset: ${elapsed} ms to exit while the pooled backend still held the lock`);
+  }, 75_000);
+
+  test("returns busy when session pooling gives the contender a separate backend", async () => {
+    await startPool("session");
+    const holder = await task("serve", { tree: true, dbUrl: poolUrl });
+    await waitForLog(() => logs(holder), /^LEAF \d+$/mu);
+    await contend("serve", poolUrl);
+    await stop(holder);
+    await exit(holder, 42);
+  }, 105_000);
 
   test("refuses migration while Eve holds the lock, and waits the full grace before takeover", async () => {
     const first = await task("serve", { tree: true });

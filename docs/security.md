@@ -613,6 +613,10 @@ variables.
 The fence verifies the server certificate and endpoint name. Use a trusted
 CA bundle; an explicit `sslrootcert` must be an absolute path to a regular,
 nonsymlink PEM file up to 1 MiB.
+Use a direct Postgres endpoint, not a pooler. The wrapper uses a random
+session nonce to distinguish its own lock session from one a proxy reused.
+The nonce is not passed to the child or printed in a fence marker. These
+checks do not make pooled endpoints supported.
 
 AWS env-file validation is the primary guard against loader and trust
 overrides. The wrapper refuses `NODE_OPTIONS`, `NODE_PATH`,
