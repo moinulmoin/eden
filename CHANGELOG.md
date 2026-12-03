@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+The Docker Linux sandbox is in development and is not available in a released Eden yet.
+
+- Add a socket-free Eve provider and check its prepared workspace and
+  skill seeds in the internal Docker packaging path. CLI targets and
+  JustBash behavior are unchanged.
+
 ### Fixed
 
 - On file systems with stable device and inode numbers, Eden refuses to copy

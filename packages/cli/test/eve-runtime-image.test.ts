@@ -232,6 +232,7 @@ async function writeFakeDocker(root: string, options: {
   readonly imageId?: string;
   readonly suppressImageIdentity?: boolean;
   readonly healthReady?: boolean;
+  readonly captureContextFile?: string;
 } = {}): Promise<{ readonly command: string; readonly log: string }> {
   const command = join(root, "fake-docker.cjs");
   const log = join(root, "docker-args.jsonl");
@@ -252,6 +253,10 @@ if (args[0] === "version") {
   process.stdout.write("29.4.0\\n");
 } else if (args[0] === "build") {
   const iidfile = args[args.indexOf("--iidfile") + 1];
+  const captureContextFile = ${JSON.stringify(options.captureContextFile ?? null)};
+  if (captureContextFile !== null) {
+    fs.copyFileSync(path.join(args.at(-1), captureContextFile), log + ".context-file");
+  }
   if (!suppressImageIdentity && iidfile !== undefined) {
     fs.writeFileSync(iidfile, imageId + "\\n");
   }
@@ -835,6 +840,61 @@ describe("Eve runtime image boundary", () => {
     );
     expect(templateProbe).toBeDefined();
   });
+
+  test.each(["docker", "cloudflare", "changed", "extra"] as const)(
+    "checks the Docker descriptor through runtime image assembly (%s)",
+    async (mode) => {
+      const root = await createRoot("eden-eve-runtime-docker-descriptor-");
+      const plain = await writeCandidate(root, {}, { sandboxCache: false });
+      const key = "a".repeat(64);
+      const descriptorPath = `.eve/sandbox-cache/eden-docker/templates/${key}/descriptor.json`;
+      const descriptor = JSON.stringify({ provider: "eden-docker", version: 1, templateKey: key, egress: "none", seeds: [] });
+      const sha256 = createHash("sha256").update(descriptor).digest("hex");
+      const byteLength = Buffer.byteLength(descriptor);
+      await mkdir(dirname(join(plain.snapshotRoot, descriptorPath)), { recursive: true });
+      await writeFile(join(plain.snapshotRoot, descriptorPath), descriptor);
+      const candidate: EveRuntimeImageRequest["candidate"] = {
+        ...plain,
+        dockerSandbox: { provider: "eden-docker", protocol: 1, egress: "none", templateKeys: [key] },
+        sandboxCache: {
+          present: true, root: ".eve/sandbox-cache", fileCount: 1, totalBytes: byteLength,
+          outputDigest: createHash("sha256").update(JSON.stringify([{ relativePath: descriptorPath, sha256, byteLength }]) + "\n").digest("hex"),
+        },
+      };
+      if (mode === "changed") await writeFile(join(plain.snapshotRoot, descriptorPath), "{}");
+      if (mode === "extra") await mkdir(join(plain.snapshotRoot, ".eve/sandbox-cache/extra"));
+      const fakeDocker = await writeFakeDocker(root, { captureContextFile: descriptorPath });
+      const result = await buildEveRuntimeImage({
+        candidate, target: mode === "cloudflare" ? "cloudflare" : "docker",
+        nodeImage: { reference: "node:24.17.0-bookworm-slim", digest: `sha256:${"0".repeat(64)}` },
+        dockerCommand: fakeDocker.command,
+        retainImage: false,
+        fetchHealth: async () => Response.json({ status: "ready" }),
+        hostRequirements: {
+          architecture: "linux/amd64", world: "supported", sandbox: "supported", privileged: false,
+          devices: "none", kernel: "supported", network: "supported", durableLocalFilesystem: false,
+        },
+      });
+      if (mode === "docker") {
+        expect(result.status).toBe("ready");
+        expect(await readFile(`${fakeDocker.log}.context-file`, "utf8")).toBe(descriptor);
+        expect(await readFile(result.image!.dockerfilePath, "utf8")).toContain(
+          'COPY --from=candidate ["/candidate/.eve/sandbox-cache","/workspace/.eve/sandbox-cache"]',
+        );
+        const commands = (await readFile(fakeDocker.log, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+        expect(commands).toContainEqual(["exec", "boot-container-1", "sh", "-ceu",
+          `printf '%s  %s\\n' '${sha256}' '/workspace/${descriptorPath}' | sha256sum -c --status`,
+        ]);
+      } else {
+        expect(result).toMatchObject({
+          deployable: false, image: null,
+          returnCode: { cloudflare: "EVE_SANDBOX_PROVIDER", changed: "SOURCE_RACE", extra: "EVE_DOCKER_SANDBOX_POLICY" }[mode],
+          error: { remediation: expect.any(String) },
+        });
+        await expect(readFile(fakeDocker.log)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    },
+  );
 
   test("rejects an extracted sandbox template that escapes its runtime root", async () => {
     const root = await createRoot("eden-eve-runtime-image-sandbox-link-");

@@ -172,6 +172,17 @@ agent's commands and the rest of the container.
 - Be careful with tools and skills that let untrusted users steer the agent's
   shell or network calls.
 
+### Docker Linux sandbox provider (internal)
+
+The Docker Linux sandbox is in development and is not available in a released Eden yet.
+
+The provider's preparation step only records workspace and skill files.
+It does not run authored setup, read broker credentials, or contact Docker.
+Source selection is a support check, not a security boundary against
+authored Eve code. Treat seeds as files shipped in the image and do not put
+secrets in them. The runtime client sends its bearer only to the configured
+broker origin and does not follow redirects.
+
 ## What Eden can change in your Cloudflare account
 
 Eden acts through your `cf` sign-in (`npx cf@1.0.0-rc.6 auth whoami`), or

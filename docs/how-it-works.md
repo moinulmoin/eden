@@ -491,6 +491,24 @@ verifies the exact owned resources and their absence before clearing the
 current deployment. It deletes the conversation volume and its files but
 does not read an env file or connect to Postgres.
 
+### Docker Linux sandbox build contract (internal)
+
+The Docker Linux sandbox is in development and is not available in a released Eden yet.
+
+The internal Docker build path checks Eve 1.7.0 and Postgres World 5.5.2
+against their installed packages. It checks the sandbox provider's exact
+production pin and frozen lockfile. Every independent local agent must
+select the same literal provider and egress policy. An inheriting agent
+shares its parent's template; it does not prepare another one.
+
+The provider records Eve's workspace and skill files during `eve build`.
+It does not run a shell or need a broker or Docker socket to prepare them.
+Eden matches the compiled selections and prepared artifacts to the
+versioned descriptors under `.eve/sandbox-cache/eden-docker/templates/`.
+It checks the file paths, byte counts and hashes before copying the cache
+into the runtime image. Mixed providers, extra cache entries and links
+are refused.
+
 ## Limits
 
 - **Sandbox:** `just-bash`, a simulated shell. Files, `grep`/`sed`/`jq`/

@@ -45,6 +45,10 @@ import {
   type EveProjectOutput,
 } from "./eve-packaging.js";
 import {
+  assertDockerTemplateLayout, DOCKER_SANDBOX_POLICY_CODE, DOCKER_SANDBOX_REMEDIATION,
+} from "./eve-docker-sandbox-build.js";
+import type { EveCliTarget } from "./eve.js";
+import {
   bootstrapEveDockerPostgresProbe,
   createEveDockerProbeContainer,
   EveDockerPostgresError,
@@ -161,6 +165,7 @@ export interface EveRuntimeCleanup {
 export interface EveRuntimeImageRequest {
   readonly candidate: EveProjectBuildCandidate;
   readonly nodeImage: EveNodeImage;
+  readonly target?: EveCliTarget;
   readonly dockerCommand?: string;
   readonly dockerHost?: string;
   readonly assertPinned?: () => Promise<void>;
@@ -673,6 +678,21 @@ async function validateRuntimeTargetTree(
   }
 }
 
+async function verifyRuntimeDockerTemplates(candidate: EveProjectBuildCandidate, root: string): Promise<void> {
+  if (candidate.dockerSandbox === undefined) return;
+  try {
+    if (candidate.sandboxCache?.present !== true) throw new Error();
+    await assertDockerTemplateLayout(root, candidate.dockerSandbox.templateKeys);
+  } catch {
+    throw packagingError(
+      DOCKER_SANDBOX_POLICY_CODE,
+      EVE_SANDBOX_CACHE_ROOT,
+      "The immutable Docker Linux sandbox template inventory changed.",
+      DOCKER_SANDBOX_REMEDIATION,
+    );
+  }
+}
+
 async function validateCandidateClosure(
   candidate: EveProjectBuildCandidate,
 ): Promise<RuntimeClosureCapture> {
@@ -772,6 +792,7 @@ async function validateCandidateClosure(
   ]);
   const sandboxCacheRoot = join(snapshotRoot, EVE_SANDBOX_CACHE_ROOT);
   const sandboxCacheDetails = await lstat(sandboxCacheRoot).catch(() => undefined);
+  await verifyRuntimeDockerTemplates(candidate, snapshotRoot);
   let sandbox: RuntimeClosureCapture["sandbox"];
   if (candidate.sandboxCache?.present === true) {
     if (
@@ -972,6 +993,7 @@ async function writeRuntimeContext(
       await cp(sandboxCacheSource, sandboxCacheContext, { recursive: true });
       await rewriteContextLinks(sandboxCacheSource, sandboxCacheContext);
     }
+    await verifyRuntimeDockerTemplates(candidate, runtimeContextPath);
     const sourceEntries = await eveSnapshotSourceEntries(candidate.snapshotRoot);
     for (const entry of sourceEntries) {
       await cp(
@@ -1701,6 +1723,14 @@ export async function buildEveRuntimeImage(
     imageRetained: false,
   };
   try {
+    if (request.candidate.dockerSandbox !== undefined && request.target !== "docker") {
+      throw packagingError(
+        "EVE_SANDBOX_PROVIDER",
+        EVE_SANDBOX_CACHE_ROOT,
+        "The runtime target does not support the EdenDockerSandbox provider.",
+        "Select explicit JustBash as described in docs/deploy.md, then retry eden preflight.",
+      );
+    }
     const { dockerHost, bootNetwork, bootPostgresUrl, bootProbeEvidence } = request;
     if (dockerHost !== undefined) eveDockerHostArgs(dockerHost);
     const scopedBoot = bootNetwork !== undefined && bootPostgresUrl !== undefined && bootProbeEvidence !== undefined;
@@ -1763,6 +1793,7 @@ export async function buildEveRuntimeImage(
       context.runtimeContextPath,
       "dependencies",
     );
+    await verifyRuntimeDockerTemplates(request.candidate, context.runtimeContextPath);
     const postBuildSandbox = closure.sandbox === undefined
       ? undefined
       : await captureRuntimeTree(
@@ -1898,15 +1929,26 @@ export async function buildEveRuntimeImage(
       "-ceu",
       "test -f /workspace/.output/server/index.mjs && test -x /workspace/node_modules/.bin/eve",
     ]);
-    const sandboxTemplatePaths = await eveSandboxTemplateBootPaths(request.candidate);
-    if (sandboxTemplatePaths.length > 0) {
+    if (request.candidate.dockerSandbox !== undefined && closure.sandbox !== undefined) {
       await docker(state, [
         "exec",
         state.containerId,
         "sh",
         "-ceu",
-        sandboxTemplatePaths.map((path) => `test -d '${path}'`).join(" && "),
+        closure.sandbox.files.map(({ sha256, path }) =>
+          `printf '%s  %s\\n' '${sha256}' '/workspace/${path}' | sha256sum -c --status`).join(" && "),
       ]);
+    } else {
+      const sandboxTemplatePaths = await eveSandboxTemplateBootPaths(request.candidate);
+      if (sandboxTemplatePaths.length > 0) {
+        await docker(state, [
+          "exec",
+          state.containerId,
+          "sh",
+          "-ceu",
+          sandboxTemplatePaths.map((path) => `test -d '${path}'`).join(" && "),
+        ]);
+      }
     }
     await docker(state, [
       "exec",
