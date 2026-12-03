@@ -9,6 +9,8 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - Add a socket-free Eve provider and check its prepared workspace and
   skill seeds in the internal Docker packaging path. CLI targets and
   JustBash behavior are unchanged.
+- Add an internal HTTPS egress proxy, loopback relay, and Docker isolation
+  fixture. The CLI and existing targets are unchanged.
 
 ### Fixed
 

@@ -2176,6 +2176,28 @@ doesn't force image deletion or prune shared images.
   privileges. Follow the reported remediation before retrying. Do not
   restart the old service against a potentially migrated database.
 
+## Docker Linux sandbox egress (internal)
+
+The Docker Linux sandbox is in development and is not available in a released Eden yet.
+
+These codes are from the internal proxy, relay, and engine fixture. They
+are not CLI deploy results.
+
+| Code | What to do |
+| --- | --- |
+| `EVE_DOCKER_SANDBOX_EGRESS_BAD_CONNECT` | Use CONNECT with a DNS hostname and port 443. |
+| `EVE_DOCKER_SANDBOX_EGRESS_DESTINATION` | Choose an allowed HTTPS destination on port 443. |
+| `EVE_DOCKER_SANDBOX_EGRESS_HEADER_LIMIT` | Reduce the CONNECT headers. |
+| `EVE_DOCKER_SANDBOX_EGRESS_UPSTREAM` | Check the destination's DNS and HTTPS availability. |
+| `EVE_DOCKER_SANDBOX_EGRESS_BUSY` | Close unused tunnels and retry after a minute. |
+| `EVE_DOCKER_SANDBOX_EGRESS_TIMEOUT` | Retry with a responsive HTTPS destination. |
+| `EVE_DOCKER_SANDBOX_EGRESS_PROXY_START` | Check the HTTPS policy and start the proxy with a fresh, owned IPC volume. |
+| `EVE_DOCKER_SANDBOX_EGRESS_RELAY_START` | Check the proxy socket path and free the worker's loopback relay port. |
+| `EVE_DOCKER_SANDBOX_ISOLATION` | Check Docker, disk space, and the failed fixture step; rerun the egress proof. |
+
+The proxy closes an already open tunnel when it hits its byte or time
+limit. It cannot send an HTTP error inside that tunnel.
+
 ## AWS codes (internal)
 
 The AWS target is in development and is not available in a released Eden yet.

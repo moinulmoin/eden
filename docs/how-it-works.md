@@ -515,6 +515,19 @@ response-header timeout and a twelve-minute total deadline. Once the
 stream opens, silence does not end the request early. Other broker calls,
 including file transfers, keep their two-minute deadline.
 
+### Docker Linux sandbox egress
+
+The Docker Linux sandbox is in development and is not available in a released Eden yet.
+
+Workers use Docker's `none` network. When an HTTPS mode is active, a
+relay inside each worker listens only on IPv4 loopback. It forwards to
+one Unix socket in a read-only worker mount. The separate proxy owns
+that socket and its outbound network. It resolves the CONNECT hostname,
+checks both address families, then dials a checked IP on port 443. The
+relay has no direct connection path. See [the egress security
+boundary](./security.md#docker-linux-sandbox-egress) for what the three
+policies do and don't stop.
+
 ## Limits
 
 - **Sandbox:** `just-bash`, a simulated shell. Files, `grep`/`sed`/`jq`/
