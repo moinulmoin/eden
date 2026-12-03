@@ -1,11 +1,12 @@
 # Eden
 
 Eden deploys an existing [Vercel Eve](https://github.com/vercel/eve) project to
-your own Cloudflare account through one CLI.
+your own Cloudflare account or to a local Docker Engine.
 
 ![eden deploy on Eve 0.81.0: live on workers.dev, a real model reply, an in-place update, then eden destroy (real run, sped up)](https://raw.githubusercontent.com/moinulmoin/eden/main/docs/assets/eden-deploy.gif)
 
-If you already have an Eve project, start with `eden deploy`.
+If you already have an Eve project, start with the [Cloudflare](#cloudflare)
+or [Docker](#docker) quick start.
 
 ## Install
 
@@ -33,8 +34,22 @@ Bun can install Eden, but Eden still runs on Node. Do not use `bunx --bun`.
 
 ## Requirements
 
+### All targets
+
 - macOS or Linux
 - Node `^24.22.0 || ^26.12.0`
+- an Eve project on `0.91.0` or later, with one root `package-lock.json` or
+  an exact `packageManager: "pnpm@..."` pin and matching `pnpm-lock.yaml`
+- `just-bash` as a production dependency, selected explicitly in
+  `agent/sandbox.ts` (or `agent/sandbox/sandbox.ts` if that folder exists)
+- any providers, databases, Workflow World, credentials, and external services
+  already required by that Eve project
+
+Bun project lockfiles and native Windows are not supported.
+
+### Cloudflare only
+
+- Docker or OrbStack with Linux/amd64 container support
 - a Cloudflare account on the Workers Paid plan (required for Containers)
 - a sign-in with Cloudflare's `cf` CLI, or `CLOUDFLARE_API_TOKEN` set:
 
@@ -46,17 +61,16 @@ Bun can install Eden, but Eden still runs on Node. Do not use `bunx --bun`.
   never uses. A login you already have keeps its scopes, and you can revoke
   `cf`'s access under [Manage OAuth authorizations](https://dash.cloudflare.com/?to=/profile/access-management/authorization) in the Cloudflare dashboard.
 
-- Docker or OrbStack with Linux/amd64 container support
-- an Eve project on `0.91.0` or later, with one root `package-lock.json` or
-  an exact `packageManager: "pnpm@..."` pin and matching `pnpm-lock.yaml`
-- `just-bash` as a production dependency, selected explicitly in
-  `agent/sandbox.ts` (or `agent/sandbox/sandbox.ts` if that folder exists)
-- any providers, databases, Workflow World, credentials, and external services
-  already required by that Eve project
+### Docker only
 
-Bun project lockfiles and native Windows are not supported.
+- a trusted local Docker Engine (stable 28 or later) with a Unix socket
+  and Linux/amd64 support
+- a dedicated Postgres database for each target
+- an explicit private env file for preflight and deploy
 
-## Deploy an existing Eve project
+## Quick start
+
+### Cloudflare
 
 From inside the Eve project:
 
@@ -122,15 +136,50 @@ record and the current remote identity before removing anything. It never
 deletes by prefix or broad account search. Cloudflare may keep some
 [registry objects](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#eve_registry_objects_kept).
 
+### Docker
+
+Use a trusted local Docker Engine (stable 28 or later) with a Unix socket and
+Linux/amd64 support. No Cloudflare login or `cf` is needed. Configure the
+[Postgres World](https://github.com/moinulmoin/eden/blob/main/docs/deploy.md#durable-state-postgres-world)
+paired with Eve. The latest tested pair is Eve `1.7.0` and `@workflow/world-postgres`
+`5.5.2`. Give this target its own database. In a private env file, set
+`WORKFLOW_POSTGRES_URL` to a direct, unpooled URL reachable from the
+container, not its own `127.0.0.1`. Add any model keys and Eve auth values
+the project needs.
+
+From inside the Eve project:
+
+```sh
+npx -- @moinulmoin/eden preflight --target docker --name my-agent \
+  --env-file ~/.config/my-agent/docker.env --json
+npx -- @moinulmoin/eden deploy --target docker --name my-agent \
+  --env-file ~/.config/my-agent/docker.env --json
+```
+
+Read `deployment.origin` for the loopback URL. Deploy again with the same
+options to keep that URL and the conversation files. The update can
+interrupt service. To expose the app beyond the host, bring your own
+[reverse proxy](https://github.com/moinulmoin/eden/blob/main/docs/security.md#docker-security-boundary).
+
+To remove the target and its conversation volume, run the command below.
+It takes no env file and leaves Postgres alone.
+
+```sh
+npx -- @moinulmoin/eden destroy --target docker --name my-agent --json
+```
+
+See the [Docker reference](https://github.com/moinulmoin/eden/blob/main/docs/reference.md#docker-target) for details.
+
 ## Command map
 
 | Command | Purpose |
 | --- | --- |
-| `eden preflight` | Build and inspect an Eve candidate without remote mutation |
-| `eden deploy` | Deploy an existing Eve project to one exact target, or update one Eden owns in place |
-| `eden destroy` | Remove one exact Eden-owned Eve deployment |
+| `eden preflight [--target cloudflare\|docker]` | Build and inspect an Eve candidate without remote mutation |
+| `eden deploy [--target cloudflare\|docker]` | Deploy an existing Eve project to one exact target, or update one Eden owns in place |
+| `eden destroy [--target cloudflare\|docker]` | Remove one exact Eden-owned Eve deployment |
 
-Run `eden <command> --help` for command-specific options.
+Cloudflare is the default. Run `eden <command> --help` for command-specific
+options. Add `--target docker` for Docker-specific help.
 
 ## What Eden does not do
 
@@ -140,15 +189,15 @@ Run `eden <command> --help` for command-specific options.
   like Vercel Sandbox. Files, `grep`/`sed`/`jq`/`sqlite3`, and `curl` work;
   `python`, `git`, and `npm` do not. A sandbox Dockerfile cannot provide a
   Linux VM on Eden.
-- Container files survive sleep via snapshots, and image updates now carry
-  Eve's sandbox sessions — every conversation's files — across the image
-  change through the Durable Object's storage (capped at 1 GiB compressed).
+- On Cloudflare, Container files survive sleep via snapshots, and image
+  updates carry Eve's sandbox sessions — every conversation's files — across
+  the image change through the Durable Object's storage (capped at 1 GiB compressed).
   The rest of `/workspace` still resets to the new image. Durable Workflow
   state across updates needs a project-configured
   World, such as Postgres or `@moinulmoin/eden-world-cloudflare`.
-- Standard 5-field cron schedules wake the Container; unsupported cron forms
-  only run while it is awake.
-- This release uses one Container instance per kept version (`standard-1`, 1/2 vCPU,
+- On Cloudflare, standard 5-field cron schedules wake the Container;
+  unsupported cron forms only run while it is awake.
+- Cloudflare uses one Container instance per kept version (`standard-1`, 1/2 vCPU,
   4 GiB) and does not promise horizontal scaling or custom domains.
 - Bun is an installer only; Node remains the runtime.
 
