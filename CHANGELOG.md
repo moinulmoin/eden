@@ -6,6 +6,7 @@
 
 - Eve `1.7.0` with `@workflow/world-postgres` `5.5.2` is now the latest
   tested pair. The minimum supported versions are unchanged.
+- The README on npm now covers the Docker target.
 
 ## 0.17.0 — 2026-12-03
 
