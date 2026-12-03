@@ -4,6 +4,26 @@ Dated records of live runs and notes about older Eve versions. Each one
 describes what was true when it was recorded. For what Eden supports today,
 see [Eve compatibility](./eve-compatibility.md).
 
+## Eve 1.6.1 and Postgres World 5.5.1 checks (2026-12-03)
+
+Compared the published Eve `1.5.0`, `1.6.0` and `1.6.1` packages and
+Postgres World `5.5.0` and `5.5.1`. Eve still bundles Workflow core
+`5.8.0` and World `5.4.0`. Postgres World now uses World `5.4.1`; that
+patch changes its test helpers, not the production World interface. The
+Eve version floor and the World pairing checks are unchanged.
+
+- Eve `1.6.0` adds channel subscriptions and changes the experimental MCP
+  event tools. Eve `1.6.1` cuts duplicate reads when a channel sends to a
+  resolved session and when a client reads its stream. Neither changes the
+  health route or the production server entry point Eden uses.
+- On macOS with Node `24.22.3`, `eve init --non-interactive` for
+  `1.5.0` and `1.6.1` both generated projects with Node `26.x`. The
+  new scaffold pins the newer Eve range and no longer ignores
+  `.env.example`.
+- On one disposable Postgres 16 database, `bootstrap` from `5.5.0`
+  and then `5.5.1` twice all exited 0. The Workflow and Graphile schemas
+  did not change between runs. The `bootstrap` entry point is unchanged.
+
 ## Cloudflare check for the public Docker target change (2026-12-02)
 
 `pnpm run check:live` passed all 18 steps on
