@@ -25,7 +25,9 @@ export async function fakeEngine(socketPath) {
   const volumes = new Map();
   const containers = new Map();
   const execs = new Map();
-  const faults = { createVolume: false, createWorker: false, deleteVolume: false, blockedDelete: false, pauseVolume: null };
+  const faults = {
+    createVolume: false, createWorker: false, deleteVolume: false, blockedDelete: false, blockedKill: false, pauseVolume: null,
+  };
   let pinned = engineId;
   let n = 0;
   const container = (name) => containers.get(name) ?? [...containers.values()].find((c) => c.Name === `/${name}`);
@@ -115,6 +117,7 @@ export async function fakeEngine(socketPath) {
           return marshal(res, 204);
         }
         if (req.method === "POST" && op === "kill") {
+          if (faults.blockedKill) return marshal(res, 500);
           stop(target);
           return marshal(res, 204);
         }

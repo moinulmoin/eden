@@ -102,11 +102,21 @@ it("authenticates before parsing and accepts only the local admission actions", 
   error(await f.invoke("start", { session: "A", template: template() }), 503, "FENCED");
   const state = await f.first("canary");
   error(await f.admin("admit"), 503, "FENCED");
+  expect((await f.admin("fence")).body.admission).toBe("fenced");
+  await f.restart();
+  expect((await f.admin("reconcile")).body).toMatchObject({ admission: "fenced", reconciled: true });
+  error(await f.admin("admit"), 503, "FENCED");
+  error(await f.admin("canaries", { sessions: ["replacement"] }), 503, "FENCED");
+  expect((await f.admin("canaries", { sessions: ["canary"] })).body.admission).toBe("canaries");
   expect((await f.invoke("end", { session: "canary", state })).status).toBe(200);
   const admitted = await f.admin("admit");
   expect(admitted.body.epoch).toBeGreaterThan(boot.body.epoch);
   expect(admitted.body.admission).toBe("open");
   error(await f.invoke("spawn", { ...command("canary", state, "touch"), mounts: [] }), 400, "POLICY");
+  const forged = template();
+  forged.seeds[0].sha256 = digest("not the seed");
+  error(await f.invoke("start", { session: "bad-seed", template: forged }), 400, "POLICY");
+  expect(f.workspace("bad-seed")).toBeUndefined();
 });
 
 it("serializes duplicate starts, seeds skills once and isolates handles and binary files", async () => {
@@ -120,7 +130,8 @@ it("serializes duplicate starts, seeds skills once and isolates handles and bina
   const data = b64([0, 255, 0, 42]);
   expect((await f.invoke("writeFiles", { session: "A", state: a, files: [{ path, data }] })).status).toBe(200);
   expect((await f.invoke("readFile", { session: "B", state: b, path })).body).toEqual({ data: null });
-  error(await f.invoke("readFile", { session: "B", state: a, path }), 404, "GONE");
+  error(await f.invoke("readFile", { session: "B", state: a, path }), 409, "OWNERSHIP");
+  error(await f.invoke("resume", { session: "B", state: a }), 409, "OWNERSHIP");
   error(await f.invoke("removePath", { session: "A", state: a, path: "/workspace/../escaped", force: true, recursive: true }), 400, "POLICY");
   const skill = "/workspace/.home/.agents/skills/demo/SKILL.md";
   expect((await f.invoke("readFile", { session: "A", state: a, path: skill })).body).toEqual({ data: b64("demo") });
@@ -255,6 +266,27 @@ it("binds commands to the matching birth and refuses a second command until kill
   expect(await collect(opened.stream)).toEqual([{ type: "exit", exitCode: 137 }]);
   expect(f.worker("A")).toBeUndefined();
   expect(f.worker("B").State.Running).toBe(true);
+});
+
+it("fences an unproved kill and does not launch new compute until it reconciles", async () => {
+  const f = await fixture();
+  await f.open();
+  const state = await f.first("A");
+  const original = f.worker("A");
+  const held = await started(f, command("A", state, "hold"));
+  f.engine.faults.blockedKill = true;
+  error(await f.invoke("kill", { session: "A", state, process: held.process }), 503, "INDETERMINATE");
+  expect((await collect(held.stream)).at(-1)).toMatchObject({ type: "error", error: { code: code("INDETERMINATE") } });
+  expect(f.worker("A")).toBe(original);
+  expect(original.State.Running).toBe(true);
+  error(await f.invoke("spawn", command("A", state, "hold")), 503, "FENCED");
+  error(await f.admin("reconcile"), 503, "INDETERMINATE");
+  error(await f.admin("admit"), 503, "FENCED");
+  f.engine.faults.blockedKill = false;
+  await f.open();
+  expect(f.worker("A")).toBeUndefined();
+  expect((await f.invoke("resume", { session: "A", state })).body).toEqual({ state });
+  expect(f.worker("A").Id).not.toBe(original.Id);
 });
 
 it.each([["overflow", "LIMIT"], ["unobserved", "INDETERMINATE"], ["hold", "TIMEOUT"]])(

@@ -31,9 +31,10 @@ function fail(res, error) {
   }
 }
 
-async function jsonBody(req, max) {
+async function jsonBody(req, max, ready) {
   requireThat(req.headers["content-type"] === "application/json");
   requireThat(req.headers["content-length"] === undefined || Number(req.headers["content-length"]) <= max, "LIMIT");
+  ready?.();
   return parseJson(await readBytes(req, max));
 }
 
@@ -54,8 +55,9 @@ function requestHandler(broker, token) {
       op = route;
       requests++;
       if (largeOperation(op)) large++;
-      if (req.headers.expect === "100-continue") res.writeContinue();
-      const body = validateRequest(op, await jsonBody(req, bodyLimit(op)));
+      const body = validateRequest(op, await jsonBody(req, bodyLimit(op), () => {
+        if (req.headers.expect === "100-continue") res.writeContinue();
+      }));
       requireThat(!abort.signal.aborted, "IO");
       if (op === "spawn") {
         const result = await broker.spawn(body, abort.signal, async (event, signal) => {
@@ -131,10 +133,7 @@ export async function serve(configuration, token, options = {}) {
       try {
         await broker.sweep();
       } catch (error) {
-        if (safeError(error).kind !== "DISK") {
-          broker.reconciled = false;
-          await ledger.admission("fenced").catch(() => {});
-        }
+        if (safeError(error).kind !== "DISK") await broker.quarantine();
       }
     }).finally(() => { sweeping = false; });
   }, options.sweepMs ?? 15_000).unref();

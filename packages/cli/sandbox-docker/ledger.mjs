@@ -56,7 +56,9 @@ export class Ledger {
     const meta = exists ? await readEntry(root, "identity.json") : { ...identity, epoch: 0, admission: "fenced", canaries: [] };
     requireThat(fields(meta, metaKeys) && axis.every((field) => meta[field] === identity[field]), "OWNERSHIP");
     requireThat(Number.isSafeInteger(meta.epoch) && meta.epoch >= 0 && ["fenced", "canaries", "open"].includes(meta.admission) &&
-      Array.isArray(meta.canaries) && (meta.admission === "canaries" ? [1, 2].includes(meta.canaries.length) : meta.canaries.length === 0) &&
+      Array.isArray(meta.canaries) && meta.canaries.length <= 2 &&
+      (meta.admission !== "canaries" || meta.canaries.length > 0) &&
+      (meta.admission !== "open" || meta.canaries.length === 0) &&
       meta.canaries.every((hash) => matches(hash, HASH)) && new Set(meta.canaries).size === meta.canaries.length, "INDETERMINATE");
     const ledger = new Ledger(root, meta, rows);
     await ledger.admission("fenced");
@@ -95,7 +97,7 @@ export class Ledger {
     }
   }
 
-  async admission(admission, canaries = []) {
+  async admission(admission, canaries = admission === "fenced" ? this.meta.canaries : []) {
     const epoch = this.meta.epoch + 1;
     requireThat(Number.isSafeInteger(epoch), "INDETERMINATE");
     const meta = { ...this.meta, epoch, admission, canaries };

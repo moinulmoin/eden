@@ -265,11 +265,11 @@ export class Docker {
     requireThat(!(await this.worker(row)), "INDETERMINATE");
   }
 
-  async exec(worker, args, stdin, signal) {
+  async exec(worker, args, stdin, signal, env = []) {
     const id = (await this.call("POST", `/containers/${worker}/exec`, {
       Cmd: [NODE, `${PROGRAM}/worker-exec.mjs`, ...args],
       User: "1000:1000", WorkingDir: ROOT, Privileged: false, Tty: false,
-      AttachStdin: stdin, AttachStdout: true, AttachStderr: true,
+      AttachStdin: stdin, AttachStdout: true, AttachStderr: true, Env: env,
     })).Id;
     requireThat(matches(id, HASH) && !signal.aborted, "INDETERMINATE");
     const body = JSON.stringify({ Detach: false, Tty: false });

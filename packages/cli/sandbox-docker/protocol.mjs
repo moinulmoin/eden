@@ -12,6 +12,7 @@ export const NODE = "/usr/local/bin/node";
 export const DOCKER_SOCKET = "/var/run/docker.sock";
 export const TOKEN = "EDEN_SANDBOX_BROKER_TOKEN";
 export const CONFIG = "EDEN_SANDBOX_BROKER_CONFIG";
+export const CALL_ENV = "EDEN_SANDBOX_EXEC_ENV";
 
 export const MiB = 1024 * 1024;
 export const BODY_LIMIT = 48 * MiB;

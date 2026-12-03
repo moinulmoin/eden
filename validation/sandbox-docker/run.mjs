@@ -196,7 +196,7 @@ async function offline() {
   await invoke("writeFiles", { session: "A", state: a, files: [{ path, data }] });
   assert.deepEqual(await invoke("readFile", { session: "A", state: a, path }), { data });
   assert.deepEqual(await invoke("readFile", { session: "B", state: b, path }), { data: null });
-  await invoke("readFile", { session: "B", state: a, path }, 404, "GONE");
+  await invoke("readFile", { session: "B", state: a, path }, 409, "OWNERSHIP");
   assert.equal(await shell("A", a, "cat \"$HOME/.agents/skills/demo/SKILL.md\""), "demo");
   await shell("A", a, "ln -s /etc /workspace/escape");
   await invoke("readFile", { session: "A", state: a, path: "/workspace/escape/passwd" }, 422, "IO");

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { constants } from "node:os";
 
-import { BODY_LIMIT, COMMAND_MS, HOME, INPUT_LIMIT, parseJson, readBytes } from "./protocol.mjs";
+import { BODY_LIMIT, CALL_ENV, COMMAND_MS, HOME, INPUT_LIMIT, parseJson, readBytes } from "./protocol.mjs";
 import { directory, workspaceOperation } from "./workspace.mjs";
 
 async function emit(event) {
@@ -57,7 +57,9 @@ try {
   if (process.argv[2] === "files") {
     await emit(await workspaceOperation(parseJson(await readBytes(process.stdin, BODY_LIMIT))));
   } else if (process.argv[2] === "command") {
-    await command(process.argv[3], process.argv[4], JSON.parse(process.argv[5]), process.argv[6] === "stdin");
+    const env = JSON.parse(process.env[CALL_ENV]);
+    delete process.env[CALL_ENV];
+    await command(process.argv[3], process.argv[4], env, process.argv[5] === "stdin");
   } else {
     process.exitCode = 1;
   }
