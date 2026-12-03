@@ -614,12 +614,13 @@ The fence verifies the server certificate and endpoint name. Use a trusted
 CA bundle; an explicit `sslrootcert` must be an absolute path to a regular,
 nonsymlink PEM file up to 1 MiB.
 
-AWS env-file validation is the primary guard against loader overrides. The
-wrapper also refuses `NODE_OPTIONS`, `NODE_PATH`, and any `LD_*` or `DYLD_*`
-key before its other checks. It prints the key name, not the value. This
-guards against accidental preloads, such as a tracer that patches `pg` or
-`child_process`. It is not a boundary against code that already ran before
-the wrapper.
+AWS env-file validation is the primary guard against loader and trust
+overrides. The wrapper refuses `NODE_OPTIONS`, `NODE_PATH`,
+`NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `SSL_CERT_FILE`,
+`SSL_CERT_DIR`, and any `LD_*` or `DYLD_*` key before its other checks.
+It prints the key name, not the value. This guards against accidental
+preloads, such as a tracer that patches `pg` or `child_process`. It is not a
+boundary against code that already ran before the wrapper.
 
 The wrapper emits fence markers without raw database errors and discards the
 World setup script's output because it includes connection details. Eve's own

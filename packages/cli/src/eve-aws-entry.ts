@@ -2,18 +2,22 @@ import type { ChildProcess } from "node:child_process";
 import type { ConnectionOptions } from "node:tls";
 import { EVE_START_COMMAND } from "./eve-runtime-config.js";
 
+export const EVE_AWS_REFUSED_ENV_KEYS = Object.freeze([
+  "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "SSL_CERT_FILE", "SSL_CERT_DIR",
+] as const);
+
 type LockRow = { pid: number; held: boolean };
 type LockClient = {
   connect(): Promise<void>;
-  query(text: string, values: string[]): Promise<{ rows: LockRow[] }>;
+  query<Row>(text: string, values: string[]): Promise<{ rows: Row[] }>;
   on(event: "end" | "error", listener: () => void): void;
 };
 
-function runEveAwsEntry(startArgs: readonly string[]): void {
+function runEveAwsEntry(startArgs: readonly string[], refusedKeys: readonly string[]): void {
   // Guard against accidental preloads, such as a tracer that patches pg or child_process.
   // This is not a boundary against code that already ran before the wrapper.
   for (const name of Object.keys(process.env)) {
-    if (name !== "NODE_OPTIONS" && name !== "NODE_PATH" && !name.startsWith("LD_") && !name.startsWith("DYLD_")) continue;
+    if (!refusedKeys.includes(name) && !name.startsWith("LD_") && !name.startsWith("DYLD_")) continue;
     try {
       process.getBuiltinModule("node:fs")!.writeSync(2, `EDEN_AWS_FENCE_ENV ${encodeURIComponent(name)}\n`);
     } finally {
@@ -33,6 +37,13 @@ function runEveAwsEntry(startArgs: readonly string[]): void {
   const { checkServerIdentity } = process.getBuiltinModule("node:tls")!;
 
   const key = (0x4544454e00000001n).toString();
+  const keepaliveValues = ["5", "2", "5", "15000"];
+  const keepalive = "SELECT pg_catalog.pg_backend_pid() AS pid, ARRAY[" +
+    "pg_catalog.set_config('tcp_keepalives_idle', $1, false), " +
+    "pg_catalog.set_config('tcp_keepalives_interval', $2, false), " +
+    "pg_catalog.set_config('tcp_keepalives_count', $3, false), " +
+    "CASE WHEN pg_catalog.current_setting('tcp_user_timeout', true) IS NOT NULL " +
+    "THEN pg_catalog.set_config('tcp_user_timeout', $4, false) END] AS settings";
   const acquire = "SELECT pg_catalog.pg_backend_pid() AS pid, pg_catalog.pg_try_advisory_lock($1::bigint) AS held";
   const heartbeat = "SELECT pg_catalog.pg_backend_pid() AS pid, EXISTS (" +
     "SELECT FROM pg_catalog.pg_locks WHERE locktype = 'advisory' AND pid = pg_catalog.pg_backend_pid() " +
@@ -68,7 +79,7 @@ function runEveAwsEntry(startArgs: readonly string[]): void {
     check();
   }
 
-  function fenceFailed(refusal: "CONNECT" | "BUSY" | "INIT" = "CONNECT"): void {
+  function fenceFailed(refusal: "CONFIG" | "CONNECT" | "KEEPALIVE" | "BUSY" | "INIT" = "CONNECT"): void {
     if (failed) return;
     failed = true;
     outcome = { code: acquired ? 76 : 75, kill: true };
@@ -130,22 +141,18 @@ function runEveAwsEntry(startArgs: readonly string[]): void {
     }
   }
 
-  async function run(): Promise<void> {
-    const deadline = performance.now() + 60_000;
-    const mode = process.argv[1];
-    const connectionString = process.env.WORKFLOW_POSTGRES_URL;
-    if (process.platform !== "linux" || process.argv.length !== 2 ||
-        (mode !== "serve" && mode !== "migrate") || connectionString === undefined ||
-        /[^!-~]|%(?![a-f0-9]{2})/iu.test(connectionString)) throw new Error();
+  async function postgresConfig(connectionString: string, deadline: number) {
+    if (/[^!-~]|%(?![a-f0-9]{2})/iu.test(connectionString)) throw new Error();
     const url = new URL(connectionString);
     const sslModes = url.searchParams.getAll("sslmode");
     const roots = url.searchParams.getAll("sslrootcert");
     if (!["postgres:", "postgresql:"].includes(url.protocol) || !url.hostname || url.hostname.includes("%") ||
         isIP(url.hostname.replace(/^\[|\]$/gu, "")) !== 0 || !url.username || !url.password ||
         url.pathname.length <= 1 || url.hash ||
-        ["host", "port", "ssl", "sslkey", "sslcert", "sslnegotiation"].some((name) => url.searchParams.has(name)) ||
+        ["host", "port", "ssl", "sslkey", "sslcert", "sslnegotiation", "keepAlive", "keepAliveInitialDelayMillis"]
+          .some((name) => url.searchParams.has(name)) ||
         sslModes.length !== 1 || sslModes[0] !== "verify-full" ||
-        roots.length > 1 || process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0" ||
+        roots.length > 1 ||
         Object.keys(process.env).some((name) =>
           /^(?:PG(?:HOST(?:ADDR)?|PORT|DATABASE|USER|PASS(?:WORD|FILE)|SERVICE(?:FILE)?|SSL.*|OPTIONS|REPLICATION|BINARY|CLIENT_ENCODING|APPNAME|CONNECT_TIMEOUT)|NODE_PG_FORCE_NATIVE)$/u.test(name),
         )) throw new Error();
@@ -173,6 +180,17 @@ function runEveAwsEntry(startArgs: readonly string[]): void {
     }
     url.searchParams.delete("sslmode");
     url.searchParams.delete("sslrootcert");
+    return { connectionString: url.href, worldUrl, ssl };
+  }
+
+  async function run(): Promise<void> {
+    const deadline = performance.now() + 60_000;
+    const mode = process.argv[1];
+    const connectionString = process.env.WORKFLOW_POSTGRES_URL;
+    if (process.platform !== "linux" || process.argv.length !== 2 ||
+        (mode !== "serve" && mode !== "migrate") || connectionString === undefined) return fenceFailed("CONFIG");
+    const config = await postgresConfig(connectionString, deadline).catch(() => undefined);
+    if (config === undefined) return fenceFailed("CONFIG");
     try {
       await proveReaper(Math.min(deadline, performance.now() + 5000));
     } catch {
@@ -188,20 +206,33 @@ function runEveAwsEntry(startArgs: readonly string[]): void {
       childArgs = [join(dirname(eve), bin.eve), ...startArgs];
     }
     const { Client } = createRequire(world)("pg") as {
-      Client: new (config: { connectionString: string; ssl: ConnectionOptions }) => LockClient;
+      Client: new (config: {
+        connectionString: string; ssl: ConnectionOptions; keepAlive: boolean; keepAliveInitialDelayMillis: number;
+      }) => LockClient;
     };
-    const client = new Client({ connectionString: url.href, ssl });
+    const client = new Client({
+      connectionString: config.connectionString, ssl: config.ssl, keepAlive: true, keepAliveInitialDelayMillis: 5_000,
+    });
     client.on("error", () => fenceFailed());
     client.on("end", () => fenceFailed());
     await before(Math.min(deadline, performance.now() + 5000), () => client.connect());
-    let backend: number | undefined;
-    for (;;) {
+    let backend: number;
+    try {
       const { rows: [row] } = await before(Math.min(deadline, performance.now() + 5000),
-        () => client.query(acquire, [key]));
-      if (row === undefined || !Number.isInteger(row.pid) || (backend !== undefined && row.pid !== backend)) {
-        throw new Error();
+        () => client.query<{ pid: number; settings: (string | null)[] }>(keepalive, keepaliveValues));
+      if (row === undefined || !Number.isInteger(row.pid) || !Array.isArray(row.settings) ||
+          row.settings.length !== keepaliveValues.length ||
+          row.settings.some((value, i) => value !== keepaliveValues[i] && !(i === 3 && value === null))) {
+        return fenceFailed("KEEPALIVE");
       }
       backend = row.pid;
+    } catch {
+      return fenceFailed("KEEPALIVE");
+    }
+    for (;;) {
+      const { rows: [row] } = await before(Math.min(deadline, performance.now() + 5000),
+        () => client.query<LockRow>(acquire, [key]));
+      if (row?.pid !== backend) throw new Error();
       if (row.held === true) break;
       if (row.held !== false) throw new Error();
       const remaining = Math.ceil(deadline - performance.now());
@@ -213,11 +244,11 @@ function runEveAwsEntry(startArgs: readonly string[]): void {
     const startAt = performance.now() + 15_000;
     while (!failed) {
       const sent = performance.now();
-      const { rows: [row] } = await before(sent + 5000, () => client.query(heartbeat, [key]));
+      const { rows: [row] } = await before(sent + 5000, () => client.query<LockRow>(heartbeat, [key]));
       if (row?.pid !== backend || row?.held !== true) throw new Error();
       if (sent >= startAt && child === undefined) {
         child = spawn(process.execPath, childArgs, {
-          cwd: "/workspace", detached: true, env: { ...process.env, WORKFLOW_POSTGRES_URL: worldUrl },
+          cwd: "/workspace", detached: true, env: { ...process.env, WORKFLOW_POSTGRES_URL: config.worldUrl },
           stdio: mode === "serve" ? ["ignore", "inherit", "inherit"] : "ignore",
         });
         const exited = (code: number) => {
@@ -235,4 +266,5 @@ function runEveAwsEntry(startArgs: readonly string[]): void {
   void run().catch(() => fenceFailed());
 }
 
-export const EVE_AWS_ENTRY_SOURCE = `(${runEveAwsEntry.toString()})(${JSON.stringify(EVE_START_COMMAND.slice(1))});`;
+export const EVE_AWS_ENTRY_SOURCE =
+  `(${runEveAwsEntry.toString()})(${JSON.stringify(EVE_START_COMMAND.slice(1))},${JSON.stringify(EVE_AWS_REFUSED_ENV_KEYS)});`;

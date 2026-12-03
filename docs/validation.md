@@ -76,6 +76,8 @@ EDEN_TEST_AWS_FENCE=1 pnpm exec vitest run packages/cli/test/eve-aws-entry-live.
 
 This builds the stock Eve image and starts a disposable Postgres 16 container.
 It exercises the AWS entry override without contacting AWS or Cloudflare.
+It disconnects a holder's test network and checks that a replacement takes
+the lock within 30 seconds and starts its child within 45 seconds.
 The default suite skips it. The manual **AWS fence validation** workflow
 runs the same check on Linux with Docker's reaping init.
 

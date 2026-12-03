@@ -19,6 +19,7 @@ const key = 0x4544454e00000001n;
 const lockPidSql = "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted " +
   `AND classid = ${key >> 32n} AND objid = ${key & 0xffffffffn} AND objsubid = 1`;
 const busy = "EDEN_AWS_FENCE_BUSY";
+const config = "EDEN_AWS_FENCE_CONFIG";
 const connect = "EDEN_AWS_FENCE_CONNECT";
 const lost = "EDEN_AWS_FENCE_LOST";
 const runtimeNode = "/usr/local/bin/node";
@@ -165,13 +166,14 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
   const logs = (id: string) => docker(["logs", id]);
   const stop = (id: string) => docker(["container", "kill", "--signal=TERM", id]);
   const snapshot = () => docker(["image", "inspect", "--format", "{{.Id}} {{json .RootFS.Layers}} {{json .Config.Entrypoint}}", image]);
-  const argsFor = (mode: "serve" | "migrate") => ["--input-type=commonjs", "-e", entrySource, "--", mode];
+  const argsFor = (...args: string[]) => ["--input-type=commonjs", "-e", entrySource, "--", ...args];
   const mountsForTree = () => [
     "--mount", `type=bind,src=${join(root, "eve")},dst=${eveCliPath},readonly`,
     "--mount", `type=bind,src=${join(root, "tree.cjs")},dst=/tree.cjs,readonly`,
   ];
 
-  async function task(mode: "serve" | "migrate", options: { init?: boolean; tree?: boolean; dbUrl?: string; env?: string[] } = {}) {
+  async function task(mode: "serve" | "migrate" | undefined,
+    options: { init?: boolean; tree?: boolean; dbUrl?: string | null; env?: string[] } = {}) {
     return create(image, [
       ...(options.init === false ? [] : ["--init"]),
       "--platform=linux/amd64", "--env", "WORKFLOW_POSTGRES_URL", "--env", "WORKFLOW_LOCAL_BASE_URL=http://127.0.0.1:8080",
@@ -179,7 +181,7 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
       "--mount", `type=bind,src=${join(root, "db.crt")},dst=/eden-db.crt,readonly`,
       ...(options.tree ? [...mountsForTree(), "--env", "FENCE_TEST_LINGER=yes"] : []),
       "--entrypoint", runtimeNode,
-    ], argsFor(mode), { WORKFLOW_POSTGRES_URL: options.dbUrl ?? url });
+    ], argsFor(...(mode === undefined ? [] : [mode])), { WORKFLOW_POSTGRES_URL: options.dbUrl === null ? undefined : options.dbUrl ?? url });
   }
 
   async function exit(id: string, code: number, expectedLogs?: string): Promise<void> {
@@ -370,9 +372,14 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     }
   }, 120_000);
 
-  test("refuses NODE_OPTIONS before the task's reaping or database checks", async () => {
-    await exit(await task("serve", { init: false, env: ["NODE_OPTIONS=--no-warnings"] }), 75, "EDEN_AWS_FENCE_ENV NODE_OPTIONS");
-  }, 20_000);
+  test("refuses loader and trust overrides before the task's reaping or database checks", async () => {
+    for (const [key, value] of Object.entries({
+      NODE_OPTIONS: "--no-warnings", NODE_PATH: "", NODE_EXTRA_CA_CERTS: "/eden-db.crt",
+      NODE_TLS_REJECT_UNAUTHORIZED: "1", SSL_CERT_FILE: "/eden-db.crt", SSL_CERT_DIR: "/etc/ssl/certs",
+    })) {
+      await exit(await task("serve", { init: false, env: [`${key}=${value}`] }), 75, `EDEN_AWS_FENCE_ENV ${key}`);
+    }
+  }, 40_000);
 
   test("uses verified TLS, runs World setup quietly, and stops Eve on TERM without Node on PATH", async () => {
     const noInit = await task("serve", { init: false, tree: true });
@@ -382,12 +389,14 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     const wrongPassword = await task("serve", { tree: true, dbUrl: url.replace(password, "wrong-password") });
     await exit(wrongPassword, 75, connect);
     const downgrade = await task("serve", { tree: true, dbUrl: url.replace("verify-full", "no-verify") });
-    await exit(downgrade, 75, connect);
+    await exit(downgrade, 75, config);
     const ambiguous = await task("serve", { tree: true, dbUrl: `${url}&application_name=two words` });
-    await exit(ambiguous, 75, connect);
+    await exit(ambiguous, 75, config);
     const override = await task("serve", { tree: true, env: ["PGPORT=5432"] });
-    await exit(override, 75, connect);
-    const env = ["PATH=/usr/bin:/bin"];
+    await exit(override, 75, config);
+    await exit(await task("serve", { dbUrl: null }), 75, config);
+    await exit(await task(undefined), 75, config);
+    const env = ["PATH=/usr/bin:/bin", "NODE_NO_WARNINGS=1"];
     const migration = await task("migrate", { env });
     await exit(migration, 0, "");
     expect(await sql("SELECT to_regclass('workflow_drizzle.workflow_migrations') IS NOT NULL")).toBe("t");
@@ -445,6 +454,35 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     expect(await tree.members()).toBe("");
     await until(async () => (await sql(lockPidSql)) === "" ? true : undefined, 3000, "TERM did not release the fence last");
   }, 50_000);
+
+  test("replaces a dead holder after its network is disconnected", async () => {
+    const holder = await task("serve", { tree: true });
+    await waitForLog(() => logs(holder), /^LEAF \d+$/mu);
+    const previous = await observeLock();
+    expect(previous.pid).toMatch(/^\d+$/u);
+    await docker(["network", "disconnect", network, holder]);
+    expect(await sql(lockPidSql)).toBe(previous.pid);
+
+    const replacement = await task("serve", { tree: true });
+    await exit(holder, 76);
+    expect((await logs(holder)).split("\n").at(-1)).toBe(lost);
+    expect(await sql(lockPidSql)).toBe(previous.pid);
+    const handoff = await until(async () => {
+      const observation = await observeLock();
+      return observation.pid && observation.pid !== previous.pid ? observation : undefined;
+    }, 30_000, "The disconnected holder's server session did not release the fence");
+    const started = await waitForLog(() => logs(replacement), /^EVE_STARTED \d+ (\d+\.\d+)$/mu);
+    const startMs = Math.round(Number(started[1]) * 1000);
+    const lockMs = handoff.after - previous.after;
+    const takeoverMs = startMs - previous.after;
+    console.info(`Fence disconnected holder: ${lockMs} ms to replacement lock, ${takeoverMs} ms to Eve start (upper bounds)`);
+    expect(lockMs).toBeLessThanOrEqual(30_000);
+    expect(takeoverMs).toBeLessThanOrEqual(45_000);
+    expect(startMs - handoff.after).toBeGreaterThanOrEqual(14_500);
+    await waitForLog(() => logs(replacement), /^LEAF \d+$/mu);
+    await stop(replacement);
+    await exit(replacement, 42);
+  }, 110_000);
 
   test("refuses Eve while the real migration is blocked in Postgres", async () => {
     await exit(await task("migrate"), 0, "");

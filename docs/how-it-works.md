@@ -499,6 +499,10 @@ executable's absolute path. It does not use the image's shell shim or look
 up a launcher on `PATH`.
 Before it runs Eve or the Postgres World setup script, it takes a fixed
 session lock in the target database and holds it for at least 15 seconds.
+Before acquiring the lock, it enables client TCP keepalive and sets and
+checks keepalive on the same Postgres session. The server settings target
+about 15 seconds to notice a dead connection, so a disconnected holder does
+not wait for the server's default timeout. They cannot bound a stopped server.
 It checks that same session and lock every two seconds. A failed check or a
 five-second query timeout kills the child process group. Both task definitions
 enable the container init. The wrapper checks that it reaps an orphaned

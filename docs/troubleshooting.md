@@ -2156,14 +2156,22 @@ Use a DNS hostname and `sslmode=verify-full` with a certificate trusted by
 the task. Put the connection settings in the URL, not separate `PG*`
 variables. Check the task's fence marker:
 
-- `EDEN_AWS_FENCE_ENV <name>` (exit 75) names a refused loader override.
+- `EDEN_AWS_FENCE_ENV <name>` (exit 75) names a refused loader or trust override.
   Remove the named key from the task environment and retry. The marker
   does not include its value. Special characters in the name are percent-encoded.
 - `EDEN_AWS_FENCE_INIT` (exit 75) means the wrapper could not prove the task
   init reaps processes. Enable `linuxParameters.initProcessEnabled` and retry.
+- `EDEN_AWS_FENCE_CONFIG` (exit 75) means the wrapper refused its arguments
+  or database settings before connecting. Use the `serve` or `migrate` task
+  command and a direct, verified URL. Remove separate Postgres connection
+  variables and check the CA file path if present.
 - `EDEN_AWS_FENCE_CONNECT` (exit 75) means the wrapper could not establish or
-  verify a database session before acquiring the lock. Check the direct URL,
-  credentials, certificate and task network before retrying.
+  verify a database session before acquiring the lock. Check credentials,
+  certificate trust and hostname, and the task network before retrying.
+- `EDEN_AWS_FENCE_KEEPALIVE` (exit 75) means the session did not prove the
+  required TCP settings before acquiring the lock. Use a direct Postgres
+  endpoint that applies session keepalives (5-second idle, 2-second interval,
+  5 probes) and a 15-second `tcp_user_timeout` when the server exposes it.
 - `EDEN_AWS_FENCE_BUSY` (exit 75) means another session still held the lock
   on the last check before the admission window ended. Check for an existing
   service or migration before retrying. This does not identify another Eden target.
