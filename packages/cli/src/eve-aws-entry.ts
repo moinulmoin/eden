@@ -9,7 +9,18 @@ type LockClient = {
   on(event: "end" | "error", listener: () => void): void;
 };
 
-function runEveAwsEntry(start: readonly [string, ...string[]]): void {
+function runEveAwsEntry(startArgs: readonly string[]): void {
+  // Guard against accidental preloads, such as a tracer that patches pg or child_process.
+  // This is not a boundary against code that already ran before the wrapper.
+  for (const name of Object.keys(process.env)) {
+    if (name !== "NODE_OPTIONS" && name !== "NODE_PATH" && !name.startsWith("LD_") && !name.startsWith("DYLD_")) continue;
+    try {
+      process.getBuiltinModule("node:fs")!.writeSync(2, `EDEN_AWS_FENCE_ENV ${encodeURIComponent(name)}\n`);
+    } finally {
+      process.exit(75);
+    }
+  }
+
   const { spawn } = process.getBuiltinModule("node:child_process")!;
   const { constants: { O_NONBLOCK, O_NOFOLLOW, O_RDONLY }, readFileSync, realpathSync, writeSync } =
     process.getBuiltinModule("node:fs")!;
@@ -57,13 +68,13 @@ function runEveAwsEntry(start: readonly [string, ...string[]]): void {
     check();
   }
 
-  function fenceFailed(): void {
+  function fenceFailed(refusal: "CONNECT" | "BUSY" | "INIT" = "CONNECT"): void {
     if (failed) return;
     failed = true;
     outcome = { code: acquired ? 76 : 75, kill: true };
     if (child?.pid !== undefined) signal(-child.pid, "SIGKILL");
     try {
-      writeSync(2, acquired ? "EDEN_AWS_FENCE_LOST\n" : "EDEN_AWS_FENCE_BUSY\n");
+      writeSync(2, `EDEN_AWS_FENCE_${acquired ? "LOST" : refusal}\n`);
     } catch {
       return drain();
     }
@@ -162,15 +173,26 @@ function runEveAwsEntry(start: readonly [string, ...string[]]): void {
     }
     url.searchParams.delete("sslmode");
     url.searchParams.delete("sslrootcert");
-    await proveReaper(Math.min(deadline, performance.now() + 5000));
+    try {
+      await proveReaper(Math.min(deadline, performance.now() + 5000));
+    } catch {
+      return fenceFailed("INIT");
+    }
 
     const world = realpathSync("/workspace/node_modules/@workflow/world-postgres/package.json");
+    let childArgs = [join(dirname(world), "bin", "setup.js")];
+    if (mode === "serve") {
+      const eve = realpathSync("/workspace/node_modules/eve/package.json");
+      const { bin } = JSON.parse(readFileSync(eve, "utf8")) as { bin?: { eve?: unknown } };
+      if (typeof bin?.eve !== "string" || !bin.eve) throw new Error();
+      childArgs = [join(dirname(eve), bin.eve), ...startArgs];
+    }
     const { Client } = createRequire(world)("pg") as {
       Client: new (config: { connectionString: string; ssl: ConnectionOptions }) => LockClient;
     };
     const client = new Client({ connectionString: url.href, ssl });
-    client.on("error", fenceFailed);
-    client.on("end", fenceFailed);
+    client.on("error", () => fenceFailed());
+    client.on("end", () => fenceFailed());
     await before(Math.min(deadline, performance.now() + 5000), () => client.connect());
     let backend: number | undefined;
     for (;;) {
@@ -182,7 +204,9 @@ function runEveAwsEntry(start: readonly [string, ...string[]]): void {
       backend = row.pid;
       if (row.held === true) break;
       if (row.held !== false) throw new Error();
-      await delay(Math.min(250, Math.max(0, deadline - performance.now())));
+      const remaining = Math.ceil(deadline - performance.now());
+      await delay(Math.min(250, remaining));
+      if (remaining <= 250 || performance.now() >= deadline) return fenceFailed("BUSY");
     }
 
     acquired = true;
@@ -192,8 +216,7 @@ function runEveAwsEntry(start: readonly [string, ...string[]]): void {
       const { rows: [row] } = await before(sent + 5000, () => client.query(heartbeat, [key]));
       if (row?.pid !== backend || row?.held !== true) throw new Error();
       if (sent >= startAt && child === undefined) {
-        const [file, ...args] = mode === "serve" ? start : [process.execPath, join(dirname(world), "bin", "setup.js")] as const;
-        child = spawn(file, args, {
+        child = spawn(process.execPath, childArgs, {
           cwd: "/workspace", detached: true, env: { ...process.env, WORKFLOW_POSTGRES_URL: worldUrl },
           stdio: mode === "serve" ? ["ignore", "inherit", "inherit"] : "ignore",
         });
@@ -209,7 +232,7 @@ function runEveAwsEntry(start: readonly [string, ...string[]]): void {
     }
   }
 
-  void run().catch(fenceFailed);
+  void run().catch(() => fenceFailed());
 }
 
-export const EVE_AWS_ENTRY_SOURCE = `(${runEveAwsEntry.toString()})(${JSON.stringify(EVE_START_COMMAND)});`;
+export const EVE_AWS_ENTRY_SOURCE = `(${runEveAwsEntry.toString()})(${JSON.stringify(EVE_START_COMMAND.slice(1))});`;

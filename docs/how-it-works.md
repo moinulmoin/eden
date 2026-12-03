@@ -494,6 +494,9 @@ does not read an env file or connect to Postgres.
 The AWS target is in development and is not available in a released Eden yet.
 
 The AWS task entry point uses the same verified image as the other targets.
+It runs the installed Eve CLI or World setup with the current Node
+executable's absolute path. It does not use the image's shell shim or look
+up a launcher on `PATH`.
 Before it runs Eve or the Postgres World setup script, it takes a fixed
 session lock in the target database and holds it for at least 15 seconds.
 It checks that same session and lock every two seconds. A failed check or a

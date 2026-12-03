@@ -2156,11 +2156,17 @@ Use a DNS hostname and `sslmode=verify-full` with a certificate trusted by
 the task. Put the connection settings in the URL, not separate `PG*`
 variables. Check the task's fence marker:
 
-- `EDEN_AWS_FENCE_BUSY` (exit 75) means the wrapper could not prove it
-  acquired the lock or that the task init reaps processes. Check that
-  `linuxParameters.initProcessEnabled` is on, check TLS and connectivity,
-  and check whether a service or migration still holds the lock. A timeout
-  alone doesn't identify another Eden target.
+- `EDEN_AWS_FENCE_ENV <name>` (exit 75) names a refused loader override.
+  Remove the named key from the task environment and retry. The marker
+  does not include its value. Special characters in the name are percent-encoded.
+- `EDEN_AWS_FENCE_INIT` (exit 75) means the wrapper could not prove the task
+  init reaps processes. Enable `linuxParameters.initProcessEnabled` and retry.
+- `EDEN_AWS_FENCE_CONNECT` (exit 75) means the wrapper could not establish or
+  verify a database session before acquiring the lock. Check the direct URL,
+  credentials, certificate and task network before retrying.
+- `EDEN_AWS_FENCE_BUSY` (exit 75) means another session still held the lock
+  on the last check before the admission window ended. Check for an existing
+  service or migration before retrying. This does not identify another Eden target.
 - `EDEN_AWS_FENCE_LOST` (exit 76) means the wrapper lost proof after acquiring
   the lock. It kills its child process group if one has started. Check the
   database and task network before starting a replacement.

@@ -1,10 +1,10 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
-  cpSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statfsSync, writeFileSync,
+  cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statfsSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
@@ -19,7 +19,9 @@ const key = 0x4544454e00000001n;
 const lockPidSql = "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted " +
   `AND classid = ${key >> 32n} AND objid = ${key & 0xffffffffn} AND objsubid = 1`;
 const busy = "EDEN_AWS_FENCE_BUSY";
+const connect = "EDEN_AWS_FENCE_CONNECT";
 const lost = "EDEN_AWS_FENCE_LOST";
+const runtimeNode = "/usr/local/bin/node";
 const startupTree = `
 const { spawn } = require("node:child_process");
 const { readFileSync, writeSync } = require("node:fs");
@@ -80,6 +82,7 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
   let db = "";
   let image = "";
   let entrySource = "";
+  let eveCliPath = "";
   let imageBefore = "";
   let serial = 0;
   let discardRuntime: (() => Promise<boolean>) | undefined;
@@ -164,18 +167,18 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
   const snapshot = () => docker(["image", "inspect", "--format", "{{.Id}} {{json .RootFS.Layers}} {{json .Config.Entrypoint}}", image]);
   const argsFor = (mode: "serve" | "migrate") => ["--input-type=commonjs", "-e", entrySource, "--", mode];
   const mountsForTree = () => [
-    "--mount", `type=bind,src=${join(root, "eve")},dst=/workspace/node_modules/.bin/eve,readonly`,
+    "--mount", `type=bind,src=${join(root, "eve")},dst=${eveCliPath},readonly`,
     "--mount", `type=bind,src=${join(root, "tree.cjs")},dst=/tree.cjs,readonly`,
   ];
 
-  async function task(mode: "serve" | "migrate", options: { init?: boolean; tree?: boolean; dbUrl?: string; pgPort?: boolean } = {}) {
+  async function task(mode: "serve" | "migrate", options: { init?: boolean; tree?: boolean; dbUrl?: string; env?: string[] } = {}) {
     return create(image, [
       ...(options.init === false ? [] : ["--init"]),
       "--platform=linux/amd64", "--env", "WORKFLOW_POSTGRES_URL", "--env", "WORKFLOW_LOCAL_BASE_URL=http://127.0.0.1:8080",
-      ...(options.pgPort ? ["--env", "PGPORT=5432"] : []),
+      ...(options.env ?? []).flatMap((assignment) => ["--env", assignment]),
       "--mount", `type=bind,src=${join(root, "db.crt")},dst=/eden-db.crt,readonly`,
       ...(options.tree ? [...mountsForTree(), "--env", "FENCE_TEST_LINGER=yes"] : []),
-      "--entrypoint", "node",
+      "--entrypoint", runtimeNode,
     ], argsFor(mode), { WORKFLOW_POSTGRES_URL: options.dbUrl ?? url });
   }
 
@@ -295,6 +298,11 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
       throw new Error(`Could not package the frozen Eve fixture: ${built.returnCode} ${built.error?.reason ?? ""}`);
     }
     const candidate = built.candidate;
+    const evePackage = join(candidate.snapshotRoot, "node_modules/eve");
+    const { bin } = JSON.parse(readFileSync(join(evePackage, "package.json"), "utf8")) as { bin: { eve: string } };
+    const eveBin = relative(candidate.snapshotRoot, realpathSync(join(evePackage, bin.eve)));
+    expect(eveBin).toMatch(/^node_modules\//u);
+    eveCliPath = join("/workspace", eveBin);
     const evidence = { engineId, writer, nonce };
     await withEveDockerPostgresProbe(socket, project, evidence, async ({ network: bootNetwork, postgresUrl }) => {
       const runtime = await buildEveRuntimeImage({
@@ -323,7 +331,7 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
       "-addext", `subjectAltName=DNS:${dbHost}`, "-keyout", join(tls, "db.key"), "-out", join(tls, "db.crt"),
     ], { env });
     cpSync(join(tls, "db.crt"), join(root, "db.crt"));
-    writeFileSync(join(root, "eve"), '#!/bin/sh\nexec node /tree.cjs "$@"\n', { mode: 0o755 });
+    writeFileSync(join(root, "eve"), 'void import("/tree.cjs");\n');
     writeFileSync(join(root, "tree.cjs"), startupTree);
     expect(await findNamed("network", networkName)).toBe("");
     networkPlanned = true;
@@ -362,24 +370,31 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     }
   }, 120_000);
 
-  test("uses verified TLS, runs the real World setup quietly, and stops real Eve on TERM", async () => {
+  test("refuses NODE_OPTIONS before the task's reaping or database checks", async () => {
+    await exit(await task("serve", { init: false, env: ["NODE_OPTIONS=--no-warnings"] }), 75, "EDEN_AWS_FENCE_ENV NODE_OPTIONS");
+  }, 20_000);
+
+  test("uses verified TLS, runs World setup quietly, and stops Eve on TERM without Node on PATH", async () => {
     const noInit = await task("serve", { init: false, tree: true });
-    await exit(noInit, 75, busy);
+    await exit(noInit, 75, "EDEN_AWS_FENCE_INIT");
     const wrongName = await task("serve", { tree: true, dbUrl: url.replace(dbHost, alternateHost) });
-    await exit(wrongName, 75, busy);
+    await exit(wrongName, 75, connect);
+    const wrongPassword = await task("serve", { tree: true, dbUrl: url.replace(password, "wrong-password") });
+    await exit(wrongPassword, 75, connect);
     const downgrade = await task("serve", { tree: true, dbUrl: url.replace("verify-full", "no-verify") });
-    await exit(downgrade, 75, busy);
+    await exit(downgrade, 75, connect);
     const ambiguous = await task("serve", { tree: true, dbUrl: `${url}&application_name=two words` });
-    await exit(ambiguous, 75, busy);
-    const override = await task("serve", { tree: true, pgPort: true });
-    await exit(override, 75, busy);
-    const migration = await task("migrate");
+    await exit(ambiguous, 75, connect);
+    const override = await task("serve", { tree: true, env: ["PGPORT=5432"] });
+    await exit(override, 75, connect);
+    const env = ["PATH=/usr/bin:/bin"];
+    const migration = await task("migrate", { env });
     await exit(migration, 0, "");
     expect(await sql("SELECT to_regclass('workflow_drizzle.workflow_migrations') IS NOT NULL")).toBe("t");
-    const service = await task("serve");
+    const service = await task("serve", { env });
     await until(async () => {
       const ready = await docker([
-        "exec", service, "node", "-e",
+        "exec", service, runtimeNode, "-e",
         "fetch('http://127.0.0.1:8080/eve/v1/health',{signal:AbortSignal.timeout(1000)}).then(async r=>{const b=await r.json();if(r.ok&&b.status==='ready'&&b.workflowId)console.log('ready')}).catch(()=>{})",
       ]).catch(() => undefined);
       return ready === "ready" ? true : undefined;
