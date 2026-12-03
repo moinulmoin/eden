@@ -1,12 +1,13 @@
 {
   "name": "@moinulmoin/eden",
   "version": "0.17.0",
-  "description": "Deploy existing Eve projects to your own Cloudflare account.",
+  "description": "Deploy existing Eve projects to your own Cloudflare account or Docker host.",
   "keywords": [
     "ai",
     "agents",
     "cli",
     "cloudflare",
+    "docker",
     "durable-objects",
     "eve"
   ],
