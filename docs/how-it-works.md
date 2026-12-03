@@ -49,11 +49,13 @@ until the checks in steps 1–4 have passed.
    build`). Eden copies your project into a throwaway Linux/amd64 Docker
    builder, leaving out `node_modules`, `.git`, build caches, your env file,
    any `.env*` file, and credential files such as `.npmrc`, `*.pem`, and
-   `*.key`. Inside the builder it runs the exact-pinned npm version (default
-   `11.13.0` when undeclared, npm 7 or newer when pinned) with frozen
-   `npm ci --ignore-scripts --no-audit --no-fund` (no dependency lifecycle
-   scripts), or the exact-pinned `pnpm install --frozen-lockfile`, then your
-   project's own `eve build`.
+   `*.key`. On a [file system with stable file identities](./security.md#secrets-and-the-env-file),
+   Eden compares each opened source file with the verified `--env-file`
+   identity and refuses to copy a match. Inside the builder it runs the
+   exact-pinned npm version (default `11.13.0` when undeclared, npm 7 or newer
+   when pinned) with frozen `npm ci --ignore-scripts --no-audit --no-fund`
+   (no dependency lifecycle scripts), or the exact-pinned
+   `pnpm install --frozen-lockfile`, then your project's own `eve build`.
    Private registries and project `.npmrc`-dependent installs are unsupported.
    Eden asks each image build to load its result into Docker
    (`docker build --load`, when Docker Buildx is installed), so the builder

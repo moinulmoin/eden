@@ -75,6 +75,7 @@ function mapPackagingCheck(value: EvePackagingCheck): EvePreflightCheck {
         return "VAL-SEC-003";
       case "DOCKER_PLATFORM_BLOCKED":
         return "VAL-BUILD-005";
+      case "EVE_ENV_FILE_SOURCE_ALIAS":
       case "EVE_SANDBOX_PROVIDER":
         return value.id;
       default:
@@ -394,6 +395,7 @@ export function runtimeConfigExclusion(
   if (config === undefined) return undefined;
   return {
     envFilePath: config.inputPath,
+    envFileIdentity: config.inputFileIdentity,
     inputIdentity: config.seam.inputIdentity,
     readInputIdentity: () => config.readInputIdentity(),
     variableNames: config.seam.variableNames,

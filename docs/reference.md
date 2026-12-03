@@ -375,15 +375,22 @@ during the run fails with `EVE_ENV_FILE_RACE`.
 ### Location
 
 The file may live anywhere Eden can read, including inside the project root.
-When it is inside the selected project root, Eden excludes it from the project
-snapshot, and it never reaches the image, the build environment, the generated
-manifests, or the logs. Eden excludes the same way any other file whose name
-starts with `.env`, and any `credentials.json`, `service-account.json`,
+When it is inside the selected project root, Eden excludes that path from the
+snapshot. It does not pass runtime values to the build or write them to
+generated manifests or logs. Eden also excludes files whose names start with
+`.env`, and any `credentials.json`, `service-account.json`,
 `.npmrc`, `.pnpmrc`, `.pypirc`, `.bunfig.toml`, `.yarnrc`, `.yarnrc.yml`,
 `.dev.vars`, `.dev.vars.*`, `.netrc`, `.git-credentials`, `id_rsa`,
 `id_ecdsa`, `id_ed25519`, `id_dsa`, `*.p12`, `*.pfx`, `.aws/credentials`,
 `*.tfvars`, `secrets.json`, `*.pem`, and `*.key` file. Public SSH keys
 (`*.pub`) are not excluded.
+
+Keep the env file outside the project and do not hard-link it into source.
+On a [file system with stable file identities](./security.md#secrets-and-the-env-file),
+if an included source file points to the same file as `--env-file`, packaging
+fails with `EVE_ENV_FILE_SOURCE_ALIAS`. A match on the initial pass stops Eden
+before it creates the snapshot. When Eden revalidates an already built
+candidate before deployment, a new link fails the source-change check.
 
 `SECRET_EXCLUSION_FAILED` is a different failure: it is raised when the
 generated runtime closure (installed dependencies and the `eve build` output)

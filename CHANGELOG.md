@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- On file systems with stable device and inode numbers, Eden refuses to copy
+  the explicit `--env-file` from another included source path on any target.
+- A project file that disappears during a read now reports `SOURCE_RACE`
+  (the `VAL-CROSS-004` check) instead of `ROOT_INVALID`. An explicit env file
+  that disappears during a read reports `EVE_ENV_FILE_RACE` instead of
+  `EVE_ENV_FILE_INVALID`.
+
 ## 0.17.1 — 2026-12-03
 
 Eve `1.7.0` compatibility and Docker instructions in the npm README.

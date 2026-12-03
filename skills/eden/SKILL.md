@@ -239,6 +239,9 @@ sandbox, channel auth, and durable state edits below.
 
 - Lives **outside the project**, mode 600, for example
   `~/.config/<agent>/preview.env`. Passed with `--env-file`.
+- Do not hard-link it into project source. If `EVE_ENV_FILE_SOURCE_ALIAS`
+  appears: Move the env file out of the project, or remove hard links to it
+  from the project source, then rerun the same command.
 - Exactly `KEY=value` per line: no quotes (they become part of the value), no
   spaces around the name, `#` comment lines allowed.
 - Holds the model key and every secret the agent reads (auth token, service

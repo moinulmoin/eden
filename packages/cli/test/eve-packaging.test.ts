@@ -4,10 +4,13 @@ import {
 import {
   access,
   chmod,
+  link,
+  lstat,
   mkdtemp,
   mkdir,
   readFile,
   readdir,
+  realpath,
   rm,
   symlink,
   writeFile,
@@ -19,18 +22,49 @@ import {
   join,
 } from "node:path";
 
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
   buildEveProjectSnapshot,
   checkEveSandboxProvider,
   createDockerEveProjectBuilder,
   jsonBytes,
+  revalidateEveProjectCandidateInputs,
   type EveProjectBuilder,
   type EveProjectBuilderRequest,
 } from "../src/eve-packaging.js";
 
 const roots: string[] = [];
+const inodeUnavailable = vi.hoisted(() => new Set<string>());
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    lstat: new Proxy(fs.lstat, {
+      async apply(stat, receiver, args) {
+        const result = await Reflect.apply(stat, receiver, args);
+        if (result !== undefined && inodeUnavailable.has(String(args[0]))) {
+          result.ino = typeof result.ino === "bigint" ? 0n : 0;
+        }
+        return result;
+      },
+    }),
+    async open(...args: Parameters<typeof fs.open>) {
+      const handle = await fs.open(...args);
+      if (inodeUnavailable.has(String(args[0]))) {
+        handle.stat = new Proxy(handle.stat, {
+          async apply(stat, receiver, options) {
+            const result = await Reflect.apply(stat, receiver, options);
+            result.ino = typeof result.ino === "bigint" ? 0n : 0;
+            return result;
+          },
+        });
+      }
+      return handle;
+    },
+  };
+});
 
 async function createRoot(prefix: string): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), prefix));
@@ -66,6 +100,18 @@ async function writeProject(
   await mkdir(join(root, "agent"), { recursive: true });
   await writeFile(join(root, "agent/sandbox.ts"),
     "import { defineSandbox } from 'eve/sandbox';\nimport { JustBashSandbox } from 'eve/sandbox/just-bash';\nexport const environment = JustBashSandbox.environment();\nexport default defineSandbox(() => environment.open());\n");
+}
+
+async function writeEnvExclusion(root: string, bigint = true) {
+  const envFilePath = join(root, "runtime.secret");
+  await writeFile(envFilePath, "FIXTURE_VALUE=synthetic-only\n", "utf8");
+  const { dev, ino } = await lstat(envFilePath, { bigint });
+  return {
+    envFilePath,
+    envFileIdentity: { dev, ino },
+    inputIdentity: "runtime-input-v1",
+    redactionRegistered: true,
+  };
 }
 
 function fakeBuilder(
@@ -699,11 +745,9 @@ describe("Eve project snapshot/build boundary", () => {
     const artifacts = await createRoot("eden-eve-package-artifacts-");
     await writeProject(root);
     await writeFile(join(root, ".env"), "RUNTIME_SECRET=do-not-copy\n", "utf8");
-    await writeFile(
-      join(root, "runtime.secret"),
-      "RUNTIME_SECRET=do-not-copy\n",
-      "utf8",
-    );
+    const envFile = join(root, "runtime.secret");
+    await writeFile(envFile, "RUNTIME_SECRET=do-not-copy\n", "utf8");
+    const { dev, ino } = await lstat(envFile, { bigint: true });
     await mkdir(join(root, ".eden/generations/old"), { recursive: true });
     await writeFile(join(root, ".eden/generations/old/CURRENT"), "old\n", "utf8");
     await mkdir(join(root, "node_modules"), { recursive: true });
@@ -714,7 +758,8 @@ describe("Eve project snapshot/build boundary", () => {
       projectRoot: root,
       artifactRoot: join(artifacts, "generation-one"),
       runtimeConfig: {
-        envFilePath: join(root, "runtime.secret"),
+        envFilePath: envFile,
+        envFileIdentity: { dev, ino },
         inputIdentity: "runtime-input-v1",
         redactionRegistered: true,
       },
@@ -725,6 +770,9 @@ describe("Eve project snapshot/build boundary", () => {
     const snapshotPath = result.snapshot?.path as string;
     expect(await readFile(join(snapshotPath, "package.json"), "utf8")).toContain(
       "eve-fixture",
+    );
+    await expect(readFile(join(snapshotPath, "src/index.ts"), "utf8")).resolves.toBe(
+      "export const value = 1;\n",
     );
     await expect(readFile(join(snapshotPath, ".env"), "utf8")).rejects.toMatchObject({
       code: "ENOENT",
@@ -742,6 +790,70 @@ describe("Eve project snapshot/build boundary", () => {
     expect(result.snapshot?.excludedCategories).toEqual(
       expect.arrayContaining(["generated-state", "runtime-env", "node_modules"]),
     );
+  });
+
+  test("keeps pathname exclusion and builds ordinary source when inodes are unavailable", async () => {
+    const root = await realpath(await createRoot("eden-eve-package-no-inode-"));
+    const artifacts = await createRoot("eden-eve-package-artifacts-");
+    await writeProject(root);
+    inodeUnavailable.add(join(root, "runtime.secret"));
+    inodeUnavailable.add(join(root, "src/index.ts"));
+    try {
+      const runtimeConfig = await writeEnvExclusion(root);
+      expect(runtimeConfig.envFileIdentity.ino).toBe(0n);
+      const { builder } = fakeBuilder(writeSuccessfulBuild);
+      const result = await buildEveProjectSnapshot({
+        projectRoot: root,
+        artifactRoot: join(artifacts, "generation-one"),
+        runtimeConfig,
+        builder,
+      });
+      expect(result.status).toBe("ready");
+      const snapshot = result.snapshot?.path as string;
+      await expect(readFile(join(snapshot, "src/index.ts"), "utf8")).resolves.toBe("export const value = 1;\n");
+      await expect(lstat(join(snapshot, "runtime.secret"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      inodeUnavailable.clear();
+    }
+  });
+
+  test("refuses an env-file source alias even when the pin uses numeric metadata", async () => {
+    const root = await createRoot("eden-eve-package-numeric-inode-");
+    const artifacts = await createRoot("eden-eve-package-artifacts-");
+    await writeProject(root);
+    const runtimeConfig = await writeEnvExclusion(root, false);
+    await link(runtimeConfig.envFilePath, join(root, "authored-input.txt"));
+    const { builder, requests } = fakeBuilder(writeSuccessfulBuild);
+
+    const result = await buildEveProjectSnapshot({
+      projectRoot: root,
+      artifactRoot: join(artifacts, "generation-one"),
+      runtimeConfig,
+      builder,
+    });
+
+    expect(result).toMatchObject({ status: "blocked", returnCode: "EVE_ENV_FILE_SOURCE_ALIAS", snapshot: null, writtenPaths: [] });
+    expect(requests).toHaveLength(0);
+  });
+
+  test("revalidating a built candidate refuses a new source link to the env file", async () => {
+    const root = await createRoot("eden-eve-package-env-revalidate-");
+    const artifacts = await createRoot("eden-eve-package-artifacts-");
+    await writeProject(root);
+    const runtimeConfig = await writeEnvExclusion(root);
+    const { builder } = fakeBuilder(writeSuccessfulBuild);
+    const { candidate } = await buildEveProjectSnapshot({
+      projectRoot: root,
+      artifactRoot: join(artifacts, "generation-one"),
+      runtimeConfig,
+      builder,
+    });
+    if (candidate === null) throw new Error("The fixture candidate did not build.");
+    await expect(revalidateEveProjectCandidateInputs(candidate, runtimeConfig)).resolves.toBeUndefined();
+    await link(runtimeConfig.envFilePath, join(root, "authored-input.txt"));
+
+    await expect(revalidateEveProjectCandidateInputs(candidate, runtimeConfig)).rejects.toMatchObject({ code: "SOURCE_RACE" });
+    await expect(lstat(join(candidate.snapshotRoot, "authored-input.txt"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   test("requires redaction registration before a runtime-configured build", async () => {
@@ -1631,4 +1743,3 @@ export const environment = DefaultSandbox.environment();
     expect(result.error?.remediation).toContain("pnpm-workspace.yaml");
   });
 });
-

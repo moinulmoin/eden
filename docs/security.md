@@ -15,6 +15,17 @@ readable only by you:
 chmod 600 ~/.config/my-agent/preview.env
 ```
 
+Both targets exclude the explicit env-file path from the source snapshot.
+With stable device and inode numbers, Eden also refuses to copy the same file
+from another included source path. The error does not report either path,
+the file identity, or any values.
+
+The identity check needs a file system that reports stable device and inode
+numbers. It does not protect against another path to the same file on mounts
+that lack them, which can include network or FUSE mounts. If the env file's
+inode is zero, Eden keeps the pathname exclusion but skips the identity
+check. Keep the env file outside the project and do not link to it from source.
+
 How Eden handles it on Cloudflare:
 
 - **Validated before anything else.** The file must be a regular file (no
@@ -25,8 +36,8 @@ How Eden handles it on Cloudflare:
   switch Eve into development mode, which can let unauthenticated callers
   in. Eden checks that the file does not change while the deploy runs. See
   the [reference](./reference.md) for the exact rules.
-- **Never in the image.** Eden copies your project into the builder without
-  your env file, without any `.env*` or `*.env` file, and without credential
+- **Excluded by path.** Eden copies your project into the builder without
+  the explicit env-file path, any `.env*` or `*.env` file, or credential
   files (`.npmrc`, `.pnpmrc`, `.pypirc`, `.yarnrc`, `.yarnrc.yml`,
   `bunfig.toml`, `.bunfig.toml`, `.dev.vars`, `.dev.vars.*`, `.netrc`,
   `.git-credentials`, `id_rsa`, `id_ecdsa`, `id_ed25519`, `id_dsa`,

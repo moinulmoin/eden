@@ -179,6 +179,7 @@ Options:
   --env <environment>  preview or production target (default: preview)
   --name <name>        Exact target name (default: derived from the project's package.json; required for production)
   --env-file <path>    ${docker ? "Required runtime environment file" : "Optional opaque runtime environment file"}
+                      Keep it outside the project. Eden refuses source hard links to it.
   --json               Print the machine-readable result object (default: human summary)
   --help               Show this help
 `,
@@ -194,6 +195,7 @@ Options:
   --env <environment>  preview or production target (default: preview)
   --name <name>        Exact target name (default: derived from the project's package.json; required for production)
   --env-file <path>    ${docker ? "Required runtime environment file" : "Optional opaque runtime environment file"}
+                      Keep it outside the project. Eden refuses source hard links to it.
   --json               Print the machine-readable result object (default: human summary)
   --help               Show this help
 ${docker ? "" : `
