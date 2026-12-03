@@ -22,17 +22,18 @@ const busy = "EDEN_AWS_FENCE_BUSY";
 const lost = "EDEN_AWS_FENCE_LOST";
 const startupTree = `
 const { spawn } = require("node:child_process");
-const { writeSync } = require("node:fs");
+const { readFileSync, writeSync } = require("node:fs");
 const linger = process.env.FENCE_TEST_LINGER === "yes";
 const worker = process.argv[2] === "worker";
 const leaf = process.argv[2] === "leaf";
 if (!worker && !leaf && process.argv.slice(2).join(" ") !== "start --host 0.0.0.0 --port 8080") process.exit(1);
-writeSync(1, (worker ? "WORKER " : leaf ? "LEAF " : "EVE_STARTED ") + process.pid + "\\n");
+const uptime = worker || leaf ? "" : " " + readFileSync("/proc/uptime", "utf8").split(" ")[0];
+writeSync(1, (worker ? "WORKER " : leaf ? "LEAF " : "EVE_STARTED ") + process.pid + uptime + "\\n");
 const child = leaf ? undefined : spawn(process.execPath, [__filename, worker ? "leaf" : "worker"], {stdio: "inherit"});
 process.on("SIGTERM", () => {
   if (!linger) return;
   child?.kill("SIGTERM");
-  if (leaf) return void setTimeout(() => process.exit(0), 2000);
+  if (leaf) return void setTimeout(() => process.exit(0), 4000);
   if (!worker) writeSync(1, "EVE_TERM\\n");
   process.exit(worker ? 0 : 42);
 });
@@ -65,15 +66,17 @@ async function until<T>(read: () => Promise<T | undefined>, ms: number, message:
 describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgres 16 and Linux processes", () => {
   const nonce = randomBytes(16).toString("hex");
   const label = "dev.eden.test-run";
+  const networkName = `eden-aws-fence-${nonce}`;
   const password = randomBytes(24).toString("hex");
   const dbHost = "eden-fence-db";
   const alternateHost = "eden-fence-wrong-name";
   const url = `postgres://postgres:${password}@${dbHost}:5432/postgres?sslmode=verify-full&sslrootcert=/eden-db.crt`;
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
-  const containers = new Set<string>();
+  const containers = new Map<string, { imageId: string; id?: string }>();
   let root = "";
   let socket = "";
   let network = "";
+  let networkPlanned = false;
   let db = "";
   let image = "";
   let entrySource = "";
@@ -99,23 +102,42 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     return (args[0] === "logs" ? stdout + stderr : stdout).trim();
   }
 
-  async function create(args: string[], values?: NodeJS.ProcessEnv): Promise<string> {
+  function findNamed(kind: "container" | "network", name: string): Promise<string> {
+    return docker([kind, "ls", ...(kind === "container" ? ["-a"] : []), "--no-trunc",
+      "--filter", `name=^${kind === "container" ? "/" : ""}${name}$`, "--format", "{{.ID}}"]);
+  }
+
+  async function create(imageId: string, options: string[], command: string[], values?: NodeJS.ProcessEnv): Promise<string> {
+    const name = `${networkName}-${++serial}`;
+    const planned: { imageId: string; id?: string } = { imageId };
+    expect(await findNamed("container", name)).toBe("");
+    containers.set(name, planned);
     const id = await docker([
-      "container", "create", "--name", `eden-aws-fence-${nonce}-${++serial}`, "--label", `${label}=${nonce}`,
-      "--network", network, ...eveDockerProxyOptOut, ...args,
+      "container", "create", "--name", name, "--label", `${label}=${nonce}`,
+      "--network", network, ...eveDockerProxyOptOut, ...options, imageId, ...command,
     ], values);
     expect(id).toMatch(idPattern);
-    containers.add(id);
+    planned.id = id;
+    await proveContainer(name, imageId, id);
     await docker(["container", "start", id]);
     return id;
   }
 
-  async function remove(id: string): Promise<void> {
-    expect(await docker(["container", "inspect", "--format", `{{.Id}} {{index .Config.Labels "${label}"}}`, id]))
-      .toBe(`${id} ${nonce}`);
-    await docker(["container", "rm", "--force", "--volumes", id]);
-    expect(await docker(["container", "ls", "-a", "--no-trunc", "--filter", `id=${id}`, "--format", "{{.ID}}"])).toBe("");
-    containers.delete(id);
+  async function proveContainer(name: string, imageId: string, id: string): Promise<void> {
+    expect(await docker(["container", "inspect", "--format", `{{.Id}} {{.Name}} {{.Image}} {{index .Config.Labels "${label}"}}`, id]))
+      .toBe(`${id} /${name} ${imageId} ${nonce}`);
+  }
+
+  async function remove(name: string, planned: { imageId: string; id?: string }): Promise<void> {
+    const id = planned.id ?? await findNamed("container", name);
+    if (id) {
+      expect(id).toMatch(idPattern);
+      await proveContainer(name, planned.imageId, id);
+      await docker(["container", "rm", "--force", "--volumes", id]);
+      expect(await docker(["container", "ls", "-a", "--no-trunc", "--filter", `id=${id}`, "--format", "{{.ID}}"])).toBe("");
+    }
+    expect(await findNamed("container", name)).toBe("");
+    containers.delete(name);
   }
 
   const adminArgs = () => ["exec", db, "psql", "-wqAt", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1"];
@@ -129,19 +151,45 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     "--mount", `type=bind,src=${join(root, "tree.cjs")},dst=/tree.cjs,readonly`,
   ];
 
-  async function task(mode: "serve" | "migrate", options: { tree?: boolean; dbUrl?: string } = {}) {
-    return create([
+  async function task(mode: "serve" | "migrate", options: { init?: boolean; tree?: boolean; dbUrl?: string } = {}) {
+    return create(image, [
+      ...(options.init === false ? [] : ["--init"]),
       "--platform=linux/amd64", "--env", "WORKFLOW_POSTGRES_URL", "--env", "WORKFLOW_LOCAL_BASE_URL=http://127.0.0.1:8080",
       "--mount", `type=bind,src=${join(root, "db.crt")},dst=/eden-db.crt,readonly`,
       ...(options.tree ? [...mountsForTree(), "--env", "FENCE_TEST_LINGER=yes"] : []),
-      "--entrypoint", "node", image, ...argsFor(mode),
-    ], { WORKFLOW_POSTGRES_URL: options.dbUrl ?? url });
+      "--entrypoint", "node",
+    ], argsFor(mode), { WORKFLOW_POSTGRES_URL: options.dbUrl ?? url });
   }
 
   async function exit(id: string, code: number, expectedLogs?: string): Promise<void> {
     expect(await docker(["container", "wait", id], {}, 80_000)).toBe(String(code));
     const actual = await logs(id);
     if (expectedLogs !== undefined) expect(actual).toBe(expectedLogs);
+  }
+
+  async function contend(mode: "serve" | "migrate"): Promise<void> {
+    const owner = await sql(lockPidSql);
+    expect(owner).toMatch(/^\d+$/u);
+    const started = performance.now();
+    await exit(await task(mode, { tree: mode === "serve" }), 75, busy);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(60_000);
+    expect(await sql(lockPidSql)).toBe(owner);
+  }
+
+  async function observeLock() {
+    const text = await docker([
+      "exec", db, "sh", "-ceu",
+      'read -r before _ </proc/uptime; printf "%s\\n" "$before"; "$@"; read -r after _ </proc/uptime; printf "%s\\n" "$after"',
+      "observe-lock", ...adminArgs().slice(2), "-c", lockPidSql,
+    ]);
+    const lines = text.split("\n");
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    expect(lines.length).toBeLessThanOrEqual(3);
+    return {
+      before: Math.round(Number(lines[0]) * 1000),
+      pid: lines.length === 3 ? lines[1] : "",
+      after: Math.round(Number(lines.at(-1)) * 1000),
+    };
   }
 
   async function waitForLog(read: () => Promise<string>, line: RegExp, ms = 23_000): Promise<RegExpMatchArray> {
@@ -162,6 +210,30 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
         child.once("error", () => done(-1));
         child.once("close", (code) => done(code ?? -1));
       }),
+    };
+  }
+
+  async function startTree(linger: boolean) {
+    const anchor = await create(image, [
+      "--init", "--platform=linux/amd64", "--env", "WORKFLOW_POSTGRES_URL", ...mountsForTree(),
+      ...(linger ? ["--env", "FENCE_TEST_LINGER=yes"] : []),
+      "--mount", `type=bind,src=${join(root, "db.crt")},dst=/eden-db.crt,readonly`,
+      "--entrypoint", "node",
+    ], ["-e", "setInterval(() => {}, 1000)"], { WORKFLOW_POSTGRES_URL: url });
+    const running = attached([
+      "exec", anchor, "sh", "-ceu", 'printf "WRAPPER %s\\n" "$$"; exec node "$@"', "fence", ...argsFor("serve"),
+    ]);
+    const read = async () => running.output();
+    await waitForLog(read, /^LEAF \d+$/mu);
+    const wrapper = running.output().match(/^WRAPPER (\d+)$/mu);
+    const pids = Array.from(running.output().matchAll(/^(?:EVE_STARTED|WORKER|LEAF) (\d+)(?: [\d.]+)?$/gmu), (match) => match[1]!);
+    expect(wrapper).not.toBeNull();
+    expect(pids).toHaveLength(3);
+    const members = () => docker(["exec", anchor, "node", "-e", ps, "--", ...pids]);
+    expect((await members()).split("\n")).toHaveLength(3);
+    return {
+      running, read, members,
+      stop: () => docker(["exec", anchor, "sh", "-ceu", 'kill -TERM "$1"', "fence", wrapper![1]!]),
     };
   }
 
@@ -233,12 +305,15 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     cpSync(join(tls, "db.crt"), join(root, "db.crt"));
     writeFileSync(join(root, "eve"), '#!/bin/sh\nexec node /tree.cjs "$@"\n', { mode: 0o755 });
     writeFileSync(join(root, "tree.cjs"), startupTree);
-    network = await docker(["network", "create", "--internal", "--label", `${label}=${nonce}`, `eden-aws-fence-${nonce}`]);
+    expect(await findNamed("network", networkName)).toBe("");
+    networkPlanned = true;
+    network = await docker(["network", "create", "--internal", "--label", `${label}=${nonce}`, networkName]);
     expect(network).toMatch(idPattern);
-    db = await create([
+    db = await create(dbImage, [
       "--network-alias", dbHost, "--network-alias", alternateHost, "--env", "POSTGRES_PASSWORD",
       "--mount", "type=tmpfs,target=/var/lib/postgresql/data", "--mount", `type=bind,src=${tls},dst=/cert,readonly`,
-      "--entrypoint", "sh", dbImage, "-ceu",
+      "--entrypoint", "sh",
+    ], ["-ceu",
       "install -o postgres -g postgres -m 600 /cert/db.key /tmp/db.key; cp /cert/db.crt /tmp/db.crt; " +
       "exec docker-entrypoint.sh postgres -c ssl=on -c ssl_key_file=/tmp/db.key -c ssl_cert_file=/tmp/db.crt",
     ], { POSTGRES_PASSWORD: password });
@@ -247,18 +322,23 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
     expect(await sql("SHOW server_version_num")).toMatch(/^16\d{4}$/u);
   }, 30 * 60_000);
 
-  afterEach(async () => { for (const id of containers) if (id !== db) await remove(id); });
+  afterEach(async () => { for (const [name, planned] of containers) if (planned.id !== db) await remove(name, planned); });
   afterAll(async () => {
     try {
-      const clean = await Promise.allSettled([...containers].map(remove));
+      const clean = await Promise.allSettled([...containers].map(([name, planned]) => remove(name, planned)));
       for (const attempt of clean) if (attempt.status === "rejected") throw attempt.reason;
+      if (networkPlanned && !network) network = await findNamed("network", networkName);
       if (network) {
-        expect(await docker(["network", "inspect", "--format", `{{.Id}} {{index .Labels "${label}"}}`, network]))
-          .toBe(`${network} ${nonce}`);
+        expect(network).toMatch(idPattern);
+        expect(await docker(["network", "inspect", "--format", `{{.Id}} {{.Name}} {{index .Labels "${label}"}}`, network]))
+          .toBe(`${network} ${networkName} ${nonce}`);
         await docker(["network", "rm", network]);
         expect(await docker(["network", "ls", "--no-trunc", "--filter", `id=${network}`, "--format", "{{.ID}}"])).toBe("");
       }
       if (imageBefore) expect(await snapshot()).toBe(imageBefore);
+    } catch (error) {
+      console.info("Unverified fixture identities:", { nonce, networkName, network, image, containers: [...containers] });
+      throw error;
     } finally {
       try {
         if (discardRuntime !== undefined) expect(await discardRuntime()).toBe(true);
@@ -269,10 +349,14 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
   }, 120_000);
 
   test("uses verified TLS, runs the real World setup quietly, and stops real Eve on TERM", async () => {
+    const noInit = await task("serve", { init: false, tree: true });
+    await exit(noInit, 75, busy);
     const wrongName = await task("serve", { tree: true, dbUrl: url.replace(dbHost, alternateHost) });
     await exit(wrongName, 75, busy);
     const downgrade = await task("serve", { tree: true, dbUrl: url.replace("verify-full", "no-verify") });
     await exit(downgrade, 75, busy);
+    const ambiguous = await task("serve", { tree: true, dbUrl: `${url}&application_name=two words` });
+    await exit(ambiguous, 75, busy);
     const migration = await task("migrate");
     await exit(migration, 0, "");
     expect(await sql("SELECT to_regclass('workflow_drizzle.workflow_migrations') IS NOT NULL")).toBe("t");
@@ -293,26 +377,46 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
   test("refuses migration while Eve holds the lock, and waits the full grace before takeover", async () => {
     const first = await task("serve", { tree: true });
     await waitForLog(() => logs(first), /^LEAF \d+$/mu);
-    const migration = await task("migrate");
-    await exit(migration, 75, busy);
+    await contend("migrate");
     const next = await task("serve", { tree: true });
     await delay(500);
     expect(await logs(next)).toBe("");
+    const previous = await observeLock();
+    expect(previous.pid).toMatch(/^\d+$/u);
+    let earliest = previous.before;
     await docker(["container", "kill", "--signal=KILL", first]);
-    const killed = Date.parse(await docker(["container", "inspect", "--format", "{{.State.FinishedAt}}", first]));
-    const started = await waitForLog(() => docker(["logs", "--timestamps", next]), /^(\S+) EVE_STARTED \d+$/mu);
-    const elapsed = Date.parse(started[1]!) - killed;
-    console.info(`Fence takeover: ${elapsed} ms after first task was killed`);
-    expect(elapsed).toBeGreaterThanOrEqual(15_000);
-    expect(elapsed).toBeLessThan(18_000);
+    const latest = await until(async () => {
+      const observation = await observeLock();
+      if (observation.pid && observation.pid !== previous.pid) return observation.after;
+      earliest = observation.before;
+      return undefined;
+    }, 8000, "No replacement held the lock after the first task stopped");
+    const started = await waitForLog(() => logs(next), /^EVE_STARTED \d+ (\d+\.\d+)$/mu);
+    const startMs = Math.round(Number(started[1]) * 1000);
+    console.info(`Fence takeover: ${startMs - latest}–${startMs - earliest} ms after lock handoff`);
+    expect(startMs - earliest).toBeGreaterThanOrEqual(15_000);
+    expect(startMs - latest).toBeGreaterThanOrEqual(14_500);
+    expect(startMs - earliest).toBeLessThan(18_000);
     await waitForLog(() => logs(next), /^LEAF \d+$/mu);
     await stop(next);
-    await waitForLog(() => logs(next), /^EVE_TERM$/mu, 1500);
-    expect(await sql(lockPidSql)).toMatch(/^\d+$/u);
     await exit(next, 42);
-  }, 125_000);
+  }, 155_000);
+
+  test("retains the lock through TERM until descendants exit in a surviving container", async () => {
+    const tree = await startTree(true);
+    const owner = await sql(lockPidSql);
+    expect(owner).toMatch(/^\d+$/u);
+    await tree.stop();
+    await waitForLog(tree.read, /^EVE_TERM$/mu, 2000);
+    expect(await tree.members()).toContain("/tree.cjs leaf");
+    expect(await sql(lockPidSql)).toBe(owner);
+    expect(await tree.running.status).toBe(42);
+    expect(await tree.members()).toBe("");
+    await until(async () => (await sql(lockPidSql)) === "" ? true : undefined, 3000, "TERM did not release the fence last");
+  }, 50_000);
 
   test("refuses Eve while the real migration is blocked in Postgres", async () => {
+    await exit(await task("migrate"), 0, "");
     const blocker = attached(["exec", "-i", ...adminArgs().slice(1)]);
     try {
       blocker.child.stdin.write("BEGIN; LOCK TABLE workflow_drizzle.workflow_migrations IN ACCESS EXCLUSIVE MODE; SELECT 'BLOCKED';\n");
@@ -321,31 +425,17 @@ describe.skipIf(process.env.EDEN_TEST_AWS_FENCE !== "1")("AWS entry with Postgre
       await until(async () => (await sql(
         "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%workflow_migrations%'",
       )) === "1" ? true : undefined, 25_000, "The setup script did not run under the wrapper");
-      const service = await task("serve", { tree: true });
-      await exit(service, 75, busy);
-      expect(await sql(lockPidSql)).toMatch(/^\d+$/u);
+      await contend("serve");
       blocker.child.stdin.end("ROLLBACK;\n\\q\n");
       await exit(migration, 0, "");
     } finally {
       if (!blocker.child.stdin.destroyed && !blocker.child.stdin.writableEnded) blocker.child.stdin.end("ROLLBACK;\n\\q\n");
       expect(await blocker.status).toBe(0);
     }
-  }, 125_000);
+  }, 160_000);
 
   test.each(["backend termination", "network loss"] as const)("SIGKILLs every group member on %s", async (fault) => {
-    const anchor = await create([
-      "--platform=linux/amd64", "--env", "WORKFLOW_POSTGRES_URL", ...mountsForTree(),
-      "--mount", `type=bind,src=${join(root, "db.crt")},dst=/eden-db.crt,readonly`,
-      "--entrypoint", "node", image, "-e", "setInterval(() => {}, 1000)",
-    ], { WORKFLOW_POSTGRES_URL: url });
-    const running = attached(["exec", anchor, "node", ...argsFor("serve")]);
-    const read = async () => running.output();
-    await waitForLog(read, /^LEAF \d+$/mu);
-    const pids = Array.from(running.output().matchAll(/^(?:EVE_STARTED|WORKER|LEAF) (\d+)$/gmu), (match) => match[1]!);
-    expect(pids).toHaveLength(3);
-    const members = () => docker(["exec", anchor, "node", "-e", ps, "--", ...pids]);
-    const original = await members();
-    expect(original.split("\n")).toHaveLength(3);
+    const { running, members } = await startTree(false);
     const started = performance.now();
     try {
       if (fault === "network loss") {

@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import type { ConnectionOptions } from "node:tls";
 import { EVE_START_COMMAND } from "./eve-runtime-config.js";
 
 type LockRow = { pid: number; held: boolean };
@@ -10,11 +11,14 @@ type LockClient = {
 
 function runEveAwsEntry(start: readonly [string, ...string[]]): void {
   const { spawn } = process.getBuiltinModule("node:child_process")!;
-  const { readFileSync, readdirSync, realpathSync, writeSync } = process.getBuiltinModule("node:fs")!;
+  const { constants: { O_NONBLOCK, O_NOFOLLOW, O_RDONLY }, readFileSync, realpathSync, writeSync } =
+    process.getBuiltinModule("node:fs")!;
+  const { open } = process.getBuiltinModule("node:fs/promises")!;
   const { createRequire } = process.getBuiltinModule("node:module")!;
   const { constants: { signals } } = process.getBuiltinModule("node:os")!;
-  const { dirname, join } = process.getBuiltinModule("node:path")!;
+  const { dirname, isAbsolute, join } = process.getBuiltinModule("node:path")!;
   const { setTimeout: delay } = process.getBuiltinModule("node:timers/promises")!;
+  const { checkServerIdentity } = process.getBuiltinModule("node:tls")!;
 
   const key = (0x4544454e00000001n).toString();
   const acquire = "SELECT pg_catalog.pg_backend_pid() AS pid, pg_catalog.pg_try_advisory_lock($1::bigint) AS held";
@@ -38,24 +42,6 @@ function runEveAwsEntry(start: readonly [string, ...string[]]): void {
     }
   }
 
-  function groupAlive(group: number): boolean {
-    if (!signal(-group, 0)) return false;
-    try {
-      return readdirSync("/proc").some((name) => {
-        if (!/^\d+$/u.test(name)) return false;
-        try {
-          const stat = readFileSync(`/proc/${name}/stat`, "utf8");
-          const [state, , pgid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-          return Number(pgid) === group && state !== "Z" && state !== "X" && state !== "x";
-        } catch (error) {
-          return !["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "");
-        }
-      });
-    } catch {
-      return true;
-    }
-  }
-
   function drain(): void {
     const group = child?.pid;
     if (group === undefined) process.exit(outcome?.code ?? 143);
@@ -64,7 +50,7 @@ function runEveAwsEntry(start: readonly [string, ...string[]]): void {
     const check = () => {
       if (!outcome?.kill && performance.now() >= stopBy) outcome = { code: 137, kill: true };
       if (outcome?.kill) signal(-group, "SIGKILL");
-      if (outcome !== undefined && !groupAlive(group)) process.exit(outcome.code);
+      if (outcome !== undefined && !signal(-group, 0)) process.exit(outcome.code);
       setTimeout(check, 25);
     };
     check();
@@ -106,26 +92,79 @@ function runEveAwsEntry(start: readonly [string, ...string[]]): void {
     }
   }
 
+  async function proveReaper(deadline: number): Promise<void> {
+    if (process.pid === 1) throw new Error();
+    const probe = spawn("/bin/sh", ["-c", "/bin/sleep 30 </dev/null >/dev/null 2>&1 & printf '%s' \"$!\""], {
+      detached: true, env: {}, stdio: ["ignore", "pipe", "ignore"],
+    });
+    const exited = new Promise<string>((resolve, reject) => {
+      let output = "";
+      probe.stdout.on("data", (bytes: Buffer) => { output += bytes.toString(); });
+      probe.once("error", reject);
+      probe.once("close", (code) => code === 0 ? resolve(output) : reject(new Error()));
+    });
+    const group = probe.pid;
+    try {
+      const pid = await before(deadline, () => exited);
+      if (group === undefined || !/^[1-9]\d*$/u.test(pid)) throw new Error();
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const [state, parent, pgid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (parent !== "1" || Number(pgid) !== group || !state || ["Z", "X", "x"].includes(state)) throw new Error();
+    } finally {
+      if (group !== undefined) signal(-group, "SIGKILL");
+    }
+    while (group !== undefined && signal(-group, 0)) {
+      await before(deadline, () => delay(25));
+    }
+  }
+
   async function run(): Promise<void> {
+    const deadline = performance.now() + 60_000;
     const mode = process.argv[1];
     const connectionString = process.env.WORKFLOW_POSTGRES_URL;
     if (process.platform !== "linux" || process.argv.length !== 2 ||
-        (mode !== "serve" && mode !== "migrate") || connectionString === undefined) throw new Error();
+        (mode !== "serve" && mode !== "migrate") || connectionString === undefined ||
+        /[^!-~]|%(?![a-f0-9]{2})/iu.test(connectionString)) throw new Error();
     const url = new URL(connectionString);
     const sslModes = url.searchParams.getAll("sslmode");
+    const roots = url.searchParams.getAll("sslrootcert");
     if (!["postgres:", "postgresql:"].includes(url.protocol) || !url.hostname || url.hostname.includes("%") ||
-        url.pathname.length <= 1 || url.searchParams.has("host") || url.searchParams.has("port") ||
+        url.pathname.length <= 1 || url.hash ||
+        ["host", "port", "ssl", "sslkey", "sslcert", "sslnegotiation"].some((name) => url.searchParams.has(name)) ||
         sslModes.length !== 1 || sslModes[0] !== "verify-full" ||
-        process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") throw new Error();
+        roots.length > 1 || process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0") throw new Error();
+    const worldUrl = url.href;
+    const host = url.hostname.replace(/^\[(.*)\]$/u, "$1");
+    const ssl: ConnectionOptions = {
+      rejectUnauthorized: true,
+      checkServerIdentity: (_name, certificate) => checkServerIdentity(host, certificate),
+    };
+    const root = roots[0];
+    if (root !== undefined) {
+      if (!isAbsolute(root)) throw new Error();
+      const file = await before(deadline, () => open(root, O_RDONLY | O_NONBLOCK | O_NOFOLLOW));
+      try {
+        const stat = await before(deadline, () => file.stat());
+        if (!stat.isFile() || stat.size <= 0 || stat.size > 1024 ** 2) throw new Error();
+        const buffer = Buffer.alloc(stat.size + 1);
+        const { bytesRead } = await before(deadline, () => file.read(buffer, 0, buffer.length, 0));
+        if (bytesRead !== stat.size) throw new Error();
+        ssl.ca = buffer.subarray(0, bytesRead);
+      } finally {
+        await before(deadline, () => file.close());
+      }
+    }
+    url.searchParams.delete("sslmode");
+    url.searchParams.delete("sslrootcert");
+    await proveReaper(Math.min(deadline, performance.now() + 5000));
 
     const world = realpathSync("/workspace/node_modules/@workflow/world-postgres/package.json");
     const { Client } = createRequire(world)("pg") as {
-      Client: new (config: { connectionString: string }) => LockClient;
+      Client: new (config: { connectionString: string; ssl: ConnectionOptions }) => LockClient;
     };
-    const client = new Client({ connectionString });
+    const client = new Client({ connectionString: url.href, ssl });
     client.on("error", fenceFailed);
     client.on("end", fenceFailed);
-    const deadline = performance.now() + 60_000;
     await before(Math.min(deadline, performance.now() + 5000), () => client.connect());
     let backend: number | undefined;
     for (;;) {
@@ -148,8 +187,10 @@ function runEveAwsEntry(start: readonly [string, ...string[]]): void {
       if (row?.pid !== backend || row?.held !== true) throw new Error();
       if (sent >= startAt && child === undefined) {
         const [file, ...args] = mode === "serve" ? start : [process.execPath, join(dirname(world), "bin", "setup.js")] as const;
-        child = spawn(file, args, { cwd: "/workspace", detached: true, stdio: mode === "serve"
-          ? ["ignore", "inherit", "inherit"] : "ignore" });
+        child = spawn(file, args, {
+          cwd: "/workspace", detached: true, env: { ...process.env, WORKFLOW_POSTGRES_URL: worldUrl },
+          stdio: mode === "serve" ? ["ignore", "inherit", "inherit"] : "ignore",
+        });
         const exited = (code: number) => {
           outcome ??= { code: code === 75 || code === 76 ? 1 : code, kill: stopBy === Infinity };
           drain();

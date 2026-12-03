@@ -605,10 +605,14 @@ neither.
 ## AWS container logs
 
 The AWS wrapper reads its database URL from the task environment, not its
-arguments. It emits fixed fence markers without raw database errors and
-discards the World setup script's output because it includes connection
-details. Eve's own stdout and stderr are not redacted by the wrapper.
-Authorized AWS administrators can access task secrets.
+arguments. The fence connection verifies the server certificate and endpoint
+name. Use a trusted CA bundle; an explicit `sslrootcert` must be an absolute
+path to a regular, nonsymlink PEM file up to 1 MiB.
+
+The wrapper emits fixed fence markers without raw database errors and discards
+the World setup script's output because it includes connection details. Eve's
+own stdout and stderr are not redacted by the wrapper. Authorized AWS
+administrators can access task secrets.
 
 ## The Eden packages
 
