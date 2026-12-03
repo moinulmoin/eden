@@ -4,6 +4,32 @@ Dated records of live runs and notes about older Eve versions. Each one
 describes what was true when it was recorded. For what Eden supports today,
 see [Eve compatibility](./eve-compatibility.md).
 
+## Cloudflare check for release 0.17.1 (2026-12-03)
+
+`pnpm run check:live` passed all 18 steps on
+[`a1507403`](https://github.com/moinulmoin/eden/commit/a15074039b2c6daf35b4de9600a920b58ef4ce2e).
+The run used macOS, Docker `29.8.2`, Node `24.22.3`, `cf` `1.0.0-rc.6`
+with an OAuth login, and the workspace Cloudflare World (`0.17.0`).
+`CLOUDFLARE_API_TOKEN` was not set and telemetry was off. It ran from
+`16:43:41Z` to `17:12:42Z` on `eden-live-20261203-469a0ef9`, from Eve
+`0.91.0` to `1.7.0`.
+
+- Preflight passed 14 checks without warnings in 581.4 seconds. The
+  fresh deploy took 244.9 seconds. `cf deploy` exited 1 after six refused
+  reads injected by the harness; Eden finished the deploy.
+- The same-Eve update took 294.7 seconds and passed `VAL-LIFE-007`: the
+  superseded image was deleted by its tag after promotion. The Eve `1.7.0`
+  deploy took 254.5 seconds. Both updates reported `EVE_UPDATE_IN_FLIGHT`
+  and completed. The first session kept its earlier turns and file through
+  both updates, and a new session ran bash on Eve `1.7.0`. Eve logged no
+  `queueAuthMode` warning.
+- The first session kept its file after sleep and wake. After 165 seconds
+  idle, health returned in 3.8 seconds and the server was 6 seconds old.
+- Destroy took 44 seconds. Independent readback took 32.7 seconds and
+  found HTTP 404, no Worker, no secrets, and no Container application.
+  The catalog held exactly the 15 reported objects: 12 `refused-snapshot`
+  and three `refused-singleton-artifact`, with none `accepted-still-listed`.
+
 ## Eve 1.7.0 and Postgres World 5.5.2 checks (2026-12-03)
 
 Compared the published Eve `1.6.1` and `1.7.0` packages and Postgres World
