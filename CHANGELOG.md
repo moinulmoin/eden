@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.17.1 — 2026-12-03
+
+Eve `1.7.0` compatibility and Docker instructions in the npm README.
 
 ### Changed
 
