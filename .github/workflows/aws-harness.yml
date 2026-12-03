@@ -1,0 +1,33 @@
+name: AWS harness (offline)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - validation/live-aws/**
+      - validation/live-docker/engine.mjs
+      - validation/live-docker/secrets.mjs
+  pull_request:
+    paths:
+      - validation/live-aws/**
+      - validation/live-docker/engine.mjs
+      - validation/live-docker/secrets.mjs
+
+permissions:
+  contents: read
+
+jobs:
+  aws-harness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Run the offline simulator
+        run: node --test validation/live-aws/offline.test.mjs
