@@ -509,10 +509,11 @@ It checks the file paths, byte counts and hashes before copying the cache
 into the runtime image. Mixed providers, extra cache entries and links
 are refused.
 
-Sandbox commands can run without producing output. Spawn requests keep a
-five-minute response-header timeout and a twelve-minute total deadline.
-Once the stream opens, silence does not end the request early. Other
-broker calls, including file transfers, keep their two-minute deadline.
+Sandbox commands can run without producing output. Spawn uses the HTTP
+client and dispatcher from the same Undici package. It keeps a five-minute
+response-header timeout and a twelve-minute total deadline. Once the
+stream opens, silence does not end the request early. Other broker calls,
+including file transfers, keep their two-minute deadline.
 
 ## Limits
 
