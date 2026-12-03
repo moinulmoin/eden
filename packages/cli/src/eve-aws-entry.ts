@@ -130,7 +130,8 @@ function runEveAwsEntry(start: readonly [string, ...string[]]): void {
     const sslModes = url.searchParams.getAll("sslmode");
     const roots = url.searchParams.getAll("sslrootcert");
     if (!["postgres:", "postgresql:"].includes(url.protocol) || !url.hostname || url.hostname.includes("%") ||
-        isIP(url.hostname.replace(/^\[|\]$/gu, "")) !== 0 || !url.username || url.pathname.length <= 1 || url.hash ||
+        isIP(url.hostname.replace(/^\[|\]$/gu, "")) !== 0 || !url.username || !url.password ||
+        url.pathname.length <= 1 || url.hash ||
         ["host", "port", "ssl", "sslkey", "sslcert", "sslnegotiation"].some((name) => url.searchParams.has(name)) ||
         sslModes.length !== 1 || sslModes[0] !== "verify-full" ||
         roots.length > 1 || process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0" ||

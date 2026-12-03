@@ -605,7 +605,7 @@ neither.
 ## AWS container logs
 
 The AWS wrapper reads its database URL from the task environment, not its
-arguments. Put the username, DNS hostname, and database in the URL. The
+arguments. Put the username, password, DNS hostname, and database in the URL. The
 port defaults to 5432; separate Postgres connection variables are refused.
 The fence verifies the server certificate and endpoint name. Use a trusted
 CA bundle; an explicit `sslrootcert` must be an absolute path to a regular,
