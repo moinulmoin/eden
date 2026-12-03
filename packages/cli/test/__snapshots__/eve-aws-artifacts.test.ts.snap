@@ -1,0 +1,4499 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`quiesce and activation use the committed template and cannot resend an older one > activate 1`] = `
+{
+  "disableRollback": true,
+  "parameters": [
+    {
+      "ParameterKey": "OperationNonce",
+      "UsePreviousValue": true,
+    },
+    {
+      "ParameterKey": "DesiredCount",
+      "ParameterValue": "1",
+    },
+  ],
+  "phase": "activate",
+  "usePreviousTemplate": true,
+}
+`;
+
+exports[`quiesce and activation use the committed template and cannot resend an older one > quiesce 1`] = `
+{
+  "disableRollback": true,
+  "parameters": [
+    {
+      "ParameterKey": "OperationNonce",
+      "ParameterValue": "22222222-2222-4222-8222-222222222222",
+    },
+    {
+      "ParameterKey": "DesiredCount",
+      "ParameterValue": "0",
+    },
+  ],
+  "phase": "quiesce",
+  "usePreviousTemplate": true,
+}
+`;
+
+exports[`renders least-privilege caller documents, and moves provisioning into a bounded role 1`] = `
+{
+  "bootstrap": {
+    "AWSTemplateFormatVersion": "2010-09-09",
+    "Description": "Eden bounded CloudFormation role; use approved managed permissions boundaries",
+    "Outputs": {
+      "RequiredExecutionBoundaryArn": {
+        "Value": "arn:aws:iam::123456789012:policy/eden/eden-0a59b4588884a8ed514f8621-execution-boundary",
+      },
+      "RequiredTaskBoundaryArn": {
+        "Value": "arn:aws:iam::123456789012:policy/eden/eden-0a59b4588884a8ed514f8621-task-boundary",
+      },
+      "RoleArn": {
+        "Value": {
+          "Fn::GetAtt": [
+            "ProvisionerRole",
+            "Arn",
+          ],
+        },
+      },
+    },
+    "Resources": {
+      "ProvisionerGrant1": {
+        "Properties": {
+          "ManagedPolicyName": "eden-0a59b4588884a8ed514f8621-cfn-grant-1",
+          "Path": "/eden/",
+          "PolicyDocument": {
+            "Statement": [
+              {
+                "Action": [
+                  "iam:CreateRole",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                    "iam:PermissionsBoundary": "arn:aws:iam::123456789012:policy/eden/eden-0a59b4588884a8ed514f8621-execution-boundary",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-execution",
+              },
+              {
+                "Action": [
+                  "iam:CreateRole",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                    "iam:PermissionsBoundary": "arn:aws:iam::123456789012:policy/eden/eden-0a59b4588884a8ed514f8621-task-boundary",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-task",
+              },
+              {
+                "Action": [
+                  "iam:PutRolePolicy",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "iam:PermissionsBoundary": "arn:aws:iam::123456789012:policy/eden/eden-0a59b4588884a8ed514f8621-execution-boundary",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-execution",
+              },
+              {
+                "Action": [
+                  "iam:PutRolePolicy",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "iam:PermissionsBoundary": "arn:aws:iam::123456789012:policy/eden/eden-0a59b4588884a8ed514f8621-task-boundary",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-task",
+              },
+              {
+                "Action": [
+                  "iam:DeleteRole",
+                  "iam:DeleteRolePolicy",
+                  "iam:TagRole",
+                  "iam:UntagRole",
+                ],
+                "Effect": "Allow",
+                "Resource": [
+                  "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-execution",
+                  "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-task",
+                ],
+              },
+              {
+                "Action": [
+                  "iam:CreateServiceLinkedRole",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "iam:AWSServiceName": "ecs.amazonaws.com",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:iam::123456789012:role/aws-service-role/ecs.amazonaws.com/AWSServiceRoleForECS",
+              },
+              {
+                "Action": [
+                  "iam:CreateServiceLinkedRole",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "iam:AWSServiceName": "elasticloadbalancing.amazonaws.com",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:iam::123456789012:role/aws-service-role/elasticloadbalancing.amazonaws.com/AWSServiceRoleForElasticLoadBalancing",
+              },
+              {
+                "Action": [
+                  "ecs:CreateCluster",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              },
+              {
+                "Action": [
+                  "ecs:DeleteCluster",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              },
+              {
+                "Action": [
+                  "ecs:CreateService",
+                ],
+                "Condition": {
+                  "ArnEquals": {
+                    "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                  },
+                  "ArnLike": {
+                    "ecs:task-definition": "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+                  },
+                  "BoolIfExists": {
+                    "ecs:enable-ebs-volumes": "false",
+                    "ecs:enable-execute-command": "false",
+                  },
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+              },
+              {
+                "Action": [
+                  "ecs:UpdateService",
+                  "ecs:DeleteService",
+                ],
+                "Condition": {
+                  "ArnEquals": {
+                    "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+              },
+              {
+                "Action": [
+                  "ecs:RegisterTaskDefinition",
+                ],
+                "Condition": {
+                  "BoolIfExists": {
+                    "ecs:privileged": "false",
+                  },
+                  "ForAllValues:StringEquals": {
+                    "ecs:compute-compatibility": "FARGATE",
+                  },
+                  "Null": {
+                    "ecs:compute-compatibility": "false",
+                  },
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": [
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+                ],
+              },
+              {
+                "Action": [
+                  "ecs:DeregisterTaskDefinition",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestedRegion": "us-east-1",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "*",
+              },
+              {
+                "Action": [
+                  "ecs:TagResource",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": [
+                  "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                  "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+                ],
+              },
+            ],
+            "Version": "2012-10-17",
+          },
+        },
+        "Type": "AWS::IAM::ManagedPolicy",
+      },
+      "ProvisionerGrant2": {
+        "Properties": {
+          "ManagedPolicyName": "eden-0a59b4588884a8ed514f8621-cfn-grant-2",
+          "Path": "/eden/",
+          "PolicyDocument": {
+            "Statement": [
+              {
+                "Action": [
+                  "ecs:TagResource",
+                  "ecs:UntagResource",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:ResourceTag/dev.eden.environment": "preview",
+                    "aws:ResourceTag/dev.eden.name": "example",
+                    "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:ResourceTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": [
+                  "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                  "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+                ],
+              },
+              {
+                "Action": [
+                  "ecr:CreateRepository",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:ecr:us-east-1:123456789012:repository/eden-0a59b4588884a8ed514f8621",
+              },
+              {
+                "Action": [
+                  "ecr:TagResource",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:ecr:us-east-1:123456789012:repository/eden-0a59b4588884a8ed514f8621",
+              },
+              {
+                "Action": [
+                  "ecr:DeleteRepository",
+                  "ecr:TagResource",
+                  "ecr:UntagResource",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:ResourceTag/dev.eden.environment": "preview",
+                    "aws:ResourceTag/dev.eden.name": "example",
+                    "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:ResourceTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:ecr:us-east-1:123456789012:repository/eden-0a59b4588884a8ed514f8621",
+              },
+              {
+                "Action": [
+                  "logs:CreateLogGroup",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+              },
+              {
+                "Action": [
+                  "logs:TagResource",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621",
+              },
+              {
+                "Action": [
+                  "logs:TagLogGroup",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+              },
+              {
+                "Action": [
+                  "logs:PutRetentionPolicy",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+              },
+              {
+                "Action": [
+                  "secretsmanager:CreateSecret",
+                ],
+                "Condition": {
+                  "Null": {
+                    "secretsmanager:AddReplicaRegions": "true",
+                  },
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                    "secretsmanager:Name": "eden/aws/eden-0a59b4588884a8ed514f8621",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:eden/aws/eden-0a59b4588884a8ed514f8621-??????",
+              },
+              {
+                "Action": [
+                  "secretsmanager:TagResource",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:eden/aws/eden-0a59b4588884a8ed514f8621-??????",
+              },
+              {
+                "Action": [
+                  "secretsmanager:DeleteSecret",
+                  "secretsmanager:TagResource",
+                  "secretsmanager:UntagResource",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:ResourceTag/dev.eden.environment": "preview",
+                    "aws:ResourceTag/dev.eden.name": "example",
+                    "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:ResourceTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:eden/aws/eden-0a59b4588884a8ed514f8621-??????",
+              },
+              {
+                "Action": [
+                  "ec2:CreateSecurityGroup",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-11223344",
+              },
+              {
+                "Action": [
+                  "ec2:CreateSecurityGroup",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:ec2:us-east-1:123456789012:security-group/*",
+              },
+              {
+                "Action": [
+                  "ec2:CreateTags",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                    "ec2:CreateAction": "CreateSecurityGroup",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:ec2:us-east-1:123456789012:security-group/*",
+              },
+            ],
+            "Version": "2012-10-17",
+          },
+        },
+        "Type": "AWS::IAM::ManagedPolicy",
+      },
+      "ProvisionerGrant3": {
+        "Properties": {
+          "ManagedPolicyName": "eden-0a59b4588884a8ed514f8621-cfn-grant-3",
+          "Path": "/eden/",
+          "PolicyDocument": {
+            "Statement": [
+              {
+                "Action": [
+                  "ec2:DeleteSecurityGroup",
+                  "ec2:AuthorizeSecurityGroupIngress",
+                  "ec2:RevokeSecurityGroupIngress",
+                  "ec2:AuthorizeSecurityGroupEgress",
+                  "ec2:RevokeSecurityGroupEgress",
+                  "ec2:CreateTags",
+                  "ec2:DeleteTags",
+                ],
+                "Condition": {
+                  "ArnEquals": {
+                    "ec2:Vpc": "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-11223344",
+                  },
+                  "StringEquals": {
+                    "aws:ResourceTag/dev.eden.environment": "preview",
+                    "aws:ResourceTag/dev.eden.name": "example",
+                    "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:ResourceTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:ec2:us-east-1:123456789012:security-group/*",
+              },
+              {
+                "Action": [
+                  "ec2:CreateNetworkInterface",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:ec2:us-east-1:123456789012:network-interface/*",
+              },
+              {
+                "Action": [
+                  "ec2:CreateNetworkInterface",
+                ],
+                "Effect": "Allow",
+                "Resource": [
+                  "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-11223344",
+                  "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-55667788",
+                ],
+              },
+              {
+                "Action": [
+                  "ec2:CreateNetworkInterface",
+                ],
+                "Condition": {
+                  "ArnEquals": {
+                    "ec2:Vpc": "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-11223344",
+                  },
+                  "StringEquals": {
+                    "aws:ResourceTag/dev.eden.environment": "preview",
+                    "aws:ResourceTag/dev.eden.name": "example",
+                    "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:ResourceTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:ec2:us-east-1:123456789012:security-group/*",
+              },
+              {
+                "Action": [
+                  "ec2:DeleteNetworkInterface",
+                ],
+                "Condition": {
+                  "ArnEquals": {
+                    "ec2:Subnet": [
+                      "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-11223344",
+                      "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-55667788",
+                    ],
+                    "ec2:Vpc": "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-11223344",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:ec2:us-east-1:123456789012:network-interface/*",
+              },
+              {
+                "Action": [
+                  "elasticfilesystem:CreateFileSystem",
+                ],
+                "Condition": {
+                  "Bool": {
+                    "elasticfilesystem:Encrypted": "true",
+                  },
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                    "aws:RequestedRegion": "us-east-1",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "*",
+              },
+              {
+                "Action": [
+                  "elasticfilesystem:CreateAccessPoint",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                    "aws:ResourceTag/dev.eden.environment": "preview",
+                    "aws:ResourceTag/dev.eden.name": "example",
+                    "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:ResourceTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+              },
+              {
+                "Action": [
+                  "elasticfilesystem:PutFileSystemPolicy",
+                  "elasticfilesystem:CreateMountTarget",
+                  "elasticfilesystem:DeleteMountTarget",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:ResourceTag/dev.eden.environment": "preview",
+                    "aws:ResourceTag/dev.eden.name": "example",
+                    "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:ResourceTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+              },
+              {
+                "Action": [
+                  "elasticfilesystem:DeleteAccessPoint",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:ResourceTag/dev.eden.environment": "preview",
+                    "aws:ResourceTag/dev.eden.name": "example",
+                    "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:ResourceTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/*",
+              },
+              {
+                "Action": [
+                  "elasticfilesystem:TagResource",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                    "elasticfilesystem:CreateAction": [
+                      "CreateFileSystem",
+                      "CreateAccessPoint",
+                    ],
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": [
+                  "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+                  "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/*",
+                ],
+              },
+              {
+                "Action": [
+                  "elasticfilesystem:TagResource",
+                  "elasticfilesystem:UntagResource",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:ResourceTag/dev.eden.environment": "preview",
+                    "aws:ResourceTag/dev.eden.name": "example",
+                    "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:ResourceTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": [
+                  "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+                  "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/*",
+                ],
+              },
+              {
+                "Action": [
+                  "elasticloadbalancing:CreateLoadBalancer",
+                ],
+                "Condition": {
+                  "ForAllValues:ArnEquals": {
+                    "elasticloadbalancing:Subnet": [
+                      "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-11223344",
+                      "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-55667788",
+                    ],
+                  },
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                    "elasticloadbalancing:Scheme": "internet-facing",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/eden-0a59b4588884a8ed514f8621/*",
+              },
+              {
+                "Action": [
+                  "elasticloadbalancing:DeleteLoadBalancer",
+                  "elasticloadbalancing:ModifyLoadBalancerAttributes",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:ResourceTag/dev.eden.environment": "preview",
+                    "aws:ResourceTag/dev.eden.name": "example",
+                    "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:ResourceTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/eden-0a59b4588884a8ed514f8621/*",
+              },
+            ],
+            "Version": "2012-10-17",
+          },
+        },
+        "Type": "AWS::IAM::ManagedPolicy",
+      },
+      "ProvisionerGrant4": {
+        "Properties": {
+          "ManagedPolicyName": "eden-0a59b4588884a8ed514f8621-cfn-grant-4",
+          "Path": "/eden/",
+          "PolicyDocument": {
+            "Statement": [
+              {
+                "Action": [
+                  "elasticloadbalancing:CreateTargetGroup",
+                  "elasticloadbalancing:ModifyTargetGroupAttributes",
+                  "elasticloadbalancing:DeleteTargetGroup",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/eden-0a59b4588884a8ed514f8621/*",
+              },
+              {
+                "Action": [
+                  "elasticloadbalancing:CreateListener",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "elasticloadbalancing:ListenerProtocol": "HTTPS",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/eden-0a59b4588884a8ed514f8621/*",
+              },
+              {
+                "Action": [
+                  "elasticloadbalancing:ModifyListener",
+                  "elasticloadbalancing:DeleteListener",
+                  "elasticloadbalancing:CreateRule",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/eden-0a59b4588884a8ed514f8621/*/*",
+              },
+              {
+                "Action": [
+                  "elasticloadbalancing:ModifyRule",
+                  "elasticloadbalancing:DeleteRule",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener-rule/app/eden-0a59b4588884a8ed514f8621/*/*/*",
+              },
+              {
+                "Action": [
+                  "elasticloadbalancing:AddTags",
+                  "elasticloadbalancing:RemoveTags",
+                ],
+                "Effect": "Allow",
+                "Resource": [
+                  "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/eden-0a59b4588884a8ed514f8621/*",
+                  "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/eden-0a59b4588884a8ed514f8621/*",
+                  "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/eden-0a59b4588884a8ed514f8621/*/*",
+                  "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener-rule/app/eden-0a59b4588884a8ed514f8621/*/*/*",
+                ],
+              },
+              {
+                "Action": [
+                  "iam:GetRole",
+                  "iam:ListRolePolicies",
+                  "iam:ListAttachedRolePolicies",
+                  "iam:ListInstanceProfilesForRole",
+                  "iam:GetRolePolicy",
+                ],
+                "Effect": "Allow",
+                "Resource": [
+                  "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-execution",
+                  "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-task",
+                ],
+              },
+              {
+                "Action": [
+                  "ecs:DescribeClusters",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              },
+              {
+                "Action": [
+                  "ecs:DescribeServices",
+                ],
+                "Condition": {
+                  "ArnEquals": {
+                    "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+              },
+              {
+                "Action": [
+                  "ecs:DescribeTasks",
+                ],
+                "Condition": {
+                  "ArnEquals": {
+                    "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
+              },
+              {
+                "Action": [
+                  "ecs:DescribeTaskDefinition",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestedRegion": "us-east-1",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "*",
+              },
+              {
+                "Action": [
+                  "ecs:ListTagsForResource",
+                ],
+                "Effect": "Allow",
+                "Resource": [
+                  "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                  "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+                  "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+                ],
+              },
+              {
+                "Action": [
+                  "ecr:DescribeRepositories",
+                  "ecr:ListTagsForResource",
+                  "ecr:GetRepositoryPolicy",
+                  "ecr:GetLifecyclePolicy",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:ecr:us-east-1:123456789012:repository/eden-0a59b4588884a8ed514f8621",
+              },
+              {
+                "Action": [
+                  "secretsmanager:DescribeSecret",
+                  "secretsmanager:GetResourcePolicy",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:eden/aws/eden-0a59b4588884a8ed514f8621-??????",
+              },
+              {
+                "Action": [
+                  "logs:DescribeLogGroups",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestedRegion": "us-east-1",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "*",
+              },
+              {
+                "Action": [
+                  "logs:ListTagsForResource",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621",
+              },
+              {
+                "Action": [
+                  "logs:ListTagsLogGroup",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+              },
+              {
+                "Action": [
+                  "ec2:DescribeVpcAttribute",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-11223344",
+              },
+              {
+                "Action": [
+                  "ec2:DescribeVpcs",
+                  "ec2:DescribeSubnets",
+                  "ec2:DescribeAvailabilityZones",
+                  "ec2:DescribeRouteTables",
+                  "ec2:DescribeInternetGateways",
+                  "ec2:DescribeSecurityGroups",
+                  "ec2:DescribeSecurityGroupRules",
+                  "ec2:DescribeNetworkInterfaces",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestedRegion": "us-east-1",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "*",
+              },
+              {
+                "Action": [
+                  "elasticfilesystem:DescribeFileSystems",
+                  "elasticfilesystem:DescribeFileSystemPolicy",
+                  "elasticfilesystem:DescribeMountTargets",
+                  "elasticfilesystem:DescribeMountTargetSecurityGroups",
+                ],
+                "Effect": "Allow",
+                "Resource": "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+              },
+              {
+                "Action": [
+                  "elasticfilesystem:DescribeAccessPoints",
+                  "elasticfilesystem:ListTagsForResource",
+                ],
+                "Effect": "Allow",
+                "Resource": [
+                  "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+                  "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/*",
+                ],
+              },
+              {
+                "Action": [
+                  "elasticloadbalancing:DescribeLoadBalancers",
+                  "elasticloadbalancing:DescribeLoadBalancerAttributes",
+                  "elasticloadbalancing:DescribeTargetGroups",
+                  "elasticloadbalancing:DescribeTargetGroupAttributes",
+                  "elasticloadbalancing:DescribeListeners",
+                  "elasticloadbalancing:DescribeListenerCertificates",
+                  "elasticloadbalancing:DescribeRules",
+                  "elasticloadbalancing:DescribeTags",
+                  "elasticloadbalancing:DescribeTargetHealth",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestedRegion": "us-east-1",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": "*",
+              },
+              {
+                "Action": [
+                  "iam:PassRole",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "iam:PassedToService": "ecs-tasks.amazonaws.com",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": [
+                  "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-execution",
+                  "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-task",
+                ],
+              },
+            ],
+            "Version": "2012-10-17",
+          },
+        },
+        "Type": "AWS::IAM::ManagedPolicy",
+      },
+      "ProvisionerRole": {
+        "Properties": {
+          "AssumeRolePolicyDocument": {
+            "Statement": [
+              {
+                "Action": "sts:AssumeRole",
+                "Condition": {
+                  "ArnLike": {
+                    "aws:SourceArn": "arn:aws:cloudformation:us-east-1:123456789012:stack/eden-0a59b4588884a8ed514f8621/*",
+                  },
+                  "StringEquals": {
+                    "aws:SourceAccount": "123456789012",
+                  },
+                },
+                "Effect": "Allow",
+                "Principal": {
+                  "Service": "cloudformation.amazonaws.com",
+                },
+              },
+            ],
+            "Version": "2012-10-17",
+          },
+          "ManagedPolicyArns": [
+            {
+              "Ref": "ProvisionerGrant1",
+            },
+            {
+              "Ref": "ProvisionerGrant2",
+            },
+            {
+              "Ref": "ProvisionerGrant3",
+            },
+            {
+              "Ref": "ProvisionerGrant4",
+            },
+          ],
+          "Path": "/eden/",
+          "PermissionsBoundary": "arn:aws:iam::123456789012:policy/eden/eden-0a59b4588884a8ed514f8621-cfn-boundary",
+          "RoleName": "provisioner",
+        },
+        "Type": "AWS::IAM::Role",
+      },
+    },
+  },
+  "caller": [
+    {
+      "Statement": [
+        {
+          "Action": [
+            "cloudformation:CreateStack",
+          ],
+          "Condition": {
+            "Null": {
+              "cloudformation:RoleArn": "true",
+            },
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:cloudformation:us-east-1:123456789012:stack/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "cloudformation:UpdateStack",
+            "cloudformation:DeleteStack",
+          ],
+          "Condition": {
+            "Null": {
+              "cloudformation:RoleArn": "true",
+            },
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:cloudformation:us-east-1:123456789012:stack/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "cloudformation:DescribeStacks",
+            "cloudformation:DescribeStackEvents",
+            "cloudformation:ListStackResources",
+            "cloudformation:GetTemplate",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:cloudformation:us-east-1:123456789012:stack/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "iam:PassRole",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "iam:PassedToService": "ecs-tasks.amazonaws.com",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-execution",
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-task",
+          ],
+        },
+        {
+          "Action": [
+            "ecs:RunTask",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            },
+            "BoolIfExists": {
+              "ecs:enable-ebs-volumes": "false",
+              "ecs:enable-execute-command": "false",
+            },
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
+          ],
+        },
+        {
+          "Action": [
+            "ecs:TagResource",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+              "ecs:CreateAction": "RunTask",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "ecr:InitiateLayerUpload",
+            "ecr:UploadLayerPart",
+            "ecr:CompleteLayerUpload",
+            "ecr:PutImage",
+            "ecr:BatchDeleteImage",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecr:us-east-1:123456789012:repository/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "secretsmanager:PutSecretValue",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:eden/aws/eden-0a59b4588884a8ed514f8621-??????",
+        },
+        {
+          "Action": [
+            "iam:GetRole",
+            "iam:ListRolePolicies",
+            "iam:ListAttachedRolePolicies",
+            "iam:ListInstanceProfilesForRole",
+            "iam:GetRolePolicy",
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-execution",
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-task",
+          ],
+        },
+        {
+          "Action": [
+            "ecs:DescribeClusters",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "ecs:DescribeServices",
+            "ecs:ListServiceDeployments",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "ecs:DescribeTasks",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "ecs:DescribeServiceDeployments",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+            "arn:aws:ecs:us-east-1:123456789012:service-deployment/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621/*",
+          ],
+        },
+        {
+          "Action": [
+            "ecs:ListTasks",
+            "ecs:ListServices",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            },
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+        {
+          "Action": [
+            "ecs:DescribeTaskDefinition",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+        {
+          "Action": [
+            "ecs:ListTagsForResource",
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+            "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+          ],
+        },
+      ],
+      "Version": "2012-10-17",
+    },
+    {
+      "Statement": [
+        {
+          "Action": [
+            "ecr:DescribeRepositories",
+            "ecr:ListTagsForResource",
+            "ecr:ListImages",
+            "ecr:DescribeImages",
+            "ecr:BatchGetImage",
+            "ecr:BatchCheckLayerAvailability",
+            "ecr:GetRepositoryPolicy",
+            "ecr:GetLifecyclePolicy",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecr:us-east-1:123456789012:repository/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "secretsmanager:DescribeSecret",
+            "secretsmanager:ListSecretVersionIds",
+            "secretsmanager:GetResourcePolicy",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:eden/aws/eden-0a59b4588884a8ed514f8621-??????",
+        },
+        {
+          "Action": [
+            "logs:DescribeLogGroups",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+        {
+          "Action": [
+            "logs:ListTagsForResource",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "logs:ListTagsLogGroup",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+        },
+        {
+          "Action": [
+            "ec2:DescribeVpcAttribute",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-11223344",
+        },
+        {
+          "Action": [
+            "ec2:DescribeVpcs",
+            "ec2:DescribeSubnets",
+            "ec2:DescribeAvailabilityZones",
+            "ec2:DescribeRouteTables",
+            "ec2:DescribeInternetGateways",
+            "ec2:DescribeSecurityGroups",
+            "ec2:DescribeSecurityGroupRules",
+            "ec2:DescribeNetworkInterfaces",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+        {
+          "Action": [
+            "elasticfilesystem:DescribeFileSystems",
+            "elasticfilesystem:DescribeFileSystemPolicy",
+            "elasticfilesystem:DescribeMountTargets",
+            "elasticfilesystem:DescribeMountTargetSecurityGroups",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+        },
+        {
+          "Action": [
+            "elasticfilesystem:DescribeAccessPoints",
+            "elasticfilesystem:ListTagsForResource",
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+            "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/*",
+          ],
+        },
+        {
+          "Action": [
+            "elasticloadbalancing:DescribeLoadBalancers",
+            "elasticloadbalancing:DescribeLoadBalancerAttributes",
+            "elasticloadbalancing:DescribeTargetGroups",
+            "elasticloadbalancing:DescribeTargetGroupAttributes",
+            "elasticloadbalancing:DescribeListeners",
+            "elasticloadbalancing:DescribeListenerCertificates",
+            "elasticloadbalancing:DescribeRules",
+            "elasticloadbalancing:DescribeTags",
+            "elasticloadbalancing:DescribeTargetHealth",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+        {
+          "Action": [
+            "application-autoscaling:DescribeScalableTargets",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+        {
+          "Action": [
+            "acm:DescribeCertificate",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:acm:us-east-1:123456789012:certificate/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        },
+        {
+          "Action": [
+            "iam:CreateRole",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-execution",
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-task",
+          ],
+        },
+        {
+          "Action": [
+            "iam:PutRolePolicy",
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-execution",
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-task",
+          ],
+        },
+        {
+          "Action": [
+            "iam:DeleteRole",
+            "iam:DeleteRolePolicy",
+            "iam:TagRole",
+            "iam:UntagRole",
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-execution",
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-task",
+          ],
+        },
+        {
+          "Action": [
+            "iam:CreateServiceLinkedRole",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "iam:AWSServiceName": "ecs.amazonaws.com",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:iam::123456789012:role/aws-service-role/ecs.amazonaws.com/AWSServiceRoleForECS",
+        },
+        {
+          "Action": [
+            "iam:CreateServiceLinkedRole",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "iam:AWSServiceName": "elasticloadbalancing.amazonaws.com",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:iam::123456789012:role/aws-service-role/elasticloadbalancing.amazonaws.com/AWSServiceRoleForElasticLoadBalancing",
+        },
+        {
+          "Action": [
+            "ecs:CreateCluster",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "ecs:DeleteCluster",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "ecs:CreateService",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            },
+            "ArnLike": {
+              "ecs:task-definition": "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+            },
+            "BoolIfExists": {
+              "ecs:enable-ebs-volumes": "false",
+              "ecs:enable-execute-command": "false",
+            },
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "ecs:UpdateService",
+            "ecs:DeleteService",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+        },
+      ],
+      "Version": "2012-10-17",
+    },
+    {
+      "Statement": [
+        {
+          "Action": [
+            "ecs:RegisterTaskDefinition",
+          ],
+          "Condition": {
+            "BoolIfExists": {
+              "ecs:privileged": "false",
+            },
+            "ForAllValues:StringEquals": {
+              "ecs:compute-compatibility": "FARGATE",
+            },
+            "Null": {
+              "ecs:compute-compatibility": "false",
+            },
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+          ],
+        },
+        {
+          "Action": [
+            "ecs:DeregisterTaskDefinition",
+          ],
+          "Condition": {
+            "ForAnyValue:StringEquals": {
+              "aws:CalledVia": "cloudformation.amazonaws.com",
+            },
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+        {
+          "Action": [
+            "ecs:TagResource",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+          ],
+        },
+        {
+          "Action": [
+            "ecs:TagResource",
+            "ecs:UntagResource",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+          ],
+        },
+        {
+          "Action": [
+            "ecr:CreateRepository",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecr:us-east-1:123456789012:repository/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "ecr:TagResource",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecr:us-east-1:123456789012:repository/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "ecr:DeleteRepository",
+            "ecr:TagResource",
+            "ecr:UntagResource",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecr:us-east-1:123456789012:repository/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "logs:CreateLogGroup",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+        },
+        {
+          "Action": [
+            "logs:TagResource",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "logs:TagLogGroup",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+        },
+        {
+          "Action": [
+            "logs:PutRetentionPolicy",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+        },
+        {
+          "Action": [
+            "secretsmanager:CreateSecret",
+          ],
+          "Condition": {
+            "Null": {
+              "secretsmanager:AddReplicaRegions": "true",
+            },
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+              "secretsmanager:Name": "eden/aws/eden-0a59b4588884a8ed514f8621",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:eden/aws/eden-0a59b4588884a8ed514f8621-??????",
+        },
+        {
+          "Action": [
+            "secretsmanager:TagResource",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:eden/aws/eden-0a59b4588884a8ed514f8621-??????",
+        },
+      ],
+      "Version": "2012-10-17",
+    },
+    {
+      "Statement": [
+        {
+          "Action": [
+            "secretsmanager:DeleteSecret",
+            "secretsmanager:TagResource",
+            "secretsmanager:UntagResource",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:eden/aws/eden-0a59b4588884a8ed514f8621-??????",
+        },
+        {
+          "Action": [
+            "ec2:CreateSecurityGroup",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-11223344",
+        },
+        {
+          "Action": [
+            "ec2:CreateSecurityGroup",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ec2:us-east-1:123456789012:security-group/*",
+        },
+        {
+          "Action": [
+            "ec2:CreateTags",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+              "ec2:CreateAction": "CreateSecurityGroup",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ec2:us-east-1:123456789012:security-group/*",
+        },
+        {
+          "Action": [
+            "ec2:DeleteSecurityGroup",
+            "ec2:AuthorizeSecurityGroupIngress",
+            "ec2:RevokeSecurityGroupIngress",
+            "ec2:AuthorizeSecurityGroupEgress",
+            "ec2:RevokeSecurityGroupEgress",
+            "ec2:CreateTags",
+            "ec2:DeleteTags",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ec2:Vpc": "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-11223344",
+            },
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ec2:us-east-1:123456789012:security-group/*",
+        },
+        {
+          "Action": [
+            "ec2:CreateNetworkInterface",
+          ],
+          "Condition": {
+            "ForAnyValue:StringEquals": {
+              "aws:CalledVia": "cloudformation.amazonaws.com",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ec2:us-east-1:123456789012:network-interface/*",
+        },
+        {
+          "Action": [
+            "ec2:CreateNetworkInterface",
+          ],
+          "Condition": {
+            "ForAnyValue:StringEquals": {
+              "aws:CalledVia": "cloudformation.amazonaws.com",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-11223344",
+            "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-55667788",
+          ],
+        },
+        {
+          "Action": [
+            "ec2:CreateNetworkInterface",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ec2:Vpc": "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-11223344",
+            },
+            "ForAnyValue:StringEquals": {
+              "aws:CalledVia": "cloudformation.amazonaws.com",
+            },
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ec2:us-east-1:123456789012:security-group/*",
+        },
+        {
+          "Action": [
+            "ec2:DeleteNetworkInterface",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ec2:Subnet": [
+                "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-11223344",
+                "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-55667788",
+              ],
+              "ec2:Vpc": "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-11223344",
+            },
+            "ForAnyValue:StringEquals": {
+              "aws:CalledVia": "cloudformation.amazonaws.com",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ec2:us-east-1:123456789012:network-interface/*",
+        },
+        {
+          "Action": [
+            "elasticfilesystem:CreateFileSystem",
+          ],
+          "Condition": {
+            "Bool": {
+              "elasticfilesystem:Encrypted": "true",
+            },
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+        {
+          "Action": [
+            "elasticfilesystem:CreateAccessPoint",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+        },
+        {
+          "Action": [
+            "elasticfilesystem:PutFileSystemPolicy",
+            "elasticfilesystem:CreateMountTarget",
+            "elasticfilesystem:DeleteMountTarget",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+        },
+        {
+          "Action": [
+            "elasticfilesystem:DeleteAccessPoint",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/*",
+        },
+        {
+          "Action": [
+            "elasticfilesystem:TagResource",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+              "elasticfilesystem:CreateAction": [
+                "CreateFileSystem",
+                "CreateAccessPoint",
+              ],
+            },
+          },
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+            "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/*",
+          ],
+        },
+      ],
+      "Version": "2012-10-17",
+    },
+    {
+      "Statement": [
+        {
+          "Action": [
+            "elasticfilesystem:TagResource",
+            "elasticfilesystem:UntagResource",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+            "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/*",
+          ],
+        },
+        {
+          "Action": [
+            "elasticloadbalancing:CreateLoadBalancer",
+          ],
+          "Condition": {
+            "ForAllValues:ArnEquals": {
+              "elasticloadbalancing:Subnet": [
+                "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-11223344",
+                "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-55667788",
+              ],
+            },
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+              "elasticloadbalancing:Scheme": "internet-facing",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "elasticloadbalancing:DeleteLoadBalancer",
+            "elasticloadbalancing:ModifyLoadBalancerAttributes",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "elasticloadbalancing:CreateTargetGroup",
+            "elasticloadbalancing:ModifyTargetGroupAttributes",
+            "elasticloadbalancing:DeleteTargetGroup",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "elasticloadbalancing:CreateListener",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "elasticloadbalancing:ListenerProtocol": "HTTPS",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "elasticloadbalancing:ModifyListener",
+            "elasticloadbalancing:DeleteListener",
+            "elasticloadbalancing:CreateRule",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/eden-0a59b4588884a8ed514f8621/*/*",
+        },
+        {
+          "Action": [
+            "elasticloadbalancing:ModifyRule",
+            "elasticloadbalancing:DeleteRule",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener-rule/app/eden-0a59b4588884a8ed514f8621/*/*/*",
+        },
+        {
+          "Action": [
+            "elasticloadbalancing:AddTags",
+            "elasticloadbalancing:RemoveTags",
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/eden-0a59b4588884a8ed514f8621/*",
+            "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/eden-0a59b4588884a8ed514f8621/*",
+            "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/eden-0a59b4588884a8ed514f8621/*/*",
+            "arn:aws:elasticloadbalancing:us-east-1:123456789012:listener-rule/app/eden-0a59b4588884a8ed514f8621/*/*/*",
+          ],
+        },
+      ],
+      "Version": "2012-10-17",
+    },
+  ],
+  "managed": [
+    {
+      "Statement": [
+        {
+          "Action": [
+            "cloudformation:CreateStack",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "cloudformation:RoleArn": "arn:aws:iam::123456789012:role/eden/provisioner",
+            },
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:cloudformation:us-east-1:123456789012:stack/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "cloudformation:UpdateStack",
+            "cloudformation:DeleteStack",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "cloudformation:RoleArn": "arn:aws:iam::123456789012:role/eden/provisioner",
+            },
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:cloudformation:us-east-1:123456789012:stack/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "cloudformation:DescribeStacks",
+            "cloudformation:DescribeStackEvents",
+            "cloudformation:ListStackResources",
+            "cloudformation:GetTemplate",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:cloudformation:us-east-1:123456789012:stack/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "iam:PassRole",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "iam:PassedToService": "ecs-tasks.amazonaws.com",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-execution",
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-task",
+          ],
+        },
+        {
+          "Action": [
+            "iam:PassRole",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "iam:PassedToService": "cloudformation.amazonaws.com",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:iam::123456789012:role/eden/provisioner",
+        },
+        {
+          "Action": [
+            "iam:GetRole",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:iam::123456789012:role/eden/provisioner",
+        },
+        {
+          "Action": [
+            "ecs:RunTask",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            },
+            "BoolIfExists": {
+              "ecs:enable-ebs-volumes": "false",
+              "ecs:enable-execute-command": "false",
+            },
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
+          ],
+        },
+        {
+          "Action": [
+            "ecs:TagResource",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestTag/dev.eden.environment": "preview",
+              "aws:RequestTag/dev.eden.name": "example",
+              "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:RequestTag/dev.eden.provider": "aws",
+              "ecs:CreateAction": "RunTask",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "ecr:InitiateLayerUpload",
+            "ecr:UploadLayerPart",
+            "ecr:CompleteLayerUpload",
+            "ecr:PutImage",
+            "ecr:BatchDeleteImage",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecr:us-east-1:123456789012:repository/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "secretsmanager:PutSecretValue",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:ResourceTag/dev.eden.environment": "preview",
+              "aws:ResourceTag/dev.eden.name": "example",
+              "aws:ResourceTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "aws:ResourceTag/dev.eden.provider": "aws",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:eden/aws/eden-0a59b4588884a8ed514f8621-??????",
+        },
+        {
+          "Action": [
+            "iam:GetRole",
+            "iam:ListRolePolicies",
+            "iam:ListAttachedRolePolicies",
+            "iam:ListInstanceProfilesForRole",
+            "iam:GetRolePolicy",
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-execution",
+            "arn:aws:iam::123456789012:role/eden-0a59b4588884a8ed514f8621-task",
+          ],
+        },
+        {
+          "Action": [
+            "ecs:DescribeClusters",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "ecs:DescribeServices",
+            "ecs:ListServiceDeployments",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "ecs:DescribeTasks",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "ecs:DescribeServiceDeployments",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+            "arn:aws:ecs:us-east-1:123456789012:service-deployment/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621/*",
+          ],
+        },
+        {
+          "Action": [
+            "ecs:ListTasks",
+            "ecs:ListServices",
+          ],
+          "Condition": {
+            "ArnEquals": {
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            },
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+        {
+          "Action": [
+            "ecs:DescribeTaskDefinition",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+      ],
+      "Version": "2012-10-17",
+    },
+    {
+      "Statement": [
+        {
+          "Action": [
+            "ecs:ListTagsForResource",
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+            "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+          ],
+        },
+        {
+          "Action": [
+            "ecr:DescribeRepositories",
+            "ecr:ListTagsForResource",
+            "ecr:ListImages",
+            "ecr:DescribeImages",
+            "ecr:BatchGetImage",
+            "ecr:BatchCheckLayerAvailability",
+            "ecr:GetRepositoryPolicy",
+            "ecr:GetLifecyclePolicy",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:ecr:us-east-1:123456789012:repository/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "secretsmanager:DescribeSecret",
+            "secretsmanager:ListSecretVersionIds",
+            "secretsmanager:GetResourcePolicy",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:eden/aws/eden-0a59b4588884a8ed514f8621-??????",
+        },
+        {
+          "Action": [
+            "logs:DescribeLogGroups",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+        {
+          "Action": [
+            "logs:ListTagsForResource",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621",
+        },
+        {
+          "Action": [
+            "logs:ListTagsLogGroup",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+        },
+        {
+          "Action": [
+            "ec2:DescribeVpcAttribute",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-11223344",
+        },
+        {
+          "Action": [
+            "ec2:DescribeVpcs",
+            "ec2:DescribeSubnets",
+            "ec2:DescribeAvailabilityZones",
+            "ec2:DescribeRouteTables",
+            "ec2:DescribeInternetGateways",
+            "ec2:DescribeSecurityGroups",
+            "ec2:DescribeSecurityGroupRules",
+            "ec2:DescribeNetworkInterfaces",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+        {
+          "Action": [
+            "elasticfilesystem:DescribeFileSystems",
+            "elasticfilesystem:DescribeFileSystemPolicy",
+            "elasticfilesystem:DescribeMountTargets",
+            "elasticfilesystem:DescribeMountTargetSecurityGroups",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+        },
+        {
+          "Action": [
+            "elasticfilesystem:DescribeAccessPoints",
+            "elasticfilesystem:ListTagsForResource",
+          ],
+          "Effect": "Allow",
+          "Resource": [
+            "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/*",
+            "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/*",
+          ],
+        },
+        {
+          "Action": [
+            "elasticloadbalancing:DescribeLoadBalancers",
+            "elasticloadbalancing:DescribeLoadBalancerAttributes",
+            "elasticloadbalancing:DescribeTargetGroups",
+            "elasticloadbalancing:DescribeTargetGroupAttributes",
+            "elasticloadbalancing:DescribeListeners",
+            "elasticloadbalancing:DescribeListenerCertificates",
+            "elasticloadbalancing:DescribeRules",
+            "elasticloadbalancing:DescribeTags",
+            "elasticloadbalancing:DescribeTargetHealth",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+        {
+          "Action": [
+            "application-autoscaling:DescribeScalableTargets",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
+        },
+        {
+          "Action": [
+            "acm:DescribeCertificate",
+          ],
+          "Effect": "Allow",
+          "Resource": "arn:aws:acm:us-east-1:123456789012:certificate/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        },
+      ],
+      "Version": "2012-10-17",
+    },
+  ],
+}
+`;
+
+exports[`renders stable, retained infrastructure and registers the candidate at zero > candidate 1`] = `
+{
+  "ConnectivityDefinition": {
+    "Properties": {
+      "ContainerDefinitions": [
+        {
+          "Command": [
+            "probe",
+          ],
+          "EntryPoint": [
+            "node",
+            "--input-type=commonjs",
+            "-e",
+            "process.exit(1)",
+            "--",
+          ],
+          "Essential": true,
+          "Image": {
+            "Fn::Join": [
+              "",
+              [
+                {
+                  "Fn::GetAtt": [
+                    "Repository",
+                    "RepositoryUri",
+                  ],
+                },
+                "@",
+                "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              ],
+            ],
+          },
+          "LogConfiguration": {
+            "LogDriver": "awslogs",
+            "Options": {
+              "awslogs-group": {
+                "Ref": "LogGroup",
+              },
+              "awslogs-region": "us-east-1",
+              "awslogs-stream-prefix": "connectivity",
+            },
+          },
+          "Name": "connectivity",
+          "RestartPolicy": {
+            "Enabled": false,
+          },
+          "Secrets": [
+            {
+              "Name": "WORKFLOW_POSTGRES_URL",
+              "ValueFrom": {
+                "Fn::Join": [
+                  "",
+                  [
+                    {
+                      "Ref": "RuntimeSecret",
+                    },
+                    ":WORKFLOW_POSTGRES_URL::33333333-3333-4333-8333-333333333333",
+                  ],
+                ],
+              },
+            },
+          ],
+          "StopTimeout": 30,
+          "WorkingDirectory": "/workspace",
+        },
+      ],
+      "Cpu": "256",
+      "ExecutionRoleArn": {
+        "Fn::GetAtt": [
+          "ExecutionRole",
+          "Arn",
+        ],
+      },
+      "Family": "eden-0a59b4588884a8ed514f8621-connectivity",
+      "Memory": "512",
+      "NetworkMode": "awsvpc",
+      "RequiresCompatibilities": [
+        "FARGATE",
+      ],
+      "RuntimePlatform": {
+        "CpuArchitecture": "X86_64",
+        "OperatingSystemFamily": "LINUX",
+      },
+      "Tags": [
+        {
+          "Key": "dev.eden.manager",
+          "Value": "eden",
+        },
+        {
+          "Key": "dev.eden.schema",
+          "Value": "1",
+        },
+        {
+          "Key": "dev.eden.provider",
+          "Value": "aws",
+        },
+        {
+          "Key": "dev.eden.project",
+          "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+        {
+          "Key": "dev.eden.environment",
+          "Value": "preview",
+        },
+        {
+          "Key": "dev.eden.name",
+          "Value": "example",
+        },
+        {
+          "Key": "dev.eden.instance",
+          "Value": "11111111-1111-4111-8111-111111111111",
+        },
+        {
+          "Key": "dev.eden.role",
+          "Value": "connectivity",
+        },
+        {
+          "Key": "dev.eden.release",
+          "Value": "aws-22222222-2222-4222-8222-222222222222",
+        },
+        {
+          "Key": "dev.eden.harness.manager",
+          "Value": "eden-aws-live",
+        },
+        {
+          "Key": "dev.eden.harness.run",
+          "Value": "55555555-5555-4555-8555-555555555555",
+        },
+        {
+          "Key": "dev.eden.harness.expires",
+          "Value": "2026-12-03T12:00:00.000Z",
+        },
+      ],
+    },
+    "Type": "AWS::ECS::TaskDefinition",
+  },
+  "MigrationDefinition": {
+    "Properties": {
+      "ContainerDefinitions": [
+        {
+          "Command": [
+            "migrate",
+          ],
+          "EntryPoint": [
+            "node",
+            "--input-type=commonjs",
+            "-e",
+            "process.exit(0)",
+            "--",
+          ],
+          "Essential": true,
+          "Image": {
+            "Fn::Join": [
+              "",
+              [
+                {
+                  "Fn::GetAtt": [
+                    "Repository",
+                    "RepositoryUri",
+                  ],
+                },
+                "@",
+                "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              ],
+            ],
+          },
+          "LogConfiguration": {
+            "LogDriver": "awslogs",
+            "Options": {
+              "awslogs-group": {
+                "Ref": "LogGroup",
+              },
+              "awslogs-region": "us-east-1",
+              "awslogs-stream-prefix": "migration",
+            },
+          },
+          "Name": "migration",
+          "RestartPolicy": {
+            "Enabled": false,
+          },
+          "Secrets": [
+            {
+              "Name": "WORKFLOW_POSTGRES_URL",
+              "ValueFrom": {
+                "Fn::Join": [
+                  "",
+                  [
+                    {
+                      "Ref": "RuntimeSecret",
+                    },
+                    ":WORKFLOW_POSTGRES_URL::33333333-3333-4333-8333-333333333333",
+                  ],
+                ],
+              },
+            },
+          ],
+          "StopTimeout": 30,
+          "WorkingDirectory": "/workspace",
+        },
+      ],
+      "Cpu": "256",
+      "ExecutionRoleArn": {
+        "Fn::GetAtt": [
+          "ExecutionRole",
+          "Arn",
+        ],
+      },
+      "Family": "eden-0a59b4588884a8ed514f8621-migration",
+      "Memory": "512",
+      "NetworkMode": "awsvpc",
+      "RequiresCompatibilities": [
+        "FARGATE",
+      ],
+      "RuntimePlatform": {
+        "CpuArchitecture": "X86_64",
+        "OperatingSystemFamily": "LINUX",
+      },
+      "Tags": [
+        {
+          "Key": "dev.eden.manager",
+          "Value": "eden",
+        },
+        {
+          "Key": "dev.eden.schema",
+          "Value": "1",
+        },
+        {
+          "Key": "dev.eden.provider",
+          "Value": "aws",
+        },
+        {
+          "Key": "dev.eden.project",
+          "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+        {
+          "Key": "dev.eden.environment",
+          "Value": "preview",
+        },
+        {
+          "Key": "dev.eden.name",
+          "Value": "example",
+        },
+        {
+          "Key": "dev.eden.instance",
+          "Value": "11111111-1111-4111-8111-111111111111",
+        },
+        {
+          "Key": "dev.eden.role",
+          "Value": "migration",
+        },
+        {
+          "Key": "dev.eden.release",
+          "Value": "aws-22222222-2222-4222-8222-222222222222",
+        },
+        {
+          "Key": "dev.eden.harness.manager",
+          "Value": "eden-aws-live",
+        },
+        {
+          "Key": "dev.eden.harness.run",
+          "Value": "55555555-5555-4555-8555-555555555555",
+        },
+        {
+          "Key": "dev.eden.harness.expires",
+          "Value": "2026-12-03T12:00:00.000Z",
+        },
+      ],
+    },
+    "Type": "AWS::ECS::TaskDefinition",
+  },
+  "Service": {
+    "DependsOn": [
+      "Route",
+      "TaskIngress",
+      "MountA",
+      "MountB",
+      "TaskMountPolicy",
+    ],
+    "Properties": {
+      "AvailabilityZoneRebalancing": "DISABLED",
+      "Cluster": {
+        "Ref": "Cluster",
+      },
+      "DeploymentConfiguration": {
+        "DeploymentCircuitBreaker": {
+          "Enable": true,
+          "Rollback": false,
+        },
+        "MaximumPercent": 100,
+        "MinimumHealthyPercent": 0,
+      },
+      "DeploymentController": {
+        "Type": "ECS",
+      },
+      "DesiredCount": {
+        "Ref": "DesiredCount",
+      },
+      "EnableExecuteCommand": false,
+      "LaunchType": "FARGATE",
+      "LoadBalancers": [
+        {
+          "ContainerName": "eve",
+          "ContainerPort": 8080,
+          "TargetGroupArn": {
+            "Ref": "TargetGroup",
+          },
+        },
+      ],
+      "NetworkConfiguration": {
+        "AwsvpcConfiguration": {
+          "AssignPublicIp": "ENABLED",
+          "SecurityGroups": [
+            {
+              "Ref": "TaskSecurityGroup",
+            },
+            "sg-11223344",
+          ],
+          "Subnets": [
+            "subnet-11223344",
+            "subnet-55667788",
+          ],
+        },
+      },
+      "PlatformVersion": "1.4.0",
+      "PropagateTags": "TASK_DEFINITION",
+      "SchedulingStrategy": "REPLICA",
+      "ServiceName": "eden-0a59b4588884a8ed514f8621",
+      "Tags": [
+        {
+          "Key": "dev.eden.manager",
+          "Value": "eden",
+        },
+        {
+          "Key": "dev.eden.schema",
+          "Value": "1",
+        },
+        {
+          "Key": "dev.eden.provider",
+          "Value": "aws",
+        },
+        {
+          "Key": "dev.eden.project",
+          "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+        {
+          "Key": "dev.eden.environment",
+          "Value": "preview",
+        },
+        {
+          "Key": "dev.eden.name",
+          "Value": "example",
+        },
+        {
+          "Key": "dev.eden.instance",
+          "Value": "11111111-1111-4111-8111-111111111111",
+        },
+        {
+          "Key": "dev.eden.role",
+          "Value": "service",
+        },
+        {
+          "Key": "dev.eden.harness.manager",
+          "Value": "eden-aws-live",
+        },
+        {
+          "Key": "dev.eden.harness.run",
+          "Value": "55555555-5555-4555-8555-555555555555",
+        },
+        {
+          "Key": "dev.eden.harness.expires",
+          "Value": "2026-12-03T12:00:00.000Z",
+        },
+      ],
+      "TaskDefinition": {
+        "Ref": "ServiceDefinition",
+      },
+    },
+    "Type": "AWS::ECS::Service",
+  },
+  "ServiceDefinition": {
+    "Properties": {
+      "ContainerDefinitions": [
+        {
+          "Command": [
+            "serve",
+          ],
+          "EntryPoint": [
+            "node",
+            "--input-type=commonjs",
+            "-e",
+            "process.exit(0)",
+            "--",
+          ],
+          "Essential": true,
+          "Image": {
+            "Fn::Join": [
+              "",
+              [
+                {
+                  "Fn::GetAtt": [
+                    "Repository",
+                    "RepositoryUri",
+                  ],
+                },
+                "@",
+                "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              ],
+            ],
+          },
+          "LogConfiguration": {
+            "LogDriver": "awslogs",
+            "Options": {
+              "awslogs-group": {
+                "Ref": "LogGroup",
+              },
+              "awslogs-region": "us-east-1",
+              "awslogs-stream-prefix": "eve",
+            },
+          },
+          "MountPoints": [
+            {
+              "ContainerPath": "/workspace/.eve/sandbox-cache/just-bash/sessions",
+              "ReadOnly": false,
+              "SourceVolume": "sessions",
+            },
+          ],
+          "Name": "eve",
+          "PortMappings": [
+            {
+              "ContainerPort": 8080,
+              "Protocol": "tcp",
+            },
+          ],
+          "RestartPolicy": {
+            "Enabled": false,
+          },
+          "Secrets": [
+            {
+              "Name": "EVE_AUTH_TOKEN",
+              "ValueFrom": {
+                "Fn::Join": [
+                  "",
+                  [
+                    {
+                      "Ref": "RuntimeSecret",
+                    },
+                    ":EVE_AUTH_TOKEN::33333333-3333-4333-8333-333333333333",
+                  ],
+                ],
+              },
+            },
+            {
+              "Name": "WORKFLOW_POSTGRES_URL",
+              "ValueFrom": {
+                "Fn::Join": [
+                  "",
+                  [
+                    {
+                      "Ref": "RuntimeSecret",
+                    },
+                    ":WORKFLOW_POSTGRES_URL::33333333-3333-4333-8333-333333333333",
+                  ],
+                ],
+              },
+            },
+          ],
+          "StopTimeout": 30,
+          "WorkingDirectory": "/workspace",
+        },
+      ],
+      "Cpu": "256",
+      "ExecutionRoleArn": {
+        "Fn::GetAtt": [
+          "ExecutionRole",
+          "Arn",
+        ],
+      },
+      "Family": "eden-0a59b4588884a8ed514f8621-service",
+      "Memory": "512",
+      "NetworkMode": "awsvpc",
+      "RequiresCompatibilities": [
+        "FARGATE",
+      ],
+      "RuntimePlatform": {
+        "CpuArchitecture": "X86_64",
+        "OperatingSystemFamily": "LINUX",
+      },
+      "Tags": [
+        {
+          "Key": "dev.eden.manager",
+          "Value": "eden",
+        },
+        {
+          "Key": "dev.eden.schema",
+          "Value": "1",
+        },
+        {
+          "Key": "dev.eden.provider",
+          "Value": "aws",
+        },
+        {
+          "Key": "dev.eden.project",
+          "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        },
+        {
+          "Key": "dev.eden.environment",
+          "Value": "preview",
+        },
+        {
+          "Key": "dev.eden.name",
+          "Value": "example",
+        },
+        {
+          "Key": "dev.eden.instance",
+          "Value": "11111111-1111-4111-8111-111111111111",
+        },
+        {
+          "Key": "dev.eden.role",
+          "Value": "service",
+        },
+        {
+          "Key": "dev.eden.release",
+          "Value": "aws-22222222-2222-4222-8222-222222222222",
+        },
+        {
+          "Key": "dev.eden.harness.manager",
+          "Value": "eden-aws-live",
+        },
+        {
+          "Key": "dev.eden.harness.run",
+          "Value": "55555555-5555-4555-8555-555555555555",
+        },
+        {
+          "Key": "dev.eden.harness.expires",
+          "Value": "2026-12-03T12:00:00.000Z",
+        },
+      ],
+      "TaskRoleArn": {
+        "Fn::GetAtt": [
+          "TaskRole",
+          "Arn",
+        ],
+      },
+      "Volumes": [
+        {
+          "EFSVolumeConfiguration": {
+            "AuthorizationConfig": {
+              "AccessPointId": {
+                "Ref": "AccessPoint",
+              },
+              "IAM": "ENABLED",
+            },
+            "FilesystemId": {
+              "Ref": "FileSystem",
+            },
+            "TransitEncryption": "ENABLED",
+          },
+          "Name": "sessions",
+        },
+      ],
+    },
+    "Type": "AWS::ECS::TaskDefinition",
+  },
+  "disableRollback": true,
+  "outputs": {
+    "AccessPointId": {
+      "Value": {
+        "Ref": "AccessPoint",
+      },
+    },
+    "AlbDnsName": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Alb",
+          "DNSName",
+        ],
+      },
+    },
+    "ClusterArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Cluster",
+          "Arn",
+        ],
+      },
+    },
+    "ConnectivityTaskDefinitionArn": {
+      "Value": {
+        "Ref": "ConnectivityDefinition",
+      },
+    },
+    "DesiredCount": {
+      "Value": {
+        "Ref": "DesiredCount",
+      },
+    },
+    "ExecutionRoleArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "ExecutionRole",
+          "Arn",
+        ],
+      },
+    },
+    "FileSystemId": {
+      "Value": {
+        "Ref": "FileSystem",
+      },
+    },
+    "LogGroupName": {
+      "Value": {
+        "Ref": "LogGroup",
+      },
+    },
+    "MigrationTaskDefinitionArn": {
+      "Value": {
+        "Ref": "MigrationDefinition",
+      },
+    },
+    "OperationNonce": {
+      "Value": {
+        "Ref": "OperationNonce",
+      },
+    },
+    "RepositoryArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Repository",
+          "Arn",
+        ],
+      },
+    },
+    "RepositoryUri": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Repository",
+          "RepositoryUri",
+        ],
+      },
+    },
+    "RuntimeSecretArn": {
+      "Value": {
+        "Ref": "RuntimeSecret",
+      },
+    },
+    "ServiceArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Service",
+          "ServiceArn",
+        ],
+      },
+    },
+    "ServiceTaskDefinitionArn": {
+      "Value": {
+        "Ref": "ServiceDefinition",
+      },
+    },
+    "TargetGroupArn": {
+      "Value": {
+        "Ref": "TargetGroup",
+      },
+    },
+    "TaskRoleArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "TaskRole",
+          "Arn",
+        ],
+      },
+    },
+    "TaskSecurityGroupId": {
+      "Value": {
+        "Ref": "TaskSecurityGroup",
+      },
+    },
+  },
+  "parameters": [
+    {
+      "ParameterKey": "OperationNonce",
+      "UsePreviousValue": true,
+    },
+    {
+      "ParameterKey": "DesiredCount",
+      "ParameterValue": "0",
+    },
+  ],
+}
+`;
+
+exports[`renders stable, retained infrastructure and registers the candidate at zero > foundation 1`] = `
+{
+  "disableRollback": true,
+  "parameters": [
+    {
+      "ParameterKey": "OperationNonce",
+      "ParameterValue": "22222222-2222-4222-8222-222222222222",
+    },
+    {
+      "ParameterKey": "DesiredCount",
+      "ParameterValue": "0",
+    },
+  ],
+  "phase": "foundation",
+  "stackPolicy": {
+    "Statement": [
+      {
+        "Action": [
+          "Update:Modify",
+          "Update:Replace",
+          "Update:Delete",
+        ],
+        "Effect": "Allow",
+        "Principal": "*",
+        "Resource": "*",
+      },
+      {
+        "Action": [
+          "Update:Replace",
+          "Update:Delete",
+        ],
+        "Effect": "Deny",
+        "Principal": "*",
+        "Resource": [
+          "LogicalResourceId/Repository",
+          "LogicalResourceId/Cluster",
+          "LogicalResourceId/LogGroup",
+          "LogicalResourceId/RuntimeSecret",
+          "LogicalResourceId/ExecutionRole",
+          "LogicalResourceId/TaskRole",
+          "LogicalResourceId/TaskSecurityGroup",
+          "LogicalResourceId/AlbSecurityGroup",
+          "LogicalResourceId/TaskIngress",
+          "LogicalResourceId/EfsSecurityGroup",
+          "LogicalResourceId/FileSystem",
+          "LogicalResourceId/AccessPoint",
+          "LogicalResourceId/MountA",
+          "LogicalResourceId/MountB",
+          "LogicalResourceId/TaskMountPolicy",
+          "LogicalResourceId/Alb",
+          "LogicalResourceId/TargetGroup",
+          "LogicalResourceId/Listener",
+          "LogicalResourceId/Route",
+          "LogicalResourceId/Service",
+        ],
+      },
+    ],
+  },
+  "tags": [
+    {
+      "Key": "dev.eden.manager",
+      "Value": "eden",
+    },
+    {
+      "Key": "dev.eden.schema",
+      "Value": "1",
+    },
+    {
+      "Key": "dev.eden.provider",
+      "Value": "aws",
+    },
+    {
+      "Key": "dev.eden.project",
+      "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    },
+    {
+      "Key": "dev.eden.environment",
+      "Value": "preview",
+    },
+    {
+      "Key": "dev.eden.name",
+      "Value": "example",
+    },
+    {
+      "Key": "dev.eden.instance",
+      "Value": "11111111-1111-4111-8111-111111111111",
+    },
+    {
+      "Key": "dev.eden.role",
+      "Value": "stack",
+    },
+    {
+      "Key": "dev.eden.harness.manager",
+      "Value": "eden-aws-live",
+    },
+    {
+      "Key": "dev.eden.harness.run",
+      "Value": "55555555-5555-4555-8555-555555555555",
+    },
+    {
+      "Key": "dev.eden.harness.expires",
+      "Value": "2026-12-03T12:00:00.000Z",
+    },
+  ],
+  "template": {
+    "AWSTemplateFormatVersion": "2010-09-09",
+    "Description": "Eden AWS target foundation",
+    "Outputs": {
+      "AccessPointId": {
+        "Value": {
+          "Ref": "AccessPoint",
+        },
+      },
+      "AlbDnsName": {
+        "Value": {
+          "Fn::GetAtt": [
+            "Alb",
+            "DNSName",
+          ],
+        },
+      },
+      "ClusterArn": {
+        "Value": {
+          "Fn::GetAtt": [
+            "Cluster",
+            "Arn",
+          ],
+        },
+      },
+      "DesiredCount": {
+        "Value": {
+          "Ref": "DesiredCount",
+        },
+      },
+      "ExecutionRoleArn": {
+        "Value": {
+          "Fn::GetAtt": [
+            "ExecutionRole",
+            "Arn",
+          ],
+        },
+      },
+      "FileSystemId": {
+        "Value": {
+          "Ref": "FileSystem",
+        },
+      },
+      "LogGroupName": {
+        "Value": {
+          "Ref": "LogGroup",
+        },
+      },
+      "OperationNonce": {
+        "Value": {
+          "Ref": "OperationNonce",
+        },
+      },
+      "RepositoryArn": {
+        "Value": {
+          "Fn::GetAtt": [
+            "Repository",
+            "Arn",
+          ],
+        },
+      },
+      "RepositoryUri": {
+        "Value": {
+          "Fn::GetAtt": [
+            "Repository",
+            "RepositoryUri",
+          ],
+        },
+      },
+      "RuntimeSecretArn": {
+        "Value": {
+          "Ref": "RuntimeSecret",
+        },
+      },
+      "TargetGroupArn": {
+        "Value": {
+          "Ref": "TargetGroup",
+        },
+      },
+      "TaskRoleArn": {
+        "Value": {
+          "Fn::GetAtt": [
+            "TaskRole",
+            "Arn",
+          ],
+        },
+      },
+      "TaskSecurityGroupId": {
+        "Value": {
+          "Ref": "TaskSecurityGroup",
+        },
+      },
+    },
+    "Parameters": {
+      "DesiredCount": {
+        "AllowedValues": [
+          0,
+          1,
+        ],
+        "Type": "Number",
+      },
+      "OperationNonce": {
+        "AllowedPattern": "[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}",
+        "Type": "String",
+      },
+    },
+    "Resources": {
+      "AccessPoint": {
+        "Properties": {
+          "AccessPointTags": [
+            {
+              "Key": "dev.eden.manager",
+              "Value": "eden",
+            },
+            {
+              "Key": "dev.eden.schema",
+              "Value": "1",
+            },
+            {
+              "Key": "dev.eden.provider",
+              "Value": "aws",
+            },
+            {
+              "Key": "dev.eden.project",
+              "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "Key": "dev.eden.environment",
+              "Value": "preview",
+            },
+            {
+              "Key": "dev.eden.name",
+              "Value": "example",
+            },
+            {
+              "Key": "dev.eden.instance",
+              "Value": "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              "Key": "dev.eden.role",
+              "Value": "access-point",
+            },
+            {
+              "Key": "dev.eden.harness.manager",
+              "Value": "eden-aws-live",
+            },
+            {
+              "Key": "dev.eden.harness.run",
+              "Value": "55555555-5555-4555-8555-555555555555",
+            },
+            {
+              "Key": "dev.eden.harness.expires",
+              "Value": "2026-12-03T12:00:00.000Z",
+            },
+          ],
+          "FileSystemId": {
+            "Ref": "FileSystem",
+          },
+          "PosixUser": {
+            "Gid": "1000",
+            "Uid": "1000",
+          },
+          "RootDirectory": {
+            "CreationInfo": {
+              "OwnerGid": "1000",
+              "OwnerUid": "1000",
+              "Permissions": "0700",
+            },
+            "Path": "/eden",
+          },
+        },
+        "Type": "AWS::EFS::AccessPoint",
+      },
+      "Alb": {
+        "Properties": {
+          "IpAddressType": "ipv4",
+          "LoadBalancerAttributes": [
+            {
+              "Key": "idle_timeout.timeout_seconds",
+              "Value": "300",
+            },
+          ],
+          "Name": "eden-0a59b4588884a8ed514f8621",
+          "Scheme": "internet-facing",
+          "SecurityGroups": [
+            {
+              "Ref": "AlbSecurityGroup",
+            },
+          ],
+          "Subnets": [
+            "subnet-11223344",
+            "subnet-55667788",
+          ],
+          "Tags": [
+            {
+              "Key": "dev.eden.manager",
+              "Value": "eden",
+            },
+            {
+              "Key": "dev.eden.schema",
+              "Value": "1",
+            },
+            {
+              "Key": "dev.eden.provider",
+              "Value": "aws",
+            },
+            {
+              "Key": "dev.eden.project",
+              "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "Key": "dev.eden.environment",
+              "Value": "preview",
+            },
+            {
+              "Key": "dev.eden.name",
+              "Value": "example",
+            },
+            {
+              "Key": "dev.eden.instance",
+              "Value": "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              "Key": "dev.eden.role",
+              "Value": "alb",
+            },
+            {
+              "Key": "dev.eden.harness.manager",
+              "Value": "eden-aws-live",
+            },
+            {
+              "Key": "dev.eden.harness.run",
+              "Value": "55555555-5555-4555-8555-555555555555",
+            },
+            {
+              "Key": "dev.eden.harness.expires",
+              "Value": "2026-12-03T12:00:00.000Z",
+            },
+            {
+              "Key": "dev.eden.operation",
+              "Value": {
+                "Ref": "OperationNonce",
+              },
+            },
+          ],
+          "Type": "application",
+        },
+        "Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+      },
+      "AlbSecurityGroup": {
+        "Properties": {
+          "GroupDescription": "Eden public HTTPS load balancer",
+          "GroupName": "eden-0a59b4588884a8ed514f8621-alb",
+          "SecurityGroupEgress": [
+            {
+              "DestinationSecurityGroupId": {
+                "Ref": "TaskSecurityGroup",
+              },
+              "FromPort": 8080,
+              "IpProtocol": "tcp",
+              "ToPort": 8080,
+            },
+          ],
+          "SecurityGroupIngress": [
+            {
+              "CidrIp": "0.0.0.0/0",
+              "FromPort": 443,
+              "IpProtocol": "tcp",
+              "ToPort": 443,
+            },
+          ],
+          "Tags": [
+            {
+              "Key": "dev.eden.manager",
+              "Value": "eden",
+            },
+            {
+              "Key": "dev.eden.schema",
+              "Value": "1",
+            },
+            {
+              "Key": "dev.eden.provider",
+              "Value": "aws",
+            },
+            {
+              "Key": "dev.eden.project",
+              "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "Key": "dev.eden.environment",
+              "Value": "preview",
+            },
+            {
+              "Key": "dev.eden.name",
+              "Value": "example",
+            },
+            {
+              "Key": "dev.eden.instance",
+              "Value": "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              "Key": "dev.eden.role",
+              "Value": "alb-security-group",
+            },
+            {
+              "Key": "dev.eden.harness.manager",
+              "Value": "eden-aws-live",
+            },
+            {
+              "Key": "dev.eden.harness.run",
+              "Value": "55555555-5555-4555-8555-555555555555",
+            },
+            {
+              "Key": "dev.eden.harness.expires",
+              "Value": "2026-12-03T12:00:00.000Z",
+            },
+          ],
+          "VpcId": "vpc-11223344",
+        },
+        "Type": "AWS::EC2::SecurityGroup",
+      },
+      "Cluster": {
+        "Properties": {
+          "ClusterName": "eden-0a59b4588884a8ed514f8621",
+          "Tags": [
+            {
+              "Key": "dev.eden.manager",
+              "Value": "eden",
+            },
+            {
+              "Key": "dev.eden.schema",
+              "Value": "1",
+            },
+            {
+              "Key": "dev.eden.provider",
+              "Value": "aws",
+            },
+            {
+              "Key": "dev.eden.project",
+              "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "Key": "dev.eden.environment",
+              "Value": "preview",
+            },
+            {
+              "Key": "dev.eden.name",
+              "Value": "example",
+            },
+            {
+              "Key": "dev.eden.instance",
+              "Value": "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              "Key": "dev.eden.role",
+              "Value": "cluster",
+            },
+            {
+              "Key": "dev.eden.harness.manager",
+              "Value": "eden-aws-live",
+            },
+            {
+              "Key": "dev.eden.harness.run",
+              "Value": "55555555-5555-4555-8555-555555555555",
+            },
+            {
+              "Key": "dev.eden.harness.expires",
+              "Value": "2026-12-03T12:00:00.000Z",
+            },
+          ],
+        },
+        "Type": "AWS::ECS::Cluster",
+      },
+      "EfsSecurityGroup": {
+        "Properties": {
+          "GroupDescription": "Eden EFS mount targets",
+          "GroupName": "eden-0a59b4588884a8ed514f8621-efs",
+          "SecurityGroupEgress": [
+            {
+              "CidrIp": "255.255.255.255/32",
+              "FromPort": 252,
+              "IpProtocol": "icmp",
+              "ToPort": 86,
+            },
+          ],
+          "SecurityGroupIngress": [
+            {
+              "FromPort": 2049,
+              "IpProtocol": "tcp",
+              "SourceSecurityGroupId": {
+                "Ref": "TaskSecurityGroup",
+              },
+              "ToPort": 2049,
+            },
+          ],
+          "Tags": [
+            {
+              "Key": "dev.eden.manager",
+              "Value": "eden",
+            },
+            {
+              "Key": "dev.eden.schema",
+              "Value": "1",
+            },
+            {
+              "Key": "dev.eden.provider",
+              "Value": "aws",
+            },
+            {
+              "Key": "dev.eden.project",
+              "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "Key": "dev.eden.environment",
+              "Value": "preview",
+            },
+            {
+              "Key": "dev.eden.name",
+              "Value": "example",
+            },
+            {
+              "Key": "dev.eden.instance",
+              "Value": "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              "Key": "dev.eden.role",
+              "Value": "efs-security-group",
+            },
+            {
+              "Key": "dev.eden.harness.manager",
+              "Value": "eden-aws-live",
+            },
+            {
+              "Key": "dev.eden.harness.run",
+              "Value": "55555555-5555-4555-8555-555555555555",
+            },
+            {
+              "Key": "dev.eden.harness.expires",
+              "Value": "2026-12-03T12:00:00.000Z",
+            },
+          ],
+          "VpcId": "vpc-11223344",
+        },
+        "Type": "AWS::EC2::SecurityGroup",
+      },
+      "ExecutionRole": {
+        "Properties": {
+          "AssumeRolePolicyDocument": {
+            "Statement": [
+              {
+                "Action": "sts:AssumeRole",
+                "Condition": {
+                  "ArnLike": {
+                    "aws:SourceArn": "arn:aws:ecs:us-east-1:123456789012:*",
+                  },
+                  "StringEquals": {
+                    "aws:SourceAccount": "123456789012",
+                  },
+                },
+                "Effect": "Allow",
+                "Principal": {
+                  "Service": "ecs-tasks.amazonaws.com",
+                },
+              },
+            ],
+            "Version": "2012-10-17",
+          },
+          "Policies": [
+            {
+              "PolicyDocument": {
+                "Statement": [
+                  {
+                    "Action": [
+                      "ecr:GetAuthorizationToken",
+                    ],
+                    "Condition": {
+                      "StringEquals": {
+                        "aws:RequestedRegion": "us-east-1",
+                      },
+                    },
+                    "Effect": "Allow",
+                    "Resource": "*",
+                  },
+                  {
+                    "Action": [
+                      "ecr:BatchGetImage",
+                      "ecr:GetDownloadUrlForLayer",
+                      "ecr:BatchCheckLayerAvailability",
+                    ],
+                    "Effect": "Allow",
+                    "Resource": {
+                      "Fn::GetAtt": [
+                        "Repository",
+                        "Arn",
+                      ],
+                    },
+                  },
+                  {
+                    "Action": [
+                      "logs:CreateLogStream",
+                      "logs:PutLogEvents",
+                    ],
+                    "Effect": "Allow",
+                    "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:log-stream:*",
+                  },
+                  {
+                    "Action": [
+                      "secretsmanager:GetSecretValue",
+                    ],
+                    "Effect": "Allow",
+                    "Resource": {
+                      "Ref": "RuntimeSecret",
+                    },
+                  },
+                ],
+                "Version": "2012-10-17",
+              },
+              "PolicyName": "eden-execution",
+            },
+          ],
+          "RoleName": "eden-0a59b4588884a8ed514f8621-execution",
+          "Tags": [
+            {
+              "Key": "dev.eden.manager",
+              "Value": "eden",
+            },
+            {
+              "Key": "dev.eden.schema",
+              "Value": "1",
+            },
+            {
+              "Key": "dev.eden.provider",
+              "Value": "aws",
+            },
+            {
+              "Key": "dev.eden.project",
+              "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "Key": "dev.eden.environment",
+              "Value": "preview",
+            },
+            {
+              "Key": "dev.eden.name",
+              "Value": "example",
+            },
+            {
+              "Key": "dev.eden.instance",
+              "Value": "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              "Key": "dev.eden.role",
+              "Value": "execution-role",
+            },
+            {
+              "Key": "dev.eden.harness.manager",
+              "Value": "eden-aws-live",
+            },
+            {
+              "Key": "dev.eden.harness.run",
+              "Value": "55555555-5555-4555-8555-555555555555",
+            },
+            {
+              "Key": "dev.eden.harness.expires",
+              "Value": "2026-12-03T12:00:00.000Z",
+            },
+          ],
+        },
+        "Type": "AWS::IAM::Role",
+      },
+      "FileSystem": {
+        "DeletionPolicy": "Retain",
+        "Properties": {
+          "Encrypted": true,
+          "FileSystemPolicy": {
+            "Statement": [
+              {
+                "Action": [
+                  "elasticfilesystem:ClientRootAccess",
+                ],
+                "Effect": "Deny",
+                "Principal": "*",
+                "Resource": "*",
+              },
+              {
+                "Action": [
+                  "elasticfilesystem:ClientMount",
+                  "elasticfilesystem:ClientWrite",
+                ],
+                "Condition": {
+                  "Bool": {
+                    "aws:SecureTransport": "false",
+                  },
+                },
+                "Effect": "Deny",
+                "Principal": "*",
+                "Resource": "*",
+              },
+              {
+                "Action": [
+                  "elasticfilesystem:ClientMount",
+                  "elasticfilesystem:ClientWrite",
+                ],
+                "Condition": {
+                  "ArnNotEquals": {
+                    "aws:PrincipalArn": {
+                      "Fn::GetAtt": [
+                        "TaskRole",
+                        "Arn",
+                      ],
+                    },
+                  },
+                },
+                "Effect": "Deny",
+                "Principal": "*",
+                "Resource": "*",
+              },
+            ],
+            "Version": "2012-10-17",
+          },
+          "FileSystemTags": [
+            {
+              "Key": "dev.eden.manager",
+              "Value": "eden",
+            },
+            {
+              "Key": "dev.eden.schema",
+              "Value": "1",
+            },
+            {
+              "Key": "dev.eden.provider",
+              "Value": "aws",
+            },
+            {
+              "Key": "dev.eden.project",
+              "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "Key": "dev.eden.environment",
+              "Value": "preview",
+            },
+            {
+              "Key": "dev.eden.name",
+              "Value": "example",
+            },
+            {
+              "Key": "dev.eden.instance",
+              "Value": "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              "Key": "dev.eden.role",
+              "Value": "file-system",
+            },
+            {
+              "Key": "dev.eden.harness.manager",
+              "Value": "eden-aws-live",
+            },
+            {
+              "Key": "dev.eden.harness.run",
+              "Value": "55555555-5555-4555-8555-555555555555",
+            },
+            {
+              "Key": "dev.eden.harness.expires",
+              "Value": "2026-12-03T12:00:00.000Z",
+            },
+          ],
+          "PerformanceMode": "generalPurpose",
+          "ThroughputMode": "bursting",
+        },
+        "Type": "AWS::EFS::FileSystem",
+        "UpdateReplacePolicy": "Retain",
+      },
+      "Listener": {
+        "Properties": {
+          "Certificates": [
+            {
+              "CertificateArn": "arn:aws:acm:us-east-1:123456789012:certificate/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+          ],
+          "DefaultActions": [
+            {
+              "FixedResponseConfig": {
+                "ContentType": "text/plain",
+                "StatusCode": "404",
+              },
+              "Type": "fixed-response",
+            },
+          ],
+          "LoadBalancerArn": {
+            "Ref": "Alb",
+          },
+          "Port": 443,
+          "Protocol": "HTTPS",
+          "SslPolicy": "ELBSecurityPolicy-TLS13-1-2-2021-06",
+        },
+        "Type": "AWS::ElasticLoadBalancingV2::Listener",
+      },
+      "LogGroup": {
+        "DeletionPolicy": "Retain",
+        "Properties": {
+          "LogGroupName": "/eden/aws/eden-0a59b4588884a8ed514f8621",
+          "RetentionInDays": 7,
+          "Tags": [
+            {
+              "Key": "dev.eden.manager",
+              "Value": "eden",
+            },
+            {
+              "Key": "dev.eden.schema",
+              "Value": "1",
+            },
+            {
+              "Key": "dev.eden.provider",
+              "Value": "aws",
+            },
+            {
+              "Key": "dev.eden.project",
+              "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "Key": "dev.eden.environment",
+              "Value": "preview",
+            },
+            {
+              "Key": "dev.eden.name",
+              "Value": "example",
+            },
+            {
+              "Key": "dev.eden.instance",
+              "Value": "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              "Key": "dev.eden.role",
+              "Value": "log-group",
+            },
+            {
+              "Key": "dev.eden.harness.manager",
+              "Value": "eden-aws-live",
+            },
+            {
+              "Key": "dev.eden.harness.run",
+              "Value": "55555555-5555-4555-8555-555555555555",
+            },
+            {
+              "Key": "dev.eden.harness.expires",
+              "Value": "2026-12-03T12:00:00.000Z",
+            },
+          ],
+        },
+        "Type": "AWS::Logs::LogGroup",
+        "UpdateReplacePolicy": "Retain",
+      },
+      "MountA": {
+        "Properties": {
+          "FileSystemId": {
+            "Ref": "FileSystem",
+          },
+          "SecurityGroups": [
+            {
+              "Ref": "EfsSecurityGroup",
+            },
+          ],
+          "SubnetId": "subnet-11223344",
+        },
+        "Type": "AWS::EFS::MountTarget",
+      },
+      "MountB": {
+        "Properties": {
+          "FileSystemId": {
+            "Ref": "FileSystem",
+          },
+          "SecurityGroups": [
+            {
+              "Ref": "EfsSecurityGroup",
+            },
+          ],
+          "SubnetId": "subnet-55667788",
+        },
+        "Type": "AWS::EFS::MountTarget",
+      },
+      "Repository": {
+        "Properties": {
+          "EmptyOnDelete": false,
+          "ImageTagMutability": "IMMUTABLE",
+          "RepositoryName": "eden-0a59b4588884a8ed514f8621",
+          "Tags": [
+            {
+              "Key": "dev.eden.manager",
+              "Value": "eden",
+            },
+            {
+              "Key": "dev.eden.schema",
+              "Value": "1",
+            },
+            {
+              "Key": "dev.eden.provider",
+              "Value": "aws",
+            },
+            {
+              "Key": "dev.eden.project",
+              "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "Key": "dev.eden.environment",
+              "Value": "preview",
+            },
+            {
+              "Key": "dev.eden.name",
+              "Value": "example",
+            },
+            {
+              "Key": "dev.eden.instance",
+              "Value": "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              "Key": "dev.eden.role",
+              "Value": "repository",
+            },
+            {
+              "Key": "dev.eden.harness.manager",
+              "Value": "eden-aws-live",
+            },
+            {
+              "Key": "dev.eden.harness.run",
+              "Value": "55555555-5555-4555-8555-555555555555",
+            },
+            {
+              "Key": "dev.eden.harness.expires",
+              "Value": "2026-12-03T12:00:00.000Z",
+            },
+          ],
+        },
+        "Type": "AWS::ECR::Repository",
+      },
+      "Route": {
+        "Properties": {
+          "Actions": [
+            {
+              "TargetGroupArn": {
+                "Ref": "TargetGroup",
+              },
+              "Type": "forward",
+            },
+          ],
+          "Conditions": [
+            {
+              "Field": "host-header",
+              "HostHeaderConfig": {
+                "Values": [
+                  "eve.example.test",
+                ],
+              },
+            },
+            {
+              "Field": "path-pattern",
+              "PathPatternConfig": {
+                "Values": [
+                  "/eve/v1/*",
+                ],
+              },
+            },
+          ],
+          "ListenerArn": {
+            "Ref": "Listener",
+          },
+          "Priority": 1,
+        },
+        "Type": "AWS::ElasticLoadBalancingV2::ListenerRule",
+      },
+      "RuntimeSecret": {
+        "Properties": {
+          "Name": "eden/aws/eden-0a59b4588884a8ed514f8621",
+          "Tags": [
+            {
+              "Key": "dev.eden.manager",
+              "Value": "eden",
+            },
+            {
+              "Key": "dev.eden.schema",
+              "Value": "1",
+            },
+            {
+              "Key": "dev.eden.provider",
+              "Value": "aws",
+            },
+            {
+              "Key": "dev.eden.project",
+              "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "Key": "dev.eden.environment",
+              "Value": "preview",
+            },
+            {
+              "Key": "dev.eden.name",
+              "Value": "example",
+            },
+            {
+              "Key": "dev.eden.instance",
+              "Value": "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              "Key": "dev.eden.role",
+              "Value": "runtime-secret",
+            },
+            {
+              "Key": "dev.eden.harness.manager",
+              "Value": "eden-aws-live",
+            },
+            {
+              "Key": "dev.eden.harness.run",
+              "Value": "55555555-5555-4555-8555-555555555555",
+            },
+            {
+              "Key": "dev.eden.harness.expires",
+              "Value": "2026-12-03T12:00:00.000Z",
+            },
+          ],
+        },
+        "Type": "AWS::SecretsManager::Secret",
+      },
+      "TargetGroup": {
+        "Properties": {
+          "HealthCheckPath": "/eve/v1/health",
+          "IpAddressType": "ipv4",
+          "Matcher": {
+            "HttpCode": "200",
+          },
+          "Name": "eden-0a59b4588884a8ed514f8621",
+          "Port": 8080,
+          "Protocol": "HTTP",
+          "Tags": [
+            {
+              "Key": "dev.eden.manager",
+              "Value": "eden",
+            },
+            {
+              "Key": "dev.eden.schema",
+              "Value": "1",
+            },
+            {
+              "Key": "dev.eden.provider",
+              "Value": "aws",
+            },
+            {
+              "Key": "dev.eden.project",
+              "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "Key": "dev.eden.environment",
+              "Value": "preview",
+            },
+            {
+              "Key": "dev.eden.name",
+              "Value": "example",
+            },
+            {
+              "Key": "dev.eden.instance",
+              "Value": "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              "Key": "dev.eden.role",
+              "Value": "target-group",
+            },
+            {
+              "Key": "dev.eden.harness.manager",
+              "Value": "eden-aws-live",
+            },
+            {
+              "Key": "dev.eden.harness.run",
+              "Value": "55555555-5555-4555-8555-555555555555",
+            },
+            {
+              "Key": "dev.eden.harness.expires",
+              "Value": "2026-12-03T12:00:00.000Z",
+            },
+          ],
+          "TargetType": "ip",
+          "VpcId": "vpc-11223344",
+        },
+        "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      },
+      "TaskIngress": {
+        "Properties": {
+          "FromPort": 8080,
+          "GroupId": {
+            "Ref": "TaskSecurityGroup",
+          },
+          "IpProtocol": "tcp",
+          "SourceSecurityGroupId": {
+            "Ref": "AlbSecurityGroup",
+          },
+          "ToPort": 8080,
+        },
+        "Type": "AWS::EC2::SecurityGroupIngress",
+      },
+      "TaskMountPolicy": {
+        "Properties": {
+          "PolicyDocument": {
+            "Statement": [
+              {
+                "Action": [
+                  "elasticfilesystem:ClientMount",
+                  "elasticfilesystem:ClientWrite",
+                ],
+                "Condition": {
+                  "Bool": {
+                    "elasticfilesystem:AccessedViaMountTarget": "true",
+                  },
+                  "StringEquals": {
+                    "elasticfilesystem:AccessPointArn": {
+                      "Fn::GetAtt": [
+                        "AccessPoint",
+                        "Arn",
+                      ],
+                    },
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": {
+                  "Fn::GetAtt": [
+                    "FileSystem",
+                    "Arn",
+                  ],
+                },
+              },
+            ],
+            "Version": "2012-10-17",
+          },
+          "PolicyName": "eden-sessions",
+          "RoleName": {
+            "Ref": "TaskRole",
+          },
+        },
+        "Type": "AWS::IAM::RolePolicy",
+      },
+      "TaskRole": {
+        "Properties": {
+          "AssumeRolePolicyDocument": {
+            "Statement": [
+              {
+                "Action": "sts:AssumeRole",
+                "Condition": {
+                  "ArnLike": {
+                    "aws:SourceArn": "arn:aws:ecs:us-east-1:123456789012:*",
+                  },
+                  "StringEquals": {
+                    "aws:SourceAccount": "123456789012",
+                  },
+                },
+                "Effect": "Allow",
+                "Principal": {
+                  "Service": "ecs-tasks.amazonaws.com",
+                },
+              },
+            ],
+            "Version": "2012-10-17",
+          },
+          "RoleName": "eden-0a59b4588884a8ed514f8621-task",
+          "Tags": [
+            {
+              "Key": "dev.eden.manager",
+              "Value": "eden",
+            },
+            {
+              "Key": "dev.eden.schema",
+              "Value": "1",
+            },
+            {
+              "Key": "dev.eden.provider",
+              "Value": "aws",
+            },
+            {
+              "Key": "dev.eden.project",
+              "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "Key": "dev.eden.environment",
+              "Value": "preview",
+            },
+            {
+              "Key": "dev.eden.name",
+              "Value": "example",
+            },
+            {
+              "Key": "dev.eden.instance",
+              "Value": "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              "Key": "dev.eden.role",
+              "Value": "task-role",
+            },
+            {
+              "Key": "dev.eden.harness.manager",
+              "Value": "eden-aws-live",
+            },
+            {
+              "Key": "dev.eden.harness.run",
+              "Value": "55555555-5555-4555-8555-555555555555",
+            },
+            {
+              "Key": "dev.eden.harness.expires",
+              "Value": "2026-12-03T12:00:00.000Z",
+            },
+          ],
+        },
+        "Type": "AWS::IAM::Role",
+      },
+      "TaskSecurityGroup": {
+        "Properties": {
+          "GroupDescription": "Eden Fargate task network",
+          "GroupName": "eden-0a59b4588884a8ed514f8621-task",
+          "SecurityGroupEgress": [
+            {
+              "CidrIp": "0.0.0.0/0",
+              "IpProtocol": "-1",
+            },
+          ],
+          "Tags": [
+            {
+              "Key": "dev.eden.manager",
+              "Value": "eden",
+            },
+            {
+              "Key": "dev.eden.schema",
+              "Value": "1",
+            },
+            {
+              "Key": "dev.eden.provider",
+              "Value": "aws",
+            },
+            {
+              "Key": "dev.eden.project",
+              "Value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "Key": "dev.eden.environment",
+              "Value": "preview",
+            },
+            {
+              "Key": "dev.eden.name",
+              "Value": "example",
+            },
+            {
+              "Key": "dev.eden.instance",
+              "Value": "11111111-1111-4111-8111-111111111111",
+            },
+            {
+              "Key": "dev.eden.role",
+              "Value": "task-security-group",
+            },
+            {
+              "Key": "dev.eden.harness.manager",
+              "Value": "eden-aws-live",
+            },
+            {
+              "Key": "dev.eden.harness.run",
+              "Value": "55555555-5555-4555-8555-555555555555",
+            },
+            {
+              "Key": "dev.eden.harness.expires",
+              "Value": "2026-12-03T12:00:00.000Z",
+            },
+          ],
+          "VpcId": "vpc-11223344",
+        },
+        "Type": "AWS::EC2::SecurityGroup",
+      },
+    },
+  },
+}
+`;

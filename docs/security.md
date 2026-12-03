@@ -564,6 +564,26 @@ telemetry for that run and changes nothing.
 The collector cannot tell an Eden install from anyone else posting the same
 shape, so its counts are not authenticated.
 
+## AWS template security boundary (internal)
+
+The AWS templates are not an exposed deployment target. They use private ECR
+and reference secret keys by version in ECS. They contain no runtime values,
+and the migration and connectivity task definitions receive only the database
+variable. The execution role can read the target secret to inject it. The
+serving task role can mount and write only its conversation file system through
+its access point. One-shot jobs have no task role or file system mount.
+
+A deployer can indirectly access runtime secrets by replacing application
+code. AWS administrators can read or change resources they already control.
+Application stdout and stderr are outside Eden's redaction. In bounded mode,
+the CloudFormation service role and both ECS roles require separately approved
+permissions boundaries. The deployer policies cannot edit those boundaries.
+
+Each target needs a dedicated Postgres database. The session lock used by
+participating processes is not a hard distributed fence. The AWS template
+does not manage the database, VPC, subnets, client security group, certificate,
+or DNS. Destroy retains the conversation file system and seven days of logs.
+
 ## What Eden changes in Eve
 
 Nothing. Eden builds your project and Eve's own files as they are; it patches

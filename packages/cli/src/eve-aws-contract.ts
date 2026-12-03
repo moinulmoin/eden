@@ -1,0 +1,213 @@
+import { createHash } from "node:crypto";
+
+import type { EvePreflightCheck, EvePreflightWarning } from "./eve-control-plane.js";
+import { EVE_NAME_PATTERN, EveCliError, type EveCliDiagnostic, type EveCliEnvironment, type EveCliExecutionRequest } from "./eve.js";
+
+export const AWS_SESSIONS_PATH = "/workspace/.eve/sandbox-cache/just-bash/sessions";
+export const AWS_DIGEST = /^sha256:[a-f0-9]{64}$/u;
+export const AWS_UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
+export const AWS_PROJECT_ID = /^[a-f0-9]{64}$/u;
+export const AWS_GENERATION_ID = /^aws-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
+export const AWS_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+
+const REMEDIATIONS = {
+  EVE_AWS_ACCESS_FAILED: "Restore the selected AWS credentials and local Docker access, then rerun preflight.",
+  EVE_AWS_CONFIG_INVALID: "Correct the named field in the nonsecret AWS config and retry.",
+  EVE_AWS_DATABASE_SHARED: "Give this target its own database or stop the independently proved other target before retrying.",
+  EVE_AWS_DATA_RETAINED: "Review the listed file systems, logs and external resources; remove them separately only if no longer needed.",
+  EVE_AWS_DNS_PENDING: "Set the returned DNS-only CNAME and verify the hostname.",
+  EVE_AWS_DRIFT: "Restore the recorded resource configuration or reconcile the listed native IDs before retrying.",
+  EVE_AWS_FENCE_FAILED: "Keep the service down and check the recorded task and direct Postgres connection before retrying.",
+  EVE_AWS_NETWORK_INVALID: "Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight.",
+  EVE_AWS_OWNERSHIP_UNPROVEN: "Preserve local receipts and reconcile the exact stack and resources before retrying.",
+  EVE_AWS_POSTGRES_UNAVAILABLE: "Supply a direct TLS Postgres endpoint reachable from both task subnets, then deploy again.",
+  EVE_AWS_SCOPE_MISMATCH: "Select the recorded AWS account, region and role before retrying.",
+  EVE_AWS_WORLD_REQUIRED: "Configure compiled @workflow/world-postgres paired with Eve and rerun preflight.",
+} as const;
+
+export type AwsCode = keyof typeof REMEDIATIONS;
+
+export const AWS_CHECK = {
+  access: "AWS-ACCESS",
+  world: "AWS-WORLD",
+  network: "AWS-NETWORK",
+  ownership: "AWS-OWNERSHIP",
+  fence: "AWS-FENCE",
+  serving: "AWS-SERVING",
+} as const;
+
+export function awsFailure(code: AwsCode, message: string): EveCliError {
+  return new EveCliError({ code, message, source: "aws", remediation: REMEDIATIONS[code] });
+}
+
+export function awsWarning(id: "EVE_AWS_DNS_PENDING" | "EVE_AWS_DATA_RETAINED", message: string): EvePreflightWarning {
+  return { id, message, remediation: REMEDIATIONS[id] };
+}
+
+export type AwsSelector = Pick<EveCliExecutionRequest, "projectRoot" | "environment" | "name">;
+
+export interface AwsTargetIdentity extends Omit<AwsSelector, "projectRoot"> {
+  readonly projectId: string;
+  readonly instance: string;
+}
+
+export interface AwsHarnessTags {
+  readonly runId: string;
+  readonly expiresAt: string;
+}
+
+export interface AwsHarnessOptions {
+  readonly harnessTags?: AwsHarnessTags;
+  readonly harnessMemoryMiB?: 512 | 1024;
+}
+
+export function validateAwsHarnessOptions({ harnessTags, harnessMemoryMiB }: AwsHarnessOptions): void {
+  if (harnessMemoryMiB !== undefined &&
+      (harnessTags === undefined || (harnessMemoryMiB !== 512 && harnessMemoryMiB !== 1024))) {
+    throw awsFailure("EVE_AWS_CONFIG_INVALID", "The internal AWS harness memory override requires valid harness tags and 512 or 1024 MiB.");
+  }
+  if (harnessTags === undefined) return;
+  if (harnessTags === null || typeof harnessTags !== "object" || typeof harnessTags.runId !== "string" ||
+      typeof harnessTags.expiresAt !== "string") {
+    throw awsFailure("EVE_AWS_CONFIG_INVALID", "The internal AWS harness requires a run UUID and canonical UTC expiry.");
+  }
+  const expires = Date.parse(harnessTags.expiresAt);
+  if (Object.keys(harnessTags).length !== 2 || !AWS_UUID.test(harnessTags.runId) ||
+      !Number.isFinite(expires) || new Date(expires).toISOString() !== harnessTags.expiresAt) {
+    throw awsFailure("EVE_AWS_CONFIG_INVALID", "The internal AWS harness requires a run UUID and canonical UTC expiry.");
+  }
+}
+
+export function assertAwsSelector({ environment, name }: Pick<AwsSelector, "environment" | "name">): void {
+  if ((environment !== "preview" && environment !== "production") || !EVE_NAME_PATTERN.test(name)) {
+    throw awsFailure("EVE_AWS_CONFIG_INVALID", "The AWS target needs a valid environment and name.");
+  }
+}
+
+export function awsProjectId(projectRoot: string): string {
+  return createHash("sha256").update(projectRoot).digest("hex");
+}
+
+export function awsResourceNames(selector: Pick<AwsSelector, "environment" | "name">) {
+  assertAwsSelector(selector);
+  const key = awsProjectId(`${selector.environment}\n${selector.name}`).slice(0, 24);
+  const stem = `eden-${key}`;
+  return {
+    stack: stem,
+    repository: stem,
+    cluster: stem,
+    service: stem,
+    loadBalancer: stem,
+    targetGroup: stem,
+    executionRole: `${stem}-execution`,
+    taskRole: `${stem}-task`,
+    logGroup: `/eden/aws/${stem}`,
+    secret: `eden/aws/${stem}`,
+    serviceFamily: `${stem}-service`,
+    connectivityFamily: `${stem}-connectivity`,
+    migrationFamily: `${stem}-migration`,
+    albSecurityGroup: `${stem}-alb`,
+    taskSecurityGroup: `${stem}-task`,
+    efsSecurityGroup: `${stem}-efs`,
+  };
+}
+
+export function awsIdentityTags(identity: AwsTargetIdentity): Readonly<Record<string, string>> {
+  assertAwsSelector(identity);
+  if (!AWS_PROJECT_ID.test(identity.projectId) || !AWS_UUID.test(identity.instance)) {
+    throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", "The AWS target identity is not a project digest and target UUID.");
+  }
+  return {
+    "dev.eden.manager": "eden",
+    "dev.eden.schema": "1",
+    "dev.eden.provider": "aws",
+    "dev.eden.project": identity.projectId,
+    "dev.eden.environment": identity.environment,
+    "dev.eden.name": identity.name,
+    "dev.eden.instance": identity.instance,
+  };
+}
+
+export function awsTags(
+  identity: AwsTargetIdentity,
+  role: string,
+  release?: string,
+  harnessTags?: AwsHarnessTags,
+): Readonly<Record<string, string>> {
+  if (!/^[a-z]+(?:-[a-z]+)*$/u.test(role) || (release !== undefined && !AWS_GENERATION_ID.test(release))) {
+    throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", "The AWS resource role or release identifier is invalid.");
+  }
+  validateAwsHarnessOptions(harnessTags === undefined ? {} : { harnessTags });
+  return {
+    ...awsIdentityTags(identity),
+    "dev.eden.role": role,
+    ...(release === undefined ? {} : { "dev.eden.release": release }),
+    ...(harnessTags === undefined ? {} : {
+      "dev.eden.harness.manager": "eden-aws-live",
+      "dev.eden.harness.run": harnessTags.runId,
+      "dev.eden.harness.expires": harnessTags.expiresAt,
+    }),
+  };
+}
+
+export interface AwsCandidateSummary {
+  readonly generationId: string;
+  readonly sourceDigest: string;
+  readonly outputDigest: string;
+  readonly imageDigest?: string;
+}
+
+export interface AwsDeployment {
+  readonly status: "deployed";
+  readonly origin: string;
+  readonly dns: {
+    readonly status: "verified" | "pending";
+    readonly record: { readonly name: string; readonly type: "CNAME"; readonly value: string };
+  };
+  readonly stackId: string;
+  readonly taskDefinitionArn: string;
+  readonly taskArn: string;
+  readonly imageDigest: string;
+}
+
+export interface AwsRetainedItem {
+  readonly id: string;
+  readonly reason: string;
+}
+
+interface AwsResultBase {
+  readonly target: "aws";
+  readonly checks: readonly EvePreflightCheck[];
+  readonly warnings: readonly EvePreflightWarning[];
+}
+
+interface AwsRefusal {
+  readonly ok: false;
+  readonly environment: EveCliEnvironment | null;
+  readonly name: string | null;
+  readonly error: {
+    readonly code: string;
+    readonly message: string;
+    readonly remediation: string;
+    readonly source: string;
+    readonly diagnostics: readonly EveCliDiagnostic[];
+  };
+}
+
+interface AwsSuccess {
+  readonly ok: true;
+  readonly environment: EveCliEnvironment;
+  readonly name: string;
+}
+
+export type AwsCommandResult = AwsResultBase & (
+  | ({ readonly command: "eden preflight"; readonly candidate: AwsCandidateSummary } & AwsSuccess)
+  | ({ readonly command: "eden deploy"; readonly candidate: AwsCandidateSummary; readonly deployment: AwsDeployment; readonly retained: readonly AwsRetainedItem[] } & AwsSuccess)
+  | ({ readonly command: "eden destroy"; readonly status: "destroyed" | "absent"; readonly retained: readonly AwsRetainedItem[] } & AwsSuccess)
+  | ({ readonly command: "eden preflight"; readonly candidate: AwsCandidateSummary | null } & AwsRefusal)
+  | ({ readonly command: "eden deploy"; readonly candidate: AwsCandidateSummary | null } & (
+    { readonly deployment?: never; readonly retained?: never } |
+    { readonly deployment: AwsDeployment; readonly retained: readonly AwsRetainedItem[] }
+  ) & AwsRefusal)
+  | ({ readonly command: "eden destroy"; readonly status: "failed" | "indeterminate"; readonly retained: readonly AwsRetainedItem[] } & AwsRefusal)
+);
