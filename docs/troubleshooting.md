@@ -2109,8 +2109,8 @@ If a running deployment starts logging `ECONNREFUSED` after an OrbStack
 restart, check whether Postgres is still listening at the address and port
 in `WORKFLOW_POSTGRES_URL`. Publish a fixed host port (for example,
 `--publish 127.0.0.1:32797:5432`) because a random port can change on restart.
-In the soak, restoring Postgres to its original endpoint let the agent
-container retry and recover on its own.
+In a test on OrbStack, restoring Postgres to its original address and port
+let the agent container retry and recover on its own.
 
 ### `EVE_DOCKER_DATABASE_SHARED`
 

@@ -182,8 +182,8 @@ AGENT_AUTH_TOKEN=<a long random string>
 ```
 
 Use a direct, unpooled database URL and verify it from a container, where
-`127.0.0.1` is not the Docker host. In the OrbStack soak, the agent
-container retried on its own and became ready 59.5 seconds after Postgres
+`127.0.0.1` is not the Docker host. In a test on OrbStack, the agent
+container retried on its own and was ready about a minute after Postgres
 was reachable again at the original address and port.
 
 From the Eve project root, run preflight and deploy with Eden from npm:
