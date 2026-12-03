@@ -61,7 +61,7 @@ export class Docker {
     if (capabilities) {
       const version = /^(\d+)\.\d+\.\d+(?:[-+][\w.+-]+)?$/u.exec(info.ServerVersion);
       requireThat(version && Number(version[1]) >= 28 && !/(?:rc|beta|alpha|dev)/iu.test(info.ServerVersion) &&
-        info.MemoryLimit === true && info.SwapLimit === true && info.PidsLimit === true && info.CPUCfsQuota === true &&
+        info.MemoryLimit === true && info.SwapLimit === true && info.PidsLimit === true && info.CpuCfsQuota === true &&
         info.SecurityOptions?.some((item) => /^name=seccomp,profile=(?:builtin|default)$/u.test(item)), "POLICY",
       "The engine lacks the supported version, default seccomp, or a required cgroup limit.");
     }

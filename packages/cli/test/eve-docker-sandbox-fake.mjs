@@ -52,7 +52,7 @@ export async function fakeEngine(socketPath) {
       if (!url.pathname.startsWith(api)) return marshal(res, 404);
       if (req.method === "GET" && path === "/info") return marshal(res, 200, {
         ID: pinned, OSType: "linux", ServerVersion: "28.5.2", MemoryLimit: true, SwapLimit: true, PidsLimit: true,
-        CPUCfsQuota: true, SecurityOptions: ["name=seccomp,profile=builtin"],
+        CpuCfsQuota: true, SecurityOptions: ["name=seccomp,profile=builtin"],
       });
       if (req.method === "GET" && path === `/images/${workerImage}/json`) {
         return marshal(res, 200, { Id: workerImage, Os: "linux", Config: { Env: imageEnv, Labels: {} } });
