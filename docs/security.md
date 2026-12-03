@@ -602,6 +602,14 @@ or DNS. Destroy retains the conversation file system and seven days of logs.
 Nothing. Eden builds your project and Eve's own files as they are; it patches
 neither.
 
+## AWS container logs
+
+The AWS wrapper reads its database URL from the task environment, not its
+arguments. It emits fixed fence markers without raw database errors and
+discards the World setup script's output because it includes connection
+details. Eve's own stdout and stderr are not redacted by the wrapper.
+Authorized AWS administrators can access task secrets.
+
 ## The Eden packages
 
 `@moinulmoin/eden` and its companion packages are published to npm from

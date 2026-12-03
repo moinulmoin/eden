@@ -2151,6 +2151,22 @@ Docker commands.
 | `EVE_AWS_DNS_PENDING` | Set the returned DNS-only CNAME and verify the hostname. Eden proved the load balancer worked, not that the public name worked. |
 | `EVE_AWS_DATA_RETAINED` | Review the listed file systems, logs and external resources. Remove them separately only if no longer needed. Retained AWS resources can still cost money. |
 
+## AWS container fence
+
+### `EVE_AWS_FENCE_FAILED`
+
+Keep the service down. Check the recorded task and its direct
+`WORKFLOW_POSTGRES_URL` before retrying. Use a URL with
+`sslmode=verify-full` and a certificate trusted by the task.
+
+- `EDEN_AWS_FENCE_BUSY` (exit 75) means the wrapper could not prove it
+  acquired the lock. Check TLS and connectivity, and check whether a service
+  or migration still holds the lock. A timeout alone doesn't identify another
+  Eden target.
+- `EDEN_AWS_FENCE_LOST` (exit 76) means the wrapper lost proof after acquiring
+  the lock. It kills its child process group if one has started. Check the
+  database and task network before starting a replacement.
+
 ## Before you ask for help
 
 Keep the output of `eden --version` and the preflight for your target:

@@ -63,6 +63,19 @@ Stop the local service afterward:
 docker stop eden-compat-postgres
 ```
 
+## AWS fence check (local only)
+
+With a local Docker Engine that runs `linux/amd64`, a local `postgres:16`
+image, OpenSSL, and a built workspace, run:
+
+```sh
+EDEN_TEST_AWS_FENCE=1 pnpm exec vitest run packages/cli/test/eve-aws-entry-live.test.ts
+```
+
+This builds the stock Eve image and starts a disposable Postgres 16 container.
+It exercises the AWS entry override without contacting AWS or Cloudflare.
+The default suite skips it.
+
 ## Live check on Docker
 
 Use the Node version in `.nvmrc`, the pinned pnpm version, Python 3, and a

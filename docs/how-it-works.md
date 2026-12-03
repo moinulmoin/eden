@@ -489,6 +489,20 @@ verifies the exact owned resources and their absence before clearing the
 current deployment. It deletes the conversation volume and its files but
 does not read an env file or connect to Postgres.
 
+## AWS container fence (internal)
+
+The AWS task entry point uses the same verified image as the other targets.
+Before it runs Eve or the Postgres World setup script, it takes a fixed
+session lock in the target database and holds it for at least 15 seconds.
+It checks that same session and lock every two seconds. A failed check or a
+five-second query timeout kills the child process group. On normal stop it
+keeps the lock until the group is gone.
+
+Give each target its own database and conversation storage. This is not a
+hard distributed fence: if a task cannot run its wrapper long enough to
+notice a lost lock, it may still be writing when another task starts.
+Processes outside the wrapper do not participate in the lock.
+
 ## Limits
 
 - **Sandbox:** `just-bash`, a simulated shell. Files, `grep`/`sed`/`jq`/
