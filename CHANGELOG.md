@@ -18,6 +18,7 @@
 
 - Eve `1.6.1` with `@workflow/world-postgres` `5.5.1` is now the latest
   tested pair. The minimum supported versions are unchanged.
+- The website now shows both deployment targets and includes a Docker quick start.
 
 ## 0.16.0 — 2026-11-27
 
