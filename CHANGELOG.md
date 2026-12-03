@@ -10,6 +10,7 @@
   (the `VAL-CROSS-004` check) instead of `ROOT_INVALID`. An explicit env file
   that disappears during a read reports `EVE_ENV_FILE_RACE` instead of
   `EVE_ENV_FILE_INVALID`.
+- The Docker update docs now explain what stays and why an Eve upgrade requires new sessions.
 
 ## 0.17.1 — 2026-12-03
 

@@ -326,8 +326,13 @@ first deploys, or different engines.
   `unless-stopped` restart policy.
 - **Update** by deploying again with the same selectors. Eden replaces the
   container and keeps the origin, the private network, and the conversation
-  volume. Use the same database to keep workflow state. Eden stops the old
-  service before migration, so an update can interrupt service.
+  volume. Use the same database to keep workflow state and replayable
+  session history. After an Eve version upgrade, new messages to old sessions
+  on Docker's Postgres World return
+  [HTTP 409 `session_stranded`](./troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade),
+  so start new sessions. Eve's documented behavior is to keep sessions on
+  skill and code updates that stay on the same Eve version. Eden stops the
+  old service before migration, so an update can interrupt service.
 - **Destroy** removes the exact owned resources, including the conversation
   volume. It rejects `--env-file`, does not connect to Postgres, and leaves
   the database in place. A repeat after verified destroy reports `absent`.
