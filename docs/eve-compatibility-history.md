@@ -4,6 +4,31 @@ Dated records of live runs and notes about older Eve versions. Each one
 describes what was true when it was recorded. For what Eden supports today,
 see [Eve compatibility](./eve-compatibility.md).
 
+## Eve 1.7.0 and Postgres World 5.5.2 checks (2026-12-03)
+
+Compared the published Eve `1.6.1` and `1.7.0` packages and Postgres World
+`5.5.1` and `5.5.2`. Eve still bundles Workflow core `5.8.0` and World
+`5.4.0`. Postgres World still uses World `5.4.1`. The Eve floor and World
+pairing checks are unchanged.
+
+- Eve `1.7.0` adds configurable history compaction and uses OpenAI's
+  encrypted compaction by default on OpenAI Responses models. Session
+  projections drop abandoned model attempts. Following a session through
+  `eve/server` now checks that it is available; bounded reads are unchanged.
+  The production start command and HTTP health and session routes still
+  use the same contract.
+- Postgres World `5.5.2` keeps the same compiled World and `bootstrap`
+  entry points. Bootstrap now applies missing migrations in journal order
+  under a database lock. Migration `0034` corrects invocation and snapshot
+  timestamp column types on older databases. The Helm web UI is optional
+  and is not part of either Eden target.
+- On Node `24.22.3`, `npx eve@1.7.0 init my-agent --non-interactive`
+  succeeded. The generated project still pins `engines.node` to `26.x`.
+- On macOS with Node `24.22.3` and pnpm `11.21.0`, the workspace frozen
+  install, build, typecheck, lint, and 312 focused CLI tests passed.
+  The latest fixture also passed a frozen install, typecheck, and production
+  build. Its `.output/server/index.mjs` passed `node --check`.
+
 ## Cloudflare check for release 0.17.0 (2026-12-03)
 
 `pnpm run check:live` passed all 18 steps on
