@@ -440,6 +440,10 @@ with `PGSSL` (including `PGSSLNEGOTIATION`), `PGOPTIONS`, `PGREPLICATION`,
 `PGBINARY`, `PGCLIENT_ENCODING`, `PGAPPNAME`, `PGCONNECT_TIMEOUT`, and
 `NODE_PG_FORCE_NATIVE`. Use `WORKFLOW_POSTGRES_URL` instead.
 
+The internal AWS preflight also rejects the URL query options `keepAlive`
+and `keepAliveInitialDelayMillis` before provider access. The fence wrapper
+sets its own keepalives. Use `sslmode=verify-full` without those overrides.
+
 AWS also reserves `NODE_OPTIONS`, `NODE_PATH`, `NODE_EXTRA_CA_CERTS`,
 `NODE_TLS_REJECT_UNAUTHORIZED`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, and names
 starting with `LD_` or `DYLD_`. These can change how the fence wrapper loads

@@ -423,6 +423,9 @@ the agent sleeps takes about 10–15 seconds.
   such as `PGAPPNAME` or `PGSSLNEGOTIATION`, remove it from `--env-file` and
   use only `WORKFLOW_POSTGRES_URL` for the database. Remove the wrapper's
   reserved Node.js, trust store and loader settings from that file too.
+- For internal AWS `EVE_AWS_POSTGRES_UNAVAILABLE`, use a direct DNS Postgres
+  URL with `sslmode=verify-full`. Remove `sslnegotiation`, `keepAlive` and
+  `keepAliveInitialDelayMillis` URL options, then rerun preflight.
 - For AWS `EVE_AWS_FENCE_REFUSED` (exit 75) or `EVE_AWS_FENCE_LOST` (exit 76),
   keep the service down. For exit 75, check the named task's wrapper log for
   the env, config, init, connect, keepalive, pooled or busy marker in the

@@ -78,6 +78,8 @@ test.each([
   [`WORKFLOW_POSTGRES_URL=${dbUrl.replace(/:[^@]+@/u, "://user:@")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("/eden?", "/edén?")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl}&sslnegotiation=direct\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl}&keepAlive=true\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl}&keepAliveInitialDelayMillis=1000\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl}\nAWS_CONTAINER_CREDENTIALS_RELATIVE_URI=${canary}\n`, "EVE_ENV_RESERVED_VARIABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl}\nEXTRA=${"é".repeat(32768)}\n`, "EVE_ENV_FILE_INVALID"],
 ] as const)("rejects invalid database or protected env case %# before provider access", async (contents, code) => {

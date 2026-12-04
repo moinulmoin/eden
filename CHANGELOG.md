@@ -39,6 +39,8 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- AWS preflight refuses keepalive URL options before provider access rather
+  than waiting for the migration fence to reject them after quiescing.
 - Keep quiet commands connected in the internal Docker Linux sandbox until
   they exit or reach the deadline.
 - AWS recovery polls for an exact stopped job and exit code without sending

@@ -630,7 +630,7 @@ resend the job.
 
 AWS preflight requires a direct Postgres URL with a DNS hostname, nonempty
 credentials and `sslmode=verify-full`. It rejects raw non-ASCII characters
-and SSL negotiation overrides. It also rejects the fence wrapper's Postgres,
+and SSL negotiation or keepalive URL overrides. It also rejects the fence wrapper's Postgres,
 Node.js, trust store and loader environment overrides. If a proved migration
 or current serving task stops with a wrapper fence exit, Eden names the task
 and exit.

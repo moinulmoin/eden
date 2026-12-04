@@ -718,6 +718,8 @@ unset, never their values.
 
 AWS preflight refuses the fence wrapper's Postgres environment overrides, so
 they can't override the connection set in `WORKFLOW_POSTGRES_URL`. It also
+refuses `keepAlive` and `keepAliveInitialDelayMillis` URL options before
+provider access; the fence wrapper controls its own keepalives. It
 refuses the wrapper's [Node.js, trust store and loader overrides](./reference.md#reserved-names).
 This guards against accidental misconfiguration. It doesn't protect against
 code that already ran before the wrapper. Eden does not read task logs to
