@@ -35,6 +35,7 @@ export class Broker {
     this.reconciled = false;
     this.draining = false;
     this.lastUsed = new Map();
+    this.readyRelays = new Set();
     this.active = new Map();
   }
 
@@ -297,6 +298,15 @@ export class Broker {
     requireThat(reserved < limit, "LIMIT");
   }
 
+  async waitForRelay(row) {
+    if (row.worker.proxyBirth === null || this.readyRelays.has(row.worker.id)) return;
+    if (!await this.engine.relayReady(row)) {
+      await this.stopWorker(row);
+      throw new SandboxError("BUSY", "The sandbox relay is not ready. Check the live proxy and retry the same session.");
+    }
+    this.readyRelays.add(row.worker.id);
+  }
+
   async start(hash, template) {
     const files = readTemplate(template, this.config.egress);
     const existing = this.ledger.rows.get(hash);
@@ -304,7 +314,7 @@ export class Broker {
       requireThat(existing.phase !== "ended" && existing.phase !== "ending", "GONE");
       requireThat(existing.phase === "ready", "INDETERMINATE",
         "The workspace did not finish creation. End the incomplete session and start a new Eve session.");
-      await this.ensureWorker(existing);
+      await this.waitForRelay(await this.ensureWorker(existing));
       return { state: stateOf(existing.birth) };
     }
     let retained = 0;
@@ -321,7 +331,8 @@ export class Broker {
     row = await this.ledger.write(row, { volume: "created" });
     row = await this.ensureWorker(row);
     if (files.length > 0) await this.files(row, { op: "writeFiles", files });
-    await this.ledger.write(row, { phase: "ready" });
+    row = await this.ledger.write(row, { phase: "ready" });
+    await this.waitForRelay(row);
     return { state: stateOf(row.birth) };
   }
 
@@ -337,6 +348,7 @@ export class Broker {
       await this.engine.workspace(row, worker?.Id, signal);
       if (row.worker?.stage === "created") {
         await this.engine.removeWorker(row, signal);
+        this.readyRelays.delete(row.worker.id);
         row = await this.ledger.write(row, { worker: { ...row.worker, stage: "removed" } });
       }
       this.lastUsed.delete(row.hash);
@@ -426,7 +438,10 @@ export class Broker {
     let row = this.existing(hash, body.state);
     if (op !== "resume") requireThat(!this.active.has(hash), "BUSY");
     row = await this.ensureWorker(row);
-    if (op === "resume") return { state: stateOf(row.birth) };
+    if (op === "resume") {
+      await this.waitForRelay(row);
+      return { state: stateOf(row.birth) };
+    }
     const { path, files, recursive, force } = body;
     return this.files(row, { op, path, files, recursive, force });
   }
@@ -472,6 +487,9 @@ export class Broker {
       await this.engine.pin();
       await this.checkSpace();
       const row = await this.ensureWorker(this.existing(hash, body.state));
+      await this.waitForRelay(row);
+      this.assertAdmitted("spawn", hash);
+      requireThat(!signal.aborted, "IO");
       const value = { id: nonce(), stdin: body.stdin, row, controller: new AbortController(), completion: Promise.withResolvers() };
       this.active.set(hash, value);
       return value;

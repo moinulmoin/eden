@@ -541,13 +541,20 @@ response with the `BAD_CONNECT` code. It does not resolve a name, dial
 upstream, or prove volume ownership. A socket file alone does not show
 that a proxy is ready.
 
-The worker copies `relay.mjs` and `sockets.mjs` from the installed CLI's
-`dist/docker-sandbox-egress/` into one directory. Run `node relay.mjs`
-with no arguments. It writes `ready\n` to stdout only after the live
-Unix probe and the bind to `127.0.0.1:17801` succeed. A startup failure
-exits nonzero without that line. Both `HTTPS_PROXY` and `https_proxy`
-point to `http://127.0.0.1:17801`. The worker does not run a relay or
-mount the IPC volume in `none` mode.
+The packed CLI's `dist/sandbox-docker/` builds the broker and worker.
+It carries the same `relay.mjs` and `sockets.mjs` as the proxy context
+in `dist/docker-sandbox-egress/`. The worker runs `node relay.mjs`
+with no arguments and waits for `ready\n` after the live Unix probe
+and bind to `127.0.0.1:17801`. Both proxy environment names point to
+`http://127.0.0.1:17801`. The worker does not run a relay or mount
+the IPC volume in `none` mode.
+
+The probe spends the proxy's shared connection budget. A relay startup
+refusal is retried with increasing delays within a 65-second budget.
+The broker waits for readiness before returning a started or resumed
+HTTPS session or running its command. If the relay stays unavailable,
+the broker removes the exact worker and returns `BUSY`. It keeps the
+workspace so the same session can retry without applying seeds again.
 
 On SIGTERM, the proxy closes its listener and connections and removes
 its socket. SIGKILL leaves the socket behind. The proxy refuses to start

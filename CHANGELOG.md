@@ -13,6 +13,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   builds the packed assets and checks isolation and socket replacement.
   The proxy retries a timed-out DNS lookup once. The CLI and existing
   targets are unchanged.
+- Use the packed relay for broker-created workers in HTTPS modes. Workers
+  retry relay startup refusals and keep their workspace if the proxy stays
+  unavailable. The `none` mode still has no relay or network route.
 
 ### Fixed
 

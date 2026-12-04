@@ -714,7 +714,7 @@ operations; the other codes can reach the provider.
 | `UNAUTHORIZED` | Restore the matching Eve and broker generation. |
 | `POLICY` | Restore the supported sandbox module, protocol, and egress policy. |
 | `GONE` | Start a new Eve session. |
-| `BUSY` | Retry after the active sandbox operation finishes. |
+| `BUSY` | Retry after the active sandbox operation finishes. For a relay startup refusal, check the live proxy and retry the same session. |
 | `LIMIT` | Reduce sandbox work or transfer size, or end unused sessions. |
 | `TIMEOUT` | Shorten the command and run it again explicitly. |
 | `IO` | Check the sandbox path, permissions, and worker status. |
@@ -2208,7 +2208,7 @@ are not CLI deploy results.
 | `EVE_DOCKER_SANDBOX_EGRESS_TIMEOUT` | Retry with a responsive HTTPS destination. |
 | `EVE_DOCKER_SANDBOX_EGRESS_PROXY_START` | Check the HTTPS policy and start the proxy with a fresh, owned IPC volume. |
 | `EVE_DOCKER_SANDBOX_EGRESS_PROXY_NOT_READY` | Check that the proxy is running on the exact owned IPC volume and retry the Unix probe. |
-| `EVE_DOCKER_SANDBOX_EGRESS_RELAY_START` | Verify the live proxy socket and free the worker's loopback relay port. |
+| `EVE_DOCKER_SANDBOX_EGRESS_RELAY_START` | Verify the live proxy socket and the worker's loopback port. If the proxy hit its connection limit, wait for capacity. The worker retries within a fixed budget. |
 | `EVE_DOCKER_SANDBOX_ISOLATION` | Check Docker, disk space, and the failed fixture step; rerun the egress proof. |
 
 The proxy closes an already open tunnel when it hits its byte or time

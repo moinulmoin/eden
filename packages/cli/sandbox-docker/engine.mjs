@@ -1,7 +1,7 @@
 import { request } from "node:http";
 
 import {
-  DOCKER_SOCKET, HASH, HOME, IMAGE, IPC, MiB, NODE, PROGRAM, RELAY_PORT, ROOT,
+  DOCKER_SOCKET, HASH, HOME, IMAGE, IPC, MiB, NODE, PROGRAM, RELAY_PORT, RELAY_START_MS, ROOT,
   SandboxError, hash, matches, parseJson, readBytes, requireThat,
 } from "./protocol.mjs";
 
@@ -294,6 +294,22 @@ export class Docker {
     requireThat(worker && !worker.State.Running, "OWNERSHIP");
     await this.call("POST", `/containers/${worker.Id}/start`);
     requireThat((await this.worker(row))?.State.Running, "INDETERMINATE");
+  }
+
+  async relayReady(row) {
+    const exec = await this.exec(row.worker.id, ["relay-ready"], false, AbortSignal.timeout(RELAY_START_MS + 5000));
+    try {
+      let output = "";
+      for await (const frame of exec.frames) {
+        requireThat(frame.stdout && output.length + frame.data.length <= 32, "INDETERMINATE");
+        output += frame.data.toString("utf8");
+      }
+      await exec.finished();
+      requireThat(output === '{"ready":true}\n' || output === '{"ready":false}\n', "INDETERMINATE");
+      return output === '{"ready":true}\n';
+    } finally {
+      exec.close();
+    }
   }
 
   async removeWorker(row, signal) {

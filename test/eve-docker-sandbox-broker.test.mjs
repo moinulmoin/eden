@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -21,7 +21,7 @@ afterEach(async () => {
   while (cleanups.length > 0) await cleanups.pop()();
 });
 
-async function fixture(options = {}) {
+async function fixture({ egress = "none", ...options } = {}) {
   const root = await mkdtemp(join(tmpdir(), "es59-"));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const socket = join(root, "eng.sock");
@@ -32,8 +32,20 @@ async function fixture(options = {}) {
   cleanups.push(() => engine.close());
   const config = {
     version: 1, engineId, projectId: "b".repeat(64), environment: "preview", name: "unit",
-    instance: "c".repeat(32), egress: "none", workerImageId: workerImage, proxyIpc: null,
+    instance: "c".repeat(32), egress, workerImageId: workerImage, proxyIpc: egress === "none" ? null : { birth: "d".repeat(32) },
   };
+  if (config.proxyIpc) {
+    const key = digest(`${config.environment}\n${config.name}`).slice(0, 24);
+    const Name = `eden-docker-proxy-ipc-${key}-${config.instance}`;
+    engine.volumes.set(Name, {
+      Name, Driver: "local", Scope: "local", Options: {},
+      Labels: {
+        "dev.eden.manager": "eden", "dev.eden.schema": "1", "dev.eden.provider": "docker",
+        "dev.eden.project": config.projectId, "dev.eden.environment": config.environment, "dev.eden.name": config.name,
+        "dev.eden.instance": config.instance, "dev.eden.role": "proxy-ipc", "dev.eden.birth": config.proxyIpc.birth,
+      },
+    });
+  }
   const start = () => serve(config, auth, {
     ledgerPath, adminPath, socket, host: "127.0.0.1", port: 0, disk: async () => true, ...options,
   });
@@ -115,6 +127,53 @@ const started = async (f, req, signal) => {
   expect(first).toMatchObject({ type: "started", process: expect.stringMatching(/^[a-f0-9]{32}$/u) });
   return { stream, process: first.process };
 };
+
+it("retries the no-argument C relay after a startup refusal", async () => {
+  const root = await mkdtemp(join(tmpdir(), "es59-relay-"));
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  for (const name of ["worker.mjs", "protocol.mjs"]) {
+    await copyFile(new URL(`../packages/cli/sandbox-docker/${name}`, import.meta.url), join(root, name));
+  }
+  await writeFile(join(root, "relay.mjs"), `
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import process from "node:process";
+if (process.argv.length !== 2) process.exit(2);
+const attempt = join(import.meta.dirname, "attempt");
+if (existsSync(attempt)) {
+  process.stdout.write("ready\\n");
+} else {
+  writeFileSync(attempt, "");
+  process.stderr.write(JSON.stringify({
+    code: "EVE_DOCKER_SANDBOX_EGRESS_RELAY_START",
+    remediation: "Verify the live proxy socket and free the worker's loopback relay port.",
+  }) + "\\n");
+  process.exitCode = 1;
+}
+`);
+  const result = spawnSync(process.execPath, [join(root, "worker.mjs")], {
+    env: { ...process.env, TMPDIR: root }, encoding: "utf8", timeout: 3000,
+  });
+  expect(result).toMatchObject({ status: 0, stdout: "ready\n", stderr: "" });
+});
+
+it("returns a retryable relay refusal without losing or reseeding the session", async () => {
+  const f = await fixture({ egress: "registries" });
+  await f.open();
+  f.engine.faults.relayReady = false;
+  error(await f.invoke("start", { session: "A", template: template("original", "registries") }), 409, "BUSY");
+  expect(f.worker("A")).toBeUndefined();
+  f.engine.faults.relayReady = true;
+  const reply = await f.invoke("start", { session: "A", template: template("replacement", "registries") });
+  expect(reply.status).toBe(200);
+  const { state } = reply.body;
+  expect((await f.invoke("readFile", { session: "A", state, path: "/workspace/born.txt" })).body).toEqual({ data: b64("original") });
+  expect((await f.invoke("stop", { session: "A", state })).status).toBe(200);
+  f.engine.faults.relayReady = false;
+  error(await f.invoke("spawn", command("A", state, "never-sent")), 409, "BUSY");
+  f.engine.faults.relayReady = true;
+  expect(await f.invoke("resume", { session: "A", state })).toMatchObject({ status: 200, body: { state } });
+});
 
 it("authenticates before parsing and accepts only the local admission actions", async () => {
   const f = await fixture();

@@ -27,7 +27,7 @@ export async function fakeEngine(socketPath) {
   const execs = new Map();
   const faults = {
     createVolume: false, createWorker: false, deleteVolume: false, blockedDelete: false, blockedKill: false, pauseVolume: null,
-    pauseList: null, workerRemoved: null, startWorker: false, volumeWarnings: null, writeFiles: false,
+    pauseList: null, workerRemoved: null, startWorker: false, relayReady: true, volumeWarnings: null, writeFiles: false,
   };
   let pinned = engineId;
   let n = 0;
@@ -192,6 +192,8 @@ export async function fakeEngine(socketPath) {
         if (body.op === "removePath" && !workspace.delete(body.path) && !body.force) return end({ error: "IO" });
         end({});
       });
+    } else if (mode === "relay-ready") {
+      end({ ready: faults.relayReady });
     } else {
       frame(socket, { type: "started" });
       if (command === "hold") return;

@@ -101,6 +101,19 @@ cases in that file serially and logs per-case timings. This step runs even if
 the harness fails, but not if the harness was skipped or the workflow was
 canceled. The suite uses its own disposable Postgres 16 instance.
 
+## Docker Linux sandbox proof
+
+The Docker Linux sandbox is in development and is not available in a released Eden yet.
+
+In **Docker live validation**, select `sandbox` and `sandbox-relay` in
+separate runs with the full commit SHA as `ref`. Both use disposable
+Linux amd64 and arm64 runners and build from a fresh CLI tarball.
+`sandbox` tests the broker and the lack of a relay route in `none`.
+`sandbox-relay` checks that the same worker survives a transient proxy
+refusal and reaches the npm registry through the real proxy in
+`registries`. The separate `sandbox-measure` suite uses a temporary
+direct bridge for tool timings. It does not prove proxy policy.
+
 ## Live check on Cloudflare
 
 Run this before a release that changes deploy, update, destroy, runtime, or
