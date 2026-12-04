@@ -155,11 +155,12 @@ function kindName() {
 function inject(when) {
   const fault = point && state.claim(point, when);
   if (!fault) return undefined;
-  if (fault.action === "crash") {
+  if (["crash", "deny", "lost-reply"].includes(fault.action)) {
+    if (when === "before") state.record({ event: "not-dispatched", ...point, when, action: fault.action });
+    if (fault.action !== "crash") process.exit(92);
     process.kill(process.ppid, "SIGKILL");
     process.exit(137);
   }
-  if (["deny", "lost-reply"].includes(fault.action)) process.exit(92);
   if (fault.action === "dry-load-import") {
     assert.equal(operation, "exec:dry-load"); assert.equal(role, "probe");
     assert.equal(inspectedContainer.Config.Labels["dev.eden.probe-job"], "runtime-boot");

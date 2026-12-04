@@ -85,12 +85,16 @@ export function proveSingleWriter(events) {
     const before = observations.filter((event) => matching(event, "before"));
     assert.ok(before.length === 1, "A writer mutation lacks its before observation.");
     const completed = events.find((event) => event.event === "checkpoint" && matching(event, "after"));
-    if (completed) {
-      const after = observations.filter((event) => matching(event, "after"));
-      assert.ok(after.length === 1, "A writer mutation lacks its after observation.");
-      assertWriterTransition(before[0], after[0], point.writerAction, point.role, completed.writerRef ?? point.ref, completed.exit);
-      transitions++;
+    const withheld = events.filter((event) => event.event === "not-dispatched" && matching(event, "before"));
+    if (!completed) {
+      assert.equal(withheld.length, 1, "A writer mutation has neither a completion observation nor an explicit not-dispatched record.");
+      continue;
     }
+    assert.equal(withheld.length, 0, "A completed writer mutation also records a withheld dispatch.");
+    const after = observations.filter((event) => matching(event, "after"));
+    assert.ok(after.length === 1, "A writer mutation lacks its after observation.");
+    assertWriterTransition(before[0], after[0], point.writerAction, point.role, completed.writerRef ?? point.ref, completed.exit);
+    transitions++;
   }
   return { singleWriter: true, samples: observations.length, transitions };
 }
