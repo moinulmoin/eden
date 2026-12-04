@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL, URL } from "node:url";
 import { Script } from "node:vm";
 import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transaction-control.mjs";
 import { driverArguments } from "./transaction-driver.mjs";
-import { absenceArgs, cachedDockerfile, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, failureSummary, installedContext, integrity, mockAgent, nodeImage, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256 } from "./transaction-fixture.mjs";
+import { absenceArgs, cachedDockerfile, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, failureSummary, installedContext, integrity, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
 
@@ -50,7 +50,7 @@ const item=c.containers[ref]??c.item,f=a.indexOf('--format');
 if(f<0)console.log(JSON.stringify([item]));else{
 const fields=[...a[f+1].matchAll(/{{json \\.([^}]+)}}/g)].map(x=>x[1]);
 console.log(JSON.stringify(fields.map(p=>p.split('.').reduce((v,k)=>v?.[k],item))))}
-}else if(op==='build'){const b=fs.readFileSync(0);fs.writeFileSync(${JSON.stringify(buildReceived)},JSON.stringify({args:raw,host:process.env.DOCKER_HOST??null}));fs.writeFileSync(${JSON.stringify(received)},createHash('sha256').update(b).digest('hex'));console.log(c.imageId)}
+}else if(op==='build'){const b=fs.readFileSync(0);fs.writeFileSync(${JSON.stringify(buildReceived)},JSON.stringify({args:raw,host:process.env.DOCKER_HOST??null}));fs.writeFileSync(${JSON.stringify(received)},createHash('sha256').update(b).digest('hex'));if(c.buildExit){process.stderr.write(c.buildStderr??"");process.exitCode=c.buildExit}else console.log(c.imageId)}
 else if(op==='create'){fs.writeFileSync(${JSON.stringify(createReceived)},JSON.stringify(a.slice(2)));console.log(c.item.Id)}
 else if(op==='rm'){delete c.containers[ref];fs.writeFileSync(path,JSON.stringify(c))}
 else if(op==='image'&&a[3]==='save')process.stdout.write(Buffer.from(c.archive,'base64'));
@@ -102,6 +102,99 @@ test("failed validation children expose only fixed operation diagnostics, never 
     assert.equal(JSON.parse(publicSummary(failure, [secret, "unix:///private-endpoint"])).child.reason, "permission");
     return true;
   });
+});
+
+test("a validation child that cannot spawn retains fixed operation diagnostics without the private executable path", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-transaction-spawn-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const secret = "private-missing-child-and-selector";
+  await assert.rejects(checked(join(root, secret, "docker"), ["--host", "unix:///" + secret, "pull", secret]), (error) => {
+    const failure = failureSummary(error);
+    assert.deepEqual(failure.child, { command: "docker", operation: "pull", exit: null, signal: null, reason: "spawn-failed" });
+    assert.ok(!JSON.stringify(failure).includes(secret));
+    assert.ok(!error.message.includes(root));
+    return true;
+  });
+});
+
+test("staging primes full global npm metadata and proves a fresh pinned bootstrap offline", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-transaction-npm-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bin = join(root, "bin"), cache = join(root, "cache");
+  await mkdir(bin); await mkdir(cache);
+  const executable = join(bin, "npm");
+  await writeFile(executable, `#!${process.execPath}
+const fs=require("node:fs"),path=require("node:path"),a=process.argv.slice(2);
+if(a.includes("--version"))console.log(${JSON.stringify(npmVersion)});
+else{
+const full=path.join(process.env.NPM_CONFIG_CACHE,"full-metadata");
+if(a.includes("--offline")&&!fs.existsSync(full)){process.stderr.write("npm error code ENOTCACHED");process.exit(1)}
+if(!a.includes("--offline"))fs.writeFileSync(a.includes("--global")?full:path.join(process.env.NPM_CONFIG_CACHE,"abbreviated-metadata"),"cached");
+const prefix=a[a.indexOf("--prefix")+1],cli=path.join(prefix,a.includes("--global")?"lib/node_modules/npm/bin/npm-cli.js":"node_modules/npm/bin/npm-cli.js");
+fs.mkdirSync(path.dirname(cli),{recursive:true});fs.copyFileSync(__filename,cli);console.log("added 1 package");
+}
+`, { mode: 0o700 });
+  const env = { PATH: bin, NPM_CONFIG_CACHE: cache };
+  const legacy = join(root, "legacy"), oldCli = join(legacy, "node_modules/npm/bin/npm-cli.js");
+  await checked(executable, ["install", "--prefix", legacy, `npm@${npmVersion}`], { env });
+  await assert.rejects(checked(process.execPath, [oldCli, "install", "--global", "--prefix", join(root, "old-offline"), "--offline"], { env }),
+    (error) => error.validationChild.reason === "offline-cache-miss");
+  const staged = await stageNpmToolchain(root, env);
+  assert.equal(await checked(process.execPath, [staged, "--version"], { env }), npmVersion);
+  assert.ok((await readdir(cache)).includes("full-metadata"));
+  assert.ok(!(await readdir(root)).includes("offline-toolchain"));
+});
+
+test("platform pulls use separate immutable children of the pinned Node index instead of replacing one index reference", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-transaction-platform-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const statePath = join(root, "state.json"), executable = join(root, "docker");
+  const amd64 = { digest: "sha256:" + "a".repeat(64), platform: { os: "linux", architecture: "amd64" } };
+  const arm64 = { digest: "sha256:" + "b".repeat(64), platform: { os: "linux", architecture: "arm64", variant: "v8" } };
+  const index = { schemaVersion: 2, mediaType: "application/vnd.oci.image.index.v1+json", manifests: [amd64, arm64,
+    { digest: "sha256:" + "c".repeat(64), platform: { os: "unknown", architecture: "unknown" } }] };
+  await writeFile(statePath, JSON.stringify({ index, pulled: {} }));
+  await writeFile(executable, `#!${process.execPath}
+const fs=require("node:fs"),p=${JSON.stringify(statePath)},s=JSON.parse(fs.readFileSync(p)),a=process.argv.slice(2);
+if(a[0]==="buildx"&&a[1]==="imagetools"&&a[2]==="inspect"&&a[3]==="--raw"&&a[4]===${JSON.stringify(nodeImage)})console.log(JSON.stringify(s.index));
+else if(a[0]==="pull"){
+const ref=a.at(-1),arch=a[a.indexOf("--platform")+1];
+if(s.pulled[ref]&&s.pulled[ref]!==arch){process.stderr.write("image was found but does not provide the specified platform");process.exit(1)}
+s.pulled[ref]=arch;fs.writeFileSync(p,JSON.stringify(s));console.log(ref);
+}else process.exitCode=2;
+`, { mode: 0o700 });
+  const docker = (args) => checked(executable, args);
+  await docker(["pull", "--platform", "linux/amd64", nodeImage]);
+  await assert.rejects(docker(["pull", "--platform", "linux/arm64", nodeImage]),
+    (error) => error.validationChild.reason === "platform-mismatch");
+  const images = await nodePlatformImages(docker, "arm64");
+  assert.equal(images.eve, nodeImage.split("@")[0] + "@" + amd64.digest);
+  assert.equal(images.native, nodeImage.split("@")[0] + "@" + arm64.digest);
+  assert.equal(await docker(["pull", "--platform", "linux/amd64", images.eve]), images.eve);
+  assert.equal(await docker(["pull", "--platform", "linux/arm64", images.native]), images.native);
+  assert.deepEqual(await nodePlatformImages(docker, "amd64"), { eve: images.eve, native: images.eve });
+  await assert.rejects(nodePlatformImages(docker, "riscv64"));
+  for (const changed of [
+    { ...index, manifests: [arm64] }, { ...index, manifests: [amd64, amd64, arm64] },
+    { ...index, manifests: [{ ...amd64, digest: "mutable:tag" }, arm64] },
+    { ...index, mediaType: "application/vnd.oci.image.manifest.v1+json" },
+  ]) {
+    await writeFile(statePath, JSON.stringify({ index: changed, pulled: {} }));
+    await assert.rejects(nodePlatformImages(docker, "arm64"));
+  }
+});
+
+test("a failed production build retains only allowlisted child diagnostics in the private trace", async (t) => {
+  const secret = "private-build-stderr-and-argument";
+  const fixture = await fixtureEngine(t, { buildExit: 17, buildStderr: "npm error code ENOTCACHED " + secret });
+  const result = await fixture.invoke(["build", "--quiet", "--file", "fixture.Dockerfile", ".", "--label", "private=" + secret]);
+  assert.equal(result.exit, 17);
+  const text = await readFile(fixture.config.journal, "utf8");
+  const events = text.trim().split("\n").map(JSON.parse);
+  const failure = events.find((event) => event.event === "child-failure");
+  assert.deepEqual(failure, { call: "fixture", event: "child-failure", command: "child", operation: "child", exit: 17, signal: null, reason: "offline-cache-miss" });
+  assert.ok(!text.includes(secret));
+  assert.equal(JSON.parse(publicSummary(failure, [secret])).reason, "offline-cache-miss");
 });
 
 test("absence checks return only engine identity, not a Postgres fixture's private environment", async (t) => {
@@ -357,8 +450,10 @@ test("arm64 proof setup pulls and executes exact amd64 Eve, then restores a veri
   await mkdir(bin); await mkdir(home);
   const endpoint = join(root, "engine.sock"), collector = await secretCollector(endpoint, []);
   t.after(() => new Promise((resolvePromise) => collector.close(resolvePromise)));
-  await writeFile(state, JSON.stringify({ architecture: "arm64", exists: false }));
+  await writeFile(state, JSON.stringify({ architecture: "arm64", exists: false, images: {} }));
   const executable = join(bin, "docker"), id = "c".repeat(64), amd64 = "sha256:" + "a".repeat(64);
+  const amd64Manifest = nodeImage.split("@")[0] + "@sha256:" + "d".repeat(64);
+  const arm64Manifest = nodeImage.split("@")[0] + "@sha256:" + "e".repeat(64);
   await writeFile(executable, `#!${process.execPath}
 import fs from "node:fs";
 const path=${JSON.stringify(state)},s=JSON.parse(fs.readFileSync(path)),raw=process.argv.slice(2),a=raw[0]==="--host"?raw.slice(2):raw;
@@ -367,8 +462,14 @@ const out=value=>console.log(JSON.stringify(value)),missing=()=>{process.stderr.
 if(a[0]==="context")out([{Endpoints:{docker:{Host:${JSON.stringify("unix://" + endpoint)}}}}]);
 else if(a[0]==="info")out({ID:"fixture-engine",OSType:"linux",ServerVersion:"28.0.4",Architecture:"aarch64",CgroupVersion:"2"});
 else if(a[0]==="network")out([{IPAM:{Config:[{Gateway:"192.0.2.1"}]}}]);
-else if(a[0]==="pull"){s.architecture=a.includes("--platform")?a[a.indexOf("--platform")+1].split("/")[1]:"arm64";console.log("pulled")}
-else if(a[0]==="image")out([{Id:s.architecture==="amd64"?${JSON.stringify(amd64)}:"sha256:"+"b".repeat(64),Architecture:s.architecture,Os:"linux"}]);
+else if(a[0]==="buildx"&&a[1]==="imagetools")out({schemaVersion:2,mediaType:"application/vnd.oci.image.index.v1+json",manifests:[
+ {digest:${JSON.stringify(amd64Manifest.split("@")[1])},platform:{os:"linux",architecture:"amd64"}},
+ {digest:${JSON.stringify(arm64Manifest.split("@")[1])},platform:{os:"linux",architecture:"arm64"}}]});
+else if(a[0]==="pull"){
+ const arch=a.includes("--platform")?a[a.indexOf("--platform")+1].split("/")[1]:"arm64",ref=a.at(-1);
+ if(s.images[ref]&&s.images[ref]!==arch){process.stderr.write("image does not provide the specified platform");process.exit(1)}
+ s.architecture=arch;s.images[ref]=arch;console.log("pulled")
+}else if(a[0]==="image"){const arch=s.images[a.at(-1)];out([{Id:arch==="amd64"?${JSON.stringify(amd64)}:"sha256:"+"b".repeat(64),Architecture:arch,Os:"linux"}])}
 else if(a[0]==="create"){
  if(s.architecture!=="amd64"||!a.includes(${JSON.stringify(amd64)})){process.stderr.write("image does not match the specified platform");process.exitCode=1}
  else{s.exists=true;s.name=a[a.indexOf("--name")+1];s.labels=Object.fromEntries(a.flatMap((v,i)=>a[i-1]==="--label"?[v.split("=")]:[]));console.log(${JSON.stringify(id)})}
@@ -390,8 +491,8 @@ fs.writeFileSync(path,JSON.stringify(s));
   assert.equal(summary.error.phase, "engine-foreign-control", JSON.stringify(summary.error));
   assert.equal(summary.error.child.operation, "volume:create"); assert.equal(summary.cleanup.ok, true);
   const commands = (await readFile(calls, "utf8")).trim().split("\n").map(JSON.parse);
-  assert.deepEqual(commands.filter((args) => args[0] === "pull" && args.includes(nodeImage)),
-    [["pull", "--platform", "linux/amd64", nodeImage], ["pull", "--platform", "linux/arm64", nodeImage]]);
+  assert.deepEqual(commands.filter((args) => args[0] === "pull" && args.at(-1).startsWith(nodeImage.split("@")[0] + "@")),
+    [["pull", "--platform", "linux/amd64", amd64Manifest], ["pull", "--platform", "linux/arm64", arm64Manifest]]);
   const create = commands.find((args) => args[0] === "create");
   assert.ok(create.includes(amd64)); assert.equal(create[create.indexOf("--platform") + 1], "linux/amd64");
   assert.equal(JSON.parse(await readFile(state, "utf8")).architecture, "arm64");

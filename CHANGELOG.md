@@ -94,6 +94,8 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - Keep internal transaction proof failures diagnosable without child
   output or fixture credentials. Verify the requested image architecture
   before the arm64 emulation control.
+- Prime and verify the proof's global npm bootstrap offline. Pull separate
+  platform manifests from the pinned Node index for native and emulated images.
 - Validate compiled-root canaries after copying authored source. Count
   artifact paths once, reject changed rereads and avoid seeded marker paths.
 - Preserve a fenced candidate when promotion readback is unavailable.

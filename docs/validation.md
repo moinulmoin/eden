@@ -207,8 +207,9 @@ runners with Engine 28 and cgroup v2. Native helper images use the runner's
 architecture. The existing amd64 Eve image uses pinned emulation on arm64.
 The workflow accepts only a full 40-character SHA and selects it once
 before expanding the matrix.
-The fixture pulls and verifies amd64 before its emulation control, then
-restores and verifies the native helper image on arm64.
+The fixture resolves exact platform manifests from the pinned Node index.
+It pulls and verifies amd64 before its emulation control, then pulls and
+verifies the separate native helper manifest on arm64.
 Only a sanitized summary is retained. Failures retain stable CLI codes,
 failed check IDs and fixed child-operation diagnostics, not raw child
 arguments or output.
@@ -222,6 +223,8 @@ The proof stages the exact packed CLI and unpublished provider in a
 private offline npm cache. The project still uses the exact public
 registry-shaped provider pin and unchanged frozen installs. It exercises
 the internal policy argument; it does not enable a public selector.
+Staging primes the global npm bootstrap and verifies a fresh global
+installation offline before the image builds.
 Do not run this fault harness against the shared Mac engine.
 
 ## Live check on Cloudflare

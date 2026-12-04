@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
 import { assertLedgerLast, control, recoveryResult } from "./transaction-control.mjs";
-import { absenceArgs, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, failureSummary, fixturePath, nodeImage, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture } from "./transaction-fixture.mjs";
+import { absenceArgs, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, failureSummary, fixturePath, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveDestroyed, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
 
@@ -56,7 +56,7 @@ async function prove(staged, selectedSuite, output) {
     packages: { eve: "1.7.0", worldPostgres: "5.5.2", npm: npmVersion, providerVersion: staged.providerVersion, providerTarballSha256: staged.providerTarballSha256,
       providerIntegrity: staged.providerIntegrity, cliTarballSha256: staged.cliTarballSha256, lockSha256: staged.lockSha256 },
     phases: [], crashes: [], faults: [], cleanup: { ok: false } };
-  let phase = "engine", postgres, foreign, foreignVolume, engineId, bridgeGateway;
+  let phase = "engine", postgres, foreign, foreignVolume, engineId, bridgeGateway, nativeNodeImage;
   let serial = 0;
   const scenarios = [], infrastructure = [];
   const baseEnv = { PATH: process.env.PATH, HOME: staged.home, TMPDIR: process.env.TMPDIR,
@@ -160,6 +160,8 @@ async function prove(staged, selectedSuite, output) {
     await observe("invoke-after");
     assertNoSecrets(result.stdout + result.stderr, values, "driver output");
     const events = (await readEvents(scenario.journal)).filter((event) => event.call === call);
+    const child = events.findLast((event) => event.event === "child-failure");
+    scenario.lastChildFailure = child ? { command: child.command, operation: child.operation, exit: child.exit, signal: child.signal, reason: child.reason } : null;
     const writers = proveSingleWriter(events);
     assert.ok(events.every((event) => event.event !== "secret-in-argv"), "A secret reached Docker argv.");
     await assertCleanRecords(join(scenario.project, ".eden"), values);
@@ -399,7 +401,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       const ledger = await inspect("volume", ledgerReceipt.id);
       const containers = await Promise.all((await docker(["container", "ls", "--all", "--quiet", "--no-trunc"])).split("\n").filter(Boolean).map((id) => inspect("container", id)));
       const empty = await proveNeverStartedLedger({ receipt: ledgerReceipt, ledger, receipts, containers, events, readOnly: async (name) => {
-        const helper = await own("container", emptyLedgerReaderArgs(`${prefix}-empty-${++serial}`, name, `${proofKey}=${nonce}`));
+        const helper = await own("container", emptyLedgerReaderArgs(`${prefix}-empty-${++serial}`, name, `${proofKey}=${nonce}`, nativeNodeImage));
         const reader = await inspect("container", helper);
         assert.equal(reader.Config.User, "0:0");
         assert.equal(reader.HostConfig.ReadonlyRootfs, true); assert.equal(reader.HostConfig.NetworkMode, "none");
@@ -523,7 +525,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     const witnessNonce = randomBytes(32).toString("hex"); values.push(witnessNonce);
     const witness = await own("container", ["create", "--name", `${prefix}-gateway-${++serial}`, "--label", `${proofKey}=${nonce}`, "--network", "host",
       "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--env", "EDEN_TRANSACTION_WITNESS_NONCE",
-      "--entrypoint", "node", nodeImage, "-e", gatewayWitness(app.Gateway)], { env: { ...baseEnv, EDEN_TRANSACTION_WITNESS_NONCE: witnessNonce } });
+      "--entrypoint", "node", nativeNodeImage, "-e", gatewayWitness(app.Gateway)], { env: { ...baseEnv, EDEN_TRANSACTION_WITNESS_NONCE: witnessNonce } });
     await docker(["start", witness]);
     await eventually(async () => assert.match(await docker(["logs", witness]), /ready/u));
     const targets = [{ host: app.IPAddress, port: 8080, kind: "app" }, { host: control.IPAddress, port: 17800, kind: "broker" },
@@ -537,7 +539,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     const proxy = await inspect("container", scenario.active.proxy.Id);
     const network = Object.values(proxy.NetworkSettings.Networks)[0].NetworkID;
     const witness = await own("container", ["create", "--name", `${prefix}-dns-${++serial}`, "--label", `${proofKey}=${nonce}`, "--network", network,
-      "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "node", nodeImage, "-e", dnsWitness]);
+      "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "node", nativeNodeImage, "-e", dnsWitness]);
     await docker(["start", witness]);
     await eventually(async () => assert.match(await docker(["logs", witness]), /ready/u));
     const address = Object.values((await inspect("container", witness)).NetworkSettings.Networks)[0].IPAddress;
@@ -816,7 +818,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       const helper = await own("container", ["create", "--name", `${prefix}-consumer-${++serial}`, "--label", `${proofKey}=${nonce}`,
         "--network", network ? network.Id : "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
         ...(volume ? ["--mount", `type=volume,source=${volume.Name},target=/observed,readonly,volume-nocopy`] : []),
-        "--entrypoint", "sleep", nodeImage, "infinity"]);
+        "--entrypoint", "sleep", nativeNodeImage, "infinity"]);
       const receipt = infrastructure.find((item) => item.id === helper);
       scenario.extras.push(receipt);
       assert.equal((await inspect("container", helper)).State.Running, false);
@@ -883,11 +885,15 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     assert.ok(gateway);
     engineId = info.ID; bridgeGateway = gateway;
     summary.engine = { version: info.ServerVersion, architecture: info.Architecture, cgroupVersion: info.CgroupVersion };
+    phase = "engine-platform-manifests";
+    const images = await nodePlatformImages(docker, nativeArch);
+    nativeNodeImage = images.native;
+    summary.platform.nodeManifests = images;
     phase = "engine-pull-postgres";
     await docker(["pull", "postgres:16"]);
     phase = "engine-pull-eve-node";
-    await docker(["pull", "--platform", "linux/amd64", nodeImage]);
-    const eveNode = await inspect("image", nodeImage);
+    await docker(["pull", "--platform", "linux/amd64", images.eve]);
+    const eveNode = await inspect("image", images.eve);
     assert.equal(eveNode.Os, "linux"); assert.equal(eveNode.Architecture, "amd64");
     assert.match(eveNode.Id, /^sha256:[a-f0-9]{64}$/u);
     phase = "engine-emulation";
@@ -898,13 +904,15 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     await remove(infrastructure.find((receipt) => receipt.id === emulation));
     if (nativeArch !== "amd64") {
       phase = "engine-pull-native-node";
-      await docker(["pull", "--platform", `linux/${nativeArch}`, nodeImage]);
-      assert.equal((await inspect("image", nodeImage)).Architecture, nativeArch);
+      await docker(["pull", "--platform", `linux/${nativeArch}`, nativeNodeImage]);
+      const nativeNode = await inspect("image", nativeNodeImage);
+      assert.equal(nativeNode.Os, "linux"); assert.equal(nativeNode.Architecture, nativeArch);
+      assert.match(nativeNode.Id, /^sha256:[a-f0-9]{64}$/u);
     }
     phase = "engine-foreign-control";
     foreignVolume = await own("volume", ["volume", "create", "--label", `${proofKey}=${nonce}`, `${prefix}-foreign`]);
     foreign = await own("container", ["create", "--name", `${prefix}-foreign`, "--label", `${proofKey}=${nonce}`, "--network", "none", "--restart", "unless-stopped",
-      "--mount", `type=volume,source=${foreignVolume},target=/workspace`, "--entrypoint", "sh", nodeImage,
+      "--mount", `type=volume,source=${foreignVolume},target=/workspace`, "--entrypoint", "sh", nativeNodeImage,
       "-c", "printf unrelated-fixture-survives > /workspace/foreign-marker; exec sleep infinity"]);
     await docker(["start", foreign]);
     phase = "engine-postgres";
@@ -1012,6 +1020,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     summary.error = { code: "DOCKER_TRANSACTION_PROOF_FAILED", phase,
       site: /transaction[-\w]*\.mjs:\d+:\d+/u.exec(error.stack ?? "")?.[0] ?? null,
       ...failureSummary(error),
+      child: failureSummary(error).child ?? scenarios.at(-1)?.lastChildFailure ?? null,
       driver: scenarios.at(-1)?.lastOutcome ?? null,
       remediation: "Inspect the fixed assertion at the named proof phase. Resolve exact lock/reservation evidence before using node validation/docker-sandbox/transaction-driver.mjs destroy --project <path> --environment preview --name <name>." };
   } finally {
