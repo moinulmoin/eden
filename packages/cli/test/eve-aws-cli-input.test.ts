@@ -43,7 +43,8 @@ const deployment: AwsDeployment = {
 
 test.each((["destroyed", "absent"] as const).flatMap((status) => (["JSON", "text"] as const).map((format) => [status, format] as const)))(
   "keeps proved destroy status %s after cleanup fails in %s", async (status, format) => {
-    const { settings: { envFile: _envFile, ...flags } } = await fixture();
+    const { settings } = await fixture();
+    const flags = Object.entries(settings).filter(([key]) => key !== "envFile").map(([, flag]) => flag);
     const provider = fakeProvider({
       async destroy(request, _options, checks, _state, emit) {
         emit({ command: "eden destroy", target: "aws", ok: true, environment: request.environment, name: request.name,
@@ -52,7 +53,7 @@ test.each((["destroyed", "absent"] as const).flatMap((status) => (["JSON", "text
           message: "The operation lock could not be released.", remediation: "Inspect the exact operation lock." });
       },
     });
-    const argv = ["destroy", ...Object.values(flags)];
+    const argv = ["destroy", ...flags];
     if (format === "JSON") {
       const outcome = await jsonOutcome(argv, provider);
       expect(outcome.code).toBe(1);
