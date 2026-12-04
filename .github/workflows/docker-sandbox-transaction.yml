@@ -4,14 +4,14 @@ on:
   workflow_call:
     inputs:
       ref:
-        description: Exact branch, tag, or commit to prove (empty uses the caller commit)
+        description: Full immutable commit SHA to prove (empty uses the caller commit)
         type: string
         required: false
         default: ''
   workflow_dispatch:
     inputs:
       ref:
-        description: Exact branch, tag, or commit to prove (empty uses the dispatched commit)
+        description: Full immutable commit SHA to prove (empty uses the dispatched commit)
         type: string
         required: false
         default: ''
@@ -20,7 +20,29 @@ permissions:
   contents: read
 
 jobs:
+  select-ref:
+    name: Validate the immutable proof head
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.ref.outputs.sha }}
+    steps:
+      - name: Select one full commit SHA before the matrix
+        id: ref
+        shell: bash
+        env:
+          REQUESTED_REF: ${{ inputs.ref }}
+          FALLBACK_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          sha="${REQUESTED_REF:-$FALLBACK_SHA}"
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            printf '%s\n' 'Pass a full immutable 40-character commit SHA in ref.' >&2
+            exit 1
+          fi
+          printf 'sha=%s\n' "$sha" >>"$GITHUB_OUTPUT"
+
   transaction:
+    needs: select-ref
     name: Transaction ${{ matrix.suite }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
@@ -39,7 +61,7 @@ jobs:
       - name: Check out the exact implementation and proof
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ needs.select-ref.outputs.sha }}
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

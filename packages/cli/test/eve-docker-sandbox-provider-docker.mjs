@@ -33,7 +33,14 @@ if (args.includes("/opt/eden-sandbox/admin.mjs")) {
   else if (operation === "disk") emit({ version: 1, minBytes: 1073741824, minInodes: 16384 });
   else process.exitCode = 1;
 } else if (args.includes("start") && args.includes("--attach")) {
-  emit({ version: 1, minBytes: 1073741824, minInodes: 16384 });
+  if (stdin.length === 0) emit({ version: 1, minBytes: 1073741824, minInodes: 16384 });
+  else {
+    const identity = JSON.parse(stdin);
+    const state = JSON.parse(readFileSync(statePath, "utf8"));
+    emit({ type: "ledger", version: 1, identity, epoch: state.epoch, admission: state.admission, canaries: state.canaries.map((row) => row.hash) });
+    for (const row of state.canaries) emit({ type: "session", row });
+    emit({ type: "complete", records: state.canaries.length });
+  }
 } else if (args.some((arg) => arg.includes("node:dns/promises"))) {
   emit({ version: 1, addresses: [{ address: "192.0.2.42", port: 5432 }] });
 } else {

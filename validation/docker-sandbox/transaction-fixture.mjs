@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, cp, lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
 
@@ -73,6 +73,20 @@ export function failureSummary(error) {
 export function absenceArgs(kind, ref) {
   assert.ok(["container", "volume", "network", "image"].includes(kind));
   return [kind, "inspect", "--format", kind === "volume" ? "{{json .Name}}" : "{{json .Id}}", ref];
+}
+
+export async function canonicalSocket(host) {
+  try {
+    assert.ok(typeof host === "string" && host.startsWith("unix://") && isAbsolute(host.slice(7)) && !/[\r\n?#\0]/u.test(host));
+    const path = await realpath(host.slice(7));
+    assert.ok((await lstat(path)).isSocket());
+    return "unix://" + path;
+  } catch { throw new Error("The validation engine must be an accessible local Unix socket."); }
+}
+
+export function queryPostgres(docker, postgres, database, sql, password, env) {
+  return docker(["exec", "--interactive", "--env", "PGPASSWORD", postgres, "psql", "--host", "127.0.0.1", "--port", "5432",
+    "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", database], { input: sql + "\n", env: { ...env, PGPASSWORD: password } });
 }
 
 export function driverSummary(value) {

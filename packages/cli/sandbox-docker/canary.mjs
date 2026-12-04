@@ -12,7 +12,6 @@ const METADATA = `${COMPILE}/eden-docker-sandbox-canary.json`;
 const MANIFEST = `${COMPILE}/compiled-agent-manifest.json`;
 const PREPARED = `${COMPILE}/sandbox-prepared-artifacts.json`;
 const PROVIDER = "@moinulmoin/eden-sandbox-docker";
-const MARKER = "/workspace/.eden-sandbox-canary-proof";
 const HASH = /^[0-9a-f]{64}$/u;
 const PROBE = "EVE_DOCKER_SANDBOX_PROBE";
 const ISOLATION = "EVE_DOCKER_SANDBOX_ISOLATION";
@@ -353,19 +352,30 @@ async function probe(root, input, report) {
     const [a, b] = sandboxes;
     report.stage = "files";
     checkDeadline();
+    const seedPaths = [];
     for (const seed of loaded.artifact.seeds) {
       checkDeadline();
       const path = seed.root === "workspace" ? `/workspace/${seed.path}` : `/workspace/.home/.agents/skills/${seed.path}`;
-      requireThat(path !== MARKER);
+      seedPaths.push(path);
       const content = await bounded(a.readBinaryFile({ path, signal: AbortSignal.timeout(8000) }), 10_000);
       requireThat(content !== null && content.length === seed.size && sha256(content) === seed.sha256);
     }
     checkDeadline();
+    const markerPrefix = `/workspace/.eden-sandbox-canary-${randomBytes(16).toString("hex")}`;
+    let marker;
+    for (let index = 0; index <= seedPaths.length; index++) {
+      const path = `${markerPrefix}-${index}-proof`;
+      if (!seedPaths.some((seed) => path === seed || path.startsWith(`${seed}/`) || seed.startsWith(`${path}/`))) {
+        marker = path;
+        break;
+      }
+    }
+    requireThat(marker !== undefined);
     const content = Buffer.from(input.nonce);
-    await bounded(a.writeFiles({ files: [{ path: MARKER, content }], signal: AbortSignal.timeout(8000) }), 10_000);
-    requireThat(content.equals(await bounded(a.readBinaryFile({ path: MARKER, signal: AbortSignal.timeout(8000) }), 10_000)));
-    requireThat((await command(a, `cat ${MARKER}`, undefined, commands)).equals(content));
-    requireThat(await bounded(b.readBinaryFile({ path: MARKER, signal: AbortSignal.timeout(8000) }), 10_000) === null, ISOLATION);
+    await bounded(a.writeFiles({ files: [{ path: marker, content }], signal: AbortSignal.timeout(8000) }), 10_000);
+    requireThat(content.equals(await bounded(a.readBinaryFile({ path: marker, signal: AbortSignal.timeout(8000) }), 10_000)));
+    requireThat((await command(a, `cat ${marker}`, undefined, commands)).equals(content));
+    requireThat(await bounded(b.readBinaryFile({ path: marker, signal: AbortSignal.timeout(8000) }), 10_000) === null, ISOLATION);
     requireThat((await command(b, "printf '%s' canary-b", undefined, commands)).toString() === "canary-b");
     report.stage = "ownership";
     const state = (await accesses[0].captureState()).session?.state;
@@ -381,8 +391,8 @@ async function probe(root, input, report) {
       requireThat(refused, ISOLATION);
     }
     checkDeadline();
-    requireThat(content.equals(await bounded(a.readBinaryFile({ path: MARKER, signal: AbortSignal.timeout(8000) }), 10_000)), ISOLATION);
-    requireThat(await bounded(b.readBinaryFile({ path: MARKER, signal: AbortSignal.timeout(8000) }), 10_000) === null, ISOLATION);
+    requireThat(content.equals(await bounded(a.readBinaryFile({ path: marker, signal: AbortSignal.timeout(8000) }), 10_000)), ISOLATION);
+    requireThat(await bounded(b.readBinaryFile({ path: marker, signal: AbortSignal.timeout(8000) }), 10_000) === null, ISOLATION);
     report.stage = "raw-network";
     for (const witness of input.witnesses) {
       for (const sandbox of sandboxes) {
