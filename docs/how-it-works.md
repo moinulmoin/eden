@@ -605,4 +605,42 @@ apply or delete staged writes left behind by an interrupted broker.
   horizontal scaling or custom domains yet.
 - **Cloudflare plan:** Containers need the Workers Paid plan.
 
+## AWS container fence (internal)
+
+The AWS target is in development and is not available in a released Eden yet.
+
+The AWS task entry point uses the same verified image as the other targets.
+It runs the installed Eve CLI or World setup with the current Node
+executable's absolute path. It does not use the image's shell shim or look
+up a launcher on `PATH`.
+Before it runs Eve or the Postgres World setup script, it takes a fixed
+session lock in the target database and holds it for at least 15 seconds.
+Use a direct Postgres connection. A transaction pooler can hand a task a
+server session that still holds another task's lock.
+Before taking the lock, the wrapper claims a fresh session with a random
+nonce. It refuses a session that already has a nonce or the lock. It
+checks the nonce and backend before every lock attempt.
+The wrapper enables client TCP keepalive and sets and checks server-side
+keepalive while claiming the session. The server settings target
+about 15 seconds to notice a dead connection, so a disconnected holder does
+not wait for the server's default timeout. They cannot bound a stopped server.
+It checks the backend, nonce, and lock every two seconds in one query. A
+failed check or a five-second query timeout kills the child process group.
+Both task definitions enable the container init. The wrapper checks that it
+reaps an orphaned process before starting Eve or setup. On normal stop it
+keeps the lock until the kernel reports that the child process group is gone.
+
+Ordinary traffic through a transaction pooler can send a running holder's
+heartbeat to a different Postgres session. The wrapper then stops the child
+and exits 76 with `EDEN_AWS_FENCE_LOST`, even if Postgres is healthy. After you
+switch to a direct endpoint, the old pooled session may still hold the lock.
+If the lock outlasts the admission window, the replacement reports
+`EDEN_AWS_FENCE_BUSY`. Wait for the pooler to close the session at the end of
+its configured server lifetime, or arrange a safe pooler restart.
+
+Give each target its own database and conversation storage. This is not a
+hard distributed fence: if a task cannot run its wrapper long enough to
+notice a lost lock, it may still be writing when another task starts.
+Processes outside the wrapper do not participate in the lock.
+
 Return to the [documentation index](./README.md).

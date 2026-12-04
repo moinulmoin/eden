@@ -1,0 +1,46 @@
+name: AWS fence validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag, or commit to test (empty uses the dispatched commit)
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  aws-fence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      FENCE_TEST_REF: ${{ inputs.ref || github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.FENCE_TEST_REF }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install and build Eden
+        run: |
+          git rev-parse HEAD
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Pull Postgres 16 and PgBouncer 1.25.2 for the disposable fixture
+        run: |
+          docker pull postgres:16
+          docker pull edoburu/pgbouncer@sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340
+
+      - name: Run the real Linux fence suite
+        env:
+          EDEN_TEST_AWS_FENCE: '1'
+        run: pnpm exec vitest run --maxWorkers=4 --reporter=verbose packages/cli/test/eve-aws-entry-live.test.ts

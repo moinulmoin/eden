@@ -2228,13 +2228,56 @@ Docker commands.
 | `EVE_AWS_SCOPE_MISMATCH` | Select the recorded AWS account, region and role before retrying. Check that the certificate ARN uses that account and region. |
 | `EVE_AWS_NETWORK_INVALID` | Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight. The subnets must be in different availability zones. |
 | `EVE_AWS_WORLD_REQUIRED` | Configure compiled `@workflow/world-postgres` paired with Eve and rerun preflight. |
-| `EVE_AWS_POSTGRES_UNAVAILABLE` | Supply a direct TLS Postgres endpoint reachable from both task subnets, then deploy again. Check the certificate and `LISTEN`/`NOTIFY`; do not use a transaction pooler. |
+| `EVE_AWS_POSTGRES_UNAVAILABLE` | Supply a direct TLS Postgres endpoint reachable from both task subnets, then deploy again. Check the certificate and `LISTEN`/`NOTIFY`. A transaction pooler can move the task off the session that holds its lock. |
 | `EVE_AWS_OWNERSHIP_UNPROVEN` | Preserve local receipts and reconcile the exact stack and resources before retrying. A matching name or tag is not proof. |
 | `EVE_AWS_DRIFT` | Restore the recorded resource configuration or reconcile the listed native IDs before retrying. Do not delete or adopt a foreign resource. |
-| `EVE_AWS_FENCE_FAILED` | Keep the service down and check the recorded task and direct Postgres connection before retrying. A lock timeout alone does not prove another target owns the database. |
+| `EVE_AWS_FENCE_FAILED` | Keep the service down and check the recorded task and direct Postgres connection before retrying. A pooler can hand a task a session that still holds another task's lock. A lock timeout alone does not prove another target owns the database. |
 | `EVE_AWS_DATABASE_SHARED` | Give this target its own database or stop the independently proved other target before retrying. |
 | `EVE_AWS_DNS_PENDING` | Set the returned DNS-only CNAME and verify the hostname. Eden proved the load balancer worked, not that the public name worked. |
 | `EVE_AWS_DATA_RETAINED` | Review the listed file systems, logs and external resources. Remove them separately only if no longer needed. Retained AWS resources can still cost money. |
+
+For `EVE_AWS_FENCE_FAILED`, check the task's direct `WORKFLOW_POSTGRES_URL`.
+Use a DNS hostname and `sslmode=verify-full` with a certificate trusted by
+the task. Put the connection settings in the URL, not separate `PG*`
+variables. Check the task's fence marker:
+
+- `EDEN_AWS_FENCE_ENV <name>` (exit 75) names a refused loader or trust override.
+  Remove the named key from the task environment and retry. The marker
+  does not include its value. Special characters in the name are percent-encoded.
+- `EDEN_AWS_FENCE_INIT` (exit 75) means the wrapper could not prove the task
+  init reaps processes. Enable `linuxParameters.initProcessEnabled` and retry.
+- `EDEN_AWS_FENCE_CONFIG` (exit 75) means the wrapper refused its arguments,
+  database settings, or installed packages before connecting. Use the `serve`
+  or `migrate` task command, a direct verified URL, and the built Eve
+  image with Eve and Postgres World installed. Remove separate Postgres
+  connection variables and check the CA file path if present.
+- `EDEN_AWS_FENCE_CONNECT` (exit 75) means the wrapper could not establish or
+  verify a database session before acquiring the lock. Check credentials,
+  certificate trust and hostname, and the task network before retrying.
+- `EDEN_AWS_FENCE_KEEPALIVE` (exit 75) means the connected session's setup
+  query failed or did not prove the required TCP settings. Check that the
+  direct Postgres endpoint accepts session setup and applies keepalives
+  (5-second idle, 2-second interval, 5 probes) and a 15-second
+  `tcp_user_timeout` when the server exposes it.
+- `EDEN_AWS_FENCE_POOLED` (exit 75) means the wrapper found a reused session
+  or could not prove it still owned the session before taking the lock.
+  Set `WORKFLOW_POSTGRES_URL` to the direct Postgres endpoint. A transaction
+  pooler can also stop a running holder with `EDEN_AWS_FENCE_LOST`. After
+  switching endpoints, the old pooled session may still hold the lock and
+  a direct retry may report `EDEN_AWS_FENCE_BUSY`. Wait for the pooler to
+  close the old session at the end of its configured server lifetime, or
+  arrange a safe pooler restart.
+- `EDEN_AWS_FENCE_BUSY` (exit 75) means another session still held the lock
+  on the last check before the admission window ended. Check for an existing
+  service or migration before retrying. This does not identify another Eden target.
+- `EDEN_AWS_FENCE_LOST` (exit 76) means the wrapper lost proof after acquiring
+  the lock. It kills its child process group if one has started. Ordinary
+  traffic through a transaction pooler can cause this by sending a heartbeat
+  to a different Postgres session. Check the task network and use the direct
+  Postgres endpoint. A replacement may still report `EDEN_AWS_FENCE_BUSY`
+  if the old pooled session holds the lock. Wait for the pooler to close
+  that session at the end of its configured server lifetime, or arrange a
+  safe pooler restart.
 
 ## Before you ask for help
 

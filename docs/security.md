@@ -700,6 +700,35 @@ or DNS. Destroy retains the conversation file system and seven days of logs.
 Nothing. Eden builds your project and Eve's own files as they are; it patches
 neither.
 
+## AWS container entry and logs (internal)
+
+The AWS target is in development and is not available in a released Eden yet.
+
+The AWS wrapper reads its database URL from the task environment, not its
+arguments. Put the username, password, DNS hostname, and database in the URL.
+The port defaults to 5432. The wrapper refuses separate Postgres connection
+variables.
+The fence verifies the server certificate and endpoint name. Use a trusted
+CA bundle; an explicit `sslrootcert` must be an absolute path to a regular,
+nonsymlink PEM file up to 1 MiB.
+Use a direct Postgres endpoint, not a pooler. The wrapper uses a random
+session nonce to distinguish its own lock session from one a proxy reused.
+The nonce is not passed to the child or printed in a fence marker. These
+checks do not make pooled endpoints supported.
+
+AWS env-file validation is the primary guard against loader and trust
+overrides. The wrapper refuses `NODE_OPTIONS`, `NODE_PATH`,
+`NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `SSL_CERT_FILE`,
+`SSL_CERT_DIR`, and any `LD_*` or `DYLD_*` key before its other checks.
+It prints the key name, not the value. This guards against accidental
+preloads, such as a tracer that patches `pg` or `child_process`. It is not a
+boundary against code that already ran before the wrapper.
+
+The wrapper emits fence markers without raw database errors and discards the
+World setup script's output because it includes connection details. Eve's own
+stdout and stderr are not redacted by the wrapper. Authorized AWS
+administrators can access task secrets.
+
 ## The Eden packages
 
 `@moinulmoin/eden` and its companion packages are published to npm from
