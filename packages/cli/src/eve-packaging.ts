@@ -36,6 +36,7 @@ import {
   type DockerSandboxSelection,
   type EveSandboxBuildPolicy,
 } from "./eve-docker-sandbox-build.js";
+import { dockerSandboxCanaryBuildStep } from "./eve-docker-sandbox-canary.js";
 import {
   EVE_HOST_ENVIRONMENT as HOST_ENVIRONMENT,
   EVE_START_COMMAND as START_COMMAND,
@@ -63,6 +64,8 @@ export type EvePackagingCode =
   | "EVE_BUILD_FAILED"
   | "EVE_ENV_FILE_SOURCE_ALIAS"
   | "EVE_SANDBOX_PROVIDER"
+  | "EVE_DOCKER_SANDBOX_PROBE"
+  | "EVE_DOCKER_SANDBOX_ISOLATION"
   | typeof DOCKER_SANDBOX_POLICY_CODE
   | "UNSUPPORTED_EVE_OUTPUT"
   | "RUNTIME_CLOSURE_INCOMPLETE"
@@ -1738,6 +1741,7 @@ async function writeDockerBuildFiles(options: {
   readonly lockfilePath: "pnpm-lock.yaml" | "package-lock.json";
   readonly packageManagerVersion: string;
   readonly lockfileSha256: string;
+  readonly sandboxSelection?: DockerSandboxSelection;
 }): Promise<void> {
   const image = imageReference(
     options.nodeImage,
@@ -1768,6 +1772,7 @@ async function writeDockerBuildFiles(options: {
     ? `${install} --omit=dev`
     : "corepack pnpm install --frozen-lockfile --prod --config.node-linker=hoisted --config.strict-dep-builds=false";
   const policy = npm ? "" : ` && ${IGNORED_BUILDS_GUARD}`;
+  const canaryStep = options.sandboxSelection === undefined ? "" : await dockerSandboxCanaryBuildStep(options.sandboxSelection);
   const dockerfile = `# syntax=docker/dockerfile:1
 FROM --platform=linux/amd64 ${image} AS builder
 WORKDIR /workspace
@@ -1781,7 +1786,7 @@ COPY . ./
 RUN test -x ./node_modules/.bin/eve \\
   && ./node_modules/.bin/eve build \\
   && mkdir -p .eve/sandbox-cache
-
+${canaryStep === "" ? "" : `${canaryStep}\n`}
 FROM builder AS runtime-deps
 RUN rm -rf node_modules \\
   && ${productionInstall}${policy} \\
@@ -2818,6 +2823,7 @@ export async function buildEveProjectSnapshot(
         lockfilePath: contract.lockfilePath,
         packageManagerVersion: contract.packageManagerVersion,
         lockfileSha256: contract.lockfileSha256,
+        ...(sandboxProvider === undefined ? {} : { sandboxSelection: sandboxProvider }),
       });
       actualDockerfilePath = dockerfilePath;
       writtenPaths.push(dockerfilePath, join(snapshotRoot, ".dockerignore"));

@@ -605,6 +605,65 @@ settle. It exits with status 1 if shutdown takes longer than 7.5 seconds.
 A replacement starts fenced from validated committed receipts. It does not
 apply or delete staged writes left behind by an interrupted broker.
 
+The internal transaction uses a separate version 2 deployment record. It
+does not mount the JustBash sessions volume. Eve joins the app bridge and
+an internal control bridge. Only the broker joins control with Eve. The
+broker owns the ledger and the daemon socket. HTTPS modes add a separate
+egress bridge, proxy and IPC volume; `none` creates none of those three.
+Helpers and workers use the daemon's architecture. The existing Eve image
+remains Linux/amd64, including on an arm64 engine with emulation.
+
+The immutable build materializes the compiler-selected root sandbox
+binding. A disposable production runtime dry-loads that binding without
+opening a sandbox or reaching the real database. After migration, the
+same helper runs inside the exact serving Eve container. It uses two
+authorized identities to check files, commands, session ownership and
+network isolation. Live positive controls surround the raw-network
+refusals. Both canaries must end, with independent worker and workspace
+absence checks, before `CURRENT` can change. Only hashes and fixed
+verdicts enter deployment evidence.
+
+An update keeps the instance, origin, database, app/control bridges,
+ledger and non-canary workspaces. It stages images and checks capacity,
+source, env and database access before fencing the predecessor. It then
+disables restart, stops old writers, captures the ledger and retires the
+old IPC birth. A replacement uses a fresh bearer and, for HTTPS, a fresh
+IPC volume. It reconciles while fenced before migration and canaries.
+Admission opens only after the new `CURRENT` is proved. A cleanup failure
+after that point retains the deployed result and reports failure.
+
+A refusal before predecessor quiescence leaves the previous service and
+`CURRENT` unchanged. Once quiescence begins, Eden never restarts the old
+service automatically; migration may already have advanced the schema.
+An uncertain create is not adopted, and an uncertain operation is not
+replayed. A later command either proves a safe result from exact receipts
+or refuses with the next action. Locks and reservations are never stolen.
+Internal preflight uses the same project lock. Later commands check its
+preparation journals too. Exact scratch-helper and volume receipts let
+destroy remove interrupted capacity probes; an unreceipted birth still
+refuses instead of being adopted.
+
+Internal destroy needs no env file, source build or database access. It
+stops restart-disabled writers, reads the ledger through an exact
+socket-free read-only helper, and seals a private complete snapshot and
+finite removal inventory. Each worker, workspace and fixed object needs
+its own absence proof. The helper is removed before deletion; the ledger
+is last. Only then can destroy clear the matching `CURRENT`. Tombstones
+are retained for the entire lifetime of an attachable ledger; there is no
+age- or count-based collection.
+Repeating destroy proves the target absent again and retires any remaining
+receipted images. Shared or disputed images stay in `retainedImages`.
+
+Only the repository validation driver supplies the internal policy:
+
+```sh
+node validation/docker-sandbox/transaction-driver.mjs destroy --project . --environment preview --name <name>
+```
+
+Run it from the Eden checkout and set `--project` to the selected project.
+Resolve any exact lock, reservation or ownership dispute first. This is
+not a public sandbox flag or a released provider selection path.
+
 ## Limits
 
 - **Sandbox:** `just-bash`, a simulated shell. Files, `grep`/`sed`/`jq`/

@@ -1,0 +1,373 @@
+import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmod, cp, lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { join, resolve } from "node:path";
+import process from "node:process";
+import { fileURLToPath, URL } from "node:url";
+
+export const repository = fileURLToPath(new URL("../..", import.meta.url));
+export const providerName = "@moinulmoin/eden-sandbox-docker";
+export const nodeImage = "node:24-bookworm@sha256:cc20f01f0ea153efb1ec65804424f45637920784bba93874171d228c386fcb5f";
+export const npmVersion = "11.19.1";
+export const canaryHelper = "/workspace/.output/.eve/compile/eden-docker-sandbox-canary.mjs";
+export const canaryBinding = "file:///workspace/.output/.eve/compile/eden-docker-sandbox-root.mjs";
+export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+export const integrity = (bytes) => "sha512-" + createHash("sha512").update(bytes).digest("base64");
+export const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+export const canonicalProvider = (version) => `https://registry.npmjs.org/${providerName}/-/eden-sandbox-docker-${version}.tgz`;
+
+export function run(file, args, { cwd, env, input, timeout = 1_200_000 } = {}) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(file, args, { cwd, env, timeout, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    const stdout = [], stderr = [];
+    let size = 0;
+    const collect = (chunks) => (chunk) => {
+      size += chunk.length;
+      if (size > 32 * 1024 * 1024) child.kill("SIGKILL");
+      else chunks.push(chunk);
+    };
+    child.stdout.on("data", collect(stdout));
+    child.stderr.on("data", collect(stderr));
+    child.on("error", reject);
+    child.on("close", (exit, signal) => resolvePromise({ exit, signal, stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString() }));
+    if (input !== undefined) {
+      child.stdin.on("error", () => {});
+      child.stdin.end(input);
+    }
+  });
+}
+
+export async function checked(file, args, options) {
+  const result = await run(file, args, options);
+  assert.equal(result.exit, 0, `Validation child ${file.split("/").at(-1)} did not exit successfully.`);
+  assert.equal(result.signal, null, "A validation child was interrupted.");
+  return result.stdout.trim();
+}
+
+export async function cleanImage(executable, socket, image, needles, env) {
+  assert.ok(needles.length > 0 && needles.every((needle) => typeof needle === "string" && needle.length > 0), "Image scanning requires nonempty private secret needles.");
+  const scanner = fileURLToPath(new URL("../live-docker/scan-image.py", import.meta.url));
+  const options = { env, timeout: 300_000, killSignal: "SIGKILL" };
+  const saver = spawn(executable, ["--host", socket, "image", "save", image], { ...options, stdio: ["ignore", "pipe", "ignore"] });
+  const program = "import os,runpy,sys; scanner=sys.argv[1]; sys.argv=[scanner,'private-fd-3']; runpy.run_path(scanner,init_globals={'open':lambda *args,**kwargs:os.fdopen(3,'rb')},run_name='__main__')";
+  const scan = spawn("python3", ["-c", program, scanner], { ...options, stdio: ["pipe", "ignore", "ignore", "pipe"] });
+  const status = (child) => new Promise((resolvePromise) => {
+    child.once("error", () => resolvePromise(null)); child.once("close", resolvePromise);
+  });
+  scan.stdin.on("error", () => {}); scan.stdio[3].on("error", () => {});
+  scan.once("error", () => saver.kill("SIGKILL"));
+  scan.once("exit", (code) => { if (code !== 0 && code !== 3) saver.kill("SIGKILL"); });
+  scan.stdio[3].end(needles.join("\n") + "\n");
+  saver.stdout.pipe(scan.stdin);
+  const [saved, scanned] = await Promise.all([status(saver), status(scan)]);
+  assert.notEqual(scanned, 3, "A runtime secret appeared in an image layer or metadata.");
+  assert.ok(saved === 0 && scanned === 0, "The full image archive was not scanned.");
+}
+
+export async function secretCollector(path, needles) {
+  const server = createServer((peer) => {
+    let data = "";
+    peer.on("error", () => peer.destroy());
+    peer.on("data", (chunk) => { data += chunk; if (data.length > 64 * 1024) peer.destroy(); });
+    peer.on("end", () => {
+      try {
+        const request = JSON.parse(data);
+        const collected = Array.isArray(request) ? request : request.values;
+        assert.ok(Array.isArray(collected) && collected.length <= 128 && collected.every((value) => typeof value === "string" && value.length <= 8192));
+        for (const value of collected) if (!needles.includes(value)) needles.push(value);
+        peer.end(request.all === true ? JSON.stringify(needles) + "\n" : "ok\n");
+      } catch { peer.destroy(); }
+    });
+  });
+  await new Promise((resolvePromise, reject) => { server.once("error", reject); server.listen(path, resolvePromise); });
+  await chmod(path, 0o600);
+  return server;
+}
+
+export function registryLock(manifest, lock, version, bytes) {
+  assert.match(version, /^\d+\.\d+\.\d+$/u);
+  const entry = lock.packages?.[`node_modules/${providerName}`];
+  assert.equal(entry?.version, version, "The file tarball must contain the exact approved provider version.");
+  assert.equal(entry?.integrity, integrity(bytes), "The lock must authenticate the packed provider bytes with SHA-512.");
+  assert.match(manifest.dependencies?.[providerName] ?? "", /^file:/u);
+  assert.equal(lock.packages[""].dependencies[providerName], manifest.dependencies[providerName]);
+  assert.match(entry.resolved, /^file:/u);
+  const nextManifest = globalThis.structuredClone(manifest), nextLock = globalThis.structuredClone(lock);
+  nextManifest.dependencies[providerName] = version;
+  nextLock.packages[""].dependencies[providerName] = version;
+  nextLock.packages[`node_modules/${providerName}`].resolved = canonicalProvider(version);
+  assert.equal(nextLock.packages[`node_modules/${providerName}`].integrity, entry.integrity);
+  const restoredManifest = globalThis.structuredClone(nextManifest), restoredLock = globalThis.structuredClone(nextLock);
+  restoredManifest.dependencies[providerName] = manifest.dependencies[providerName];
+  restoredLock.packages[""].dependencies[providerName] = lock.packages[""].dependencies[providerName];
+  restoredLock.packages[`node_modules/${providerName}`].resolved = entry.resolved;
+  assert.deepEqual(restoredManifest, manifest, "Only the provider spec may change in package.json.");
+  assert.deepEqual(restoredLock, lock, "Only the root spec and provider resolved URL may change in the lock.");
+  return { manifest: nextManifest, lock: nextLock };
+}
+
+export function oneResult(result, command, name) {
+  assert.equal(result.signal, null, "Eden was interrupted unexpectedly.");
+  assert.ok(result.exit === 0 || result.exit === 1, "Eden must return its normal success or refusal exit code.");
+  let value;
+  try { value = JSON.parse(result.stdout); } catch { assert.fail("Eden must print exactly one JSON object."); }
+  assert.ok(value && typeof value === "object" && !Array.isArray(value));
+  assert.equal(value.command, `eden ${command}`);
+  assert.equal(value.target, "docker");
+  assert.equal(value.environment, "preview");
+  assert.equal(value.name, name);
+  assert.equal(value.ok, result.exit === 0);
+  assert.ok(Array.isArray(value.checks) && Array.isArray(value.warnings));
+  if (!value.ok) {
+    assert.match(value.error?.code ?? "", /^[A-Z][A-Z0-9_-]+$/u);
+    assert.match(value.error?.remediation ?? "", /\S/u);
+  }
+  return value;
+}
+
+export function sandboxSource(egress) {
+  assert.ok(["none", "registries", "public"].includes(egress));
+  return `import { defineSandbox } from "eve/sandbox";
+import { EdenDockerSandbox } from "${providerName}";
+export const environment = EdenDockerSandbox.environment({ egress: "${egress}" });
+export default defineSandbox(() => environment.open());
+`;
+}
+
+export function dryLoadImportFault(binding = canaryBinding) {
+  assert.equal(new URL(binding).protocol, "file:");
+  const program = `import { registerHooks } from "node:module";
+registerHooks({ load(url, context, nextLoad) {
+  if (url === ${JSON.stringify(binding)}) throw new Error("The validation compiled root import was refused.");
+  return nextLoad(url, context);
+} });`;
+  return "data:text/javascript;base64," + Buffer.from(program).toString("base64");
+}
+
+export function emptyLedgerProgram(path = "/var/lib/eden-sandbox") {
+  return `const {lstat,readdir}=require("node:fs/promises");(async()=>{
+    const path=${JSON.stringify(path)},before=await lstat(path,{bigint:true});
+    if(!before.isDirectory()||(await readdir(path)).length!==0)throw new Error();
+    const after=await lstat(path,{bigint:true});
+    if(!after.isDirectory()||!["dev","ino","size","mtimeNs","ctimeNs"].every(key=>before[key]===after[key]))throw new Error();
+    process.stdout.write(JSON.stringify({version:1,empty:true})+"\\n");
+  })().catch(()=>{process.exitCode=1});`;
+}
+
+export function emptyLedgerReaderArgs(name, volume, label) {
+  return ["create", "--name", name, "--label", label,
+    "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "0:0",
+    "--mount", `type=volume,source=${volume},target=/var/lib/eden-sandbox,readonly,volume-nocopy`,
+    "--entrypoint", "node", nodeImage, "-e", emptyLedgerProgram()];
+}
+
+export async function proveNeverStartedLedger({ receipt, ledger, receipts, containers, events, readOnly }) {
+  assert.equal(receipt.kind, "volume"); assert.equal(receipt.role, "ledger");
+  assert.equal(receipt.id, ledger.Name); assert.equal(receipt.name, ledger.Name);
+  assert.equal(ledger.Driver, "local"); assert.equal(ledger.Scope, "local"); assert.deepEqual(ledger.Options ?? {}, {});
+  assert.match(receipt.labels?.["dev.eden.birth"] ?? "", /^[a-f0-9]{32}$/u);
+  assert.equal(receipt.labels["dev.eden.role"], "ledger"); assert.equal(receipt.labels["dev.eden.manager"], "eden");
+  for (const [key, value] of Object.entries(receipt.labels)) assert.equal(ledger.Labels[key], value);
+  const brokerReceipts = [...new Map(receipts.filter((item) => item.kind === "container" && item.role === "broker").map((item) => [item.id, item])).values()];
+  const brokers = brokerReceipts.map((item) => containers.find((container) => container.Id === item.id));
+  const consumers = containers.filter((item) => item.Mounts.some((mount) => mount.Name === ledger.Name ||
+    ledger.Mountpoint && mount.Type === "bind" && (mount.Source === ledger.Mountpoint || mount.Source.startsWith(ledger.Mountpoint + "/"))));
+  for (const consumer of consumers) {
+    const created = receipts.find((item) => item.kind === "container" && item.id === consumer.Id);
+    assert.ok(created?.name && Object.keys(created.labels).length > 0, "An unreceipted ledger consumer blocks cleanup.");
+    assert.equal(consumer.Name, "/" + created.name);
+    for (const [key, value] of Object.entries(created.labels)) assert.equal(consumer.Config.Labels[key], value);
+    assert.equal(consumer.State.Running, false); assert.equal(consumer.State.Restarting, false);
+    assert.equal(consumer.HostConfig.RestartPolicy.Name, "no", "Every ledger consumer must be stopped with no restart before a read-only check.");
+  }
+  if (brokers.some((broker) => !broker || broker.State.Status !== "created" || broker.State.StartedAt !== "0001-01-01T00:00:00Z" ||
+    broker.State.FinishedAt !== "0001-01-01T00:00:00Z" || broker.RestartCount !== 0)) return false;
+  for (const [index, broker] of brokers.entries()) {
+    const created = brokerReceipts[index];
+    assert.equal(broker.Name, "/" + created.name);
+    for (const [key, value] of Object.entries(created.labels)) assert.equal(broker.Config.Labels[key], value);
+    for (const key of ["project", "environment", "name", "instance"]) assert.equal(broker.Config.Labels["dev.eden." + key], ledger.Labels["dev.eden." + key]);
+    assert.equal(broker.State.Running, false); assert.equal(broker.State.Restarting, false); assert.equal(broker.HostConfig.RestartPolicy.Name, "no");
+    assert.ok(broker.Mounts.some((mount) => mount.Type === "volume" && mount.Name === ledger.Name && mount.RW === true && mount.Destination === "/var/lib/eden-sandbox"));
+    assert.ok(!events.some((event) => event.event === "checkpoint" && event.when === "after" && event.exit === 0 && event.ref === broker.Id && /^engine:(?:start|container:start):broker$/u.test(event.key)),
+      "A successful broker start cannot be treated as never-started cleanup.");
+  }
+  assert.deepEqual(JSON.parse(await readOnly(ledger.Name)), { version: 1, empty: true }, "An empty-ledger cleanup requires its actual read-only empty check.");
+  return true;
+}
+
+export const mockAgent = `import { createHash } from "node:crypto";
+import { defineAgent } from "eve";
+import { mockModel } from "eve/evals";
+
+export default defineAgent({
+  experimental: { workflow: { world: "@workflow/world-postgres" } },
+  modelContextWindowTokens: 32000,
+  model: mockModel(({ lastUserMessage, toolResults, userMessageCount }) => {
+    if (!lastUserMessage?.startsWith("eden-proof-exec:")) return "No proof command requested.";
+    const id = "eden-proof-" + userMessageCount + "-" + createHash("sha256").update(lastUserMessage).digest("hex");
+    const finished = toolResults.find((result) => result.id === id);
+    if (finished) return { text: JSON.stringify(finished.output) };
+    const command = Buffer.from(lastUserMessage.slice(16), "base64").toString("utf8");
+    return { toolCalls: [{ id, name: "bash", input: { command, timeout: 120 } }] };
+  }),
+});
+`;
+
+export async function stageFixture(root) {
+  await mkdir(root, { recursive: false, mode: 0o700 });
+  root = await realpath(root);
+  const home = join(root, "home"), cache = join(root, "npm-cache"), project = join(root, "source");
+  const archives = join(root, "archives"), installed = join(root, "installed"), toolchain = join(root, "toolchain");
+  for (const directory of [home, cache, archives, installed, toolchain]) await mkdir(directory, { mode: 0o700 });
+  const npmrc = join(root, "npmrc"), globalNpmrc = join(root, "global-npmrc");
+  await writeFile(npmrc, "registry=https://registry.npmjs.org/\naudit=false\nfund=false\n", { mode: 0o600 });
+  await writeFile(globalNpmrc, "", { mode: 0o600 });
+  const env = {
+    PATH: process.env.PATH, HOME: home, TMPDIR: process.env.TMPDIR,
+    NPM_CONFIG_CACHE: cache, NPM_CONFIG_USERCONFIG: npmrc, NPM_CONFIG_GLOBALCONFIG: globalNpmrc,
+    NPM_CONFIG_REGISTRY: "https://registry.npmjs.org/", EVE_TELEMETRY_DISABLED: "1", EDEN_TELEMETRY: "off",
+  };
+  await checked("npm", ["install", "--prefix", toolchain, "--ignore-scripts", "--save-exact", `npm@${npmVersion}`], { env });
+  const npm = (args, cwd = project) => checked(process.execPath, [join(toolchain, "node_modules/npm/bin/npm-cli.js"), ...args], { cwd, env });
+  assert.equal(await npm(["--version"], root), npmVersion);
+  await checked(process.execPath, [join(repository, "validation/docker-sandbox/real-build.mjs"), "stage", project], { env });
+  for (const file of ["pnpm-lock.yaml", "pnpm-workspace.yaml"]) await rm(join(project, file));
+  await writeFile(join(project, "agent/agent.ts"), mockAgent);
+  await writeFile(join(project, "agent/sandbox/sandbox.ts"), sandboxSource("none"));
+  await writeFile(join(project, "agent/subagents/child/sandbox.ts"), sandboxSource("none"));
+  const manifest = JSON.parse(await readFile(join(project, "package.json"), "utf8"));
+  manifest.packageManager = `npm@${npmVersion}`;
+  const provider = JSON.parse(await readFile(join(repository, "packages/sandbox-docker/package.json"), "utf8"));
+  const packed = [];
+  for (const name of [providerName, "@moinulmoin/eden"]) {
+    if (process.platform === "darwin") {
+      const disk = await checked("df", ["-k", "/System/Volumes/Data"]);
+      assert.ok(Number(disk.trim().split("\n").at(-1).trim().split(/\s+/u)[3]) >= 8 * 1024 * 1024,
+        "Stop: the shared Mac has less than 8 GiB free on /System/Volumes/Data.");
+    }
+    const before = new Set(await readdir(archives));
+    await checked("corepack", ["pnpm", "--filter", name, "pack", "--pack-destination", archives], { cwd: repository, env: { PATH: env.PATH, HOME: process.env.HOME } });
+    const created = (await readdir(archives)).filter((path) => !before.has(path) && path.endsWith(".tgz"));
+    assert.equal(created.length, 1, "Each exact-head package must produce one tarball.");
+    packed.push(join(archives, created[0]));
+  }
+  const [providerTarball, cliTarball] = packed;
+  const bytes = await readFile(providerTarball);
+  manifest.dependencies[providerName] = `file:${providerTarball}`;
+  await writeFile(join(project, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
+  await npm(["install", "--package-lock-only", "--ignore-scripts"]);
+  const fileLock = JSON.parse(await readFile(join(project, "package-lock.json"), "utf8"));
+  const rewritten = registryLock(manifest, fileLock, provider.version, bytes);
+  await npm(["cache", "add", providerTarball]);
+  await writeFile(join(project, "package.json"), JSON.stringify(rewritten.manifest, null, 2) + "\n");
+  await writeFile(join(project, "package-lock.json"), JSON.stringify(rewritten.lock, null, 2) + "\n");
+  await rm(providerTarball);
+  const lockBytes = await readFile(join(project, "package-lock.json"));
+  await npm(["ci", "--ignore-scripts", "--os=linux", "--cpu=x64"]);
+  await npm(["ci", "--ignore-scripts", "--os=linux", "--cpu=x64", "--offline"]);
+  assert.deepEqual(await readFile(join(project, "package-lock.json")), lockBytes, "Offline npm ci must leave the registry-shaped lock unchanged.");
+  await writeFile(join(installed, "package.json"), '{"private":true,"type":"module"}\n');
+  await npm(["install", "--ignore-scripts", "--save-exact", cliTarball], installed);
+  const dist = join(installed, "node_modules/@moinulmoin/eden/dist");
+  for (const path of ["eve-docker-command.js", "eve.js", "sandbox-docker/broker.Dockerfile", "sandbox-docker/worker.Dockerfile",
+    "sandbox-docker/broker.mjs", "sandbox-docker/offline.mjs", "sandbox-docker/relay.mjs", "sandbox-docker/worker-init.c",
+    "docker-sandbox-egress/Dockerfile", "docker-sandbox-egress/proxy.mjs"]) {
+    assert.ok((await readFile(join(dist, path))).length > 0, `Installed CLI package is missing ${path}.`);
+  }
+  const staged = {
+    version: 1, root, project, cache, home, npmrc, globalNpmrc, dist, providerVersion: provider.version,
+    providerIntegrity: integrity(bytes), providerTarballSha256: sha256(bytes), lockSha256: sha256(lockBytes),
+    cliTarballSha256: sha256(await readFile(cliTarball)),
+  };
+  await writeFile(join(root, "fixture.json"), JSON.stringify(staged) + "\n", { mode: 0o600 });
+  return staged;
+}
+
+export async function copyFixture(staged, destination, egress = "none") {
+  await cp(staged.project, destination, { recursive: true, filter: (path) => !["node_modules", ".eden", ".eve", ".output"].includes(path.split("/").at(-1)) });
+  for (const path of ["agent/sandbox/sandbox.ts", "agent/subagents/child/sandbox.ts"]) await writeFile(join(destination, path), sandboxSource(egress));
+  return resolve(destination);
+}
+
+export function cachedDockerfile(source, staged) {
+  const lines = source.split("\n");
+  assert.ok(lines.includes("WORKDIR /workspace"));
+  assert.ok(source.includes("npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/ --omit=dev"));
+  assert.ok(!source.includes("eden-validation-npm"));
+  const spec = JSON.stringify({ name: providerName, version: staged.providerVersion, resolved: canonicalProvider(staged.providerVersion), integrity: staged.providerIntegrity });
+  const lockProbe = `const a=require('node:assert/strict'),f=require('node:fs'),s=${spec},p=JSON.parse(f.readFileSync('package.json')),l=JSON.parse(f.readFileSync('package-lock.json')),e=l.packages['node_modules/'+s.name];a.equal(p.dependencies[s.name],s.version);a.equal(l.packages[''].dependencies[s.name],s.version);a.equal(e.version,s.version);a.equal(e.resolved,s.resolved);a.equal(e.integrity,s.integrity);`;
+  const installedProbe = lockProbe + "a.equal(JSON.parse(f.readFileSync('node_modules/'+s.name+'/package.json')).version,s.version);";
+  let injected = false;
+  const output = [];
+  for (const line of lines) {
+    output.push(line);
+    if (!injected && line === "WORKDIR /workspace") {
+      output.push("COPY --from=eden-validation-npm / /root/.npm/", "ENV npm_config_offline=true");
+      injected = true;
+    }
+    if (/^RUN test "\$\(sha256sum package-lock\.json /u.test(line)) output.push("RUN node -e " + quote(installedProbe));
+  }
+  assert.equal(output.filter((line) => line === "RUN node -e " + quote(installedProbe)).length, 2, "Both original frozen installs must have a package/pin assertion.");
+  return output.join("\n");
+}
+
+export const fixturePath = (root) => join(resolve(root), "fixture.json");
+
+export function publicSummary(summary, privateValues) {
+  const text = JSON.stringify(summary);
+  assert.ok(privateValues.filter(Boolean).every((value) => !text.includes(value)), "The public summary contained private transaction evidence.");
+  return text;
+}
+
+export function canaryCheckpoint(events) {
+  const before = events.findIndex((event) => event.event === "checkpoint" && event.when === "after" && /canary-intent\.json/u.test(event.key));
+  const after = events.findIndex((event, index) => index > before && event.event === "checkpoint" && event.when === "before" && /canary-proof\.json/u.test(event.key));
+  assert.ok(before >= 0 && after > before, "The real canary must be bounded by its durable intent and proof.");
+  const points = events.slice(before + 1, after).filter((event) => event.event === "checkpoint" && event.when === "before" && event.key === "engine:exec:canary:service");
+  assert.equal(points.length, 1, "Select exactly one execution of the real compiled helper, never the DNS lookup or a fake canary.");
+  return { before, point: points[0] };
+}
+
+export function canonicalTar(entries) {
+  const chunks = [];
+  for (const [name, bytes] of entries) {
+    assert.ok(/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,98}$/u.test(name));
+    const header = Buffer.alloc(512);
+    header.write(name, 0, 100, "utf8");
+    for (const [offset, size, value] of [[100, 8, 0o644], [108, 8, 0], [116, 8, 0], [124, 12, bytes.length], [136, 12, 0]]) {
+      header.write(value.toString(8).padStart(size - 1, "0") + "\0", offset, size, "ascii");
+    }
+    header.fill(32, 148, 156); header.write("0", 156, 1, "ascii");
+    header.write("ustar\0", 257, 6, "ascii"); header.write("00", 263, 2, "ascii");
+    header.write(header.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+    chunks.push(header, bytes, Buffer.alloc((512 - bytes.length % 512) % 512));
+  }
+  return Buffer.concat([...chunks, Buffer.alloc(1024)]);
+}
+
+export async function installedContext(dist, dockerfile) {
+  assert.ok(["worker.Dockerfile", "broker.Dockerfile", "Dockerfile"].includes(dockerfile));
+  const context = dockerfile === "Dockerfile" ? "docker-sandbox-egress" : "sandbox-docker";
+  const root = join(dist, context);
+  assert.equal(await realpath(root), root);
+  const files = (await readdir(root, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  assert.ok(files.length > 0 && files.length <= 32);
+  const entries = [];
+  for (const file of files) {
+    assert.ok(file.isFile() && (/^[a-z][a-z0-9.-]*\.(?:mjs|c|Dockerfile)$/u.test(file.name) || file.name === "Dockerfile"));
+    const path = join(root, file.name), before = await lstat(path, { bigint: true });
+    assert.ok(before.isFile() && before.nlink === 1n && await realpath(path) === path);
+    const bytes = await readFile(path), after = await lstat(path, { bigint: true });
+    assert.ok(["dev", "ino", "size", "mtimeNs", "ctimeNs"].every((key) => before[key] === after[key]));
+    assert.ok(bytes.length <= 1024 * 1024);
+    entries.push([file.name, bytes]);
+  }
+  assert.ok(entries.some(([name]) => name === dockerfile));
+  assert.ok(entries.reduce((size, [, bytes]) => size + bytes.length, 0) <= 4 * 1024 * 1024);
+  const tar = canonicalTar(entries);
+  return { tar, digest: sha256(tar), context, dockerfile, files: entries.map(([name, bytes]) => ({ name, digest: sha256(bytes) })) };
+}

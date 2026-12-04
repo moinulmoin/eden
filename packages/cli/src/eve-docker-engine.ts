@@ -28,6 +28,13 @@ const DOCKER_REMEDIATIONS: Readonly<Record<string, string>> = {
   EVE_DOCKER_PORT_UNAVAILABLE: "Free the recorded loopback port and retry; Eden won't change the origin.",
   EVE_DOCKER_OWNERSHIP_UNPROVEN: "Preserve the local evidence and inspect the exact Docker resources before retrying.",
   EVE_DOCKER_IMAGES_RETAINED: "Inspect the listed image IDs and remove them only if they are no longer needed.",
+  EVE_DOCKER_SANDBOX_SWITCH: "Use a fresh --name and a dedicated Postgres database; live sandbox or egress changes are not supported.",
+  EVE_DOCKER_SANDBOX_POLICY: "Restore the supported literal sandbox module, exact provider pin, Eve 1.7.0 and Postgres World 5.5.2, then rerun the internal preflight.",
+  EVE_DOCKER_SANDBOX_PROBE: "Restore the exact broker and compiled sandbox image. Resolve the retained transaction evidence, then rerun the internal deploy or exact destroy.",
+  EVE_DOCKER_SANDBOX_ISOLATION: "Correct the recorded topology and engine, then rerun the isolation proof. Use a fresh target if changing egress.",
+  EVE_DOCKER_SANDBOX_LIMIT: "End unused sessions or reduce sandbox work, then rerun the internal deploy.",
+  EVE_DOCKER_SANDBOX_DISK: "Free storage on the selected Docker engine, then rerun the internal preflight.",
+  EVE_DOCKER_SANDBOX_NO_QUOTA: "Use a dedicated capacity-limited Docker disk when exhaustion must be bounded; low-water checks are not disk quotas.",
   EVE_EXECUTION_FAILED: "Run eden preflight --target docker with the same selectors and resolve any failed checks before retrying.",
   EVE_PREFLIGHT_FAILED: "Fix each failed check using its remediation, then rerun eden preflight --target docker with the same selectors.",
 };
