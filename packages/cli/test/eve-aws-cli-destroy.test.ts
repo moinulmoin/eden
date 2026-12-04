@@ -126,6 +126,29 @@ test.each(["unknown-delete", "unreadable-absence"] as const)("preserves CURRENT 
   expect(await readlink(txn.current)).toBe(current);
 });
 
+test.each(["denied", "timeout"] as const)("keeps CURRENT after an unreadable task response even with an absent cluster (%s)", async (kind) => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const clusterArn = txn.aws.resources.Cluster;
+  const pointer = await readlink(txn.current);
+  txn.aws.control.readback = async (action, request, original) => {
+    if (txn.aws.status === "DELETE_COMPLETE" && action === "DescribeTasks" && request.cluster === clusterArn) {
+      if (kind === "timeout") throw new Error(canary);
+      throw new AwsRequestFailure({ name: "AccessDeniedException", message: canary, $fault: "client",
+        $metadata: { httpStatusCode: 403, requestId: "synthetic-ecs-response" }, $response: { statusCode: 403 } });
+    }
+    return original();
+  };
+  const outcome = await txn.invoke("destroy");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, status: "indeterminate", error: { code: "EVE_DESTROY_ABSENCE_UNPROVEN" } });
+  expect(await txn.aws.api.read("DescribeClusters", { clusters: [clusterArn] })).toEqual({
+    clusters: [], failures: [{ arn: clusterArn, reason: "MISSING" }],
+  });
+  expect(await readlink(txn.current)).toBe(pointer);
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
+});
+
 test.each([true, false])("only accepts a deleted-cluster task refusal with exact absence (proved: %s)", async (proved) => {
   const txn = await transaction();
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
