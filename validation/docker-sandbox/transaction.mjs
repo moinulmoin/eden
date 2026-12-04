@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
 import { assertLedgerLast, recoveryResult } from "./transaction-control.mjs";
-import { canaryCheckpoint, checked, cleanImage, copyFixture, emptyLedgerReaderArgs, failureSummary, fixturePath, nodeImage, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture } from "./transaction-fixture.mjs";
+import { absenceArgs, canaryCheckpoint, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, failureSummary, fixturePath, nodeImage, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture } from "./transaction-fixture.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -72,7 +72,7 @@ async function prove(staged, selectedSuite, output) {
   const docker = (args, options = {}) => checked(executable, ["--host", socket, ...args], { env: baseEnv, timeout: 90_000, ...options });
   const inspect = async (kind, ref) => JSON.parse(await docker([kind, "inspect", ref]))[0];
   async function absent(kind, ref) {
-    const result = await run(executable, ["--host", socket, kind, "inspect", ref], { env: baseEnv, timeout: 10_000 });
+    const result = await run(executable, ["--host", socket, ...absenceArgs(kind, ref)], { env: baseEnv, timeout: 10_000 });
     assertNoSecrets(result.stdout + result.stderr, values, "absence response");
     if (result.exit === 0) return false;
     assert.match(result.stderr, /no such|not found|does not exist/iu, "An engine error is not an absence proof.");
@@ -167,7 +167,9 @@ async function prove(staged, selectedSuite, output) {
       assert.ok(await lstat(scenario.fired).then(() => true, () => false), "The crash point was not reached.");
       return { interrupted: true, events, call };
     }
-    return { value: oneResult(result, command, scenario.name), events, call };
+    const value = oneResult(result, command, scenario.name);
+    scenario.lastOutcome = driverSummary(value);
+    return { value, events, call };
   }
   async function current(scenario) {
     const pointer = await readlink(join(scenario.targetRoot, "CURRENT")).catch((error) => { if (error.code === "ENOENT") return null; throw error; });
@@ -871,14 +873,22 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     summary.engine = { version: info.ServerVersion, architecture: info.Architecture, cgroupVersion: info.CgroupVersion };
     phase = "engine-pull-postgres";
     await docker(["pull", "postgres:16"]);
-    phase = "engine-pull-node";
-    await docker(["pull", nodeImage]);
+    phase = "engine-pull-eve-node";
+    await docker(["pull", "--platform", "linux/amd64", nodeImage]);
+    const eveNode = await inspect("image", nodeImage);
+    assert.equal(eveNode.Os, "linux"); assert.equal(eveNode.Architecture, "amd64");
+    assert.match(eveNode.Id, /^sha256:[a-f0-9]{64}$/u);
     phase = "engine-emulation";
     const emulation = await own("container", ["create", "--name", `${prefix}-emulation`, "--label", `${proofKey}=${nonce}`,
-      "--network", "none", "--platform", "linux/amd64", "--entrypoint", "node", nodeImage, "-e", "if(process.arch!=='x64')process.exit(1)"]);
+      "--network", "none", "--platform", "linux/amd64", "--entrypoint", "node", eveNode.Id, "-e", "if(process.arch!=='x64')process.exit(1)"]);
     await docker(["start", "--attach", emulation]);
     assert.equal((await inspect("container", emulation)).State.ExitCode, 0);
     await remove(infrastructure.find((receipt) => receipt.id === emulation));
+    if (nativeArch !== "amd64") {
+      phase = "engine-pull-native-node";
+      await docker(["pull", "--platform", `linux/${nativeArch}`, nodeImage]);
+      assert.equal((await inspect("image", nodeImage)).Architecture, nativeArch);
+    }
     phase = "engine-foreign-control";
     foreignVolume = await own("volume", ["volume", "create", "--label", `${proofKey}=${nonce}`, `${prefix}-foreign`]);
     foreign = await own("container", ["create", "--name", `${prefix}-foreign`, "--label", `${proofKey}=${nonce}`, "--network", "none", "--restart", "unless-stopped",
@@ -989,6 +999,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     summary.error = { code: "DOCKER_TRANSACTION_PROOF_FAILED", phase,
       site: /transaction[-\w]*\.mjs:\d+:\d+/u.exec(error.stack ?? "")?.[0] ?? null,
       ...failureSummary(error),
+      driver: scenarios.at(-1)?.lastOutcome ?? null,
       remediation: "Inspect the fixed assertion at the named proof phase. Resolve exact lock/reservation evidence before using node validation/docker-sandbox/transaction-driver.mjs destroy --project <path> --environment preview --name <name>." };
   } finally {
     let clean = true;

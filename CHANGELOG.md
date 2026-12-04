@@ -28,6 +28,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   the wait before it can hand out a stale worker.
 - Keep quiet commands connected in the internal Docker Linux sandbox until
   they exit or reach the deadline.
+- Keep internal transaction proof failures diagnosable without child
+  output or fixture credentials. Verify the requested image architecture
+  before the arm64 emulation control.
 - On file systems with stable device and inode numbers, Eden refuses to copy
   the explicit `--env-file` from another included source path on any target.
 - A project file that disappears during a read now reports `SOURCE_RACE`

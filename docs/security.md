@@ -704,6 +704,11 @@ unproved births block deletion. Tombstones survive until every other
 owned object is absent and the ledger itself can be removed last. No
 automatic rollback follows quiescence or migration.
 
+The isolated validation harness reads only identity fields when checking
+absence. It does not read the Postgres fixture's environment for that
+check. Public failure summaries exclude raw child arguments, output and
+CLI failure messages.
+
 ## AWS template security boundary (internal)
 
 The AWS target is in development and is not available in a released Eden yet.

@@ -55,6 +55,7 @@ export async function checked(file, args, options) {
       ["not-found", /no such|not found|does not exist|manifest unknown/iu],
       ["in-use", /in use|active endpoints|already in use/iu],
       ["unavailable", /cannot connect|connection refused|daemon is not running/iu],
+      ["platform-mismatch", /does not match the specified platform|no matching manifest|requested image.*platform/iu],
       ["invalid-argument", /unknown flag|invalid (?:argument|reference|mount|name)|requires (?:at least|exactly)|accepts (?:at most|no)/iu],
     ].find(([, pattern]) => pattern.test(result.stderr))?.[0] ?? (result.signal ? "interrupted" : "child-failed");
     const error = new Error("A validation child did not exit successfully.");
@@ -67,6 +68,19 @@ export async function checked(file, args, options) {
 export function failureSummary(error) {
   return { sites: [...new Set(error.stack?.match(/transaction[-\w]*\.mjs:\d+:\d+/gu) ?? [])].slice(0, 5),
     child: error.validationChild ?? null };
+}
+
+export function absenceArgs(kind, ref) {
+  assert.ok(["container", "volume", "network", "image"].includes(kind));
+  return [kind, "inspect", "--format", kind === "volume" ? "{{json .Name}}" : "{{json .Id}}", ref];
+}
+
+export function driverSummary(value) {
+  const identifier = (input) => typeof input === "string" && /^[A-Z][A-Z0-9_-]{0,95}$/u.test(input) ? input : null;
+  return { command: ["eden preflight", "eden deploy", "eden destroy"].includes(value.command) ? value.command : "unknown",
+    ok: value.ok === true, code: identifier(value.error?.code),
+    failedChecks: (value.checks ?? []).filter((item) => ["failed", "blocked"].includes(item.status) && identifier(item.id))
+      .slice(0, 24).map((item) => ({ id: identifier(item.id), status: item.status })) };
 }
 
 export async function cleanImage(executable, socket, image, needles, env) {
