@@ -647,6 +647,8 @@ digest.
 If Eden cannot prove ownership of a local image staging directory, it
 names the path and leaves it in place. If staging and its cleanup both
 fail, Eden reports the staging failure and includes a cleanup diagnostic.
+If probe cleanup and image cleanup both fail, it keeps the probe recovery
+instructions and adds the image cleanup diagnostic.
 
 Destroy clears `CURRENT` only after it proves the exact deletion and
 records what remains. The same environment and name can then be deployed

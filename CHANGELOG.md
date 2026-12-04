@@ -39,6 +39,7 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- AWS keeps probe recovery instructions when candidate image cleanup also fails.
 - AWS preflight refuses keepalive URL options before provider access rather
   than waiting for the migration fence to reject them after quiescing.
 - Keep quiet commands connected in the internal Docker Linux sandbox until

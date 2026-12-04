@@ -240,19 +240,28 @@ async function bootAwsRuntime(
       return { imageId, evidence, revalidate, discard };
     });
   } catch (error: unknown) {
-    await discard();
+    let failure: EveCliError;
     if (error instanceof EveDockerPostgresError) {
-      if (error.code === "CLEANUP_UNVERIFIED") {
-        throw new EveCliError({ code: error.code, source: "aws", message: error.message, remediation: error.remediation });
-      }
-      throw new EveCliError({
+      failure = error.code === "CLEANUP_UNVERIFIED"
+        ? new EveCliError({ code: error.code, source: "aws", message: error.message, remediation: error.remediation })
+        : new EveCliError({
         code: "WORLD_MIGRATION_FAILED", source: "aws",
         message: "The disposable Postgres sidecar could not be started and proved ready.",
         remediation: "Restore access to a local Docker engine with isolated bridge networks, then rerun preflight.",
       });
+    } else if (error instanceof EveCliError) {
+      failure = error;
+    } else if (error instanceof EveRuntimeConfigError) {
+      failure = new EveCliError({ code: error.code, source: error.source ?? "aws", message: error.message, remediation: error.remediation });
+    } else {
+      failure = awsFailure("EVE_AWS_ACCESS_FAILED", "The pinned local runtime build could not complete safely.");
     }
-    if (error instanceof EveCliError || error instanceof EveRuntimeConfigError) throw error;
-    throw awsFailure("EVE_AWS_ACCESS_FAILED", "The pinned local runtime build could not complete safely.");
+    try {
+      await discard();
+    } catch {
+      throw awsWithCleanupFailure(failure, cleanupFailure(retainedId));
+    }
+    throw failure;
   }
 }
 
