@@ -21,9 +21,9 @@ import {
   buildSandboxImage, inspectSandboxImage, retireSandboxImage, sandboxBrokerSpec,
   sandboxImageSpecs, sandboxNetworkSpec, sandboxOfflineHelperSpec,
   sandboxProxySpec, sandboxResourceOperations, sandboxServiceSpec, sandboxVolumeSpec,
-  sandboxReservationSpec, sandboxGatewayHelperSpec, inspectSandboxSession, stopSandboxWorker, removeSandboxWorker, removeSandboxWorkspace,
+  sandboxReservationSpec, sandboxGatewayHelperSpec, sandboxSpecDigest, inspectSandboxSession, stopSandboxWorker, removeSandboxWorker, removeSandboxWorkspace,
   validateSandboxResourceReceipt, validateSandboxResourceSpec, validateSandboxImageReceipt, validateSandboxImageSpec,
-  type SandboxContainerInput, type SandboxImageReceipt, type SandboxResourceReceipt, type SandboxResourceSpec,
+  type SandboxContainerInput, type SandboxContainerSpec, type SandboxImageReceipt, type SandboxResourceReceipt, type SandboxResourceSpec,
 } from "./eve-docker-sandbox-resources.js";
 import {
   sandboxAdmin, sandboxExec, sandboxInventoryParser, sandboxOfflineDisk, sandboxOfflineInventory, sandboxOfflineEmpty, sandboxProxyReady, validateSandboxSessionRow,
@@ -38,7 +38,7 @@ import { dockerApplyProbeReferences, dockerLayout, dockerProjectId, dockerResour
 import { revalidateEveProjectCandidateInputs, type EveProjectBuildCandidate } from "./eve-packaging.js";
 import type { EveRuntimeConfig } from "./eve-runtime-config.js";
 import { revalidateEveRuntimeCandidate } from "./eve-runtime-image.js";
-import { eveTargetStateWriter, readEveTargetPointer, type EveGenerationStateWriter } from "./eve-target-state.js";
+import { eveTargetStateWriter, readEveTargetPointerStrict, type EveGenerationStateWriter } from "./eve-target-state.js";
 import type { EveCliError, EveCliExecutionRequest } from "./eve.js";
 
 function interrupted(request: Pick<EveCliExecutionRequest, "environment" | "name">): never {
@@ -527,10 +527,15 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
     preparedProductDigest: input.preparedProductDigest, resources };
   await runtimeConfig.revalidate();
   await revalidateEveProjectCandidateInputs(candidate, runtimeConfigExclusion(runtimeConfig));
-  await sandboxEvidence(writer, "intent", intent);
   const ctx: JournalContext = { request, engine, writer, root: candidate.generationRoot };
-  const ops = sandboxResourceOperations(engine);
   const image = await runtimeImageInput(engine, identity, releaseId, input.imageId, intent.generationId);
+  const destroyBudget = () => projectedDestroyBytes(ctx, history, resources, identity, engine, intent.sandbox.egress, image, runtimeConfig.seam.variableNames);
+  if (await destroyBudget() > MAX_SANDBOX_EVIDENCE_BYTES) {
+    throw dockerFailure("EVE_DOCKER_SANDBOX_LIMIT", "This update would leave the sandbox history without bounded destroy inventory capacity; nothing was changed.",
+      "Preserve the running target and private evidence. Resolve the journal capacity with the maintainer before retrying; do not delete history or ledger entries.");
+  }
+  await sandboxEvidence(writer, "intent", intent);
+  const ops = sandboxResourceOperations(engine);
   const reservation = await reserveSandbox(ctx, intent, image);
   let record: SandboxRecord = { root: candidate.generationRoot, intent, resources: Object.fromEntries(Object.entries(resources)
     .flatMap(([role, plan]) => plan.inherited === null ? [] : [[role, plan.inherited.receipt]])), specs: {}, images: [],
@@ -556,6 +561,10 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
     await proveDockerDatabaseAvailable(engine, request, identity.projectId, intent.databaseFingerprint);
     await runtimeConfig.revalidate();
     await revalidateEveRuntimeCandidate(candidate);
+    if (await destroyBudget() > MAX_SANDBOX_EVIDENCE_BYTES) {
+      throw dockerFailure("EVE_DOCKER_SANDBOX_LIMIT", "The sandbox history no longer leaves bounded destroy inventory capacity; no writer was stopped.",
+        "Preserve the running target and private evidence. Resolve the journal capacity with the maintainer before retrying; do not delete history or ledger entries.");
+    }
     const retainedSessions = previous === undefined ? [] : await quiescePredecessor(ctx, previous);
     for (const role of ["app", "control", "ledger", "egress", "proxy-ipc"] as const) {
       const plan = intent.resources[role];
@@ -622,13 +631,17 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
     if (finalStatus.epoch !== canaryProof.epoch || finalStatus.admission !== "fenced" || !finalStatus.reconciled || finalStatus.active !== 0) interrupted(request);
     await sandboxEvidence(writer, "deployed", { status: "deployed", containerId: service.id, port, origin });
     uncertainPromotion = true;
-    try { await writer.promote(); } catch {
+    try { await writer.promote(); } catch (error: unknown) {
       const observed = await readSandboxHistory(layout, request, engine.id).catch(() => undefined);
       if (observed?.current?.root !== record.root) {
         uncertainPromotion = observed === undefined || observed.pointer !== history.pointer;
         throw dockerFailure(uncertainPromotion ? "DEPLOY_INDETERMINATE" : "EVE_DEPLOY_PROMOTION_FAILED",
           "The sandbox CURRENT write was not proved promoted; no admission was attempted.", `Preserve the exact evidence and run ${sandboxDestroyCommand(request)} after resolving the recorded ownership and locks.`);
       }
+      uncertainPromotion = true;
+      throw error instanceof Error ? error : dockerFailure("DEPLOY_INDETERMINATE",
+        "The sandbox CURRENT write is visible but its durability is not proved; the fenced candidate was preserved and no admission was attempted.",
+        `Preserve the exact evidence and run ${sandboxDestroyCommand(request)} after resolving the recorded ownership and locks; do not roll back.`);
     }
     const observed = await readSandboxHistory(layout, request, engine.id);
     if (observed.current?.root !== record.root || observed.current.service?.id !== service.id) { uncertainPromotion = true; interrupted(request); }
@@ -679,11 +692,19 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
         `Preserve the evidence, resolve exact ownership and locks, then run ${sandboxDestroyCommand(request)}.`); }
     } else if (promoted !== undefined) failure = dockerFailure("CLEANUP_UNVERIFIED", "The sandbox was promoted, but admission, restart or predecessor cleanup is unverified.",
       `Keep the deployed result and receipts. Resolve the exact pending step or run ${sandboxDestroyCommand(request)} after checking ownership and locks; do not roll back.`);
-    else failure = dockerFailure("DEPLOY_INDETERMINATE", "The sandbox CURRENT promotion could not be read back; the fenced candidate was preserved unchanged.",
+    else if (uncertainPromotion && failure?.code !== "DEPLOY_INDETERMINATE") failure = dockerFailure("DEPLOY_INDETERMINATE",
+      "The sandbox CURRENT promotion could not be read back; the fenced candidate was preserved unchanged.",
       `Preserve the exact evidence, resolve the unreadable CURRENT history and locks, then run ${sandboxDestroyCommand(request)}; do not roll back.`);
   } finally {
-    try { await removeResource(ctx, "reservation", reservation); } catch { failure = dockerFailure("CLEANUP_UNVERIFIED", "The exact sandbox reservation could not be proved released.",
-      `Preserve the reservation evidence; resolve it without stealing a lock before running ${sandboxDestroyCommand(request)}.`); }
+    try { await removeResource(ctx, "reservation", reservation); } catch {
+      const unreleased = "The exact sandbox reservation could not be proved released.";
+      const resolveReservation = "resolve the reservation without stealing a lock";
+      failure = uncertainPromotion
+        ? dockerFailure("DEPLOY_INDETERMINATE", `${unreleased} The fenced candidate was preserved; CURRENT is unreadable or its durability is unproved.`,
+          `Preserve the exact evidence, ${resolveReservation} and the recorded ownership and locks, then run ${sandboxDestroyCommand(request)}; do not roll back.`)
+        : dockerFailure("CLEANUP_UNVERIFIED", unreleased,
+          `Preserve the reservation evidence; ${resolveReservation} before running ${sandboxDestroyCommand(request)}.`);
+    }
   }
   if (promoted === undefined) throw failure ?? dockerFailure("EVE_DEPLOYMENT_FAILED", "The sandbox candidate was not promoted.");
   return { result: promoted, ...(failure === undefined ? {} : { failure }) };
@@ -952,10 +973,67 @@ async function fixedResources(ctx: JournalContext, history: SandboxHistory): Pro
   return [...selected.values()];
 }
 
+/**
+ * The largest destroy inventory this target could have to seal. It sizes one
+ * receipt for every fixed object the history already holds plus every object
+ * the pending generation may create, including the helpers an interrupted
+ * attempt leaves behind, and reserves the same per-session bound destroy does.
+ * Placeholders are sized, never written: they are not creation evidence.
+ */
+async function projectedDestroyBytes(ctx: JournalContext, history: SandboxHistory, plans: Partial<Readonly<Record<SandboxFixedRole, SandboxResourcePlan>>>,
+  identity: DockerIdentity, engine: DockerEngine, egress: SandboxIntent["sandbox"]["egress"], runtime: SandboxContainerInput, envNames: readonly string[]): Promise<number> {
+  const fixed = await fixedResources(ctx, history);
+  const existing = new Set(fixed.map((receipt) => `${receipt.spec.kind}:${receipt.spec.name}`));
+  const projected: SandboxResourceReceipt[] = [...fixed];
+  const zeroId = "0".repeat(64), zeroHash = "0".repeat(64), release = nonce();
+  const receiptOf = (spec: SandboxResourceSpec, id = spec.kind === "volume" ? spec.name : zeroId): SandboxResourceReceipt => {
+    const key = `${spec.kind}:${spec.name}`;
+    if (existing.has(key)) return fixed.find((receipt) => `${receipt.spec.kind}:${receipt.spec.name}` === key)!;
+    existing.add(key);
+    const receipt = { version: 1 as const, spec, specDigest: sandboxSpecDigest(spec), id,
+      state: spec.kind === "container" ? { running: false, restart: "no" as const, networkIds: spec.networks.map((net) => net.id) } : null };
+    projected.push(receipt);
+    return receipt;
+  };
+  const recorded = history.records.flatMap((record) => record.images);
+  const baseEnvNames = (role: "broker-image" | "proxy-image") => recorded.find((image) => image.spec.role === role)?.envNames ?? ["NODE_VERSION", "PATH", "YARN_VERSION"];
+  const input = { engineId: engine.id, identity, release, imageId: "sha256:" + zeroHash, platform: "linux/amd64" as const, imageEnvNames: baseEnvNames("broker-image") };
+  const latest = (role: SandboxFixedRole) => history.records.flatMap((record) => record.intent.instance === identity.instance && record.resources[role] !== undefined
+    ? [record.resources[role]!] : []).at(-1);
+  const network = (role: "app" | "control" | "egress") => receiptOf(sandboxNetworkSpec({ engineId: engine.id, identity, role,
+    ...(role === "app" ? {} : { birth: nonce() }) }), latest(role)?.id);
+  const volume = (role: "ledger" | "proxy-ipc") => receiptOf(sandboxVolumeSpec({ engineId: engine.id, identity, role, birth: nonce() }), latest(role)?.id);
+  const egressNetwork = egress === "none" ? undefined : network("egress");
+  const ipc = egress === "none" ? undefined : volume("proxy-ipc");
+  const ledger = plans.ledger === undefined ? latest("ledger") ?? undefined : volume("ledger");
+  const app = network("app"), control = network("control");
+  if (egressNetwork !== undefined && ipc !== undefined && egress !== "none") {
+    receiptOf(sandboxProxySpec({ ...input, imageEnvNames: baseEnvNames("proxy-image"), egress, network: egressNetwork, ipc }));
+  }
+  if (ledger !== undefined) receiptOf(sandboxBrokerSpec({ ...input, control, ledger, config: { version: 1, engineId: engine.id, ...identity, egress,
+    workerImageId: "sha256:" + zeroHash, proxyIpc: ipc === undefined ? null : { birth: nonce() } } }));
+  receiptOf(sandboxServiceSpec({ ...runtime, release, generationId: "docker-" + zeroHash.slice(0, 32), databaseFingerprint: zeroHash, port: 65535,
+    envNames: ["EDEN_SANDBOX_BROKER_TOKEN", "EDEN_SANDBOX_BROKER_URL", "WORKFLOW_LOCAL_BASE_URL", ...envNames], app, control }));
+  const helperVolume = ledger ?? volume("ledger");
+  const diskNonce = nonce();
+  const diskVolume = receiptOf(sandboxVolumeSpec({ engineId: engine.id, identity, role: "helper", birth: nonce(), probeNonce: diskNonce }));
+  for (const spec of [
+    sandboxOfflineHelperSpec({ ...input, probeNonce: diskNonce, operation: "disk", volume: diskVolume }),
+    sandboxOfflineHelperSpec({ ...input, probeNonce: nonce(), operation: "inventory", volume: helperVolume }),
+    sandboxOfflineHelperSpec({ ...input, probeNonce: nonce(), operation: "empty", volume: helperVolume }),
+    sandboxGatewayHelperSpec({ ...input, probeNonce: nonce() }), sandboxGatewayHelperSpec({ ...input, probeNonce: nonce() }),
+  ]) receiptOf(spec);
+  const reservation = sandboxReservationSpec({ ...input, reservationNonce: nonce() });
+  const inventory = { version: 1, engineId: engine.id, identity, mutation: nonce(), pointer: history.pointer ?? null,
+    generations: [...history.records.filter((record) => !record.destroyed).map((record) => record.intent.generationId), "docker-" + zeroHash.slice(0, 32)].sort(),
+    snapshotDigest: zeroHash, fixed: [...projected, { version: 1, spec: reservation, specDigest: sandboxSpecDigest(reservation), id: zeroId,
+      state: { running: false, restart: "no", networkIds: [] } }], sessions: [] };
+  return Buffer.byteLength(`${JSON.stringify(inventory)}\n`) + 66 * 8193;
+}
+
 async function verifyInventory(engine: DockerEngine, identity: DockerIdentity, fixed: readonly SandboxResourceReceipt[], sessions: readonly SandboxSessionRow[], reservation?: SandboxResourceReceipt): Promise<void> {
   const ops = sandboxResourceOperations(engine);
-  const inventory = await ops.inventory(identity);
-  const containers = new Set(fixed.filter((r) => r.spec.kind === "container").map((r) => r.id));
+  const inventory = await ops.inventory(identity);  const containers = new Set(fixed.filter((r) => r.spec.kind === "container").map((r) => r.id));
   const networks = new Set(fixed.filter((r) => r.spec.kind === "network").map((r) => r.id));
   const volumes = new Set(fixed.filter((r) => r.spec.kind === "volume").map((r) => r.id));
   if (reservation !== undefined) containers.add(reservation.id);
@@ -1153,7 +1231,7 @@ async function destroySandboxTransaction(input: {
       await validateDestroySnapshot(ctx, inventory, records);
     }
     const inventoryDigest = sandboxDigest(inventory);
-    const ledgerIdentity = { version: 1 as const, engineId: engine.id, ...identity, egress: current.intent.sandbox.egress };
+    const ledgerIdentity = { version: 1 as const, engineId: engine.id, ...identity, egress: await sealedLedgerEgress(ctx, inventory, records) };
     for (const row of inventory.sessions) {
       await step(ctx, `session-${row.hash}-worker-stop`, row, () => stopSandboxWorker(engine, ledgerIdentity, row), async () => {
         const inspected = await inspectSandboxSession(engine, ledgerIdentity, row);
@@ -1217,15 +1295,38 @@ async function finishDestroyedSandboxJournal(ctx: JournalContext, intent: Record
   await validateDestroySnapshot(ctx, inventory, records);
   const ops = sandboxResourceOperations(ctx.engine);
   for (const receipt of inventory.fixed) if (await ops.inspect(receipt) !== undefined) unproven("An unfinished destroyed resource reappeared.");
-  const ledgerIdentity = { version: 1 as const, engineId: ctx.engine.id, ...identity, egress: records[0]!.intent.sandbox.egress };
+  const ledgerIdentity = { version: 1 as const, engineId: ctx.engine.id, ...identity, egress: await sealedLedgerEgress(ctx, inventory, records) };
   for (const row of inventory.sessions) {
     const actual = await inspectSandboxSession(ctx.engine, ledgerIdentity, row);
     if (actual.worker !== null || actual.workspace !== null) unproven("An unfinished destroyed session resource reappeared.");
   }
   await verifyInventory(ctx.engine, identity, [], []);
-  const pointer = await readEveTargetPointer(dockerLayout(ctx.request).targetRoot);
+  const pointer = await readEveTargetPointerStrict(dockerLayout(ctx.request).targetRoot);
   if (pointer !== undefined && pointer === inventory.pointer) unproven("The unfinished destroy still owns CURRENT.");
   await sandboxEvidence(ctx.writer, "finished", { status: "destroyed", mutation: inventory.mutation });
+}
+
+/**
+ * The egress of the generation whose ledger a sealed destroy inventory
+ * reads. A target history can mix egress values across destroyed and fresh
+ * instances, so the globally first record is never the authority. The
+ * sealed ledger receipt, the exact ledger snapshot reader and the inventory's
+ * own generation set must all name one generation.
+ */
+async function sealedLedgerEgress(ctx: JournalContext, inventory: Pick<DestroyInventory, "fixed" | "generations" | "sessions">, records: readonly SandboxRecord[]): Promise<SandboxIntent["sandbox"]["egress"]> {
+  const layout = dockerLayout(ctx.request);
+  const ledger = inventory.fixed.find((receipt) => receipt.spec.role === "ledger");
+  const intent = await readSandboxEvidence(layout, ctx.root, "ledger-snapshot-intent.json");
+  const reader = intent === undefined ? undefined : validateSandboxResourceReceipt(intent.helper);
+  const candidates = records.filter((record) => inventory.generations.includes(record.intent.generationId) &&
+    (ledger === undefined ? Object.keys(record.resources).length === 0 && record.service === undefined :
+      record.resources.ledger?.specDigest === ledger.specDigest) &&
+    (reader === undefined || (reader.spec.kind === "container" &&
+      record.images.some((image) => image.id === (reader.spec as SandboxContainerSpec).imageId))));
+  const egress = new Set(candidates.map((record) => record.intent.sandbox.egress));
+  if (ledger === undefined && inventory.sessions.length === 0) return "none";
+  if (candidates.length === 0 || egress.size !== 1) unproven("The sealed destroy inventory has no single ledger lineage for its session rows.");
+  return candidates[0]!.intent.sandbox.egress;
 }
 
 async function clearDestroyedSandboxPointer(ctx: JournalContext, pointer: string | null, inventoryDigest: string): Promise<void> {
@@ -1239,16 +1340,16 @@ async function clearDestroyedSandboxPointer(ctx: JournalContext, pointer: string
     unproven("The sandbox CURRENT clear disagrees with its immutable absence evidence.");
   }
   if (existing === undefined) await sandboxEvidence(ctx.writer, "current-clear-intent", plan);
-  const observed = await readEveTargetPointer(layout.targetRoot);
+  const observed = await readEveTargetPointerStrict(layout.targetRoot);
   if (observed !== undefined && (observed !== pointer || verified !== undefined)) unproven("CURRENT changed or reappeared after the destroy clear.");
   if (observed !== undefined) {
     const outcome = await eveTargetStateWriter(layout).clear(observed, true);
-    if (outcome !== "ok" && await readEveTargetPointer(layout.targetRoot) !== undefined) {
+    if (outcome !== "ok" && await readEveTargetPointerStrict(layout.targetRoot) !== undefined) {
       throw dockerFailure("EVE_DESTROY_POINTER_UNCLEARED", "The exact absent sandbox CURRENT could not be cleared.");
     }
   }
   await syncSandboxDirectory(layout.targetRoot);
-  if (await readEveTargetPointer(layout.targetRoot) !== undefined) interrupted(ctx.request);
+  if (await readEveTargetPointerStrict(layout.targetRoot) !== undefined) interrupted(ctx.request);
   if (verified === undefined) await sandboxEvidence(ctx.writer, "current-clear-verified", proof);
 }
 
@@ -1264,7 +1365,8 @@ async function validateDestroyInventory(raw: Record<string, unknown>, ctx: Journ
     const receipt = validateSandboxResourceReceipt(value);
     if (receipt.spec.engineId !== ctx.engine.id || !isDeepStrictEqual(receipt.spec.identity, identity)) unproven("The destroy removal set contains a foreign receipt.");
   }
-  for (const value of raw.sessions) validateSandboxSessionRow(value, records[0]!.intent.sandbox.egress);
+  const sealed = { fixed: raw.fixed as readonly SandboxResourceReceipt[], generations: raw.generations as readonly string[], sessions: raw.sessions as readonly SandboxSessionRow[] };
+  for (const value of sealed.sessions) validateSandboxSessionRow(value, await sealedLedgerEgress(ctx, sealed, records));
   if (intent?.pointer !== raw.pointer || !isDeepStrictEqual(intent.generations, raw.generations) || new Set(raw.generations).size !== raw.generations.length ||
     new Set(raw.sessions.map((value) => sandboxObject(value).hash)).size !== raw.sessions.length) unproven("The destroy inventory differs from its exact original intent.");
   const generations = raw.generations;

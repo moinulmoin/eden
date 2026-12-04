@@ -164,10 +164,31 @@ async function writeExclusiveEvidence(path: string, contents: string): Promise<v
  * the same file.
  */
 export async function readEveTargetPointer(targetRoot: string): Promise<string | undefined> {
+  return readEveTargetPointerLenient(targetRoot);
+}
+
+async function readEveTargetPointerLenient(targetRoot: string): Promise<string | undefined> {
   const path = join(targetRoot, "CURRENT");
   const details = await lstat(path, { bigint: true }).catch(() => undefined);
   if (details === undefined) return undefined;
   const link = details.isSymbolicLink() ? await readlink(path).catch(() => "") : "";
+  return `${details.dev}:${details.ino}:${details.ctimeNs}:${link}`;
+}
+
+/**
+ * Like readEveTargetPointer, but only an actual absence (ENOENT) reads as
+ * undefined. Any other failure to inspect or read the pointer throws, so a
+ * reader that must prove absence never mistakes an unreadable CURRENT for a
+ * missing one.
+ */
+export async function readEveTargetPointerStrict(targetRoot: string): Promise<string | undefined> {
+  const path = join(targetRoot, "CURRENT");
+  const details = await lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (details === undefined) return undefined;
+  const link = details.isSymbolicLink() ? await readlink(path) : "";
   return `${details.dev}:${details.ino}:${details.ctimeNs}:${link}`;
 }
 

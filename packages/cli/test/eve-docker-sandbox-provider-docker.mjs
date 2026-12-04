@@ -23,7 +23,8 @@ if (args.includes("/opt/eden-sandbox/admin.mjs")) {
       state.canaries = JSON.parse(stdin).sessions.map((session, index) => ({
         version: 1, hash: createHash("sha256").update(JSON.stringify([state.instance, "eden-docker", session])).digest("hex"),
         birth: String(index + 1).repeat(32), templateKey: "a".repeat(64), phase: "ended", volume: "removed",
-        worker: { stage: "removed", birth: String(index + 3).repeat(32), imageId: state.workerImageId, proxyBirth: null, id: String(index + 5).repeat(64) },
+        worker: { stage: "removed", birth: String(index + 3).repeat(32), imageId: state.workerImageId,
+          proxyBirth: state.egress === "none" ? null : state.proxyIpcBirth, id: String(index + 5).repeat(64) },
       }));
     }
     writeFileSync(statePath, JSON.stringify(state));
@@ -41,6 +42,8 @@ if (args.includes("/opt/eden-sandbox/admin.mjs")) {
     for (const row of state.canaries) emit({ type: "session", row });
     emit({ type: "complete", records: state.canaries.length });
   }
+} else if (args.some((arg) => arg.includes("checkProxyReady"))) {
+  process.exitCode = 0;
 } else if (args.some((arg) => arg.includes("node:dns/promises"))) {
   emit({ version: 1, addresses: [{ address: "192.0.2.42", port: 5432 }] });
 } else {

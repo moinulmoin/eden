@@ -726,7 +726,7 @@ stopped; do not restart it or infer a database rollback.
 | `EVE_DOCKER_SANDBOX_PROBE` | Restore the exact supported production build and inspect the compiled-root canary failure. Keep an unpromoted candidate fenced. Use exact destroy before a fresh deployment if quiescence began. |
 | `EVE_DOCKER_SANDBOX_ISOLATION` | Keep the candidate fenced and stopped. Inspect the exact engine, network, mounts and proxy; do not promote by bypassing the canary. |
 | `EVE_DOCKER_SANDBOX_DISK` | Free engine storage, then rerun the internal preflight. On the Mac keep at least 8 GiB free on `/System/Volumes/Data` before builds. Never prune or restart the shared engine. |
-| `EVE_DOCKER_SANDBOX_LIMIT` | End unused sessions or reduce work and transfer size, then rerun the internal preflight. A destroy inventory capacity refusal happens before quiescence: preserve the running target and ask the maintainer to resolve journal capacity before retrying. Do not delete history or ledger entries. |
+| `EVE_DOCKER_SANDBOX_LIMIT` | End unused sessions or reduce work and transfer size, then rerun the internal preflight. An update refuses before it writes anything when its history would leave no bounded destroy inventory; destroy refuses before quiescence on such a history. In both cases preserve the running target and ask the maintainer to resolve journal capacity before retrying. Do not delete history or ledger entries. |
 | `EVE_DOCKER_SANDBOX_NO_QUOTA` | This warning means low-water checks do not enforce a disk quota. Use a dedicated capacity-limited Docker disk if exhaustion must be bounded. |
 
 For `DEPLOY_INDETERMINATE`, `EVE_DOCKER_OWNERSHIP_UNPROVEN` or
