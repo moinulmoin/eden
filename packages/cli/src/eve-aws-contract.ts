@@ -7,6 +7,7 @@ export const AWS_SESSIONS_PATH = "/workspace/.eve/sandbox-cache/just-bash/sessio
 export const AWS_DIGEST = /^sha256:[a-f0-9]{64}$/u;
 export const AWS_UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 export const AWS_PROJECT_ID = /^[a-f0-9]{64}$/u;
+export const AWS_ROLE_ID = /^AROA[A-Z0-9]{12,32}$/u;
 export const AWS_GENERATION_ID = /^aws-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 export const AWS_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 
@@ -17,9 +18,11 @@ const REMEDIATIONS = {
   EVE_AWS_DATA_RETAINED: "Review the listed file systems, logs and external resources; remove them separately only if no longer needed.",
   EVE_AWS_DNS_PENDING: "Set the returned DNS-only CNAME and verify the hostname.",
   EVE_AWS_DRIFT: "Restore the recorded resource configuration or reconcile the listed native IDs before retrying.",
-  EVE_AWS_FENCE_FAILED: "Keep the service down and check the recorded task and direct Postgres connection before retrying.",
+  EVE_AWS_FENCE_FAILED: "Keep the service down. Check the named fence failure, then run deploy to reconcile or destroy with the same AWS config and selectors.",
+  EVE_AWS_FENCE_LOST: "Keep the service down. Check the named ECS task and restore the direct Postgres session, then run deploy to reconcile or destroy with the same AWS config and selectors.",
+  EVE_AWS_FENCE_REFUSED: "Keep the service down. Check the named ECS task's wrapper logs, direct Postgres access and existing lock holder. Do not steal the lock. Run deploy to reconcile or destroy with the same AWS config and selectors.",
   EVE_AWS_NETWORK_INVALID: "Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight.",
-  EVE_AWS_OWNERSHIP_UNPROVEN: "Preserve local receipts and reconcile the exact stack and resources before retrying.",
+  EVE_AWS_OWNERSHIP_UNPROVEN: "Keep the AWS journal. Use the exact-resource checks in docs/troubleshooting.md to reconcile before retrying.",
   EVE_AWS_POSTGRES_UNAVAILABLE: "Supply a direct TLS Postgres endpoint reachable from both task subnets, then deploy again.",
   EVE_AWS_SCOPE_MISMATCH: "Select the recorded AWS account, region and role before retrying.",
   EVE_AWS_WORLD_REQUIRED: "Configure compiled @workflow/world-postgres paired with Eve and rerun preflight.",
@@ -88,24 +91,29 @@ export function awsProjectId(projectRoot: string): string {
   return createHash("sha256").update(projectRoot).digest("hex");
 }
 
-export function awsResourceNames(selector: Pick<AwsSelector, "environment" | "name">) {
+export function awsStackName(selector: Pick<AwsSelector, "environment" | "name">): string {
   assertAwsSelector(selector);
-  const key = awsProjectId(`${selector.environment}\n${selector.name}`).slice(0, 24);
-  const stem = `eden-${key}`;
+  return `eden-${awsProjectId(`${selector.environment}\n${selector.name}`).slice(0, 24)}`;
+}
+
+export function awsResourceNames(selector: Pick<AwsTargetIdentity, "environment" | "name" | "instance">) {
+  const stem = awsStackName(selector);
+  if (!AWS_UUID.test(selector.instance)) throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", "The AWS resource names need an exact target instance.");
+  const birth = `${stem}-${selector.instance}`;
   return {
     stack: stem,
     repository: stem,
-    cluster: stem,
-    service: stem,
+    cluster: birth,
+    service: birth,
     loadBalancer: stem,
     targetGroup: stem,
     executionRole: `${stem}-execution`,
     taskRole: `${stem}-task`,
-    logGroup: `/eden/aws/${stem}`,
+    logGroup: `/eden/aws/${stem}/${selector.instance}`,
     secret: `eden/aws/${stem}`,
-    serviceFamily: `${stem}-service`,
-    connectivityFamily: `${stem}-connectivity`,
-    migrationFamily: `${stem}-migration`,
+    serviceFamily: `${birth}-service`,
+    connectivityFamily: `${birth}-connectivity`,
+    migrationFamily: `${birth}-migration`,
     albSecurityGroup: `${stem}-alb`,
     taskSecurityGroup: `${stem}-task`,
     efsSecurityGroup: `${stem}-efs`,

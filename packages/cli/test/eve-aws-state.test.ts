@@ -18,11 +18,12 @@ const digest = `sha256:${sha}`;
 
 function fixture(projectRoot: string) {
   const selector = { projectRoot, environment: "preview" as const, name: "example" };
-  const names = awsResourceNames(selector);
+  const instance = "11111111-1111-4111-8111-111111111111";
+  const names = awsResourceNames({ ...selector, instance });
   const stackId = `arn:aws:cloudformation:us-east-1:123456789012:stack/${names.stack}/${token}`;
   const layout = awsLayout(selector);
   const intent: AwsIntent = {
-    projectId: awsProjectId(projectRoot), instance: "11111111-1111-4111-8111-111111111111",
+    projectId: awsProjectId(projectRoot), instance,
     environment: selector.environment, name: selector.name,
     schemaVersion: 1, target: "aws", generationId, priorGenerationId: null, operationNonce,
     scope: { account: "123456789012", region: "us-east-1", cfnRoleArn: null },
@@ -82,7 +83,7 @@ test("writes only private AWS evidence and clears only the pointer named by a ve
     await expect(journal.writeReceipt("request", { ...receipt, fields: { stackId } })).rejects.toMatchObject({ code: "EVE_AWS_OWNERSHIP_UNPROVEN" });
     await expect(journal.writeReceipt("result", { ...receipt, requestToken: "88888888-8888-4888-8888-888888888888", fields: { stackId } })).rejects.toMatchObject({ code: "EVE_AWS_OWNERSHIP_UNPROVEN" });
     const resumed = await openAwsJournal(layout, intent, "recover");
-    const fields = { stackId, response: { SecretString: value } };
+    const fields = { ...receipt.fields, stackId, response: { SecretString: value } };
     await resumed.writeReceipt("result", { ...receipt, fields });
     const observed = await readFile(join(journal.root, "receipts/0001-foundation-result.json"), "utf8");
     expect(JSON.parse(observed)).toMatchObject({ requestToken: token, phase: "foundation", fields: { stackId } });

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { awsPartition, type AwsConfig } from "./eve-aws-config.js";
 import {
   AWS_DIGEST, AWS_ENV_NAME, AWS_GENERATION_ID, AWS_SESSIONS_PATH, AWS_UUID, awsFailure,
-  awsResourceNames, awsTags, validateAwsHarnessOptions, type AwsHarnessOptions, type AwsTargetIdentity,
+  awsResourceNames, awsStackName, awsTags, validateAwsHarnessOptions, type AwsHarnessOptions, type AwsTargetIdentity,
 } from "./eve-aws-contract.js";
 import { EVE_RESERVED_HOST_VARIABLES } from "./eve-runtime-config.js";
 import { EveCliError } from "./eve.js";
@@ -60,7 +60,7 @@ const retained = { DeletionPolicy: "Retain", UpdateReplacePolicy: "Retain" } as 
 const DB_URL = "WORKFLOW_POSTGRES_URL";
 
 export function awsBoundaryArns(config: AwsConfig, selector: AwsTargetIdentity) {
-  const stem = awsResourceNames(selector).stack;
+  const stem = awsStackName(selector);
   const prefix = `arn:${awsPartition(config.region)}:iam::${config.account}:policy/eden/${stem}`;
   return { provisioner: `${prefix}-cfn-boundary`, execution: `${prefix}-execution-boundary`, task: `${prefix}-task-boundary` };
 }

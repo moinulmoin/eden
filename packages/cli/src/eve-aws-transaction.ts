@@ -1,0 +1,354 @@
+import { randomUUID } from "node:crypto";
+
+import { proveAwsNamesFree } from "./eve-aws-absence.js";
+import { type AwsApi, type AwsClock, type AwsData, beforeDeadline, ownership } from "./eve-aws-api.js";
+import { type AwsPreparedRuntime } from "./eve-aws-build.js";
+import { EVE_AWS_CONNECTIVITY_SOURCE } from "./eve-aws-connectivity.js";
+import { AWS_GENERATION_ID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags } from "./eve-aws-contract.js";
+import {
+  type AwsKnownRelease, type AwsTargetInspection, awsKnownImages, awsLatestVersion, awsTaskResolver,
+  inspectAwsTarget, readAwsTarget, requireAwsVersions,
+} from "./eve-aws-inspect.js";
+import { type AwsJournal, awsBusy, awsCleanup, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
+import { type AwsNative, type AwsTaskResolver, awsTaskReceipt, compareAwsMembers, inspectAwsNative, isAwsDrained, readAwsOwnedRepository } from "./eve-aws-native.js";
+import { reconcileAwsTarget } from "./eve-aws-reconcile.js";
+import { publishAwsImage, readAwsImages, type AwsMutation } from "./eve-aws-registry.js";
+import { proveAwsSecretAbsent, readAwsSecret } from "./eve-aws-secret.js";
+import { type AwsServingTransport, awsPublicDns, awsServingFailed, proveAwsServingEni, rejectAwsFenceExit } from "./eve-aws-serving.js";
+import { type AwsStack, isStableAwsStack, proveStackOwner, readAwsCommitEvents, readAwsStack } from "./eve-aws-stack.js";
+import {
+  type AwsIntent, type AwsPromotion, acquireAwsTargetLock, openAwsJournal, releaseAwsTargetLock,
+} from "./eve-aws-state.js";
+import { type AwsStackChange, type AwsStackInput, awsTemplateDigest, renderAwsStackPhase } from "./eve-aws-template.js";
+import type { EveRuntimeConfig } from "./eve-runtime-config.js";
+import { EveCliError } from "./eve.js";
+import { AWS_JOB_OBSERVATION_MS, readAwsJob } from "./eve-aws-jobs.js";
+
+const STACK_TIMEOUT = 15 * 60_000;
+
+export interface AwsRemote {
+  readonly api: AwsApi;
+  readonly clock: AwsClock;
+  readonly serving: AwsServingTransport;
+}
+
+export async function withAwsLock<T>(
+  layout: AwsTargetInspection["layout"], operation: AwsIntent["operation"], nonce: string, run: () => Promise<T>,
+): Promise<T> {
+  const lock = await acquireAwsTargetLock(layout, operation, nonce);
+  const settled = await Promise.resolve().then(run).then(
+    (value) => ({ value }),
+    (error: unknown) => ({ error }),
+  );
+  const released = await releaseAwsTargetLock(layout, lock).catch(() => false);
+  if ("error" in settled) {
+    const { error } = settled;
+    if (released) throw error;
+    const cleanup = awsCleanup();
+    if (!(error instanceof EveCliError)) throw cleanup;
+    throw new EveCliError({
+      code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws",
+      diagnostics: [...error.diagnostics, { code: cleanup.code, source: "aws", message: `${cleanup.message} ${cleanup.remediation}` }],
+    });
+  }
+  if (!released) throw awsCleanup();
+  return settled.value;
+}
+
+export function awsIntentBase(
+  inspected: AwsTargetInspection, generationId: string, nonce: string, templateDigest: string,
+): Omit<AwsIntent, "operation"> {
+  return {
+    ...inspected.input.identity, ...inspected.pins,
+    schemaVersion: 1 as const, target: "aws" as const, generationId, operationNonce: nonce,
+    priorGenerationId: inspected.history.generations[0]?.intent.generationId ?? null, stackName: awsResourceNames(inspected.input.identity).stack,
+    stackId: inspected.active?.native.stack.id ?? null, templateDigest,
+  };
+}
+
+export function awsStackOperation(remote: AwsRemote, input: AwsStackInput, journal: AwsJournal, intent: AwsIntent) {
+  const { api, clock } = remote;
+  const mutate = awsMutations(api, clock, journal, intent);
+  const names = awsResourceNames(input.identity);
+  const read = api.read;
+  const requireLive = async (prior: AwsNative): Promise<AwsStack> => {
+    const live = await readAwsStack(read, input.config, input.identity, prior.stack.id);
+    if (live === undefined || live.id !== prior.stack.id) ownership("The exact recorded CloudFormation stack is missing.");
+    proveStackOwner(live, input);
+    if (live.nonce !== prior.stack.nonce) throw awsBusy();
+    if (!isStableAwsStack(live.status) || live.status !== prior.stack.status || live.desired !== prior.stack.desired) {
+      ownership("The exact stack no longer has its proved committed phase.");
+    }
+    return live;
+  };
+  const refresh = async (prior: AwsNative, tasks: AwsTaskResolver, exactTasks: readonly string[] = []): Promise<AwsNative> => {
+    const snapshot = await inspectAwsNative(input, await requireLive(prior), prior.digest, read, tasks, exactTasks);
+    compareAwsMembers(prior.resources, snapshot.resources);
+    return snapshot;
+  };
+  const change = async (
+    change: AwsStackChange, prior: AwsNative | undefined, taskResolver: AwsTaskResolver,
+    guard: () => Promise<readonly string[] | void>, drain = false,
+  ): Promise<AwsNative> => {
+    const create = change.phase === "foundation";
+    const identifier = prior?.stack.id ?? names.stack;
+    if (create === (prior !== undefined)) ownership("The stack request does not match its recorded create or update phase.");
+    const template = "template" in change ? { TemplateBody: JSON.stringify(change.template) } : { UsePreviousTemplate: true };
+    const digest = "template" in change ? awsTemplateDigest(change.template) : prior!.digest;
+    const wanted = change.phase === "activate" ? 1 : 0;
+    const exactTasks = new Set(prior?.tasks.filter((task) => task.status !== "STOPPED").map((task) => task.arn));
+    return mutate({
+      phase: change.phase, action: create ? "CreateStack" : "UpdateStack", timeout: STACK_TIMEOUT,
+      guard: async () => {
+        const predecessors = await guard();
+        if (drain && predecessors !== undefined) for (const arn of predecessors) exactTasks.add(arn);
+        if (change.phase === "quiesce") return { predecessorTaskArns: [...exactTasks].sort() };
+      },
+      fields: { ...(prior === undefined ? {} : { stackId: prior.stack.id }), templateDigest: digest, desiredCount: wanted },
+      send: (token) => api.write(create ? "CreateStack" : "UpdateStack", {
+        StackName: identifier, ClientRequestToken: token, DisableRollback: true, Parameters: change.parameters, ...template,
+        ...(input.config.cfnRoleArn === undefined ? {} : { RoleARN: input.config.cfnRoleArn }),
+        ...(create ? { Tags: change.tags, StackPolicyBody: JSON.stringify(change.stackPolicy) } : {}),
+        Capabilities: ["CAPABILITY_NAMED_IAM"],
+      }),
+      observe: async (reply, token) => {
+        const stack = await readAwsStack(read, input.config, input.identity, identifier);
+        if (stack === undefined) return undefined;
+        if ((reply !== undefined && reply.StackId !== stack.id) || (prior !== undefined && stack.id !== prior.stack.id)) {
+          ownership("CloudFormation acknowledged a different native stack.");
+        }
+        proveStackOwner(stack, input);
+        if (stack.nonce !== intent.operationNonce && stack.nonce !== prior?.stack.nonce) throw awsBusy();
+        if (/(?:FAILED|ROLLBACK)/u.test(stack.status)) throw awsIndeterminate();
+        const commit = create ? "CREATE_COMPLETE" : "UPDATE_COMPLETE";
+        if (stack.nonce !== intent.operationNonce || stack.status !== commit || stack.desired !== wanted ||
+            !await readAwsCommitEvents(read, stack.id, token, commit)) return undefined;
+        const result = await inspectAwsNative(input, stack, digest, read, taskResolver, drain ? [...exactTasks] : []);
+        if (prior !== undefined) compareAwsMembers(prior.resources, result.resources, change.phase === "candidate");
+        if (drain) {
+          for (const task of result.tasks) if (task.status !== "STOPPED") exactTasks.add(task.arn);
+          if (!isAwsDrained(result)) return undefined;
+        }
+        return { result, fields: { stackId: stack.id, resources: drain ? [...result.resources, ...awsTaskReceipt(result)] : result.resources } };
+      },
+    });
+  };
+  const registryMutation = (phase: "image" | "untag", guard: (action: string) => Promise<void>): AwsMutation =>
+    (action, request, fields, evidence) => mutate({
+      phase, action: action as "InitiateLayerUpload", fields, timeout: 25_000, guard: () => guard(action),
+      send: () => api.write(action, request),
+      observe: async (reply) => {
+        const result = await evidence(reply);
+        return result === undefined ? undefined : { result, fields: result };
+      },
+    });
+  return { mutate, refresh, requireLive, change, registryMutation };
+}
+
+export interface AwsDeployProof {
+  readonly promotion: AwsPromotion;
+}
+
+export async function deployAwsTransaction(
+  remote: AwsRemote, target: AwsTargetInspection, ready: AwsPreparedRuntime, runtimeConfig: EveRuntimeConfig,
+  summary: AwsCandidateSummary, configuration: { readonly databaseFingerprint: string; readonly secretKeys: readonly string[] },
+  entrySource: string, onPromotion: (proof: AwsDeployProof) => void,
+): Promise<AwsDeployProof> {
+  const { api, clock, serving } = remote;
+  const { layout } = target;
+  const { generationId } = summary;
+  const nonce = randomUUID();
+  const secretVersion = randomUUID();
+  if (!AWS_GENERATION_ID.test(generationId) || ready.archive.configDigest !== ready.imageId ||
+      (summary.imageDigest !== undefined && summary.imageDigest !== ready.imageId && summary.imageDigest !== ready.archive.digest)) {
+    ownership("The deploy does not have the exact verified local image and release identity.");
+  }
+  const candidate: AwsKnownRelease = { generationId, imageDigest: ready.archive.digest };
+  await ready.revalidate();
+  await runtimeConfig.revalidate();
+  return withAwsLock(layout, "deploy", nonce, async () => {
+    await api.assertScope();
+    const locked = await readAwsTarget(api, target.input.config, layout.selector, target.input);
+    if (JSON.stringify(locked.history) !== JSON.stringify(target.history) ||
+        locked.input.identity.instance !== target.input.identity.instance) throw awsBusy();
+    const reconciled = await reconcileAwsTarget(api, clock, locked);
+    const inspected = reconciled.active === undefined ? await inspectAwsTarget(api.read, reconciled) : reconciled;
+    const { input, active } = inspected;
+    const chain = active?.chain ?? [];
+    const previous = chain.find(({ intent }) => intent.operation === "deploy")?.intent;
+    if (previous?.operation === "deploy" && previous.databaseFingerprint !== configuration.databaseFingerprint) {
+      throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The direct database fingerprint does not match the recorded AWS target.");
+    }
+    const build = renderAwsStackPhase(input, { phase: "candidate", candidate: {
+      release: generationId, imageDigest: candidate.imageDigest, secretVersion,
+      secretKeys: configuration.secretKeys, entrySource, connectivitySource: EVE_AWS_CONNECTIVITY_SOURCE,
+    } });
+    if (build.phase !== "candidate") ownership("The exact candidate stack template could not be rendered.");
+    const first = active === undefined
+      ? renderAwsStackPhase(input, { phase: "foundation", nonce })
+      : renderAwsStackPhase(input, { phase: "quiesce", nonce });
+    const digest = first.phase === "foundation" ? awsTemplateDigest(first.template) : active!.native.digest;
+    const intent: AwsIntent = {
+      ...awsIntentBase(inspected, generationId, nonce, digest), operation: "deploy",
+      candidate: { sourceDigest: summary.sourceDigest, outputDigest: summary.outputDigest, imageId: ready.imageId },
+      databaseFingerprint: configuration.databaseFingerprint, secretVersion, secretKeys: configuration.secretKeys,
+    };
+    const journal = await openAwsJournal(layout, intent, "start");
+    const operation = awsStackOperation(remote, input, journal, intent);
+    const jobs = new Map<string, string>();
+    const { known, removed } = awsKnownImages(chain);
+    const oldSecret = awsLatestVersion(chain);
+    const oldResolver = awsTaskResolver(chain);
+    const candidateResolver = awsTaskResolver(chain, candidate, jobs);
+    let native = await operation.change(first, active?.native, oldResolver, async () => {
+      await ready.revalidate();
+      await runtimeConfig.revalidate();
+      if (active === undefined) {
+        if (await readAwsStack(api.read, input.config, input.identity, intent.stackName) !== undefined) {
+          ownership("The stack name is no longer free.");
+        }
+        await proveAwsNamesFree(input.config, input.identity, api.read, (name, arn) => proveAwsSecretAbsent(api.read, input.config, name, arn));
+      } else {
+        const current = await operation.refresh(active.native, oldResolver, active.taskArns);
+        requireAwsVersions(current, chain, oldSecret);
+        await readAwsImages(api.read, current.repository, known, removed);
+        return current.tasks.filter((task) => task.status !== "STOPPED" || active.taskArns.includes(task.arn))
+          .map((task) => task.arn);
+      }
+    }, true);
+    requireAwsVersions(native, chain, oldSecret);
+    await readAwsImages(api.read, native.repository, known, removed);
+    await publishAwsImage(api.read, operation.registryMutation("image", async (action) => {
+      await operation.requireLive(native);
+      const repository = await readAwsOwnedRepository(input, api.read, native.repository.resource);
+      compareAwsMembers([native.repository.resource], [repository.resource]);
+      if (action === "PutImage") await readAwsImages(api.read, repository, known, removed);
+    }), native.repository, generationId, ready.archive);
+    known.set(generationId, { digest: ready.archive.digest, configDigest: ready.imageId });
+    await operation.mutate({
+      phase: "secret", action: "PutSecretValue", timeout: 45_000, token: secretVersion,
+      fields: { stackId: native.stack.id, secretArn: native.secret.resource.id, secretVersion },
+      guard: async () => {
+        await runtimeConfig.revalidate();
+        const current = await operation.refresh(native, oldResolver);
+        requireAwsVersions(current, chain, oldSecret);
+        if (!isAwsDrained(current)) ownership("The task network has not drained before writing the runtime secret.");
+      },
+      send: () => runtimeConfig.withProtectedValues((values) => api.write("PutSecretValue", {
+        SecretId: native.secret.resource.id, ClientRequestToken: secretVersion, VersionStages: ["AWSCURRENT"], SecretString: JSON.stringify(values),
+      })),
+      observe: async (reply) => {
+        if (reply !== undefined && (reply.ARN !== native.secret.resource.id || reply.VersionId !== secretVersion)) {
+          ownership("Secrets Manager acknowledged a different resource or version.");
+        }
+        await operation.requireLive(native);
+        const secret = await readAwsSecret(input, api.read, native.secret.resource);
+        compareAwsMembers([native.secret.resource], [secret.resource]);
+        if (secret.current !== secretVersion || !secret.versions.has(secretVersion)) return undefined;
+        requireAwsVersions({ ...native, secret }, chain, secretVersion);
+        return { result: secret };
+      },
+    });
+    const guardedZero = async (resolver: AwsTaskResolver) => {
+      const current = await operation.refresh(native, resolver);
+      requireAwsVersions(current, chain, secretVersion);
+      if (!isAwsDrained(current)) ownership("The exact task network is not proved stopped and drained.");
+      await readAwsImages(api.read, current.repository, known, removed);
+    };
+    native = await operation.change(build, native, candidateResolver, () => guardedZero(oldResolver), true);
+    for (const [phase, logicalId] of [["connectivity", "ConnectivityDefinition"], ["migration", "MigrationDefinition"]] as const) {
+      const definition = native.ecs.definitions[logicalId];
+      const taskGroup = native.members.TaskSecurityGroup?.id;
+      if (definition === undefined || taskGroup === undefined) ownership("The exact stack job or task network is missing.");
+      const task = await operation.mutate({
+        phase, action: "RunTask", timeout: AWS_JOB_OBSERVATION_MS,
+        fields: { stackId: native.stack.id, taskDefinitionArn: definition, imageDigest: candidate.imageDigest },
+        guard: () => guardedZero(candidateResolver),
+        send: (token) => {
+          jobs.set(phase, token);
+          return api.write("RunTask", {
+            cluster: native.ecs.clusterArn, taskDefinition: definition, startedBy: token, clientToken: token,
+            group: `eden-${token}`, count: 1, launchType: "FARGATE", platformVersion: "1.4.0", enableExecuteCommand: false,
+            tags: Object.entries(awsTags(input.identity, phase, generationId, input.harnessTags)).map(([key, value]) => ({ key, value })),
+            networkConfiguration: { awsvpcConfiguration: { assignPublicIp: "ENABLED", subnets: [...input.config.subnets],
+              securityGroups: [taskGroup, ...(input.config.dbSecurityGroup === undefined ? [] : [input.config.dbSecurityGroup])] } },
+          });
+        },
+        observe: async (reply, token) => {
+          await operation.requireLive(native);
+          const task = (await readAwsJob(api.read, input, native.ecs.clusterArn, candidate, phase, definition, token, reply))?.task;
+          if (task?.status !== "STOPPED" || task.exitCode === undefined) return undefined;
+          return { result: task, fields: { taskArn: task.arn, startedBy: token, exitCode: task.exitCode,
+            ...(task.interfaceId === undefined ? {} : { eniId: task.interfaceId }) } };
+        },
+      });
+      if (phase === "migration") rejectAwsFenceExit(task, "migration");
+      if (task.exitCode !== 0) {
+        throw phase === "connectivity"
+          ? awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The exact task-network PostgreSQL connectivity job did not succeed.")
+          : awsFailure("EVE_AWS_FENCE_FAILED", "The exact migration task did not succeed. Serving was not started.");
+      }
+      const drained = await beforeDeadline(clock, 120_000, async () => {
+        const refreshed = await operation.refresh(native, candidateResolver, [task.arn]);
+        return isAwsDrained(refreshed) ? refreshed : undefined;
+      });
+      if (drained === undefined) ownership("The completed job's task network has not drained.");
+      native = drained;
+    }
+    native = await operation.change(renderAwsStackPhase(input, { phase: "activate" }), native, candidateResolver, async () => {
+      await ready.revalidate();
+      await runtimeConfig.revalidate();
+      await guardedZero(candidateResolver);
+    });
+    const serviceDefinition = native.ecs.definitions.ServiceDefinition;
+    const securityGroup = native.members.TaskSecurityGroup?.id;
+    if (serviceDefinition === undefined || securityGroup === undefined) ownership("The activated stack has no exact service definition or task network.");
+    const checkServingFence = (tasks: AwsNative["tasks"]) => {
+      for (const task of tasks) {
+        if (task.service && task.definition === serviceDefinition) rejectAwsFenceExit(task, "serving");
+      }
+    };
+    checkServingFence(native.tasks);
+    const servingProof = async (exactTasks: readonly string[] = []) => {
+      const current = await operation.refresh(native, candidateResolver, exactTasks);
+      requireAwsVersions(current, chain, secretVersion);
+      checkServingFence(current.tasks);
+      const service = current.ecs.service;
+      const [primary] = Array.isArray(service?.deployments) ? service.deployments as AwsData[] : [];
+      const tasks = current.tasks.filter((task) => task.status !== "STOPPED");
+      const [task] = tasks;
+      if (current.stack.desired !== 1 || service?.stable !== true || service.desiredCount !== 1 || service.runningCount !== 1 || service.pendingCount !== 0 ||
+          !Array.isArray(service.deployments) || service.deployments.length !== 1 || primary?.status !== "PRIMARY" ||
+          primary.rolloutState !== "COMPLETED" || primary.taskDefinition !== serviceDefinition ||
+          tasks.length !== 1 || task?.definition !== serviceDefinition || task.status !== "RUNNING") return undefined;
+      const eni = await proveAwsServingEni(input, api.read, task, securityGroup, current.targets);
+      return eni === undefined ? undefined : { current, task, eniId: eni.eniId };
+    };
+    const proved = await beforeDeadline(clock, 180_000, async () => {
+      const found = await servingProof();
+      return found !== undefined && await serving.healthy(found.current.albDnsName, input.config.hostname) ? found : undefined;
+    });
+    if (proved === undefined) throw awsServingFailed();
+    const dns = await awsPublicDns(serving, input.config, proved.current.albDnsName);
+    await ready.revalidate();
+    await runtimeConfig.revalidate();
+    await api.assertScope();
+    const verified = await servingProof([proved.task.arn]);
+    if (verified === undefined || verified.task.arn !== proved.task.arn || verified.eniId !== proved.eniId ||
+        verified.current.albDnsName !== proved.current.albDnsName ||
+        !await serving.healthy(proved.current.albDnsName, input.config.hostname)) throw awsServingFailed();
+    await readAwsImages(api.read, verified.current.repository, known, removed);
+    const deployment: AwsDeployment = {
+      status: "deployed", origin: `https://${input.config.hostname}`, dns, stackId: verified.current.stack.id,
+      taskDefinitionArn: serviceDefinition, taskArn: proved.task.arn, imageDigest: candidate.imageDigest,
+    };
+    const promotion: AwsPromotion = {
+      deployment, templateDigest: native.digest, secretArn: verified.current.secret.resource.id,
+      imageTag: generationId, eniId: proved.eniId, resources: verified.current.resources,
+    };
+    await journal.promote(promotion, inspected.history.current?.pointer);
+    const proof = { promotion };
+    onPromotion(proof);
+    return proof;
+  });
+}

@@ -323,7 +323,7 @@ const fileSystemTypeArn = regionalArn("elasticfilesystem", "file-system/*");
 const accessPointTypeArn = regionalArn("elasticfilesystem", "access-point/*");
 
 const scopedGrants: readonly GrantScope[] = [
-  { service: "cloudformation", resource: stackArn, caller: "CreateStack UpdateStack DeleteStack DescribeStacks DescribeStackEvents ListStackResources GetTemplate" },
+  { service: "cloudformation", resource: stackArn, caller: "CreateStack UpdateStack DeleteStack DescribeStacks DescribeStackEvents ListStackResources GetTemplate GetStackPolicy" },
   {
     service: "iam", resource: taskRoles,
     shared: "PassRole GetRole GetRolePolicy ListRolePolicies ListAttachedRolePolicies ListInstanceProfilesForRole",
@@ -412,13 +412,15 @@ const accountTypeGrants: readonly GrantScope[] = [
 const regionWideGrants: readonly GrantScope[] = [
   { service: "application-autoscaling", resource: "*", caller: "DescribeScalableTargets" },
   {
-    service: "ecs", resource: "*", shared: "DescribeTaskDefinition", caller: "ListServices ListTasks",
+    service: "ecs", resource: "*", shared: "DescribeTaskDefinition", caller: "ListServices ListTasks ListTaskDefinitions",
     provision: "DeregisterTaskDefinition",
   },
   {
     service: "ec2", resource: "*",
     shared: "DescribeVpcs DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeNetworkInterfaces",
+    caller: "DescribeSecurityGroupReferences",
   },
+  { service: "secretsmanager", resource: "*", caller: "ListSecrets" },
   { service: "logs", resource: "*", shared: "DescribeLogGroups" },
   { service: "elasticfilesystem", resource: "*", provision: "CreateFileSystem" },
   {

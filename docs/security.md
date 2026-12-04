@@ -690,10 +690,36 @@ In either mode, a deployer can indirectly access runtime secrets by replacing
 application code. AWS administrators can read or change resources they already
 control. Application stdout and stderr are outside Eden's redaction.
 
+Eden owns the target's ECR repository and is its only writer. Do not let
+another tool publish or delete tags there. An immutable tag can still be
+deleted and recreated. Eden checks the recorded digest before a tag-only
+delete, but AWS does not compare the digest and delete the tag atomically.
+A second writer can lose a tag if it recreates it between those two calls.
+
 Each target needs a dedicated Postgres database. The session lock used by
-participating processes is not a hard distributed fence. The AWS template
+participating processes is not a hard distributed fence. Eden validates the
+database URL without printing it. Fence exit diagnostics name the task and
+exit status without fetching its logs. The AWS template
 does not manage the database, VPC, subnets, client security group, certificate,
 or DNS. Destroy retains the conversation file system and seven days of logs.
+Each new birth uses a different log group and ECS names. Use the exact
+birth's generated grants. Eden pins the instance locally before it renders
+them and keeps it through attempts that never send a write. After a proved
+destroy, render both the bootstrap and caller documents again for the new
+birth, and apply the bootstrap if you use a service role. The old documents
+do not grant access to the new log group or cluster.
+
+Eden uses direct AWS access. It refuses ambient
+`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` (including lower-case
+forms) and `NODE_USE_ENV_PROXY` or `NODE_USE_PROXY`. It prints the names to
+unset, never their values.
+
+Reconciliation reads secret version metadata, not the values. The journal
+records AWS error codes and HTTP outcome metadata, not response text or
+bodies. Eden does not adopt resources from a matching name or tag alone,
+resend an unproved request, or restart an older task revision. Keep the
+local journal even when a stack is no longer serving; it records what a
+later operation may change.
 
 ## What Eden changes in Eve
 

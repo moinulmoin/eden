@@ -170,14 +170,14 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                   },
                 },
                 "Effect": "Allow",
-                "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
               },
               {
                 "Action": [
                   "ecs:DeleteCluster",
                 ],
                 "Effect": "Allow",
-                "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
               },
               {
                 "Action": [
@@ -185,10 +185,10 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                 ],
                 "Condition": {
                   "ArnEquals": {
-                    "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                    "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
                   },
                   "ArnLike": {
-                    "ecs:task-definition": "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+                    "ecs:task-definition": "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-service:*",
                   },
                   "BoolIfExists": {
                     "ecs:enable-ebs-volumes": "false",
@@ -202,7 +202,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                   },
                 },
                 "Effect": "Allow",
-                "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
               },
               {
                 "Action": [
@@ -211,11 +211,11 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                 ],
                 "Condition": {
                   "ArnEquals": {
-                    "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                    "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
                   },
                 },
                 "Effect": "Allow",
-                "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
               },
               {
                 "Action": [
@@ -240,9 +240,9 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                 },
                 "Effect": "Allow",
                 "Resource": [
-                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
-                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
-                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-connectivity:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-migration:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-service:*",
                 ],
               },
               {
@@ -256,27 +256,6 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                 },
                 "Effect": "Allow",
                 "Resource": "*",
-              },
-              {
-                "Action": [
-                  "ecs:TagResource",
-                ],
-                "Condition": {
-                  "StringEquals": {
-                    "aws:RequestTag/dev.eden.environment": "preview",
-                    "aws:RequestTag/dev.eden.name": "example",
-                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                    "aws:RequestTag/dev.eden.provider": "aws",
-                  },
-                },
-                "Effect": "Allow",
-                "Resource": [
-                  "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
-                  "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
-                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
-                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
-                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
-                ],
               },
             ],
             "Version": "2012-10-17",
@@ -293,6 +272,27 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
               {
                 "Action": [
                   "ecs:TagResource",
+                ],
+                "Condition": {
+                  "StringEquals": {
+                    "aws:RequestTag/dev.eden.environment": "preview",
+                    "aws:RequestTag/dev.eden.name": "example",
+                    "aws:RequestTag/dev.eden.project": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "aws:RequestTag/dev.eden.provider": "aws",
+                  },
+                },
+                "Effect": "Allow",
+                "Resource": [
+                  "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+                  "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-connectivity:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-migration:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-service:*",
+                ],
+              },
+              {
+                "Action": [
+                  "ecs:TagResource",
                   "ecs:UntagResource",
                 ],
                 "Condition": {
@@ -305,11 +305,11 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                 },
                 "Effect": "Allow",
                 "Resource": [
-                  "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
-                  "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
-                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
-                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
-                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+                  "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+                  "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-connectivity:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-migration:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-service:*",
                 ],
               },
               {
@@ -372,7 +372,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                   },
                 },
                 "Effect": "Allow",
-                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111:*",
               },
               {
                 "Action": [
@@ -387,21 +387,21 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                   },
                 },
                 "Effect": "Allow",
-                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621",
+                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111",
               },
               {
                 "Action": [
                   "logs:TagLogGroup",
                 ],
                 "Effect": "Allow",
-                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111:*",
               },
               {
                 "Action": [
                   "logs:PutRetentionPolicy",
                 ],
                 "Effect": "Allow",
-                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111:*",
               },
               {
                 "Action": [
@@ -454,6 +454,18 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                 "Effect": "Allow",
                 "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:eden/aws/eden-0a59b4588884a8ed514f8621-??????",
               },
+            ],
+            "Version": "2012-10-17",
+          },
+        },
+        "Type": "AWS::IAM::ManagedPolicy",
+      },
+      "ProvisionerGrant3": {
+        "Properties": {
+          "ManagedPolicyName": "eden-0a59b4588884a8ed514f8621-cfn-grant-3",
+          "Path": "/eden/",
+          "PolicyDocument": {
+            "Statement": [
               {
                 "Action": [
                   "ec2:CreateSecurityGroup",
@@ -492,18 +504,6 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                 "Effect": "Allow",
                 "Resource": "arn:aws:ec2:us-east-1:123456789012:security-group/*",
               },
-            ],
-            "Version": "2012-10-17",
-          },
-        },
-        "Type": "AWS::IAM::ManagedPolicy",
-      },
-      "ProvisionerGrant3": {
-        "Properties": {
-          "ManagedPolicyName": "eden-0a59b4588884a8ed514f8621-cfn-grant-3",
-          "Path": "/eden/",
-          "PolicyDocument": {
-            "Statement": [
               {
                 "Action": [
                   "ec2:DeleteSecurityGroup",
@@ -690,6 +690,18 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                   "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/*",
                 ],
               },
+            ],
+            "Version": "2012-10-17",
+          },
+        },
+        "Type": "AWS::IAM::ManagedPolicy",
+      },
+      "ProvisionerGrant4": {
+        "Properties": {
+          "ManagedPolicyName": "eden-0a59b4588884a8ed514f8621-cfn-grant-4",
+          "Path": "/eden/",
+          "PolicyDocument": {
+            "Statement": [
               {
                 "Action": [
                   "elasticloadbalancing:CreateLoadBalancer",
@@ -731,18 +743,6 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                 "Effect": "Allow",
                 "Resource": "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/eden-0a59b4588884a8ed514f8621/*",
               },
-            ],
-            "Version": "2012-10-17",
-          },
-        },
-        "Type": "AWS::IAM::ManagedPolicy",
-      },
-      "ProvisionerGrant4": {
-        "Properties": {
-          "ManagedPolicyName": "eden-0a59b4588884a8ed514f8621-cfn-grant-4",
-          "Path": "/eden/",
-          "PolicyDocument": {
-            "Statement": [
               {
                 "Action": [
                   "elasticloadbalancing:CreateTargetGroup",
@@ -813,7 +813,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                   "ecs:DescribeClusters",
                 ],
                 "Effect": "Allow",
-                "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
               },
               {
                 "Action": [
@@ -821,11 +821,11 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                 ],
                 "Condition": {
                   "ArnEquals": {
-                    "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                    "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
                   },
                 },
                 "Effect": "Allow",
-                "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
               },
               {
                 "Action": [
@@ -833,11 +833,11 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                 ],
                 "Condition": {
                   "ArnEquals": {
-                    "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+                    "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
                   },
                 },
                 "Effect": "Allow",
-                "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
+                "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/*",
               },
               {
                 "Action": [
@@ -857,12 +857,12 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                 ],
                 "Effect": "Allow",
                 "Resource": [
-                  "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
-                  "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
-                  "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
-                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
-                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
-                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+                  "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+                  "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+                  "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-connectivity:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-migration:*",
+                  "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-service:*",
                 ],
               },
               {
@@ -900,14 +900,14 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                   "logs:ListTagsForResource",
                 ],
                 "Effect": "Allow",
-                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621",
+                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111",
               },
               {
                 "Action": [
                   "logs:ListTagsLogGroup",
                 ],
                 "Effect": "Allow",
-                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+                "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111:*",
               },
               {
                 "Action": [
@@ -916,6 +916,18 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
                 "Effect": "Allow",
                 "Resource": "arn:aws:ec2:us-east-1:123456789012:vpc/vpc-11223344",
               },
+            ],
+            "Version": "2012-10-17",
+          },
+        },
+        "Type": "AWS::IAM::ManagedPolicy",
+      },
+      "ProvisionerGrant5": {
+        "Properties": {
+          "ManagedPolicyName": "eden-0a59b4588884a8ed514f8621-cfn-grant-5",
+          "Path": "/eden/",
+          "PolicyDocument": {
+            "Statement": [
               {
                 "Action": [
                   "ec2:DescribeVpcs",
@@ -1032,6 +1044,9 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             {
               "Ref": "ProvisionerGrant4",
             },
+            {
+              "Ref": "ProvisionerGrant5",
+            },
           ],
           "Path": "/eden/",
           "PermissionsBoundary": "arn:aws:iam::123456789012:policy/eden/eden-0a59b4588884a8ed514f8621-cfn-boundary",
@@ -1087,9 +1102,22 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             "cloudformation:DescribeStackEvents",
             "cloudformation:ListStackResources",
             "cloudformation:GetTemplate",
+            "cloudformation:GetStackPolicy",
           ],
           "Effect": "Allow",
           "Resource": "arn:aws:cloudformation:us-east-1:123456789012:stack/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "secretsmanager:ListSecrets",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
         },
         {
           "Action": [
@@ -1112,7 +1140,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           ],
           "Condition": {
             "ArnEquals": {
-              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
             },
             "BoolIfExists": {
               "ecs:enable-ebs-volumes": "false",
@@ -1127,8 +1155,8 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           },
           "Effect": "Allow",
           "Resource": [
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-migration:*",
           ],
         },
         {
@@ -1145,7 +1173,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             },
           },
           "Effect": "Allow",
-          "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/*",
         },
         {
           "Action": [
@@ -1200,7 +1228,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             "ecs:DescribeClusters",
           ],
           "Effect": "Allow",
-          "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
         },
         {
           "Action": [
@@ -1209,11 +1237,11 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           ],
           "Condition": {
             "ArnEquals": {
-              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
             },
           },
           "Effect": "Allow",
-          "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
         },
         {
           "Action": [
@@ -1221,11 +1249,11 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           ],
           "Condition": {
             "ArnEquals": {
-              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
             },
           },
           "Effect": "Allow",
-          "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/*",
         },
         {
           "Action": [
@@ -1233,13 +1261,13 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           ],
           "Condition": {
             "ArnEquals": {
-              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
             },
           },
           "Effect": "Allow",
           "Resource": [
-            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
-            "arn:aws:ecs:us-east-1:123456789012:service-deployment/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621/*",
+            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+            "arn:aws:ecs:us-east-1:123456789012:service-deployment/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/*",
           ],
         },
         {
@@ -1249,7 +1277,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           ],
           "Condition": {
             "ArnEquals": {
-              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
             },
             "StringEquals": {
               "aws:RequestedRegion": "us-east-1",
@@ -1258,9 +1286,15 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           "Effect": "Allow",
           "Resource": "*",
         },
+      ],
+      "Version": "2012-10-17",
+    },
+    {
+      "Statement": [
         {
           "Action": [
             "ecs:DescribeTaskDefinition",
+            "ecs:ListTaskDefinitions",
           ],
           "Condition": {
             "StringEquals": {
@@ -1276,19 +1310,14 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           ],
           "Effect": "Allow",
           "Resource": [
-            "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
-            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
-            "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+            "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+            "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-migration:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-service:*",
           ],
         },
-      ],
-      "Version": "2012-10-17",
-    },
-    {
-      "Statement": [
         {
           "Action": [
             "ecr:DescribeRepositories",
@@ -1329,14 +1358,14 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             "logs:ListTagsForResource",
           ],
           "Effect": "Allow",
-          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111",
         },
         {
           "Action": [
             "logs:ListTagsLogGroup",
           ],
           "Effect": "Allow",
-          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111:*",
         },
         {
           "Action": [
@@ -1354,6 +1383,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             "ec2:DescribeInternetGateways",
             "ec2:DescribeSecurityGroups",
             "ec2:DescribeSecurityGroupRules",
+            "ec2:DescribeSecurityGroupReferences",
             "ec2:DescribeNetworkInterfaces",
           ],
           "Condition": {
@@ -1502,25 +1532,30 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             },
           },
           "Effect": "Allow",
-          "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
         },
         {
           "Action": [
             "ecs:DeleteCluster",
           ],
           "Effect": "Allow",
-          "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
         },
+      ],
+      "Version": "2012-10-17",
+    },
+    {
+      "Statement": [
         {
           "Action": [
             "ecs:CreateService",
           ],
           "Condition": {
             "ArnEquals": {
-              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
             },
             "ArnLike": {
-              "ecs:task-definition": "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+              "ecs:task-definition": "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-service:*",
             },
             "BoolIfExists": {
               "ecs:enable-ebs-volumes": "false",
@@ -1534,7 +1569,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             },
           },
           "Effect": "Allow",
-          "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
         },
         {
           "Action": [
@@ -1543,17 +1578,12 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           ],
           "Condition": {
             "ArnEquals": {
-              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
             },
           },
           "Effect": "Allow",
-          "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
         },
-      ],
-      "Version": "2012-10-17",
-    },
-    {
-      "Statement": [
         {
           "Action": [
             "ecs:RegisterTaskDefinition",
@@ -1577,9 +1607,9 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           },
           "Effect": "Allow",
           "Resource": [
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-migration:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-service:*",
           ],
         },
         {
@@ -1611,11 +1641,11 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           },
           "Effect": "Allow",
           "Resource": [
-            "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
-            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+            "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-migration:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-service:*",
           ],
         },
         {
@@ -1633,11 +1663,11 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           },
           "Effect": "Allow",
           "Resource": [
-            "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
-            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+            "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-migration:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-service:*",
           ],
         },
         {
@@ -1687,6 +1717,11 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           "Effect": "Allow",
           "Resource": "arn:aws:ecr:us-east-1:123456789012:repository/eden-0a59b4588884a8ed514f8621",
         },
+      ],
+      "Version": "2012-10-17",
+    },
+    {
+      "Statement": [
         {
           "Action": [
             "logs:CreateLogGroup",
@@ -1700,7 +1735,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             },
           },
           "Effect": "Allow",
-          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111:*",
         },
         {
           "Action": [
@@ -1715,21 +1750,21 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             },
           },
           "Effect": "Allow",
-          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111",
         },
         {
           "Action": [
             "logs:TagLogGroup",
           ],
           "Effect": "Allow",
-          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111:*",
         },
         {
           "Action": [
             "logs:PutRetentionPolicy",
           ],
           "Effect": "Allow",
-          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111:*",
         },
         {
           "Action": [
@@ -1765,11 +1800,6 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           "Effect": "Allow",
           "Resource": "arn:aws:secretsmanager:us-east-1:123456789012:secret:eden/aws/eden-0a59b4588884a8ed514f8621-??????",
         },
-      ],
-      "Version": "2012-10-17",
-    },
-    {
-      "Statement": [
         {
           "Action": [
             "secretsmanager:DeleteSecret",
@@ -1916,6 +1946,11 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           "Effect": "Allow",
           "Resource": "arn:aws:ec2:us-east-1:123456789012:network-interface/*",
         },
+      ],
+      "Version": "2012-10-17",
+    },
+    {
+      "Statement": [
         {
           "Action": [
             "elasticfilesystem:CreateFileSystem",
@@ -2008,11 +2043,6 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             "arn:aws:elasticfilesystem:us-east-1:123456789012:access-point/*",
           ],
         },
-      ],
-      "Version": "2012-10-17",
-    },
-    {
-      "Statement": [
         {
           "Action": [
             "elasticfilesystem:TagResource",
@@ -2174,9 +2204,22 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             "cloudformation:DescribeStackEvents",
             "cloudformation:ListStackResources",
             "cloudformation:GetTemplate",
+            "cloudformation:GetStackPolicy",
           ],
           "Effect": "Allow",
           "Resource": "arn:aws:cloudformation:us-east-1:123456789012:stack/eden-0a59b4588884a8ed514f8621/*",
+        },
+        {
+          "Action": [
+            "secretsmanager:ListSecrets",
+          ],
+          "Condition": {
+            "StringEquals": {
+              "aws:RequestedRegion": "us-east-1",
+            },
+          },
+          "Effect": "Allow",
+          "Resource": "*",
         },
         {
           "Action": [
@@ -2218,7 +2261,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           ],
           "Condition": {
             "ArnEquals": {
-              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
             },
             "BoolIfExists": {
               "ecs:enable-ebs-volumes": "false",
@@ -2233,8 +2276,8 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           },
           "Effect": "Allow",
           "Resource": [
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-migration:*",
           ],
         },
         {
@@ -2251,7 +2294,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             },
           },
           "Effect": "Allow",
-          "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/*",
         },
         {
           "Action": [
@@ -2306,7 +2349,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             "ecs:DescribeClusters",
           ],
           "Effect": "Allow",
-          "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
         },
         {
           "Action": [
@@ -2315,11 +2358,11 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           ],
           "Condition": {
             "ArnEquals": {
-              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
             },
           },
           "Effect": "Allow",
-          "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
         },
         {
           "Action": [
@@ -2327,11 +2370,11 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           ],
           "Condition": {
             "ArnEquals": {
-              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
             },
           },
           "Effect": "Allow",
-          "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
+          "Resource": "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/*",
         },
         {
           "Action": [
@@ -2339,15 +2382,20 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           ],
           "Condition": {
             "ArnEquals": {
-              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
             },
           },
           "Effect": "Allow",
           "Resource": [
-            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
-            "arn:aws:ecs:us-east-1:123456789012:service-deployment/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621/*",
+            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+            "arn:aws:ecs:us-east-1:123456789012:service-deployment/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/*",
           ],
         },
+      ],
+      "Version": "2012-10-17",
+    },
+    {
+      "Statement": [
         {
           "Action": [
             "ecs:ListTasks",
@@ -2355,7 +2403,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           ],
           "Condition": {
             "ArnEquals": {
-              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
+              "ecs:cluster": "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
             },
             "StringEquals": {
               "aws:RequestedRegion": "us-east-1",
@@ -2367,6 +2415,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
         {
           "Action": [
             "ecs:DescribeTaskDefinition",
+            "ecs:ListTaskDefinitions",
           ],
           "Condition": {
             "StringEquals": {
@@ -2376,23 +2425,18 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
           "Effect": "Allow",
           "Resource": "*",
         },
-      ],
-      "Version": "2012-10-17",
-    },
-    {
-      "Statement": [
         {
           "Action": [
             "ecs:ListTagsForResource",
           ],
           "Effect": "Allow",
           "Resource": [
-            "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621",
-            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621/eden-0a59b4588884a8ed514f8621",
-            "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621/*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-connectivity:*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-migration:*",
-            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-service:*",
+            "arn:aws:ecs:us-east-1:123456789012:cluster/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+            "arn:aws:ecs:us-east-1:123456789012:service/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
+            "arn:aws:ecs:us-east-1:123456789012:task/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111/*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-connectivity:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-migration:*",
+            "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-service:*",
           ],
         },
         {
@@ -2435,14 +2479,14 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             "logs:ListTagsForResource",
           ],
           "Effect": "Allow",
-          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111",
         },
         {
           "Action": [
             "logs:ListTagsLogGroup",
           ],
           "Effect": "Allow",
-          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:*",
+          "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111:*",
         },
         {
           "Action": [
@@ -2460,6 +2504,7 @@ exports[`renders scoped caller documents and moves provisioning into a bounded r
             "ec2:DescribeInternetGateways",
             "ec2:DescribeSecurityGroups",
             "ec2:DescribeSecurityGroupRules",
+            "ec2:DescribeSecurityGroupReferences",
             "ec2:DescribeNetworkInterfaces",
           ],
           "Condition": {
@@ -2610,7 +2655,7 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
           "Arn",
         ],
       },
-      "Family": "eden-0a59b4588884a8ed514f8621-connectivity",
+      "Family": "eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-connectivity",
       "Memory": "512",
       "NetworkMode": "awsvpc",
       "RequiresCompatibilities": [
@@ -2747,7 +2792,7 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
           "Arn",
         ],
       },
-      "Family": "eden-0a59b4588884a8ed514f8621-migration",
+      "Family": "eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-migration",
       "Memory": "512",
       "NetworkMode": "awsvpc",
       "RequiresCompatibilities": [
@@ -2866,7 +2911,7 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
       "PlatformVersion": "1.4.0",
       "PropagateTags": "TASK_DEFINITION",
       "SchedulingStrategy": "REPLICA",
-      "ServiceName": "eden-0a59b4588884a8ed514f8621",
+      "ServiceName": "eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
       "Tags": [
         {
           "Key": "dev.eden.manager",
@@ -3020,7 +3065,7 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
           "Arn",
         ],
       },
-      "Family": "eden-0a59b4588884a8ed514f8621-service",
+      "Family": "eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111-service",
       "Memory": "512",
       "NetworkMode": "awsvpc",
       "RequiresCompatibilities": [
@@ -3660,7 +3705,7 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
       },
       "Cluster": {
         "Properties": {
-          "ClusterName": "eden-0a59b4588884a8ed514f8621",
+          "ClusterName": "eden-0a59b4588884a8ed514f8621-11111111-1111-4111-8111-111111111111",
           "Tags": [
             {
               "Key": "dev.eden.manager",
@@ -3840,7 +3885,7 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
                       "logs:PutLogEvents",
                     ],
                     "Effect": "Allow",
-                    "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621:log-stream:*",
+                    "Resource": "arn:aws:logs:us-east-1:123456789012:log-group:/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111:log-stream:*",
                   },
                   {
                     "Action": [
@@ -4037,7 +4082,7 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
       "LogGroup": {
         "DeletionPolicy": "Retain",
         "Properties": {
-          "LogGroupName": "/eden/aws/eden-0a59b4588884a8ed514f8621",
+          "LogGroupName": "/eden/aws/eden-0a59b4588884a8ed514f8621/11111111-1111-4111-8111-111111111111",
           "RetentionInDays": 7,
           "Tags": [
             {

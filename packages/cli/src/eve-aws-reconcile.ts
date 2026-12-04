@@ -1,0 +1,286 @@
+import { proveAwsNamesFree, proveAwsNativeAbsence } from "./eve-aws-absence.js";
+import { type AwsApi, type AwsClock, type AwsEvidenceCheck, type AwsRead, awsCanonical, beforeDeadline, isAwsStackRefusal, ownership, pages } from "./eve-aws-api.js";
+import { awsResourceNames } from "./eve-aws-contract.js";
+import {
+  type AwsTargetInspection, awsBirthHistory, awsKnownImages, awsLatestVersion,
+  awsNeedsRecovery, inspectAwsLive, isAwsStackReceipt, lastAwsStackReceipt, readAwsTarget, requireAwsVersions,
+} from "./eve-aws-inspect.js";
+import { AWS_JOB_OBSERVATION_MS, readAwsJob } from "./eve-aws-jobs.js";
+import { awsBusy, awsIndeterminate } from "./eve-aws-mutation.js";
+import { awsTaskReceipt, compareAwsMembers, isAwsDrained } from "./eve-aws-native.js";
+import { proveAwsRegistryWrite, readAwsImages } from "./eve-aws-registry.js";
+import { proveAwsSecretAbsent } from "./eve-aws-secret.js";
+import { awsArn, proveStackOwner, readAwsCommitEvents, readAwsStack, tagMap } from "./eve-aws-stack.js";
+import {
+  type AwsGenerationEvidence, type AwsIntent, type AwsNativeIdentity, type AwsPhaseReceipt, type AwsTombstone,
+  openAwsJournal, readAwsHistory,
+} from "./eve-aws-state.js";
+import type { AwsStackInput } from "./eve-aws-template.js";
+import { EveCliError } from "./eve.js";
+
+export function awsDeletionInventory(resources: readonly AwsNativeIdentity[], chain: readonly AwsGenerationEvidence[]): AwsTombstone {
+  const isRetained = ({ kind }: AwsNativeIdentity) =>
+    kind === "AWS::EFS::FileSystem" || kind === "AWS::Logs::LogGroup" || kind === "AWS::ECS::TaskDefinition" || kind === "AWS::ECS::Task";
+  const retained = new Map<string, AwsNativeIdentity>();
+  for (const entry of [
+    ...chain.flatMap(({ receipts }) => receipts.find(({ phase }) => phase === "candidate")?.fields.resources?.filter(
+      ({ kind }) => kind === "AWS::ECS::TaskDefinition") ?? []),
+    ...resources.filter(isRetained),
+  ]) retained.set(entry.id, entry);
+  return { retained: [...retained.values()], deleted: resources.filter((resource) => !isRetained(resource)) };
+}
+
+export function awsRecordedDeletion(
+  tip: AwsGenerationEvidence, chain: readonly AwsGenerationEvidence[], deletion: AwsPhaseReceipt,
+): AwsTombstone {
+  const { intent, receipts } = tip;
+  const quiesce = receipts.find(({ phase }) => phase === "quiesce");
+  const { fields } = deletion;
+  if (deletion.phase !== "delete" || intent.operation !== "destroy" || fields.stackId !== intent.stackId ||
+      fields.desiredCount !== 0 || fields.resources === undefined || quiesce?.fields.resources === undefined ||
+      fields.templateDigest !== quiesce.fields.templateDigest || fields.resources.length !== quiesce.fields.resources.length) {
+    ownership("The DeleteStack request does not match the recorded drained stack.");
+  }
+  compareAwsMembers(quiesce.fields.resources, fields.resources);
+  const tombstone = awsDeletionInventory(fields.resources, chain);
+  if (tip.tombstone !== undefined && awsCanonical({ deleted: tip.tombstone.deleted, retained: tip.tombstone.retained }) !== awsCanonical(tombstone)) {
+    ownership("The contained AWS tombstone does not agree with the proved delete inventory.");
+  }
+  return tombstone;
+}
+
+export async function proveAwsDeleted(
+  read: AwsRead, input: AwsStackInput, intent: AwsIntent, token: string, tombstone: AwsTombstone, checking?: AwsEvidenceCheck,
+): Promise<boolean> {
+  const { stackId, stackName, operationNonce } = intent;
+  if (stackId === null) ownership("The AWS destroy record has no exact stack UUID.");
+  const { config } = input;
+  checking?.("DescribeStacks (deletion status and nonce)", stackId, operationNonce, token);
+  const exact = await readAwsStack(read, config, intent, stackId);
+  if (exact !== undefined) {
+    proveStackOwner(exact, { ...input, identity: intent });
+    if (exact.nonce !== operationNonce) throw awsBusy();
+    if (exact.status !== "DELETE_COMPLETE") return false;
+  }
+  checking?.("DescribeStackEvents (DELETE_COMPLETE)", stackId, token);
+  if (!await readAwsCommitEvents(read, stackId, token, "DELETE_COMPLETE")) return false;
+  checking?.("DescribeStacks (name absence)", stackName, stackId);
+  if (await readAwsStack(read, config, intent, stackName) !== undefined) {
+    ownership("The AWS stack name has been reused. It cannot be treated as the recorded deleted stack.");
+  }
+  checking?.("recorded native absence and retention inventory", stackId, token);
+  await proveAwsNativeAbsence(config, intent, read, tombstone, (name, arn) => proveAwsSecretAbsent(read, config, name, arn), checking);
+  return true;
+}
+
+type AwsLiveRecovery = { readonly active: NonNullable<AwsTargetInspection["active"]>; readonly result?: AwsPhaseReceipt };
+
+type AwsRecovery =
+  | { readonly abort: true }
+  | { readonly notLanded: true; readonly active?: AwsLiveRecovery["active"] }
+  | { readonly tombstone: AwsTombstone; readonly result?: AwsPhaseReceipt }
+  | AwsLiveRecovery;
+
+export async function proveAwsRefusedFoundation(
+  read: AwsRead, input: AwsStackInput, intent: AwsIntent, request: AwsPhaseReceipt, checking?: AwsEvidenceCheck,
+): Promise<void> {
+  const { config, identity } = input;
+  checking?.("DescribeStacks (refused first create)", intent.stackName, request.requestToken);
+  if (await readAwsStack(read, config, identity, intent.stackName) !== undefined) {
+    ownership("An AWS stack exists after the recorded CreateStack refusal.");
+  }
+  checking?.("DescribeRepositories, DescribeClusters, ListTaskDefinitions, GetRole, DescribeLogGroups, DescribeSecret, DescribeSecurityGroups and ELB name absence reads",
+    intent.stackName, request.requestToken);
+  await proveAwsNamesFree(config, identity, read, (name, arn) => proveAwsSecretAbsent(read, config, name, arn));
+  checking?.("DescribeFileSystems (retained birth inventory)", intent.instance, request.requestToken);
+  const systems = await pages(read, "DescribeFileSystems", {}, "FileSystems", "Marker", "NextMarker");
+  const seen = new Set<string>();
+  for (const system of systems) {
+    if (typeof system.FileSystemId !== "string" || !/^fs-[a-f0-9]{8,40}$/u.test(system.FileSystemId) ||
+        system.FileSystemArn !== awsArn(config, "elasticfilesystem", `file-system/${system.FileSystemId}`) ||
+        system.OwnerId !== config.account || seen.has(system.FileSystemId)) ownership("EFS returned an unproved file system identity.");
+    seen.add(system.FileSystemId);
+    if (tagMap(system.Tags)["dev.eden.instance"] === intent.instance) {
+      checking?.("DescribeFileSystems (retained birth still exists)", system.FileSystemId, intent.instance, request.requestToken);
+      ownership("The first AWS create may have left an exact retained file system.");
+    }
+  }
+}
+
+async function proveAwsRecovery(
+  read: AwsRead, clock: AwsClock, target: AwsTargetInspection, tip: AwsGenerationEvidence, checking: AwsEvidenceCheck,
+): Promise<AwsRecovery> {
+  const { input } = target;
+  const { config, identity } = input;
+  const { intent, pending, receipts } = tip;
+  const chain = awsBirthHistory(target.history);
+  if (pending === undefined && receipts.length === 0) return { abort: true };
+  const first = receipts[0] ?? pending;
+  if (first?.phase !== (intent.stackId === null ? "foundation" : "quiesce") ||
+      first.fields.templateDigest !== intent.templateDigest || first.fields.desiredCount !== 0) {
+    ownership("The first AWS request does not match the exact intent.");
+  }
+  if (pending !== undefined && isAwsStackRefusal(pending.action, tip.response)) {
+    if (pending.phase === "foundation") {
+      await proveAwsRefusedFoundation(read, input, intent, pending, checking);
+      return { notLanded: true };
+    }
+    if (pending.phase === "delete") awsRecordedDeletion(tip, chain, pending);
+    const prior = receipts.length === 0 ? chain.slice(1) : chain;
+    const { active } = await proveAwsLiveRecovery(read, clock, target, prior, undefined, checking, pending);
+    return { notLanded: true, active };
+  }
+  if (pending?.phase === "foundation") {
+    checking("DescribeStacks (first create)", intent.stackName, pending.requestToken);
+    if (await readAwsStack(read, config, identity, intent.stackName) === undefined) {
+      checking("DescribeStacks (name absent, no definitive CreateStack rejection recorded)", intent.stackName, pending.requestToken);
+      ownership("The first CreateStack may still be accepted despite the currently absent name.");
+    }
+  }
+  const deletion = pending?.phase === "delete" ? pending : receipts.find(({ phase }) => phase === "delete");
+  if (deletion !== undefined) {
+    checking("DescribeStacks and the recorded DeleteStack inventory", intent.stackId ?? intent.stackName, deletion.requestToken);
+    const tombstone = awsRecordedDeletion(tip, chain, deletion);
+    if (!await proveAwsDeleted(read, input, intent, deletion.requestToken, tombstone, checking)) {
+      ownership("AWS did not confirm the committed delete and exact absence.");
+    }
+    return { tombstone, ...(pending === deletion ? { result: pending } : {}) };
+  }
+  return proveAwsLiveRecovery(read, clock, target, chain, pending, checking, tip.notLanded);
+}
+
+async function proveAwsLiveRecovery(
+  read: AwsRead, clock: AwsClock, target: AwsTargetInspection, chain: readonly AwsGenerationEvidence[], pending: AwsPhaseReceipt | undefined,
+  checking: AwsEvidenceCheck, refused?: AwsPhaseReceipt,
+): Promise<AwsLiveRecovery> {
+  const { input } = target;
+  const { config, identity } = input;
+  const [tip] = chain;
+  if (tip === undefined) ownership("There is no prior AWS generation to corroborate the refused operation.");
+  const { intent, receipts } = tip;
+  const committed = lastAwsStackReceipt(receipts);
+  const change = pending !== undefined && isAwsStackReceipt(pending) ? pending : committed;
+  const prior = committed ?? lastAwsStackReceipt(chain[1]?.receipts ?? []);
+  if (change === undefined || (change !== pending && change.fields.resources === undefined) ||
+      (change === pending && change.phase !== "foundation" && prior?.fields.resources === undefined)) {
+    ownership("The interrupted AWS operation has no exact stack phase and resource inventory.");
+  }
+  const quiesce = pending?.phase === "quiesce" ? pending : refused?.phase === "quiesce" ? refused : undefined;
+  const inspectTasks = new Set(quiesce?.fields.predecessorTaskArns);
+  if (quiesce !== undefined && quiesce.fields.predecessorTaskArns === undefined) {
+    ownership("The interrupted quiesce has no recorded predecessor task inventory.");
+  }
+  const settled = tip.promotion !== undefined && target.history.current?.generationId === intent.generationId;
+  if (tip.promotion !== undefined && !settled) inspectTasks.add(tip.promotion.deployment.taskArn);
+  let result = pending;
+  if (pending?.action === "InitiateLayerUpload" || pending?.action === "UploadLayerPart") {
+    checking(`${pending.action} (ECR has no read for an in-progress upload or part)`,
+      pending.fields.repositoryArn, pending.fields.uploadId, pending.fields.layerDigest, pending.requestToken);
+    ownership("An interrupted ECR upload cannot be observed by a read.");
+  }
+  if (pending?.phase === "connectivity" || pending?.phase === "migration") {
+    const { fields, phase, requestToken } = pending;
+    const cluster = awsArn(config, "ecs", `cluster/${awsResourceNames(identity).cluster}`);
+    checking("ListTasks/DescribeTasks (startedBy, exact task and exit code)", cluster, fields.taskDefinitionArn, requestToken);
+    const logical = phase === "connectivity" ? "ConnectivityDefinition" : "MigrationDefinition";
+    if (fields.stackId !== change.fields.stackId || fields.taskDefinitionArn === undefined ||
+        fields.taskDefinitionArn !== change.fields.resources?.find(({ logicalId }) => logicalId === logical)?.id ||
+        fields.imageDigest === undefined || fields.imageDigest !== awsKnownImages(chain).known.get(intent.generationId)?.digest) {
+      ownership("The interrupted RunTask request does not match the exact candidate.");
+    }
+    const { taskDefinitionArn, imageDigest } = fields;
+    const observation = await beforeDeadline(clock, AWS_JOB_OBSERVATION_MS, () =>
+      readAwsJob(read, input, cluster, { generationId: intent.generationId, imageDigest }, phase, taskDefinitionArn, requestToken, undefined));
+    const job = observation?.task;
+    if (job?.status !== "STOPPED" || job.exitCode === undefined) ownership("ECS did not prove one stopped task and its exit code.");
+    result = { ...pending, fields: { ...fields, taskArn: job.arn, exitCode: job.exitCode, startedBy: requestToken,
+      ...(job.interfaceId === undefined ? {} : { eniId: job.interfaceId }) } };
+  }
+  const observed = result === undefined ? receipts : [...receipts, result];
+  const jobs = settled ? [] : observed.filter(({ action }) => action === "RunTask");
+  for (const { fields: { taskArn } } of jobs) if (taskArn !== undefined) inspectTasks.add(taskArn);
+  const observedChain = [{ ...tip, receipts: observed }, ...chain.slice(1)];
+  const active = await inspectAwsLive(target, read, observedChain, change, (change === pending ? prior : change)?.fields.resources,
+    [...inspectTasks], checking, refused?.requestToken);
+  const { native } = active;
+  if ((refused !== undefined && refused.fields.stackId !== native.stack.id) ||
+      observed.some(({ fields }) => fields.stackId !== undefined && fields.stackId !== native.stack.id)) {
+    checking("DescribeStacks (request UUID agreement)", native.stack.id, refused?.requestToken ?? change.requestToken);
+    ownership("A receipt does not belong to the exact live stack.");
+  }
+  for (const { requestToken, fields } of jobs) {
+    checking("DescribeTasks (recorded STOPPED status and exit code)", native.ecs.clusterArn, fields.taskArn, requestToken);
+    const observedTask = native.tasks.find(({ arn }) => arn === fields.taskArn);
+    if (fields.exitCode === undefined || observedTask?.exitCode !== fields.exitCode || observedTask.status !== "STOPPED" ||
+        observedTask.interfaceId !== fields.eniId) ownership("The exact ECS job does not match its recorded exit evidence.");
+  }
+  if (native.stack.desired === 0 && !isAwsDrained(native)) {
+    const live = native.tasks.filter(({ status }) => status !== "STOPPED").map(({ arn }) => arn);
+    if (live.length !== 0) checking("DescribeTasks (predecessors are not STOPPED)", native.ecs.clusterArn, change.requestToken, ...live);
+    else if (native.attachedTaskEnis.length !== 0) checking("DescribeNetworkInterfaces (task network not drained)", native.members.TaskSecurityGroup?.id, change.requestToken);
+    else if (native.targets.length !== 0) checking("DescribeTargetHealth (targets still registered)", native.members.TargetGroup?.id, change.requestToken);
+    else checking("DescribeServices/ListServiceDeployments (service not quiescent)", native.ecs.serviceArn, change.requestToken);
+    ownership("The exact predecessor and task network have not drained.");
+  }
+  if (result === change) {
+    result = { ...change, fields: { ...change.fields, stackId: native.stack.id,
+      resources: native.stack.desired === 0 ? [...native.resources, ...awsTaskReceipt(native)] : native.resources } };
+  }
+  checking("DescribeSecret/ListSecretVersionIds (exact ARN and current version)", native.secret.resource.id, awsLatestVersion(observedChain));
+  requireAwsVersions(native, observedChain, awsLatestVersion(observedChain));
+  if (pending?.action === "CompleteLayerUpload" || pending?.action === "PutImage" || pending?.action === "BatchDeleteImage") {
+    checking(pending.action === "CompleteLayerUpload" ? "BatchCheckLayerAvailability" : "BatchGetImage",
+      native.repository.arn, pending.fields.imageTag, pending.fields.layerDigest ?? pending.fields.imageDigest, pending.requestToken);
+    if (!await proveAwsRegistryWrite(read, native.repository, pending.action, pending.fields)) {
+      ownership("ECR did not prove the exact recorded publication, layer or removal.");
+    }
+  }
+  checking("ListImages/BatchGetImage (exact immutable image inventory)", native.repository.arn);
+  const { known, removed } = awsKnownImages(observedChain);
+  await readAwsImages(read, native.repository, known, removed);
+  return { active, ...(result === undefined ? {} : { result }) };
+}
+
+export async function reconcileAwsTarget(api: AwsApi, clock: AwsClock, target: AwsTargetInspection): Promise<AwsTargetInspection> {
+  if (!awsNeedsRecovery(target.history)) return target;
+  const { layout, input, history } = target;
+  const [tip, ...earlier] = history.generations;
+  const { intent, pending } = tip!;
+  let reads = "the recorded AWS request and local journal";
+  let ids = [intent.stackId ?? intent.stackName, pending?.requestToken ?? intent.generationId];
+  const checking: AwsEvidenceCheck = (next, ...identities) => {
+    reads = next;
+    ids = identities.filter((id): id is string => id !== undefined);
+  };
+  let proof: AwsRecovery;
+  try {
+    proof = await proveAwsRecovery(api.read, clock, target, tip!, checking);
+  } catch (error: unknown) {
+    if (error instanceof EveCliError && error.code === "EVE_AWS_SCOPE_MISMATCH") throw error;
+    throw awsIndeterminate(`AWS reconciliation could not prove ${reads} for ${[...new Set(ids)].join(", ")}.`);
+  }
+  await api.assertScope();
+  const fresh = await readAwsHistory(layout);
+  if (JSON.stringify(fresh) !== JSON.stringify(history)) throw awsBusy();
+  const journal = await openAwsJournal(layout, intent, "recover");
+  if ("abort" in proof) {
+    await journal.abort(history.current?.pointer);
+    return reconcileAwsTarget(api, clock, await readAwsTarget(api, input.config, layout.selector, input));
+  }
+  if ("notLanded" in proof) {
+    await journal.markNotLanded(history.current?.pointer);
+    const refreshed = await readAwsTarget(api, input.config, layout.selector, input);
+    return proof.active === undefined ? refreshed
+      : { ...refreshed, active: { ...proof.active, chain: awsBirthHistory(refreshed.history) } };
+  }
+  if (proof.result !== undefined) await journal.writeReceipt("result", proof.result);
+  if ("tombstone" in proof) {
+    await journal.tombstone(proof.tombstone, history.current?.pointer);
+    return readAwsTarget(api, input.config, layout.selector, input);
+  }
+  const { active } = proof;
+  const settled = { intent, receipts: [...tip!.receipts, ...(proof.result === undefined ? [] : [proof.result])],
+    ...(tip!.notLanded === undefined ? {} : { notLanded: tip!.notLanded }),
+    ...(tip!.promotion === undefined ? {} : { promotion: tip!.promotion }) };
+  return { ...target, history: { ...history, generations: [settled, ...earlier] }, active: { ...active, chain: [settled, ...active.chain.slice(1)] } };
+}

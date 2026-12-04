@@ -408,4 +408,17 @@ the agent sleeps takes about 10–15 seconds.
   says. For a target's first deploy the remediation also names
   `eden destroy` as the way to remove it instead. Never delete a Worker
   yourself.
+- The AWS target is internal. For an AWS `DEPLOY_INDETERMINATE`, keep the
+  birth record, journal and `CURRENT`. Use the exact reads and next action
+  in [AWS troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#reconcile-an-interrupted-aws-operation).
+  A recorded stack refusal still needs native proof. A lost reply is not
+  a refusal. Do not replay the request or start the old task. Only the AWS
+  account owner can handle a dropped delete outside Eden as documented,
+  after verifying the recorded role ARN and role ID if one was set.
+- If internal AWS reports `EVE_AWS_ACCESS_FAILED` and names ambient proxy
+  variables, unset them and rerun preflight with direct AWS access.
+- For AWS `EVE_AWS_FENCE_REFUSED` (exit 75) or `EVE_AWS_FENCE_LOST` (exit 76),
+  keep the service down, check the named task and direct Postgres connection,
+  then run deploy to reconcile or destroy with the same selectors. Do not
+  clear or steal a lock to make a task start.
 - Look up any other code in `docs/troubleshooting.md`.

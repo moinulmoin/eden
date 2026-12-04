@@ -588,6 +588,64 @@ settle. It exits with status 1 if shutdown takes longer than 7.5 seconds.
 A replacement starts fenced from validated committed receipts. It does not
 apply or delete staged writes left behind by an interrupted broker.
 
+## AWS transaction (internal)
+
+The AWS target is in development and is not available in a released Eden yet.
+
+Eden pins a local instance ID before it renders grants or checks the target's
+AWS names. An attempt that sends nothing keeps that ID. Eden records each
+request before sending it once. It records the AWS reply separately from
+the result: an acknowledgement or an error code is not proof of the effect.
+`CURRENT` points to the last proved serving release; it is not a claim that
+the service is still up after an interrupted update.
+
+Before a new deploy or destroy can write to AWS, the provider checks the
+interrupted attempt under the target lock. It uses the exact stack ID,
+nonce, request events and native resource evidence. Eden closes a no-send
+attempt locally. It closes a refused stack write as not landed only when
+native reads also prove the new birth absent or the prior stack unchanged.
+Earlier proved writes stay in the journal, including any quiesce or jobs
+that finished at count zero. A fresh deploy quiesces under a new nonce,
+verifies that the tasks and network drained, then runs and activates the
+new candidate. It never starts an old revision to recover. If an outcome
+is unknown, Eden keeps the journal and stops; preflight reports the
+interruption instead of taking the lock. If a read finishes after the
+observation deadline, Eden leaves that request pending for the next
+command to reconcile.
+
+For a positive CloudFormation commit, Eden reads back to the exact root
+in-progress event for the request. For a recorded refusal on an existing
+stack, it checks for conflicting events back to the last proved stack
+operation's terminal event. The refused request was sent after that event
+was proved. Neither check scans older operations.
+
+While observing a job, Eden refreshes the task lists if a task found only
+in the stopped list reads as exactly missing. This does not replace proof
+for a task returned by RunTask or listed for its request token. Eden does
+not resend the job.
+
+AWS preflight requires a direct Postgres URL with a DNS hostname, nonempty
+credentials and `sslmode=verify-full`. It rejects raw non-ASCII characters
+and SSL negotiation overrides before tasks start. If a proved migration
+or current serving task stops with a wrapper fence exit, Eden names the
+task and exit instead of reporting a generic task or health failure.
+
+For a settled release, Eden inspects the service's current tasks. An old
+serving task can disappear from ECS after the service replaces it. This
+does not waive proof of the exact predecessors in a pending quiesce.
+Before promotion the candidate's image digest identifies the local image.
+After promotion the candidate and deployment both report the ECR manifest
+digest.
+
+If Eden cannot prove ownership of a local image staging directory, it
+names the path and leaves it in place.
+
+Destroy clears `CURRENT` only after it proves the exact deletion and
+records what remains. The same environment and name can then be deployed
+again with a newly pinned instance. The new instance has a distinct log
+group, ECS cluster, service and task families. The former log group and
+file system are retained, not adopted by the new stack.
+
 ## Limits
 
 - **Sandbox:** `just-bash`, a simulated shell. Files, `grep`/`sed`/`jq`/

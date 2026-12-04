@@ -1,0 +1,554 @@
+import { createHash } from "node:crypto";
+
+import { AwsRequestFailure, type AwsApi, type AwsClock, type AwsData, type AwsRead } from "../../src/eve-aws-api.js";
+import type { AwsConfig } from "../../src/eve-aws-config.js";
+import { awsFailure, awsProjectId, awsResourceNames, awsTags, type AwsSelector } from "../../src/eve-aws-contract.js";
+import type { AwsArchive } from "../../src/eve-aws-registry.js";
+import { awsArn } from "../../src/eve-aws-stack.js";
+import type { AwsCfnTemplate } from "../../src/eve-aws-template.js";
+import { awsInfrastructureFixture } from "./aws-infrastructure.js";
+
+export const transactionConfig: AwsConfig = {
+  account: "123456789012", region: "us-east-1", vpc: "vpc-01234567", subnets: ["subnet-01234567", "subnet-89abcdef"],
+  hostname: "example.eden.test", dbSecurityGroup: "sg-ffffeeee",
+  certificateArn: "arn:aws:acm:us-east-1:123456789012:certificate/11111111-1111-4111-8111-111111111111",
+};
+
+const born = new Date("2026-12-03T12:00:00.000Z");
+const mediaType = "application/vnd.docker.distribution.manifest.v2+json";
+const digest = (bytes: string | Buffer) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+
+export function transactionArchive(release: string): AwsArchive {
+  const blobs = [Buffer.from('{"architecture":"amd64","os":"linux"}'), Buffer.from(release)].map((blob) => ({
+    digest: digest(blob), size: blob.byteLength, async read(offset: number, length: number) { return blob.subarray(offset, offset + length); },
+  }));
+  const [config, layer] = blobs;
+  const descriptor = ({ digest, size }: (typeof blobs)[number], mediaType: string) => ({ mediaType, digest, size });
+  const manifest = JSON.stringify({ schemaVersion: 2, mediaType,
+    config: descriptor(config!, "application/vnd.docker.container.image.v1+json"),
+    layers: [descriptor(layer!, "application/vnd.docker.image.rootfs.diff.tar.gzip")],
+  });
+  return { manifest, configDigest: config!.digest, digest: digest(manifest), blobs };
+}
+
+const fail = (name: string, message: string): never => { throw new AwsRequestFailure({ name, message }); };
+const as = (value: unknown) => value as AwsData;
+const array = (value: unknown) => value as AwsData[];
+const newest = <T>(values: readonly T[]) => values.at(-1)!;
+const tagFields = (tags: Readonly<Record<string, string>>) => Object.entries(tags).map(([key, value]) => ({ key, value }));
+const matches = (filter: unknown, ...values: string[]) =>
+  filter === undefined || values.some((value) => Array.isArray(filter) ? filter.includes(value) : filter === value);
+type BeforeWrite = (phase: string, action: string, input: AwsData) => Promise<void>;
+type AfterWrite = (phase: string, action: string, request: AwsData, reply: AwsData) => void | Promise<void>;
+
+function describeEcs(ids: unknown, key: string, find: (id: string) => AwsData | undefined): AwsData {
+  const rows: AwsData[] = [];
+  const failures: AwsData[] = [];
+  for (const arn of ids as string[]) {
+    const row = find(arn);
+    if (row === undefined) failures.push({ arn, reason: "MISSING" });
+    else rows.push(row);
+  }
+  return { [key]: rows, failures };
+}
+
+export function awsTransactionFixture(selector: AwsSelector, config = transactionConfig) {
+  const identity = { environment: selector.environment, name: selector.name, projectId: awsProjectId(selector.projectRoot),
+    instance: "11111111-1111-4111-8111-111111111111" };
+  let names = awsResourceNames(identity);
+  const arn = (service: string, path: string) => awsArn(config, service, path);
+  const ecsArns = () => ({
+    clusterArn: arn("ecs", `cluster/${names.cluster}`), serviceArn: arn("ecs", `service/${names.cluster}/${names.service}`),
+  });
+  let { clusterArn, serviceArn } = ecsArns();
+  const repositoryArn = arn("ecr", `repository/${names.repository}`);
+  const repositoryUri = `${config.account}.dkr.ecr.${config.region}.amazonaws.com/${names.repository}`;
+  let secretArn = arn("secretsmanager", `secret:${names.secret}-abc123`);
+  const registry = { registryId: config.account, repositoryName: names.repository };
+  let ordinal = 0;
+  let created = born;
+  let nonce = "22222222-2222-4222-8222-222222222222";
+  const infrastructure = (serving = false) => awsInfrastructureFixture({ config, identity }, nonce, serving, { ordinal: ordinal || 1, created });
+  let infra = infrastructure();
+  const deleted: (typeof infra)[] = [];
+  let time = +born;
+  let desired = 0;
+  let status = "MISSING";
+  let sequence = 0;
+  let revision = 0;
+  let settleAt = 0;
+  let template: AwsCfnTemplate | undefined;
+  let policy: string | undefined;
+  let taskId = 0;
+  let currentServiceTask: AwsData | undefined;
+  let uploadId = 0;
+  const layers = new Map<string, number>();
+  const parts = new Map<string, number>();
+  const images = new Map<string, { imageDigest: string; imageManifest: string }>();
+  const versions: string[] = [];
+  const events: AwsData[] = [];
+  const tasks = new Map<string, AwsData>();
+  const definitions = new Map<string, { native: AwsData; tags: AwsData[] }>();
+  let currentDefs: Record<string, string> = {};
+  const writes: { phase: string; action: string; request: AwsData; time: number }[] = [];
+  const reads: { action: string; request: AwsData }[] = [];
+  const fixtureErrors: string[] = [];
+  const control = {
+    lose: new Set<string>(), drop: new Set<string>(), wrongScope: false, reusedStack: false, failConnectivity: 0, failMigration: 0,
+    drainDelay: 0, provisionerRoleId: "AROA11112222333344445",
+    mutation: undefined as BeforeWrite | undefined, afterWrite: undefined as AfterWrite | undefined,
+    readback: undefined as ((action: string, request: AwsData, original: () => Promise<AwsData>) => Promise<AwsData>) | undefined,
+  };
+
+  const selected = () => status !== "MISSING" && status !== "DELETE_COMPLETE";
+  const births = () => selected() ? [...deleted, infra] : deleted;
+  const matchesStack = (id: unknown) => selected() && (id === names.stack || id === infra.stack.id);
+  const noStack = (id: unknown) => fail("ValidationError", `Stack with id ${id} does not exist`);
+  const physical = () => ({ ...infra.ids, Repository: names.repository, Cluster: clusterArn, ExecutionRole: names.executionRole,
+    RuntimeSecret: secretArn, TaskMountPolicy: `eden-sessions|${names.taskRole}`, ...(revision === 0 ? {} : { Service: serviceArn }), ...currentDefs });
+  const bindings = () => ({
+    ...physical(), OperationNonce: nonce, DesiredCount: desired,
+    "Repository.Arn": repositoryArn, "Repository.RepositoryUri": repositoryUri, "Cluster.Arn": clusterArn,
+    "ExecutionRole.Arn": arn("iam", `role/${names.executionRole}`), "TaskRole.Arn": arn("iam", `role/${names.taskRole}`),
+    "FileSystem.Arn": arn("elasticfilesystem", `file-system/${infra.ids.FileSystem}`),
+    "AccessPoint.Arn": arn("elasticfilesystem", `access-point/${infra.ids.AccessPoint}`),
+    "Alb.DNSName": infra.albDns, "Service.ServiceArn": serviceArn,
+  }) as AwsData;
+  const propertyNames: Record<string, string> = { EFSVolumeConfiguration: "efsVolumeConfiguration", FilesystemId: "fileSystemId", IAM: "iam" };
+  const resolve = (value: unknown, references: AwsData, native = false): unknown => {
+    if (Array.isArray(value)) return value.map((entry) => resolve(entry, references, native));
+    if (value === null || typeof value !== "object") return value;
+    const item = as(value);
+    if (typeof item.Ref === "string" || Array.isArray(item["Fn::GetAtt"])) {
+      const key = typeof item.Ref === "string" ? item.Ref : (item["Fn::GetAtt"] as string[]).join(".");
+      if (!Object.hasOwn(references, key)) throw Error(`Fixture reference is unknown: ${key}`);
+      return references[key];
+    }
+    if (Array.isArray(item["Fn::Join"])) return (resolve(item["Fn::Join"][1], references, native) as string[]).join("");
+    return Object.fromEntries(Object.entries(item).map(([key, entry]) => [
+      native ? propertyNames[key] ?? key[0]!.toLowerCase() + key.slice(1) : key, resolve(entry, references, native),
+    ]));
+  };
+  const tagList = (role: string) => tagFields(awsTags(identity, role));
+  const newTask = (logical: string, role: string, startedBy: string, group: string, exit = 0, requestTags?: AwsData[]) => {
+    const service = logical === "ServiceDefinition";
+    const taskDefinitionArn = currentDefs[logical]!;
+    const definition = definitions.get(taskDefinitionArn)!;
+    const release = definition.tags.find(({ key }) => key === "dev.eden.release")?.value as string;
+    const imageDigest = String(array(definition.native.containerDefinitions)[0]?.image).split("@")[1];
+    const taskArn = arn("ecs", `task/${names.cluster}/${(++taskId).toString(16).padStart(32, "0")}`);
+    const task = {
+      taskArn, taskDefinitionArn, clusterArn, group, startedBy, createdAt: new Date(time), launchType: "FARGATE", platformVersion: "1.4.0",
+      tags: service ? tagFields(awsTags(identity, role, release)) : requestTags ?? [], desiredStatus: service ? "RUNNING" : "STOPPED",
+      lastStatus: service ? "RUNNING" : "STOPPED",
+      containers: [{ name: service ? "eve" : role, imageDigest, lastStatus: service ? "RUNNING" : "STOPPED", ...(service ? {} : { exitCode: exit }) }],
+      attachments: service ? [{ type: "ElasticNetworkInterface", status: "ATTACHED", details: [
+        { name: "networkInterfaceId", value: infra.taskEni }, { name: "privateIPv4Address", value: infra.taskIp },
+      ] }] : [],
+    };
+    tasks.set(taskArn, task);
+    return task;
+  };
+  const stopped = () => {
+    if (currentServiceTask?.desiredStatus === "STOPPED" && time >= settleAt) {
+      currentServiceTask.lastStatus = "STOPPED";
+      array(currentServiceTask.containers)[0]!.lastStatus = "STOPPED";
+      currentServiceTask = undefined;
+      infra = infrastructure();
+    }
+  };
+  const clock: AwsClock = { now: () => time, jitter: () => 0, async sleep(ms) { time += ms; stopped(); } };
+  const enter = (committed: string, request: AwsData) => {
+    sequence++;
+    const { id: stackId } = infra.stack;
+    const common = { StackId: stackId, ClientRequestToken: request.ClientRequestToken, ResourceType: "AWS::CloudFormation::Stack", PhysicalResourceId: stackId };
+    events.unshift({ ...common, ResourceStatus: committed }, { ...common, ResourceStatus: committed.replace("_COMPLETE", "_IN_PROGRESS") });
+    status = committed;
+  };
+  const versionMap = () => Object.fromEntries(versions.map((id, index) => [
+    id, index === versions.length - 1 ? ["AWSCURRENT"] : index === versions.length - 2 ? ["AWSPREVIOUS"] : [],
+  ]));
+  const inCluster = (id: unknown, cluster: string) => id === cluster || id === cluster.split("/").at(-1);
+  const listTasks = (request: AwsData) => [...tasks.values()].filter((row) => inCluster(request.cluster, String(row.clusterArn)) &&
+    row.desiredStatus === (request.desiredStatus ?? "RUNNING") && matches(request.startedBy, String(row.startedBy)));
+  const noRepository = (name: unknown, account = config.account) => fail("RepositoryNotFoundException",
+    `The repository with name '${name}' does not exist in the registry with id '${account}'`);
+  const noSecret = () => fail("ResourceNotFoundException", "Secrets Manager can't find the specified secret.");
+  const requireSecret = (id: unknown) => {
+    if (!selected() || (id !== names.secret && id !== secretArn)) noSecret();
+  };
+  const deploymentArn = () => serviceArn.replace(":service/", ":service-deployment/") + `/${sequence}`;
+  const revisionArn = () => serviceArn.replace(":service/", ":service-revision/") + `/${revision}`;
+  const mainRoute = "igw-11111111";
+  const read: AwsRead = async (action, request) => {
+    switch (action) {
+      case "DescribeVpcs": return { Vpcs: [{ VpcId: config.vpc, OwnerId: config.account, State: "available" }] };
+      case "DescribeSubnets": return { Subnets: config.subnets.map((SubnetId, i) => ({ SubnetId, VpcId: config.vpc,
+        State: "available", CidrBlock: `10.0.${i + 1}.0/24`, AvailabilityZone: `us-east-1${i === 0 ? "a" : "b"}`, AvailabilityZoneId: `use1-az${i + 1}` })) };
+      case "DescribeRouteTables": return { RouteTables: [{ VpcId: config.vpc, RouteTableId: "rtb-11111111",
+        Associations: [{ Main: true }], Routes: [{ DestinationCidrBlock: "0.0.0.0/0", GatewayId: mainRoute, State: "active" }] }] };
+      case "DescribeInternetGateways": return { InternetGateways: [{ InternetGatewayId: mainRoute, Attachments: [{ VpcId: config.vpc, State: "available" }] }] };
+      case "DescribeCertificate": return { Certificate: { CertificateArn: config.certificateArn, DomainName: config.hostname, Status: "ISSUED",
+        SubjectAlternativeNames: [config.hostname], NotBefore: new Date(+born - 3600_000), NotAfter: new Date(+born + 86_400_000) } };
+      case "DescribeStacks": {
+        const id = request.StackName;
+        const reusedId = arn("cloudformation", `stack/${names.stack}/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`);
+        const reused = control.reusedStack && (id === names.stack || id === reusedId);
+        if (!matchesStack(id) && !reused) return noStack(id);
+        const outputs = Object.entries(template?.Outputs ?? {}).map(([OutputKey, output]) => ({
+          OutputKey, OutputValue: String(resolve(output.Value, bindings())),
+        }));
+        return { Stacks: [{
+          StackName: names.stack, StackId: reused ? reusedId : infra.stack.id,
+          StackStatus: selected() ? status : "CREATE_COMPLETE", Tags: tagList("stack").map(({ key, value }) => ({ Key: key, Value: value })),
+          Parameters: [{ ParameterKey: "OperationNonce", ParameterValue: nonce }, { ParameterKey: "DesiredCount", ParameterValue: String(desired) }],
+          Outputs: outputs, ...(config.cfnRoleArn === undefined ? {} : { RoleARN: config.cfnRoleArn }),
+        }] };
+      }
+      case "GetTemplate": return matchesStack(request.StackName) ? { TemplateBody: JSON.stringify(template) } : noStack(request.StackName);
+      case "GetStackPolicy": return matchesStack(request.StackName) ? { StackPolicyBody: policy } : noStack(request.StackName);
+      case "DescribeStackEvents": {
+        const id = matchesStack(request.StackName) ? infra.stack.id : request.StackName;
+        const scoped = events.filter((event) => event.StackId === id);
+        if (scoped.length === 0) return noStack(request.StackName);
+        return request.NextToken === undefined && scoped.length > 1
+          ? { StackEvents: scoped.slice(0, 1), NextToken: "more-events" } : { StackEvents: scoped.slice(request.NextToken === undefined ? 0 : 1) };
+      }
+      case "ListStackResources": return matchesStack(request.StackName) ? { StackResourceSummaries: Object.entries(template!.Resources).map(([LogicalResourceId, item]) => ({
+        LogicalResourceId, PhysicalResourceId: (physical() as AwsData)[LogicalResourceId], ResourceType: item.Type, ResourceStatus: "CREATE_COMPLETE",
+      })) } : noStack(request.StackName);
+      case "DescribeRepositories": {
+        const [name = names.repository] = (request.repositoryNames as string[] | undefined) ?? [];
+        const account = String(request.registryId ?? config.account);
+        return selected() && name === names.repository && account === config.account
+          ? { repositories: [{ ...registry, repositoryArn, repositoryUri, createdAt: created,
+            imageTagMutability: "IMMUTABLE", encryptionConfiguration: { encryptionType: "AES256" } }] } : noRepository(name, account);
+      }
+      case "ECR:ListTagsForResource": return selected() && request.resourceArn === repositoryArn
+        ? { tags: tagList("repository") } : noRepository(request.resourceArn);
+      case "GetLifecyclePolicy":
+      case "GetRepositoryPolicy": {
+        const kind = action === "GetLifecyclePolicy" ? "Lifecycle" : "Repository";
+        return fail(`${kind}PolicyNotFoundException`, `${kind} policy does not exist for the repository with name '${names.repository}' in the registry with id '${config.account}'`);
+      }
+      case "ListImages": return { imageIds: [...images].map(([imageTag, image]) => ({ imageTag, imageDigest: image.imageDigest })) };
+      case "BatchCheckLayerAvailability": {
+        const [layerDigest] = request.layerDigests as string[];
+        const layerSize = layers.get(layerDigest!);
+        return { layers: [{ layerDigest, layerAvailability: layerSize === undefined ? "UNAVAILABLE" : "AVAILABLE", layerSize }], failures: [] };
+      }
+      case "BatchGetImage": {
+        const [id] = array(request.imageIds);
+        const entry = id?.imageTag === undefined ? [...images].find(([, row]) => row.imageDigest === id?.imageDigest)
+          : [...images].find(([tag]) => tag === id.imageTag);
+        return entry === undefined ? { images: [], failures: [{ imageId: id, failureCode: "ImageNotFound" }] } : {
+          images: [{ ...registry, imageId: { imageTag: entry[0], imageDigest: entry[1].imageDigest },
+            imageManifest: entry[1].imageManifest, imageManifestMediaType: mediaType }], failures: [],
+        };
+      }
+      case "ListSecrets": {
+        const filters = array(request.Filters ?? []);
+        const included = filters.every(({ Key, Values }) => Key !== "name" || (Values as string[]).some((prefix) => names.secret.startsWith(prefix)));
+        return { SecretList: selected() && included ? [{ Name: names.secret, ARN: secretArn }] : [] };
+      }
+      case "DescribeSecret":
+        requireSecret(request.SecretId);
+        return { ARN: secretArn, Name: names.secret, CreatedDate: created, Tags: tagList("runtime-secret").map(({ key, value }) => ({ Key: key, Value: value })),
+          VersionIdsToStages: versionMap() };
+      case "GetResourcePolicy":
+        requireSecret(request.SecretId);
+        return { ARN: secretArn, Name: names.secret };
+      case "ListSecretVersionIds":
+        requireSecret(request.SecretId);
+        return { ARN: secretArn, Name: names.secret,
+          Versions: Object.entries(versionMap()).map(([VersionId, VersionStages]) => ({ VersionId, VersionStages })) };
+      case "GetRole": {
+        const name = String(request.RoleName);
+        if (config.cfnRoleArn !== undefined && name === config.cfnRoleArn.split("/").at(-1)) {
+          return { Role: { RoleName: name, Arn: config.cfnRoleArn, RoleId: control.provisionerRoleId } };
+        }
+        const execution = name === names.executionRole;
+        if (!selected() || (!execution && name !== names.taskRole)) return fail("NoSuchEntity", `The role with name ${name} cannot be found.`);
+        const props = as(template?.Resources[execution ? "ExecutionRole" : "TaskRole"]?.Properties);
+        const roleId = (ordinal === 1 ? "" : ordinal.toString(16).toUpperCase()).padStart(17, execution ? "E" : "T");
+        return { Role: { RoleName: name, Arn: arn("iam", `role/${name}`), Path: "/", RoleId: `AROA${roleId}`,
+          AssumeRolePolicyDocument: encodeURIComponent(JSON.stringify(props.AssumeRolePolicyDocument)),
+          ...(props.PermissionsBoundary === undefined ? {} : { PermissionsBoundary: {
+            PermissionsBoundaryType: "PermissionsBoundaryPolicy", PermissionsBoundaryArn: props.PermissionsBoundary,
+          } }),
+          Tags: (props.Tags as AwsData[]) } };
+      }
+      case "ListRolePolicies": return { PolicyNames: [request.RoleName === names.executionRole ? "eden-execution" : "eden-sessions"] };
+      case "ListAttachedRolePolicies": return { AttachedPolicies: [] };
+      case "ListInstanceProfilesForRole": return { InstanceProfiles: [] };
+      case "GetRolePolicy": {
+        const execution = request.RoleName === names.executionRole;
+        const policy = execution ? array(as(template!.Resources.ExecutionRole!.Properties).Policies)[0]!.PolicyDocument
+          : as(template!.Resources.TaskMountPolicy!.Properties).PolicyDocument;
+        return { RoleName: request.RoleName, PolicyName: request.PolicyName, PolicyDocument: encodeURIComponent(JSON.stringify(resolve(policy, bindings()))) };
+      }
+      case "DescribeClusters": return describeEcs(request.clusters, "clusters", (id) => selected() && inCluster(id, clusterArn)
+        ? { clusterArn, clusterName: names.cluster, status: "ACTIVE", tags: tagList("cluster") } : undefined);
+      case "ListServices": return { serviceArns: selected() && revision > 0 && inCluster(request.cluster, clusterArn) ? [serviceArn] : [] };
+      case "ListTaskDefinitions": return { taskDefinitionArns: [...definitions].filter(([, { native }]) =>
+        matches(request.familyPrefix, String(native.family)) && native.status === (request.status ?? "ACTIVE")).map(([arn]) => arn) };
+      case "DescribeTaskDefinition": {
+        const definition = definitions.get(String(request.taskDefinition));
+        return definition === undefined ? fail("ClientException", "Unable to describe task definition.")
+          : { taskDefinition: definition.native, tags: definition.tags };
+      }
+      case "DescribeServices": return describeEcs(request.services, "services", (id) => {
+        if (!selected() || revision === 0 || !inCluster(request.cluster, clusterArn) || (id !== serviceArn && id !== names.service)) return undefined;
+        const props = as(resolve(as(template!.Resources.Service!.Properties), bindings(), true));
+        const { cluster, ...workload } = props;
+        return {
+          ...workload, serviceArn, clusterArn: cluster, status: "ACTIVE", createdAt: created, runningCount: desired, pendingCount: 0, tags: tagList("service"),
+          currentServiceDeployment: deploymentArn(), currentServiceRevisions: [{ arn: revisionArn(), requestedTaskCount: desired, runningTaskCount: desired, pendingTaskCount: 0 }],
+          deployments: [{ id: "ecs-svc/1234", status: "PRIMARY", rolloutState: "COMPLETED", taskDefinition: currentDefs.ServiceDefinition,
+            runningCount: desired, pendingCount: 0, desiredCount: desired }],
+        };
+      });
+      case "DescribeScalableTargets": return { ScalableTargets: [] };
+      case "ListServiceDeployments": return { serviceDeployments: selected() && revision > 0 && inCluster(request.cluster, clusterArn) &&
+        matches(request.service, serviceArn, names.service) ? [{
+          serviceDeploymentArn: deploymentArn(), clusterArn, serviceArn, status: "SUCCESSFUL", targetServiceRevisionArn: revisionArn(),
+        }] : [] };
+      case "DescribeServiceDeployments": return describeEcs(request.serviceDeploymentArns, "serviceDeployments", (id) =>
+        selected() && revision > 0 && id === deploymentArn()
+          ? { serviceDeploymentArn: id, clusterArn, serviceArn, status: "SUCCESSFUL", targetServiceRevision: { arn: revisionArn() } } : undefined);
+      case "ListTasks": {
+        const taskArns = listTasks(request).map((row) => row.taskArn);
+        return taskArns.length > 1 && request.nextToken === undefined
+          ? { taskArns: taskArns.slice(0, 1), nextToken: "more-tasks" } : { taskArns: taskArns.slice(request.nextToken === undefined ? 0 : 1) };
+      }
+      case "DescribeTasks": return describeEcs(request.tasks, "tasks", (id) => {
+        const task = tasks.get(id);
+        return task !== undefined && inCluster(request.cluster, String(task.clusterArn)) ? task : undefined;
+      });
+      case "DescribeLogGroups": return { logGroups: births().flatMap((item) => item.responses.DescribeLogGroups.logGroups)
+        .filter((log) => log.logGroupName.startsWith(String(request.logGroupNamePrefix ?? "")) &&
+          matches(request.logGroupIdentifiers, log.logGroupName, log.logGroupArn)) };
+      case "CloudWatchLogs:ListTagsForResource": {
+        const item = births().find(({ responses }) => responses.DescribeLogGroups.logGroups.some((log) => log.logGroupArn === request.resourceArn));
+        return item?.responses[action] ?? fail("ResourceNotFoundException", "The log group does not exist.");
+      }
+      case "DescribeFileSystems": return { FileSystems: births().flatMap((item) => item.responses.DescribeFileSystems.FileSystems
+        .filter(({ FileSystemId }) => matches(request.FileSystemId, FileSystemId))
+        .map((fs) => selected() && item === infra ? fs : { ...fs, NumberOfMountTargets: 0 })) };
+      case "DescribeFileSystemPolicy": return births().find(({ ids }) => ids.FileSystem === request.FileSystemId)?.responses[action]
+        ?? fail("FileSystemNotFound", "The file system does not exist.");
+      case "DescribeSecurityGroups": {
+        if (String(request.GroupIds) === config.dbSecurityGroup) return { SecurityGroups: [{
+          GroupId: config.dbSecurityGroup, OwnerId: config.account, VpcId: config.vpc, IpPermissions: [],
+        }] };
+        if (!selected()) return { SecurityGroups: [] };
+        const groups = infra.responses.DescribeSecurityGroups.SecurityGroups;
+        const filters = array(request.Filters ?? []);
+        const reverse = filters.find(({ Name }) => Name === "ip-permission.group-id" || Name === "egress.ip-permission.group-id");
+        const fields = { "group-id": "GroupId", "group-name": "GroupName", "vpc-id": "VpcId" } as const;
+        if (reverse !== undefined) return groups.some(({ GroupId }) => matches(reverse.Values, GroupId))
+          ? infra.read(action, request) : { SecurityGroups: [] };
+        return { SecurityGroups: groups.filter((row) => matches(request.GroupIds, row.GroupId) &&
+          filters.every(({ Name, Values }) => matches(Values, row[fields[Name as keyof typeof fields]]))) };
+      }
+      case "DescribeSecurityGroupRules": return { SecurityGroupRules: selected() ? infra.responses.DescribeSecurityGroupRules.SecurityGroupRules
+        .filter((row) => matches(request.SecurityGroupRuleIds, row.SecurityGroupRuleId) &&
+          array(request.Filters ?? []).every(({ Name, Values }) =>
+            matches(Values, Name === "group-id" ? row.GroupId : row.SecurityGroupRuleId))) : [] };
+      case "DescribeLoadBalancers": return { LoadBalancers: selected() ? infra.responses.DescribeLoadBalancers.LoadBalancers
+        .filter((row) => matches(request.LoadBalancerArns, row.LoadBalancerArn) && matches(request.Names, row.LoadBalancerName)) : [] };
+      case "DescribeTargetGroups": return { TargetGroups: selected() ? infra.responses.DescribeTargetGroups.TargetGroups
+        .filter((row) => matches(request.TargetGroupArns, row.TargetGroupArn) && matches(request.Names, row.TargetGroupName) &&
+          matches(request.LoadBalancerArn, ...row.LoadBalancerArns)) : [] };
+      case "DescribeMountTargets": {
+        if (!selected() || !matches(request.FileSystemId, infra.ids.FileSystem)) return { MountTargets: [] };
+        if (request.MountTargetId !== undefined) return { MountTargets: [
+          ...infra.responses.DescribeMountTargets.MountTargets, ...infra.responses.secondMount.MountTargets,
+        ].filter(({ MountTargetId }) => request.MountTargetId === MountTargetId) };
+        return infra.read(action, request);
+      }
+      case "DescribeAccessPoints": return { AccessPoints: selected() ? infra.responses.DescribeAccessPoints.AccessPoints
+        .filter((row) => matches(request.FileSystemId, row.FileSystemId) && matches(request.AccessPointId, row.AccessPointId)) : [] };
+      case "DescribeNetworkInterfaces": return { NetworkInterfaces: selected() ? infra.responses.DescribeNetworkInterfaces.NetworkInterfaces.filter((eni) =>
+        matches(request.NetworkInterfaceIds, eni.NetworkInterfaceId) && array(request.Filters ?? []).every(({ Name, Values }) =>
+          Name === "group-id" && eni.Groups.some(({ GroupId }) => matches(Values, GroupId)))) : [] };
+      default: {
+        const { Alb, Listener, Route, TargetGroup, MountA, MountB } = infra.ids;
+        if (!selected() || !matches(request.LoadBalancerArn, Alb) || !matches(request.ListenerArn, Listener) ||
+            !matches(request.ListenerArns, Listener) || !matches(request.RuleArns, Route) || !matches(request.TargetGroupArn, TargetGroup) ||
+            !matches(request.MountTargetId, MountA, MountB)) return fail("ResourceNotFoundException", "The infrastructure resource does not exist.");
+        if (action === "DescribeTags") return { TagDescriptions: infra.responses.DescribeTags.TagDescriptions
+          .filter(({ ResourceArn }) => matches(request.ResourceArns, ResourceArn)) };
+        return infra.read(action, request);
+      }
+    }
+  };
+
+  const retireDefinitions = () => {
+    for (const id of Object.values(currentDefs)) definitions.get(id)!.native.status = "INACTIVE";
+  };
+  const apply = (phase: string, input: AwsData): AwsData => {
+    switch (phase) {
+      case "create":
+      case "candidate":
+      case "quiesce":
+      case "activate": {
+        if (phase === "create") {
+          if (selected() || control.reusedStack) return fail("AlreadyExistsException", `Stack ${names.stack} already exists`);
+          const instance = String(array(input.Tags).find(({ Key }) => Key === "dev.eden.instance")?.Value);
+          const nextNames = awsResourceNames({ ...identity, instance });
+          if (deleted.some(({ ids }) => ids.LogGroup === nextNames.logGroup)) {
+            return fail("AlreadyExistsException", `Log group ${nextNames.logGroup} already exists`);
+          }
+          ordinal++;
+          if (ordinal > 1) time = Math.max(time, +created + 1);
+          created = new Date(time);
+          identity.instance = instance;
+          names = nextNames;
+          ({ clusterArn, serviceArn } = ecsArns());
+          const suffix = ordinal === 1 ? "abc123" : ordinal.toString(16).padStart(6, "0");
+          secretArn = arn("secretsmanager", `secret:${names.secret}-${suffix}`);
+          policy = String(input.StackPolicyBody);
+          sequence = 0;
+          revision = 0;
+          currentDefs = {};
+          versions.length = 0;
+          images.clear();
+          layers.clear();
+          parts.clear();
+        } else if (!matchesStack(input.StackName)) return noStack(input.StackName);
+        for (const parameter of array(input.Parameters)) {
+          if (parameter.ParameterKey === "OperationNonce" && parameter.UsePreviousValue !== true) nonce = String(parameter.ParameterValue);
+          if (parameter.ParameterKey === "DesiredCount") desired = Number(parameter.ParameterValue);
+        }
+        if (typeof input.TemplateBody === "string") template = JSON.parse(input.TemplateBody) as AwsCfnTemplate;
+        if (phase === "candidate") {
+          retireDefinitions();
+          revision++;
+          const familyNames = { ServiceDefinition: names.serviceFamily, ConnectivityDefinition: names.connectivityFamily, MigrationDefinition: names.migrationFamily };
+          for (const [logical, family] of Object.entries(familyNames)) currentDefs[logical] = arn("ecs", `task-definition/${family}:${revision}`);
+          for (const [logical, taskDefinitionArn] of Object.entries(currentDefs)) {
+            const props = as(resolve(as(template!.Resources[logical]?.Properties), bindings(), true));
+            const { tags, ...native } = props;
+            definitions.set(taskDefinitionArn, {
+              native: { ...native, taskDefinitionArn, revision, status: "ACTIVE", registeredAt: new Date(time) }, tags: array(tags),
+            });
+          }
+        }
+        if (phase === "activate") currentServiceTask = newTask("ServiceDefinition", "service", "ecs-svc/1234", `service:${names.service}`);
+        if (phase === "quiesce" && currentServiceTask !== undefined) {
+          currentServiceTask.desiredStatus = "STOPPED";
+          currentServiceTask.lastStatus = "STOPPING";
+          settleAt = time + control.drainDelay;
+          stopped();
+        }
+        infra = infrastructure(currentServiceTask !== undefined);
+        enter(phase === "create" ? "CREATE_COMPLETE" : "UPDATE_COMPLETE", input);
+        return { StackId: infra.stack.id };
+      }
+      case "InitiateLayerUpload": return { ...registry, uploadId: `00000000-0000-4000-8000-${String(++uploadId).padStart(12, "0")}`, partSize: 5 * 1024 * 1024 };
+      case "UploadLayerPart": {
+        const id = String(input.uploadId);
+        parts.set(id, (parts.get(id) ?? 0) + (input.layerPartBlob as Buffer).byteLength);
+        return { ...registry, uploadId: input.uploadId, lastByteReceived: input.partLastByte };
+      }
+      case "CompleteLayerUpload": {
+        const [layerDigest] = input.layerDigests as string[];
+        layers.set(layerDigest!, parts.get(String(input.uploadId))!);
+        return { ...registry, uploadId: input.uploadId, layerDigest };
+      }
+      case "PutImage": {
+        if (input.registryId !== registry.registryId || input.repositoryName !== registry.repositoryName) {
+          return fail("RepositoryNotFoundException", "The requested fixture registry or repository does not match.");
+        }
+        const tag = String(input.imageTag);
+        if (images.has(tag) && images.get(tag)?.imageDigest !== input.imageDigest) {
+          return fail("ImageTagAlreadyExistsException", "The fixture cannot overwrite an immutable image tag.");
+        }
+        images.set(tag, { imageDigest: String(input.imageDigest), imageManifest: String(input.imageManifest) });
+        return { image: { ...registry, imageId: { imageTag: input.imageTag, imageDigest: input.imageDigest } } };
+      }
+      case "PutSecretValue":
+        versions.push(String(input.ClientRequestToken));
+        return { ARN: secretArn, VersionId: newest(versions) };
+      case "connectivity":
+      case "migration": {
+        const job = newTask(phase === "connectivity" ? "ConnectivityDefinition" : "MigrationDefinition",
+          phase, String(input.startedBy), String(input.group), phase === "migration" ? control.failMigration : control.failConnectivity,
+          input.tags === undefined ? [] : array(input.tags));
+        return { tasks: [job], failures: [] };
+      }
+      case "BatchDeleteImage": {
+        const imageTag = String(array(input.imageIds)[0]?.imageTag);
+        const imageDigest = images.get(imageTag)?.imageDigest;
+        images.delete(imageTag);
+        return { imageIds: [{ imageTag, imageDigest }], failures: [] };
+      }
+      case "DeleteStack":
+        if (!matchesStack(input.StackName)) return noStack(input.StackName);
+        retireDefinitions();
+        if (currentServiceTask !== undefined) {
+          currentServiceTask.desiredStatus = "STOPPED";
+          settleAt = time;
+          stopped();
+        }
+        desired = 0;
+        deleted.push(infra);
+        enter("DELETE_COMPLETE", input);
+        return {};
+      default: throw new Error(`Unexpected write: ${phase}`);
+    }
+  };
+
+  const api: AwsApi = {
+    async assertScope() {
+      if (control.wrongScope) throw awsFailure("EVE_AWS_SCOPE_MISMATCH", "The test account does not match the selected account.");
+    },
+    async read(action, request) {
+      reads.push({ action, request });
+      try {
+        return await (control.readback === undefined ? read(action, request) : control.readback(action, request, () => read(action, request)));
+      } catch (error) {
+        if (!(error instanceof AwsRequestFailure)) fixtureErrors.push(`${action}: ${String(error)}`);
+        throw error;
+      }
+    },
+    async write(action, request) {
+      const phase = action === "CreateStack" ? "create" : action === "UpdateStack"
+        ? request.TemplateBody === undefined ? array(request.Parameters).some((row) => row.ParameterValue === "1") ? "activate" : "quiesce" : "candidate"
+        : action === "RunTask" ? request.taskDefinition === currentDefs.ConnectivityDefinition ? "connectivity" : "migration" : action;
+      const recorded = Object.fromEntries(Object.entries(request).filter(([key]) => key !== "SecretString" && key !== "layerPartBlob"));
+      writes.push({ phase, action, request: recorded, time });
+      await control.mutation?.(phase, action, request);
+      if (control.drop.has(phase)) return fail("TimeoutError", "mock private AWS diagnostic");
+      let reply: AwsData;
+      try {
+        reply = apply(phase, request);
+      } catch (error) {
+        if (!(error instanceof AwsRequestFailure)) fixtureErrors.push(`${action}: ${String(error)}`);
+        throw error;
+      }
+      await control.afterWrite?.(phase, action, recorded, reply);
+      return control.lose.has(phase) ? fail("TimeoutError", "mock private AWS diagnostic") : reply;
+    },
+  };
+  return { api, clock, control, config, writes, reads, fixtureErrors,
+    replaceServingTask() {
+      if (currentServiceTask === undefined || desired !== 1) throw new Error("The fixture has no active service task to replace.");
+      currentServiceTask.desiredStatus = "STOPPED";
+      settleAt = time;
+      stopped();
+      currentServiceTask = newTask("ServiceDefinition", "service", "ecs-svc/1234", `service:${names.service}`);
+      infra = infrastructure(true);
+      return currentServiceTask.taskArn;
+    },
+    expireStoppedTasks() {
+      for (const [arn, task] of tasks) if (task.lastStatus === "STOPPED") tasks.delete(arn);
+    },
+    get stackId() { return infra.stack.id; }, get names() { return names; }, get secretArn() { return secretArn; },
+    get births() { return births().map(({ stack, ids }) => ({
+      stackId: stack.id, instance: stack.tags["dev.eden.instance"]!, fileSystemId: ids.FileSystem, logGroupName: ids.LogGroup,
+    })); },
+    get desired() { return desired; }, get status() { return status; }, get alb() { return infra.albDns; },
+    get nonce() { return nonce; }, get resources() { return physical(); } };
+}

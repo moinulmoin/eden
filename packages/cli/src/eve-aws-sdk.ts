@@ -1,0 +1,141 @@
+import * as acm from "@aws-sdk/client-acm";
+import * as autoscaling from "@aws-sdk/client-application-auto-scaling";
+import * as cfn from "@aws-sdk/client-cloudformation";
+import * as logs from "@aws-sdk/client-cloudwatch-logs";
+import * as ec2 from "@aws-sdk/client-ec2";
+import * as ecr from "@aws-sdk/client-ecr";
+import * as ecs from "@aws-sdk/client-ecs";
+import * as efs from "@aws-sdk/client-efs";
+import * as elb from "@aws-sdk/client-elastic-load-balancing-v2";
+import * as iam from "@aws-sdk/client-iam";
+import * as secrets from "@aws-sdk/client-secrets-manager";
+import { GetCallerIdentityCommand, STSClient } from "@aws-sdk/client-sts";
+import { fromIni } from "@aws-sdk/credential-provider-ini";
+import { defaultProvider } from "@aws-sdk/credential-provider-node";
+
+import { type AwsApi, type AwsData, AwsRequestFailure, object } from "./eve-aws-api.js";
+import { awsPartition, type AwsConfig } from "./eve-aws-config.js";
+import { awsFailure } from "./eve-aws-contract.js";
+import { EveCliError } from "./eve.js";
+
+const services = [
+  [cfn, "CloudFormationClient", "DescribeStacks DescribeStackEvents ListStackResources GetTemplate GetStackPolicy", "CreateStack UpdateStack DeleteStack"],
+  [ecs, "ECSClient", "DescribeClusters DescribeServices DescribeTasks DescribeTaskDefinition DescribeServiceDeployments ListTagsForResource ListServices ListServiceDeployments ListTasks ListTaskDefinitions", "RunTask"],
+  [ecr, "ECRClient", "DescribeRepositories ListTagsForResource ListImages BatchCheckLayerAvailability BatchGetImage GetRepositoryPolicy GetLifecyclePolicy", "InitiateLayerUpload UploadLayerPart CompleteLayerUpload PutImage BatchDeleteImage"],
+  [secrets, "SecretsManagerClient", "DescribeSecret ListSecretVersionIds GetResourcePolicy ListSecrets", "PutSecretValue"],
+  [logs, "CloudWatchLogsClient", "DescribeLogGroups ListTagsForResource", ""],
+  [ec2, "EC2Client", "DescribeVpcs DescribeVpcAttribute DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeSecurityGroupReferences DescribeNetworkInterfaces", ""],
+  [efs, "EFSClient", "DescribeFileSystems DescribeFileSystemPolicy DescribeAccessPoints DescribeMountTargets DescribeMountTargetSecurityGroups ListTagsForResource", ""],
+  [elb, "ElasticLoadBalancingV2Client", "DescribeLoadBalancers DescribeLoadBalancerAttributes DescribeTargetGroups DescribeTargetGroupAttributes DescribeListeners DescribeListenerCertificates DescribeRules DescribeTags DescribeTargetHealth", ""],
+  [iam, "IAMClient", "GetRole ListRolePolicies GetRolePolicy ListAttachedRolePolicies ListInstanceProfilesForRole", ""],
+  [acm, "ACMClient", "DescribeCertificate", ""],
+  [autoscaling, "ApplicationAutoScalingClient", "DescribeScalableTargets", ""],
+] as const;
+
+const methods = new Map<string, { readonly service: (typeof services)[number]; readonly write: boolean; readonly command: string }>();
+for (const service of services) {
+  for (const action of service[2].split(" ")) {
+    const name = action === "ListTagsForResource" ? `${service[1].replace("Client", "")}:${action}` : action;
+    methods.set(name, { service, write: false, command: action });
+  }
+  for (const action of service[3].split(" ").filter(Boolean)) methods.set(action, { service, write: true, command: action });
+}
+
+interface TransportClient {
+  send(command: object, options: { readonly abortSignal: AbortSignal }): Promise<unknown>;
+}
+
+type Credentials = Awaited<ReturnType<ReturnType<typeof defaultProvider>>>;
+
+export function createAwsApi(config: AwsConfig): AwsApi {
+  const proxy = Object.keys(process.env).filter((key) => /^(?:(?:https?|all|no)_proxy|node_use_(?:env_)?proxy)$/iu.test(key) &&
+    process.env[key] !== undefined).sort();
+  if (proxy.length !== 0) {
+    throw new EveCliError({
+      code: "EVE_AWS_ACCESS_FAILED", source: "aws", message: `AWS does not use ambient proxy variables: ${proxy.join(", ")}.`,
+      remediation: "Unset the listed proxy variables and rerun preflight from a host with direct AWS access.",
+    });
+  }
+  if (Object.keys(process.env).some((key) => /^(?:AWS_ENDPOINT_URL(?:_|$)|AWS_EC2_METADATA_SERVICE_ENDPOINT$)|^NODE_TLS_REJECT_UNAUTHORIZED$/u.test(key) &&
+      process.env[key] !== undefined) || (config.profile === undefined && (process.env.AWS_PROFILE || process.env.AWS_DEFAULT_PROFILE))) {
+    throw awsFailure("EVE_AWS_ACCESS_FAILED", "Remove ambient AWS endpoint, TLS or profile overrides before selecting this target.");
+  }
+  const clientConfig = {
+    region: config.region,
+    ignoreConfiguredEndpointUrls: true,
+    useDualstackEndpoint: false,
+    useFipsEndpoint: false,
+    maxAttempts: 1,
+    requestHandler: { connectionTimeout: 5_000, requestTimeout: 15_000 },
+  };
+  const provider = config.profile === undefined
+    ? defaultProvider({ clientConfig })
+    : fromIni({ profile: config.profile, clientConfig });
+  let credentials: Credentials | undefined;
+  let verified: Credentials | undefined;
+  let verification: Promise<void> | undefined;
+  let principal: string | undefined;
+  const pin = async (force = false): Promise<Credentials> => {
+    if (credentials === undefined || credentials.expiration !== undefined && credentials.expiration.getTime() - Date.now() < 60_000) {
+      credentials = await provider().catch(() => {
+        throw awsFailure("EVE_AWS_ACCESS_FAILED", "The selected AWS credentials are unavailable.");
+      });
+    }
+    const selected = credentials;
+    if (force || selected !== verified) {
+      if (verification === undefined) {
+        verification = (async () => {
+          const sts = new STSClient({ ...clientConfig, credentials: selected });
+          try {
+            const identity = await sts.send(new GetCallerIdentityCommand({}), { abortSignal: AbortSignal.timeout(20_000) }).catch(() => {
+              throw awsFailure("EVE_AWS_ACCESS_FAILED", "STS did not verify the selected AWS credentials.");
+            });
+            const arn = identity.Arn ?? "";
+            const start = `arn:${awsPartition(config.region)}:`;
+            const parts = arn.split(":");
+            const nextPrincipal = identity.UserId?.split(":")[0];
+            if (identity.Account !== config.account || !arn.startsWith(start) ||
+                (parts[2] !== "iam" && parts[2] !== "sts") || parts[4] !== config.account ||
+                !nextPrincipal || (principal !== undefined && principal !== nextPrincipal)) {
+              throw awsFailure("EVE_AWS_SCOPE_MISMATCH", "STS did not prove the pinned AWS account and principal.");
+            }
+            principal = nextPrincipal;
+            verified = selected;
+          } finally {
+            sts.destroy();
+          }
+        })().finally(() => { verification = undefined; });
+      }
+      await verification;
+      if (selected !== verified) return pin();
+    }
+    return selected;
+  };
+  const clients = new Map<string, TransportClient>();
+  const send = async (action: string, input: Readonly<AwsData>, write: boolean): Promise<AwsData> => {
+    const binding = methods.get(action);
+    if (binding?.write !== write) throw awsFailure("EVE_AWS_ACCESS_FAILED", "The AWS operation is outside the provider's request set.");
+    const [module, name] = binding.service;
+    const exports = module as unknown as Record<string, unknown>;
+    let client = clients.get(name);
+    if (client === undefined) {
+      const Client = exports[name] as new (options: typeof clientConfig & { credentials: typeof pin }) => TransportClient;
+      client = new Client({ ...clientConfig, credentials: () => pin() });
+      clients.set(name, client);
+    }
+    const Command = exports[`${binding.command}Command`] as new (request: Readonly<AwsData>) => object;
+    try {
+      const result = object(await client.send(new Command(input), { abortSignal: AbortSignal.timeout(20_000) }));
+      if (result === undefined) throw new Error();
+      return result;
+    } catch (error: unknown) {
+      if (error instanceof EveCliError) throw error;
+      throw new AwsRequestFailure(error);
+    }
+  };
+  return {
+    async assertScope() { await pin(true); },
+    read: (action, input) => send(action, input, false),
+    write: (action, input) => send(action, input, true),
+  };
+}
