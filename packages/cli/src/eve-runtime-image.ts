@@ -1003,7 +1003,6 @@ async function writeRuntimeContext(
       await cp(sandboxCacheSource, sandboxCacheContext, { recursive: true });
       await rewriteContextLinks(sandboxCacheSource, sandboxCacheContext);
     }
-    await verifyRuntimeDockerTemplates(candidate, runtimeContextPath);
     const sourceEntries = await eveSnapshotSourceEntries(candidate.snapshotRoot);
     for (const entry of sourceEntries) {
       await cp(
@@ -1012,6 +1011,7 @@ async function writeRuntimeContext(
         { recursive: true },
       );
     }
+    await verifyRuntimeDockerTemplates(candidate, runtimeContextPath);
     await rewriteContextLinks(
       join(candidate.snapshotRoot, "node_modules"),
       join(runtimeContextPath, "node_modules"),

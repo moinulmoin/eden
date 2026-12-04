@@ -205,11 +205,18 @@ workflow, with the exact commit SHA as `ref`. It runs lifecycle and
 deploy/update/destroy crash lanes on disposable Linux amd64 and arm64
 runners with Engine 28 and cgroup v2. Native helper images use the runner's
 architecture. The existing amd64 Eve image uses pinned emulation on arm64.
+The workflow accepts only a full 40-character SHA and selects it once
+before expanding the matrix.
 The fixture pulls and verifies amd64 before its emulation control, then
 restores and verifies the native helper image on arm64.
 Only a sanitized summary is retained. Failures retain stable CLI codes,
 failed check IDs and fixed child-operation diagnostics, not raw child
 arguments or output.
+Postgres readiness uses an authenticated TCP query against the final
+server. Writer observations surround each invocation, rerun and lifecycle
+mutation. Successful destroy reruns independently prove `CURRENT` and
+target inventories absent before cleanup. An unreadable trace fails the
+audit instead of becoming an empty trace.
 
 The proof stages the exact packed CLI and unpublished provider in a
 private offline npm cache. The project still uses the exact public

@@ -2219,7 +2219,7 @@ async function scanGeneratedSandboxCache(
 
 async function captureDockerSandboxBuild(snapshotRoot: string, selection: DockerSandboxSelection) {
   const outputHashes = new Map<string, string>();
-  const descriptors: Array<{ relativePath: string; sha256: string; byteLength: number }> = [];
+  const captured = new Map<string, { relativePath: string; sha256: string; byteLength: number }>();
   const sandbox = await verifyDockerSandboxBuild(snapshotRoot, selection, async (relativePath, bound) => {
     const path = join(snapshotRoot, relativePath);
     const details = await lstat(path);
@@ -2232,10 +2232,15 @@ async function captureDockerSandboxBuild(snapshotRoot: string, selection: Docker
     const stable = await readStableFile(path, snapshotRoot);
     const byteLength = stable.bytes.byteLength;
     if (byteLength > bound) throw new DockerSandboxPolicyError("A Docker Linux sandbox build artifact exceeds its size bound.");
+    const previous = captured.get(relativePath);
+    if (previous !== undefined && (previous.byteLength !== byteLength || previous.sha256 !== stable.sha256)) {
+      throw new DockerSandboxPolicyError("A Docker Linux sandbox build artifact changed between evidence reads.");
+    }
+    captured.set(relativePath, { relativePath, sha256: stable.sha256, byteLength });
     if (output) outputHashes.set(relativePath, stable.sha256);
-    if (cache) descriptors.push({ relativePath, sha256: stable.sha256, byteLength });
     return stable.bytes;
   }, (path) => isPathExcluded(path, undefined).excluded);
+  const descriptors = [...captured.values()].filter(({ relativePath }) => relativePath.startsWith(`${EVE_SANDBOX_CACHE_ROOT}/`));
   const cache: EveSandboxCacheOutput = {
     present: true,
     root: EVE_SANDBOX_CACHE_ROOT,

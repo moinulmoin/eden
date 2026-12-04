@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, unlink } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,10 +9,12 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { writeEveDockerResult } from "../src/eve-docker-command.js";
 import type { DockerEngine } from "../src/eve-docker-engine.js";
-import { createSandboxJournal, sandboxEvidence, sandboxGenerationWriter } from "../src/eve-docker-sandbox-journal.js";
+import {
+  createSandboxJournal, MAX_SANDBOX_EVIDENCE_BYTES, readSandboxEvidence, sandboxEvidence, sandboxGenerationWriter, sandboxJournalEntries,
+} from "../src/eve-docker-sandbox-journal.js";
 import { applySandboxTarget, checkSandboxPreparations, destroySandboxTarget } from "../src/eve-docker-sandbox-provider.js";
 import {
-  buildSandboxImage, sandboxImageSpecs, sandboxOfflineHelperSpec, sandboxResourceOperations, sandboxSpecDigest, sandboxVolumeSpec,
+  buildSandboxImage, sandboxImageSpecs, sandboxOfflineHelperSpec, sandboxReservationSpec, sandboxResourceOperations, sandboxSpecDigest, sandboxVolumeSpec,
   type SandboxImageReceipt, type SandboxImageSpec, type SandboxResourceReceipt,
 } from "../src/eve-docker-sandbox-resources.js";
 import { readSandboxHistory } from "../src/eve-docker-sandbox-state.js";
@@ -24,7 +26,51 @@ import type { EveCliExecutionRequest } from "../src/eve.js";
 
 const seams = vi.hoisted(() => ({
   buildImage: vi.fn<(engine: DockerEngine, spec: SandboxImageSpec) => Promise<SandboxImageReceipt>>(),
+  historyUnavailable: false,
+  clearRefused: false,
+  retirementUnavailable: false,
+  syncDeniedPath: "",
 }));
+
+vi.mock("node:fs/promises", async (original) => {
+  const actual = await original<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    async open(...args: Parameters<typeof actual.open>) {
+      const handle = await actual.open(...args);
+      const sync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        if (args[0] === seams.syncDeniedPath) throw new Error("The fixture parent directory cannot be synchronized.");
+        return sync();
+      };
+      return handle;
+    },
+  };
+});
+
+vi.mock("../src/eve-target-state.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-target-state.js")>();
+  return {
+    ...actual,
+    eveTargetStateWriter(...args: Parameters<typeof actual.eveTargetStateWriter>) {
+      const writer = actual.eveTargetStateWriter(...args);
+      return { async clear(...values: Parameters<typeof writer.clear>) {
+        return seams.clearRefused ? "uncleared" as const : writer.clear(...values);
+      } };
+    },
+  };
+});
+
+vi.mock("../src/eve-docker-sandbox-state.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-docker-sandbox-state.js")>();
+  return {
+    ...actual,
+    async readSandboxHistory(...args: Parameters<typeof actual.readSandboxHistory>) {
+      if (seams.historyUnavailable) throw new Error("The fixture history cannot be read.");
+      return actual.readSandboxHistory(...args);
+    },
+  };
+});
 
 vi.mock("../src/eve-docker-sandbox-resources.js", async (original) => ({
   ...await original<typeof import("../src/eve-docker-sandbox-resources.js")>(),
@@ -34,10 +80,17 @@ vi.mock("../src/eve-docker-postgres.js", async (original) => ({
   ...await original<typeof import("../src/eve-docker-postgres.js")>(),
   verifyEveDockerPostgres: async () => {}, bootstrapEveDockerPostgres: async () => {},
 }));
-vi.mock("../src/eve-docker-resources.js", async (original) => ({
-  ...await original<typeof import("../src/eve-docker-resources.js")>(),
-  proveDockerDatabaseAvailable: async () => {}, proveDockerHealth: async () => {},
-}));
+vi.mock("../src/eve-docker-resources.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-docker-resources.js")>();
+  return {
+    ...actual,
+    proveDockerDatabaseAvailable: async () => {}, proveDockerHealth: async () => {},
+    async retireDockerImage(...args: Parameters<typeof actual.retireDockerImage>) {
+      if (seams.retirementUnavailable) throw new Error("The fixture image read is unavailable.");
+      return actual.retireDockerImage(...args);
+    },
+  };
+});
 vi.mock("../src/eve-packaging.js", async (original) => ({
   ...await original<typeof import("../src/eve-packaging.js")>(), revalidateEveProjectCandidateInputs: async () => {},
 }));
@@ -66,6 +119,10 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   seams.buildImage.mockReset();
+  seams.historyUnavailable = false;
+  seams.clearRefused = false;
+  seams.retirementUnavailable = false;
+  seams.syncDeniedPath = "";
 });
 
 function fakeEngine(socket: string, brokerPath: string) {
@@ -179,7 +236,7 @@ function fakeEngine(socket: string, brokerPath: string) {
   return { engine, objects, argv, find, buildImage };
 }
 
-async function setup() {
+async function setup(additionalEnvironment = "") {
   const root = await realpath(await mkdtemp(join(tmpdir(), "eden-sbp-")));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const projectRoot = join(root, "project");
@@ -210,7 +267,7 @@ async function setup() {
   vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`);
   seams.buildImage.mockImplementation(state.buildImage);
   const envFile = join(root, "runtime.env");
-  writeFileSync(envFile, `WORKFLOW_POSTGRES_URL=${POSTGRES}\nMODEL_TOKEN=${APP_SECRET}\n`, { mode: 0o600 });
+  writeFileSync(envFile, `WORKFLOW_POSTGRES_URL=${POSTGRES}\nMODEL_TOKEN=${APP_SECRET}\n${additionalEnvironment}`, { mode: 0o600 });
   const runtimeConfig = await readEveRuntimeConfig(envFile, { cwd: root });
   cleanups.push(async () => runtimeConfig.dispose());
   const request: EveCliExecutionRequest = { command: "deploy", cwd: root, projectRoot, environment: "preview", name: "provider-fixture", envFile, json: true };
@@ -229,7 +286,7 @@ async function setup() {
     dockerSandbox: { provider: "eden-docker", protocol: 1, egress: "none", templateKeys: [metadata.templateKey], canary: { metadata, metadataSha256: hash("metadata") } },
     runtimeVariableNames: runtimeConfig.seam.variableNames };
   const writer = sandboxGenerationWriter(layout, generationRoot);
-  return { ...state, root, bin, brokerPath: join(bin, "broker.json"), request, layout, candidate, runtimeConfig, writer, metadata };
+  return { ...state, root, bin, brokerPath: join(bin, "broker.json"), request, layout, candidate, runtimeConfig, writer, metadata, runtimeImageId: IMAGE };
 }
 
 type Fixture = Awaited<ReturnType<typeof setup>>;
@@ -238,7 +295,7 @@ async function apply(fixture: Fixture, afterPromotion: () => void = () => {}) {
   const promoted: unknown[] = [];
   const outcome = await applySandboxTarget({ request: fixture.request, engine: fixture.engine,
     history: await readSandboxHistory(fixture.layout, fixture.request, fixture.engine.id), candidate: fixture.candidate, runtimeConfig: fixture.runtimeConfig,
-    imageId: IMAGE, firstPort: 43123, providerVersion: "0.17.1", preparedProductDigest: fixture.metadata.preparedSha256, writer: fixture.writer,
+    imageId: fixture.runtimeImageId, firstPort: 43123, providerVersion: "0.17.1", preparedProductDigest: fixture.metadata.preparedSha256, writer: fixture.writer,
     result: { command: "eden deploy", target: "docker", ok: true, environment: "preview", name: "provider-fixture", checks: [], warnings: [], candidate: null },
     onPromotion: (result) => { promoted.push(result); afterPromotion(); },
   });
@@ -259,6 +316,22 @@ async function evidence(root: string): Promise<string> {
     else if (entry.isFile()) result += await readFile(join(root, entry.name), "utf8");
   }
   return result;
+}
+
+async function destroy(fixture: Fixture) {
+  return destroySandboxTarget({ request: { ...fixture.request, command: "destroy" }, engine: fixture.engine,
+    history: await readSandboxHistory(fixture.layout, fixture.request, ENGINE), checks: [], warnings: [] });
+}
+
+async function nextGeneration(fixture: Fixture, generationId: string) {
+  const image = structuredClone(fixture.find("image", fixture.runtimeImageId));
+  const generationRoot = join(fixture.layout.generationsRoot, generationId);
+  await mkdir(generationRoot, { mode: 0o700 });
+  fixture.candidate = { ...fixture.candidate, generationId, generationRoot };
+  fixture.writer = sandboxGenerationWriter(fixture.layout, generationRoot);
+  fixture.runtimeImageId = `sha256:${hash(generationId)}`;
+  fixture.objects.image.set(fixture.runtimeImageId, { ...image, Id: fixture.runtimeImageId,
+    Config: { ...image.Config, Labels: { "eden.eve.generation": generationId } } });
 }
 
 async function preparation(fixture: Fixture) {
@@ -334,6 +407,45 @@ async function legacyPreparation(fixture: Fixture) {
 }
 
 describe("integrated Docker sandbox provider transaction", () => {
+  test("refuses a symlinked journal category before creating anything beyond the target", async () => {
+    const fixture = await setup();
+    const outside = join(fixture.root, "outside");
+    await mkdir(outside, { mode: 0o700 });
+    await symlink(outside, join(fixture.layout.targetRoot, "preparations"), "dir");
+    await expect(createSandboxJournal(fixture.layout, "preparations", "d".repeat(32), { status: "intent" }))
+      .rejects.toMatchObject({ code: "EVE_DOCKER_OWNERSHIP_UNPROVEN" });
+    expect(await readdir(outside)).toEqual([]);
+    expect(fixture.argv).toEqual([]);
+  });
+
+  test("does not publish a journal when its category's target-directory durability cannot be proved", async () => {
+    const fixture = await setup();
+    seams.syncDeniedPath = fixture.layout.targetRoot;
+    await expect(createSandboxJournal(fixture.layout, "preparations", "d".repeat(32), { status: "intent" }))
+      .rejects.toThrow("The fixture parent directory cannot be synchronized.");
+    expect(await sandboxJournalEntries(fixture.layout, "preparations")).toEqual([]);
+    expect(fixture.argv).toEqual([]);
+    seams.syncDeniedPath = "";
+    const { root } = await createSandboxJournal(fixture.layout, "preparations", "d".repeat(32), { status: "intent" });
+    expect(await readSandboxEvidence(fixture.layout, root, "intent.json")).toEqual({ status: "intent" });
+  });
+
+  test("round-trips the full private JSON bound and refuses larger evidence before publishing a file or journal", async () => {
+    const fixture = await setup();
+    const { root, writer } = await createSandboxJournal(fixture.layout, "preparations", "d".repeat(32), { status: "intent" });
+    const overhead = Buffer.byteLength(`${JSON.stringify({ data: "" })}\n`);
+    const data = { data: "a".repeat(MAX_SANDBOX_EVIDENCE_BYTES - overhead) };
+    await sandboxEvidence(writer, "bounded", data);
+    expect(await readSandboxEvidence(fixture.layout, root, "bounded.json")).toEqual(data);
+    const larger = `${JSON.stringify({ data: `${data.data}a` })}\n`;
+    await expect(writer.writeEvidence("oversized.json", larger)).rejects.toMatchObject({ code: "EVE_DOCKER_SANDBOX_LIMIT" });
+    expect(await readSandboxEvidence(fixture.layout, root, "oversized.json")).toBeUndefined();
+    await expect(createSandboxJournal(fixture.layout, "preparations", "e".repeat(32), { data: `${data.data}a` }))
+      .rejects.toMatchObject({ code: "EVE_DOCKER_SANDBOX_LIMIT" });
+    expect(await sandboxJournalEntries(fixture.layout, "preparations")).toEqual([root]);
+    expect(fixture.argv).toEqual([]);
+  });
+
   test("deploys through real resource env validation with derived broker config and service URL", async () => {
     const fixture = await setup();
     const outcome = await apply(fixture);
@@ -366,6 +478,32 @@ describe("integrated Docker sandbox provider transaction", () => {
     expect([...fixture.objects.container.values()].map((container) => container.Config.Labels["dev.eden.role"]).sort()).toEqual(["broker", "service"]);
   });
 
+  test("preserves the fenced candidate when CURRENT was written but its promotion readback fails", async () => {
+    const fixture = await setup();
+    const promote = fixture.writer.promote.bind(fixture.writer);
+    fixture.writer.promote = async () => {
+      const result = await promote();
+      seams.historyUnavailable = true;
+      return result;
+    };
+    await expect(apply(fixture)).rejects.toMatchObject({
+      code: "DEPLOY_INDETERMINATE",
+      remediation: expect.stringContaining("transaction-driver.mjs destroy"),
+    });
+    seams.historyUnavailable = false;
+    const current = await readSandboxHistory(fixture.layout, fixture.request, ENGINE);
+    expect(current.current?.intent.generationId).toBe(GENERATION);
+    expect(JSON.parse(readFileSync(fixture.brokerPath, "utf8"))).toMatchObject({ epoch: 4, admission: "fenced", reconciled: true });
+    expect([...fixture.objects.container.values()].map((container) => ({
+      role: container.Config.Labels["dev.eden.role"], running: container.State.Running, restart: container.HostConfig.RestartPolicy.Name,
+    })).sort((a, b) => a.role.localeCompare(b.role))).toEqual([
+      { role: "broker", running: true, restart: "no" }, { role: "service", running: true, restart: "no" },
+    ]);
+    const files = await readdir(fixture.candidate.generationRoot);
+    expect(files).toContain("reservation-remove-verified.json");
+    expect(files.some((name) => /^(?:failed-|broker-admit|broker-restart|service-restart)/u.test(name))).toBe(false);
+  });
+
   test("keeps a promoted deployment fenced when its final canary epoch changes before admission", async () => {
     const fixture = await setup();
     const outcome = await apply(fixture, () => {
@@ -389,6 +527,94 @@ describe("integrated Docker sandbox provider transaction", () => {
     const proof = JSON.parse(await readFile(join(fixture.candidate.generationRoot, "canary-proof.json"), "utf8"));
     expect(proof.epoch).toBe(4);
     expect(outcome.serialized.includes(APP_SECRET) || (await evidence(fixture.layout.targetRoot)).includes(APP_SECRET)).toBe(false);
+  });
+
+  test("refuses an existing reservation without opening a destroy journal and succeeds once it is resolved", async () => {
+    const fixture = await setup();
+    expect((await apply(fixture)).failure).toBeUndefined();
+    const current = (await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current!;
+    const identity = { projectId: current.intent.projectId, environment: current.intent.environment, name: current.intent.name, instance: current.intent.instance };
+    const spec = sandboxReservationSpec({ engineId: ENGINE, identity, release: "f".repeat(32), reservationNonce: "e".repeat(32),
+      imageId: IMAGE, platform: "linux/amd64", imageEnvNames: Object.keys(BASE_ENV).sort() });
+    const id = "f".repeat(64);
+    fixture.objects.container.set(id, { Id: id, Name: `/${spec.name}` });
+    const before = resources(fixture);
+    await expect(destroy(fixture)).rejects.toMatchObject({ code: "EVE_DEPLOY_BUSY" });
+    expect(await sandboxJournalEntries(fixture.layout, "destroys")).toEqual([]);
+    expect(resources(fixture)).toEqual(before);
+    fixture.objects.container.delete(id);
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "destroyed" });
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
+  });
+
+  test("refuses an oversized destroy inventory before reservation, journal creation or predecessor quiescence", async () => {
+    const environment = Array.from({ length: 500 }, (_, index) => `MODEL_${index}_${"A".repeat(240)}=x\n`).join("");
+    const fixture = await setup(environment);
+    expect((await apply(fixture)).failure).toBeUndefined();
+    for (const digit of ["b", "c", "d"]) {
+      await nextGeneration(fixture, `docker-${digit.repeat(32)}`);
+      expect((await apply(fixture)).failure).toBeUndefined();
+    }
+    const before = resources(fixture);
+    const commands = structuredClone(fixture.argv);
+    const broker = await readFile(fixture.brokerPath, "utf8");
+    await expect(destroy(fixture)).rejects.toMatchObject({
+      code: "EVE_DOCKER_SANDBOX_LIMIT",
+      remediation: expect.stringContaining("do not delete history or ledger entries"),
+    });
+    expect(resources(fixture)).toEqual(before);
+    expect(fixture.argv).toEqual(commands);
+    expect(await readFile(fixture.brokerPath, "utf8")).toBe(broker);
+    expect(await sandboxJournalEntries(fixture.layout, "destroys")).toEqual([]);
+    expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current?.intent.generationId).toBe(fixture.candidate.generationId);
+  }, 30_000);
+
+  test("retries only the original CURRENT clear after complete target absence", async () => {
+    const fixture = await setup();
+    expect((await apply(fixture)).failure).toBeUndefined();
+    seams.clearRefused = true;
+    await expect(destroy(fixture)).rejects.toMatchObject({ code: "EVE_DESTROY_POINTER_UNCLEARED" });
+    const [root] = await sandboxJournalEntries(fixture.layout, "destroys");
+    expect(root).toBeDefined();
+    expect(await readdir(root!)).toContain("current-clear-intent.json");
+    expect(await readdir(root!)).not.toContain("current-clear-verified.json");
+    const history = await readSandboxHistory(fixture.layout, fixture.request, ENGINE);
+    expect(history.current?.intent.generationId).toBe(GENERATION);
+    expect(history.records.every((record) => record.destroyed)).toBe(true);
+    expect([...fixture.objects.container.values(), ...fixture.objects.network.values(), ...fixture.objects.volume.values()]).toEqual([]);
+    seams.clearRefused = false;
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "destroyed" });
+    expect(await readdir(root!)).toEqual(expect.arrayContaining(["current-clear-verified.json", "finished.json"]));
+    expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).pointer).toBeUndefined();
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
+  });
+
+  test.each([true, false])("seals an interrupted destroy tail without borrowing a later instance's resources (repeat first: %s)", async (repeatFirst) => {
+    const fixture = await setup();
+    expect((await apply(fixture)).failure).toBeUndefined();
+    const nextImage = structuredClone(fixture.find("image", IMAGE));
+    seams.retirementUnavailable = true;
+    await expect(destroy(fixture)).rejects.toThrow("The fixture image read is unavailable.");
+    const [root] = await sandboxJournalEntries(fixture.layout, "destroys");
+    expect(await readdir(root!)).not.toContain("finished.json");
+    expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).pointer).toBeUndefined();
+    seams.retirementUnavailable = false;
+    if (repeatFirst) {
+      expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
+      expect(JSON.parse(await readFile(join(root!, "finished.json"), "utf8"))).toMatchObject({ status: "destroyed" });
+    }
+    const generationId = `docker-${"b".repeat(32)}`;
+    const generationRoot = join(fixture.layout.generationsRoot, generationId);
+    await mkdir(generationRoot, { mode: 0o700 });
+    fixture.candidate = { ...fixture.candidate, generationId, generationRoot };
+    fixture.writer = sandboxGenerationWriter(fixture.layout, generationRoot);
+    fixture.runtimeImageId = `sha256:${hash("next-runtime-image")}`;
+    fixture.objects.image.set(fixture.runtimeImageId, { ...nextImage, Id: fixture.runtimeImageId,
+      Config: { ...nextImage.Config, Labels: { "eden.eve.generation": generationId } } });
+    expect((await apply(fixture)).failure).toBeUndefined();
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "destroyed" });
+    expect(JSON.parse(await readFile(join(root!, "finished.json"), "utf8"))).toMatchObject({ status: "destroyed" });
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
   });
 
   test("retires exact unshared runtime and helper images on repeat destroy while reporting a shared helper", async () => {

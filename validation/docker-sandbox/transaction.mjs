@@ -9,8 +9,9 @@ import { clearTimeout, setTimeout } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
-import { assertLedgerLast, recoveryResult } from "./transaction-control.mjs";
-import { absenceArgs, canaryCheckpoint, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, failureSummary, fixturePath, nodeImage, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture } from "./transaction-fixture.mjs";
+import { assertLedgerLast, control, recoveryResult } from "./transaction-control.mjs";
+import { absenceArgs, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, failureSummary, fixturePath, nodeImage, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture } from "./transaction-fixture.mjs";
+import { auditTraces, observeWriters, proveDestroyed, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -26,10 +27,6 @@ async function eventually(operation, timeout = 60_000) {
     try { return await operation(); } catch (error) { if (Date.now() >= end) throw error; }
     await delay(500);
   }
-}
-
-async function readEvents(path) {
-  return (await readFile(path, "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
 
 async function filesBelow(root) {
@@ -66,8 +63,7 @@ async function prove(staged, selectedSuite, output) {
     DOCKER_CONFIG: process.env.DOCKER_CONFIG ?? join(homedir(), ".docker"), EDEN_TELEMETRY: "off", DO_NOT_TRACK: "1" };
   const executable = await checked("sh", ["-c", "command -v docker"], { env: baseEnv });
   const context = JSON.parse(await checked(executable, ["context", "inspect"], { env: baseEnv }));
-  const socket = context[0]?.Endpoints?.docker?.Host;
-  assert.match(socket ?? "", /^unix:\/\//u);
+  const socket = await canonicalSocket(context[0]?.Endpoints?.docker?.Host);
   assert.ok(!process.env.DOCKER_HOST && !process.env.DOCKER_CONTEXT, "Use the runner's local Unix context without endpoint overrides.");
   const docker = (args, options = {}) => checked(executable, ["--host", socket, ...args], { env: baseEnv, timeout: 90_000, ...options });
   const inspect = async (kind, ref) => JSON.parse(await docker([kind, "inspect", ref]))[0];
@@ -117,7 +113,7 @@ async function prove(staged, selectedSuite, output) {
     if (kind !== "image") assert.ok(await absent(kind, name));
   }
   async function query(database, sql) {
-    return docker(["exec", "--interactive", postgres, "psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", database], { input: sql + "\n" });
+    return queryPostgres(docker, postgres, database, sql, password, baseEnv);
   }
   async function newScenario(label, egress = "none") {
     phase = label;
@@ -154,22 +150,27 @@ async function prove(staged, selectedSuite, output) {
   async function invoke(scenario, command, { fault, expectCrash = false, withEnv = command !== "destroy", validationMode = "real" } = {}) {
     const call = `${++scenario.call}-${command}`;
     await rm(scenario.fired, { force: true });
-    await writeFile(scenario.plan, JSON.stringify({ call, name: scenario.name, command, fault }) + "\n", { mode: 0o600 });
+    await writeFile(scenario.plan, JSON.stringify({ call, name: scenario.name, command, fault, validationMode }) + "\n", { mode: 0o600 });
+    const observe = (when) => observeWriters(docker, scenario.name, control(scenario.configPath).record, { when });
+    await observe("invoke-before");
     const result = await run(process.execPath, ["--import", join(here, "transaction-crash.mjs"), join(here, "transaction-driver.mjs"), command,
       "--project", scenario.project, "--environment", "preview", "--name", scenario.name, "--dist", staged.dist, "--validation-mode", validationMode,
-      ...(withEnv ? ["--env-file", scenario.envFile] : [])], { cwd: scenario.project, env: scenario.env });
+      ...(withEnv ? ["--env-file", scenario.envFile] : [])], { cwd: scenario.project,
+      env: validationMode === "legacy" ? { ...scenario.env, DOCKER_HOST: socket } : scenario.env });
+    await observe("invoke-after");
     assertNoSecrets(result.stdout + result.stderr, values, "driver output");
     const events = (await readEvents(scenario.journal)).filter((event) => event.call === call);
+    const writers = proveSingleWriter(events);
     assert.ok(events.every((event) => event.event !== "secret-in-argv"), "A secret reached Docker argv.");
     await assertCleanRecords(join(scenario.project, ".eden"), values);
     if (expectCrash) {
       assert.equal(result.signal, "SIGKILL", "The selected transaction checkpoint must actually terminate the CLI.");
       assert.ok(await lstat(scenario.fired).then(() => true, () => false), "The crash point was not reached.");
-      return { interrupted: true, events, call };
+      return { interrupted: true, events, call, writers };
     }
     const value = oneResult(result, command, scenario.name);
     scenario.lastOutcome = driverSummary(value);
-    return { value, events, call };
+    return { value, events, call, writers };
   }
   async function current(scenario) {
     const pointer = await readlink(join(scenario.targetRoot, "CURRENT")).catch((error) => { if (error.code === "ENOENT") return null; throw error; });
@@ -460,7 +461,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     await rm(scenario.envFile, { force: true });
     const first = await invoke(scenario, "destroy");
     assert.equal(first.value.ok, true); assert.equal(first.value.status, "destroyed");
-    assert.equal(await current(scenario), null);
+    await destroyed(scenario);
     assertLedgerLast(first.events, scenario.name);
     const evidence = await filesBelow(join(scenario.targetRoot, "destroys"));
     const snapshotPath = evidence.find((path) => basename(path) === "ledger-snapshot.ndjson");
@@ -475,9 +476,12 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     assert.ok(evidence.some((path) => basename(path) === "inventory.json"));
     const second = await invoke(scenario, "destroy");
     assert.equal(second.value.ok, true); assert.equal(second.value.status, "absent");
+    await destroyed(scenario);
     assert.equal(await query(scenario.database, "SELECT value FROM eden_transaction_witness;"), scenario.databaseMarker);
-    for (const kind of ["container", "volume", "network"]) assert.equal((await list(kind, scenario.name)).length, 0);
     return first;
+  }
+  async function destroyed(scenario) {
+    return proveDestroyed({ readCurrent: () => current(scenario), inventory: () => targetInventory(scenario) });
   }
   async function proveWorker(scenario) {
     const { call } = await turn(scenario, shellNode(workerState));
@@ -560,7 +564,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     const baseline = await newScenario("baseline-" + command);
     if (command !== "deploy") { await deployment(baseline, await invoke(baseline, "deploy")); await marker(baseline, true); }
     const traced = await invoke(baseline, command === "update" ? "deploy" : command);
-    if (command === "destroy") assert.equal(traced.value.ok, true);
+    if (command === "destroy") { assert.equal(traced.value.ok, true); await destroyed(baseline); }
     else await deployment(baseline, traced);
     const points = traced.events.filter((event) => event.event === "checkpoint" && event.when === "before" &&
       (!event.key.startsWith("engine:") || event.mutating));
@@ -575,11 +579,13 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
         if (command !== "deploy") { await deployment(scenario, await invoke(scenario, "deploy")); await marker(scenario, true); }
         const prior = scenario.active;
         const priorEvidence = await filesBelow(scenario.targetRoot);
-        await invoke(scenario, command === "update" ? "deploy" : command, { fault: { key: point.key, ordinal: point.ordinal, when, action: "crash" }, expectCrash: true });
+        const interrupted = await invoke(scenario, command === "update" ? "deploy" : command, { fault: { key: point.key, ordinal: point.ordinal, when, action: "crash" }, expectCrash: true });
         const before = await snapshot(scenario, command !== "destroy", priorEvidence);
         const rerun = await invoke(scenario, command === "update" ? "deploy" : command);
         const recovery = recoveryResult(rerun.value);
         const after = await snapshot(scenario, command !== "destroy", priorEvidence);
+        const writers = proveSingleWriter([...interrupted.events, ...rerun.events]);
+        const destruction = rerun.value.ok && command === "destroy" ? await destroyed(scenario) : undefined;
         if (prior) {
           const previous = before.containers.find((item) => item.id === prior.service.Id);
           const later = after.containers.find((item) => item.id === prior.service.Id);
@@ -594,7 +600,8 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
         if (!rerun.value.ok) assert.equal(after.current, before.current, "A refused rerun changed CURRENT.");
         summary.crashes.push({ key: point.key, ordinal: point.ordinal, when, recovery, code: rerun.value.error?.code ?? null,
           observations: { quiescence: before.quiescence, currentUnchangedOnRefusal: rerun.value.ok || before.current === after.current,
-            singleWriter: true, databasePreserved: true, workspace: after.workspace, predecessorNotResurrected: true } });
+            singleWriter: writers.singleWriter, writerSamples: writers.samples, writerTransitions: writers.transitions,
+            ...(destruction ? { destroy: destruction } : {}), databasePreserved: true, workspace: after.workspace, predecessorNotResurrected: true } });
         summary.coverage[when + "Crashes"]++;
         await cleanupScenario(scenario); await survives();
       }
@@ -788,9 +795,12 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       if (direction === "real-to-legacy") { await marker(scenario); await destroy(scenario); }
       else {
         await rm(scenario.envFile, { force: true });
-        const first = await invoke(scenario, "destroy", { validationMode: "legacy" }), second = await invoke(scenario, "destroy", { validationMode: "legacy" });
+        const first = await invoke(scenario, "destroy", { validationMode: "legacy" });
         assert.equal(first.value.ok, true); assert.equal(first.value.status, "destroyed");
+        await destroyed(scenario);
+        const second = await invoke(scenario, "destroy", { validationMode: "legacy" });
         assert.equal(second.value.ok, true); assert.equal(second.value.status, "absent");
+        await destroyed(scenario);
         assert.equal(await query(scenario.database, "SELECT value FROM eden_transaction_witness;"), scenario.databaseMarker);
       }
       summary.faults.push({ id: direction, ok: true, refusedBeforeDowntime: true, noPromotion: true, databasePreserved: true });
@@ -850,14 +860,16 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       await deployment(scenario, await invoke(scenario, "deploy")); await marker(scenario, true);
       const failed = await invoke(scenario, "destroy", { fault: { key: point.key, ordinal: 1, when: "after", action: "lost-reply" } });
       assert.ok(await lstat(scenario.fired).then(() => true, () => false));
+      if (failed.value.ok) await destroyed(scenario);
       await snapshot(scenario, false);
       const rerun = await invoke(scenario, "destroy"), recovery = recoveryResult(rerun.value);
-      if (rerun.value.ok) assert.equal(await current(scenario), null);
-      else assert.equal(failed.value.ok, false);
+      const destruction = rerun.value.ok ? await destroyed(scenario) : undefined;
+      if (!rerun.value.ok) assert.equal(failed.value.ok, false);
       const removed = failed.events.find((event) => event.when === "before" && event.key === point.key && event.ordinal === 1);
       const attempts = (await readEvents(scenario.journal)).filter((event) => event.when === "before" && event.key === point.key && event.ref === removed.ref);
       assert.equal(attempts.length, 1, "A lost delete reply must use a complete absence proof, never repeat the delete.");
-      summary.faults.push({ id: "lost-delete-" + point.key, ok: true, recovery, noDuplicateDelete: true, databasePreserved: true });
+      summary.faults.push({ id: "lost-delete-" + point.key, ok: true, recovery, noDuplicateDelete: true, databasePreserved: true,
+        ...(destruction ? { destroy: destruction } : {}) });
       await cleanupScenario(scenario);
     }
   }
@@ -898,10 +910,11 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     phase = "engine-postgres";
     const postgresVolume = await own("volume", ["volume", "create", "--label", `${proofKey}=${nonce}`, `${prefix}-postgres`]);
     postgres = await own("container", ["create", "--name", `${prefix}-postgres`, "--label", `${proofKey}=${nonce}`, "--restart", "unless-stopped",
-      "--publish", `${gateway}:55458:5432`, "--env", "POSTGRES_PASSWORD", "--mount", `type=volume,source=${postgresVolume},target=/var/lib/postgresql/data`,
-      "postgres:16"], { env: { ...baseEnv, POSTGRES_PASSWORD: password } });
+      "--publish", `${gateway}:55458:5432`, "--env", "POSTGRES_PASSWORD", "--env", "POSTGRES_INITDB_ARGS",
+      "--mount", `type=volume,source=${postgresVolume},target=/var/lib/postgresql/data`,
+      "postgres:16"], { env: { ...baseEnv, POSTGRES_PASSWORD: password, POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256" } });
     await docker(["start", postgres]);
-    await eventually(() => query("postgres", "SELECT 1;"));
+    await eventually(async () => assert.equal(await query("postgres", "SELECT 1;"), "1"));
     summary.postgres = { imageId: (await inspect("container", postgres)).Image, version: await query("postgres", "SHOW server_version;") };
     if (selectedSuite.startsWith("crash-")) await step(selectedSuite, () => crashSweep(selectedSuite.slice(6)));
     else {
@@ -1010,8 +1023,9 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     for (const receipt of [...infrastructure.filter((item) => item.kind === "container").reverse(), ...infrastructure.filter((item) => item.kind === "volume").reverse()]) {
       try { await remove(receipt); } catch (error) { clean = false; failures.push({ operation: receipt.kind, ...failureSummary(error) }); }
     }
-    const built = new Set((await Promise.all(scenarios.map((scenario) => readEvents(scenario.journal)))).flat()
-      .filter((event) => event.event === "image-built").map((event) => event.id));
+    const audited = await auditTraces(scenarios.map((scenario) => scenario.journal));
+    if (audited.failures.length) { clean = false; failures.push(...audited.failures); }
+    const built = new Set(audited.events.filter((event) => event.event === "image-built").map((event) => event.id));
     const retainedImages = [];
     for (const id of built) {
       try {

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import process from "node:process";
 import { cachedDockerfile, canaryHelper, cleanImage, dryLoadImportFault, installedContext, sha256 } from "./transaction-fixture.mjs";
 import { control } from "./transaction-control.mjs";
+import { assertWriterTransition, observeWriters } from "./transaction-observation.mjs";
 
 const [configPath, ...originalArgs] = process.argv.slice(2);
 const state = control(configPath);
@@ -13,6 +14,7 @@ const { config } = state;
 const args = [...originalArgs];
 const offset = args[0] === "--host" ? 2 : 0;
 const command = args[offset], verb = args[offset + 1];
+assert.ok(command && !command.startsWith("-"), "Use the explicit pinned host selector before the engine command.");
 const build = command === "build" || command === "buildx" && verb === "build";
 const subject = args.at(-1);
 const argument = (flag) => args[args.indexOf(flag) + 1];
@@ -59,9 +61,10 @@ if (secrets.some((value) => args.some((arg) => arg.includes(value)))) {
 
 let role = labels["dev.eden.role"] ?? (labels["eden.eve.packaging-container-nonce"] ? "packaging" : undefined);
 let inspectedContainer;
-if (!role && ["start", "stop", "kill", "rm", "update", "pause", "unpause", "exec", "cp", "wait"].includes(command)) {
-  const start = offset + 1;
-  const ref = command === "exec" ? args.slice(start).find((value) => /^[a-f0-9]{64}$/u.test(value)) : subject;
+const containerAction = command === "container" ? verb : command;
+if (!role && ["start", "restart", "stop", "kill", "rm", "update", "pause", "unpause", "exec", "cp", "wait"].includes(containerAction)) {
+  const start = offset + (command === "container" ? 2 : 1);
+  const ref = containerAction === "exec" ? args.slice(start).find((value) => /^[a-f0-9]{64}$/u.test(value)) : subject;
   const item = ref && inspect("container", ref);
   inspectedContainer = item;
   role = item?.Config?.Labels?.["dev.eden.role"];
@@ -123,14 +126,28 @@ if (command === "exec") {
   else if (args.some((value) => value.endsWith("/offline.mjs"))) operation += ":offline";
 }
 const readonlyExec = command === "exec" && /:admin-(?:status|disk|version)$/u.test(operation);
-const mutating = build || ["create", "run", "start", "stop", "kill", "rm", "update", "pause", "unpause", "exec"].includes(command) && !readonlyExec ||
-  ["network", "volume", "image", "container"].includes(command) && ["create", "connect", "disconnect", "rm", "tag"].includes(verb);
-if (mutating) assert.equal(args[1], config.socket, "Every mutation must use the selected pinned Unix engine.");
+const mutating = build || ["create", "run", "start", "restart", "stop", "kill", "rm", "update", "pause", "unpause", "exec"].includes(command) && !readonlyExec ||
+  ["network", "volume", "image", "container"].includes(command) && ["create", "run", "start", "restart", "stop", "kill", "update", "pause", "unpause", "exec", "connect", "disconnect", "rm", "tag"].includes(verb);
+if (mutating) {
+  const pinned = args[0] === "--host" && args[1] === config.socket;
+  const legacy = state.plan().validationMode === "legacy" && args[0] !== "--host" &&
+    process.env.DOCKER_HOST === config.socket && !process.env.DOCKER_CONTEXT;
+  assert.ok(pinned || legacy, "Every real mutation must use the explicit pinned Unix engine; only an explicit legacy plan may use its exact env-selected engine.");
+}
+const writerAction = ["service", "broker"].includes(role) &&
+  ["create", "run", "start", "restart", "stop", "kill", "rm", "update", "pause", "unpause"].includes(containerAction) ? containerAction : undefined;
 const key = `engine:${operation}:${role}`;
 const reference = /^(?:sha256:)?[a-f0-9]{64}$/u.test(subject) || /^eden-/u.test(subject) ? subject : undefined;
 const point = mutating || command === "info" || command === "exec" || command === "wait" || ["network", "volume", "image", "container"].includes(command) && verb === "inspect" ? state.before(key, { role, mutating, ...(helper ? { helper } : {}),
+  ...(writerAction ? { writerAction } : {}),
   ...(kindName() ? { name: kindName() } : {}),
   ...(reference ? { ref: reference } : {}) }) : undefined;
+const observe = (when) => observeWriters((values) => {
+  const result = real(["--host", config.socket, ...values], { timeout: 10_000 });
+  assert.ok(result.status === 0 && !result.signal, "The pinned writer inventory could not be read completely.");
+  return result.stdout;
+}, state.plan().name, state.record, { ...point, when });
+const writersBefore = writerAction ? await observe("before") : undefined;
 function kindName() {
   if (["create", "run"].includes(command)) return argument("--name");
   return ["network", "volume"].includes(command) && verb === "create" ? subject : undefined;
@@ -204,8 +221,11 @@ if (["exec:canary", "exec:dry-load"].includes(operation) && output.length <= 819
     }
   } catch { state.record({ event: "canary-verdict-invalid" }); }
 }
+const writerRef = writerAction === "run" && result.status === 0 ? output.trim() : reference;
 if (point) state.after(point, { exit: result.status ?? 1, ...(reference ? { ref: reference } : {}),
+  ...(writerAction ? { writerRef } : {}),
   ...(command === "wait" && /^\d+$/u.test(output.trim()) ? { observedExitCode: Number(output.trim()) } : {}) });
+if (writerAction) assertWriterTransition(writersBefore, await observe("after"), writerAction, role, writerRef, result.status);
 const fault = inject("after");
 if (["ledger-corrupt", "ledger-incomplete"].includes(fault)) {
   assert.equal(helper, "inventory"); assert.equal(command, "start"); assert.equal(status, 0);

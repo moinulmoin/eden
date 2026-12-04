@@ -677,6 +677,11 @@ configuration and consumer checks, not labels. A missing create receipt
 quarantines the object. The deployer does not use the broker's own create
 recovery path to adopt a fixed resource. The local mutation lock and the
 stopped daemon reservation are never reclaimed automatically.
+Journal categories must be real directories within the target. Their
+parent entries are synchronized before the journal can authorize work.
+JSON writes and reads use the same 1 MiB bound. Destroy reserves room for
+all 66 retained resource rows before quiescence. Complete tombstone
+snapshots remain streamed, without an age or record-count collection rule.
 
 Eve has no sandbox data or IPC mount and no daemon socket. Only the
 broker has the daemon socket and the read-write ledger. The proxy is the
@@ -692,6 +697,9 @@ The compiled-root canary runs in the exact serving Eve container. Its two
 random session identities and witness nonces stay in memory and stdin.
 The journal contains their hashes, candidate digests, epochs and fixed
 verdicts, not session IDs, state, file bytes, endpoints or credentials.
+Canary markers use fresh paths outside every seed path and its ancestors
+and descendants. Authored source is copied before the runtime closure is
+validated; rereading an artifact checks its bytes without counting it twice.
 The gateway positive-control helper uses host networking only to bind a
 specific numeric bridge address. It has no mounts, daemon socket or app
 environment and is removed before promotion. Workers never receive this

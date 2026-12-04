@@ -759,6 +759,9 @@ old IPC birth. A replacement uses a fresh bearer and, for HTTPS, a fresh
 IPC volume. It reconciles while fenced before migration and canaries.
 Admission opens only after the new `CURRENT` is proved. A cleanup failure
 after that point retains the deployed result and reports failure.
+If the pointer mutation may have succeeded but history cannot be read
+back, Eden preserves the fenced candidate unchanged and returns
+`DEPLOY_INDETERMINATE`. It does not stop a possibly promoted service.
 
 A refusal before predecessor quiescence leaves the previous service and
 `CURRENT` unchanged. Once quiescence begins, Eden never restarts the old
@@ -779,8 +782,16 @@ its own absence proof. The helper is removed before deletion; the ledger
 is last. Only then can destroy clear the matching `CURRENT`. Tombstones
 are retained for the entire lifetime of an attachable ledger; there is no
 age- or count-based collection.
+The JSON writer and reader share a 1 MiB evidence bound. Destroy reserves
+room for the entire finite removal set before stopping writers. A capacity
+refusal leaves the serving target and journal unchanged. This bound does
+not limit the streamed tombstone snapshot.
 Repeating destroy proves the target absent again and retires any remaining
 receipted images. Shared or disputed images stay in `retainedImages`.
+After exact target absence, a retry may clear only the original matching
+local pointer. It does not replay Docker execution. A completed destroy
+tail is sealed from its own snapshot, receipts and fresh absence checks;
+it never borrows resources or clears `CURRENT` from a later instance.
 
 Only the repository validation driver supplies the internal policy:
 

@@ -42,7 +42,7 @@ async function put(root: string, path: string, value: string | object) {
   await writeFile(join(root, path), typeof value === "string" ? value : JSON.stringify(value));
 }
 
-async function fixture(source = SOURCE) {
+async function fixture(source = SOURCE, seedPaths: readonly string[] = ["seed.txt"]) {
   const fresh = fixtureRoot === undefined;
   const root = fixtureRoot ??= await realpath(await mkdtemp(join(tmpdir(), "eden-compiled-canary-")));
   if (fresh) {
@@ -82,7 +82,9 @@ async function fixture(source = SOURCE) {
   const content = "prepared seed\n";
   const artifact = {
     provider: "eden-docker", version: 1, templateKey: KEY, egress: "none",
-    seeds: [{ root: "workspace", path: "seed.txt", size: Buffer.byteLength(content), sha256: digest(content), data: Buffer.from(content).toString("base64") }],
+    seeds: seedPaths.map((path) => ({
+      root: "workspace", path, size: Buffer.byteLength(content), sha256: digest(content), data: Buffer.from(content).toString("base64"),
+    })),
   };
   await put(root, `${COMPILE}/sandbox-prepared-artifacts.json`, {
     kind: "eve-sandbox-prepared-artifacts", version: 2, entries: [{ nodeId: "__root__", providerName: "eden-docker", artifact }],
@@ -109,8 +111,8 @@ async function helper(root: string, input: unknown, env: NodeJS.ProcessEnv = {})
   } finally { clearTimeout(timer); }
 }
 
-async function materialized(source = SOURCE) {
-  const root = await fixture(source);
+async function materialized(source = SOURCE, seedPaths?: readonly string[]) {
+  const root = await fixture(source, seedPaths);
   const result = await helper(root, { version: 1, stage: "materialize", selection: SELECTION });
   expect(result.stderr).toBe("");
   expect(parseDockerSandboxCanaryVerdict(result.stdout, result.exitCode)).toMatchObject({ ok: true, stage: "materialize", cleanup: "not-opened" });
@@ -263,7 +265,7 @@ describe("compiled Docker sandbox canary protocol", () => {
           json(response, 200, {});
         } else if (operation === "spawn") {
           active++;
-          const data = body.command.startsWith("cat ") ? files[index]!.get("/workspace/.eden-sandbox-canary-proof")! : Buffer.from("canary-b");
+          const data = body.command.startsWith("cat ") ? files[index]!.get(body.command.slice(4))! : Buffer.from("canary-b");
           response.writeHead(200, { "content-type": "application/x-ndjson" });
           response.write(`${JSON.stringify({ type: "started", process: "3".repeat(32) })}\n`);
           response.write(`${JSON.stringify({ type: "stdout", data: data.toString("base64") })}\n`);
@@ -312,6 +314,93 @@ describe("compiled Docker sandbox canary protocol", () => {
       for (const id of [...ids, ...handles]) expect(result.stdout).not.toContain(id);
     },
   );
+
+  test("uses a fresh marker outside prepared seed files and directories without exposing its nonce", async () => {
+    const seedPaths = [
+      ".eden-sandbox-canary-proof",
+      `.eden-sandbox-canary-${"01".repeat(16)}-0-proof`,
+      `.eden-sandbox-canary-${"01".repeat(16)}-1-proof/nested.txt`,
+    ];
+    const { root, build } = await materialized(SOURCE, seedPaths);
+    const preload = join(root, "marker-entropy.mjs");
+    await writeFile(preload, `import crypto from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
+const original = crypto.randomBytes;
+crypto.randomBytes = (size, ...args) => size === 16 ? Buffer.alloc(size, 1) : original(size, ...args);
+syncBuiltinESMExports();
+`);
+    const ids = sessions();
+    const nonce = randomBytes(32).toString("hex");
+    const handles = ["1".repeat(32), "2".repeat(32)];
+    const seedContent = Buffer.from("prepared seed\n");
+    const files = ids.map(() => new Map(seedPaths.map((path) => [`/workspace/${path}`, seedContent])));
+    const markers: string[] = [];
+    const commands: string[] = [];
+    const absentReads: string[] = [];
+    const ended: string[] = [];
+    const url = await broker((request, response, body) => {
+      const index = ids.indexOf(body.session);
+      const operation = request.url!.slice(4);
+      if (operation === "start") json(response, 200, { state: { version: 1, handle: handles[index] } });
+      else if (operation === "readFile") {
+        const bytes = files[index]!.get(body.path);
+        if (index === 1 && bytes === undefined) absentReads.push(body.path);
+        json(response, 200, { data: bytes?.toString("base64") ?? null });
+      } else if (operation === "writeFiles") {
+        for (const file of body.files) {
+          const overlaps = [...files[index]!.keys()].some((path) =>
+            path === file.path || path.startsWith(`${file.path}/`) || file.path.startsWith(`${path}/`));
+          if (overlaps) { json(response, 422, wire("IO")); return; }
+          markers.push(file.path);
+          files[index]!.set(file.path, Buffer.from(file.data, "base64"));
+        }
+        json(response, 200, {});
+      } else if (operation === "spawn") {
+        commands.push(body.command);
+        const data = body.command.startsWith("cat ") ? files[index]!.get(body.command.slice(4))! : Buffer.from("canary-b");
+        response.writeHead(200, { "content-type": "application/x-ndjson" });
+        response.end([
+          { type: "started", process: "3".repeat(32) }, { type: "stdout", data: data.toString("base64") }, { type: "exit", exitCode: 0 },
+        ].map((event) => JSON.stringify(event)).join("\n") + "\n");
+      } else if (operation === "resume") json(response, index === -1 ? 503 : 409, wire(index === -1 ? "FENCED" : "OWNERSHIP"));
+      else if (operation === "end") { ended.push(body.session); json(response, 200, {}); }
+      else json(response, 400, wire("POLICY"));
+    });
+    const witness = createTcpServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.once("data", () => socket.end("wrong-positive-control"));
+    });
+    witness.listen(0, "127.0.0.1");
+    await once(witness, "listening");
+    cleanup.push(() => new Promise<void>((resolve) => witness.close(() => resolve())));
+    const result = await helper(root, {
+      version: 1, stage: "probe", build, sessions: ids, nonce,
+      witnesses: [
+        { ...witnesses()[3], address: "127.0.0.1", port: (witness.address() as { port: number }).port },
+        ...witnesses().slice(0, 3),
+      ],
+    }, {
+      NODE_OPTIONS: `--import=${preload}`, EDEN_SANDBOX_BROKER_URL: url, EDEN_SANDBOX_BROKER_TOKEN: randomBytes(32).toString("hex"),
+    });
+    expect(parseDockerSandboxCanaryVerdict(result.stdout, result.exitCode)).toMatchObject({
+      ok: false, stage: "raw-network", code: "EVE_DOCKER_SANDBOX_ISOLATION", cleanup: "ended",
+    });
+    expect(markers).toHaveLength(1);
+    const marker = markers[0]!;
+    for (const path of seedPaths.map((path) => `/workspace/${path}`)) {
+      expect(marker === path || marker.startsWith(`${path}/`) || path.startsWith(`${marker}/`)).toBe(false);
+      for (const session of files) expect(session.get(path)).toEqual(seedContent);
+    }
+    expect(files[0]!.get(marker)).toEqual(Buffer.from(nonce));
+    expect(absentReads).toEqual([marker, marker]);
+    expect(commands).toEqual([`cat ${marker}`, "printf '%s' canary-b"]);
+    expect(ended).toEqual(ids);
+    expect(result.stderr).toBe("");
+    for (const secret of [nonce, ...ids, ...handles]) {
+      expect(result.stdout).not.toContain(secret);
+      expect(commands.join("\n")).not.toContain(secret);
+    }
+  });
 
   test.each(["not-json fixture-secret", JSON.stringify({ version: 2, stage: "probe", secret: "fixture-secret" }), "x".repeat(17000)])(
     "emits one fixed verdict for invalid or oversized input", async (input) => {

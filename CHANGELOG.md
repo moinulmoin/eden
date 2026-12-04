@@ -94,6 +94,16 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - Keep internal transaction proof failures diagnosable without child
   output or fixture credentials. Verify the requested image architecture
   before the arm64 emulation control.
+- Validate compiled-root canaries after copying authored source. Count
+  artifact paths once, reject changed rereads and avoid seeded marker paths.
+- Preserve a fenced candidate when promotion readback is unavailable.
+  Recover the exact local destroy pointer clear and completed destroy tails.
+  Check reservation and inventory capacity before opening a destroy journal.
+- Pin one immutable transaction proof head. Check writer transitions across
+  retries and target absence before cleanup. Wait for authenticated TCP
+  Postgres, not its temporary initialization server.
+- On file systems with stable device and inode numbers, Eden refuses to copy
+  the explicit `--env-file` from another included source path on any target.
 
 - AWS recovery polls for an exact stopped job and exit code without sending
   it again. An update rechecks the ACM certificate before stopping the service.
