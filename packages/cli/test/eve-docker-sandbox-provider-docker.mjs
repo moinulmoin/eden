@@ -26,6 +26,16 @@ if (args.includes("/opt/eden-sandbox/admin.mjs")) {
         worker: { stage: "removed", birth: String(index + 3).repeat(32), imageId: state.workerImageId,
           proxyBirth: state.egress === "none" ? null : state.proxyIpcBirth, id: String(index + 5).repeat(64) },
       }));
+      state.retained ??= [];
+      for (const retained of state.retainedWorkspaces ?? []) {
+        const hash = createHash("sha256").update(JSON.stringify([state.instance, "eden-docker", "retained:" + retained.key])).digest("hex");
+        state.retained.push({ version: 1, hash, birth: retained.birth, templateKey: "a".repeat(64), phase: "ready", volume: "created",
+          worker: { stage: "removed", birth: String(3).repeat(32), imageId: state.workerImageId,
+            proxyBirth: state.egress === "none" ? null : state.proxyIpcBirth, id: String(5).repeat(64) } });
+        appendFileSync(join(root, "workspaces.ndjson"), `${JSON.stringify({ name: `eden-docker-workspace-${state.key}-${state.instance}-${hash}`,
+          labels: { ...Object.fromEntries(Object.entries(state.labels).filter(([key]) => key !== "dev.eden.role")), "dev.eden.role": "workspace",
+            "dev.eden.birth": retained.birth, "dev.eden.session": hash } })}\n`);
+      }
     }
     writeFileSync(statePath, JSON.stringify(state));
     emit(status());
@@ -38,9 +48,10 @@ if (args.includes("/opt/eden-sandbox/admin.mjs")) {
   else {
     const identity = JSON.parse(stdin);
     const state = JSON.parse(readFileSync(statePath, "utf8"));
+    const rows = [...state.canaries, ...(state.retained ?? [])];
     emit({ type: "ledger", version: 1, identity, epoch: state.epoch, admission: state.admission, canaries: state.canaries.map((row) => row.hash) });
-    for (const row of state.canaries) emit({ type: "session", row });
-    emit({ type: "complete", records: state.canaries.length });
+    for (const row of rows) emit({ type: "session", row });
+    emit({ type: "complete", records: rows.length });
   }
 } else if (args.some((arg) => arg.includes("checkProxyReady"))) {
   process.exitCode = 0;
