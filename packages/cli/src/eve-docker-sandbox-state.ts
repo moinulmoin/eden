@@ -12,7 +12,7 @@ import {
 import {
   dockerProjectId, dockerResourceNames, dockerTargetKey, ownsPort, type DockerIdentity, type DockerSelector,
 } from "./eve-docker-state.js";
-import { readEveTargetGeneration, readEveTargetPointer, type EveTargetStateLayout } from "./eve-target-state.js";
+import { readEveTargetGeneration, readEveTargetPointerStrict, type EveTargetStateLayout } from "./eve-target-state.js";
 
 export const SANDBOX_ROLES = ["app", "control", "ledger", "broker", "egress", "proxy", "proxy-ipc"] as const;
 export type SandboxFixedRole = typeof SANDBOX_ROLES[number];
@@ -179,7 +179,7 @@ async function recordedAdmin(layout: EveTargetStateLayout, root: string, key: st
 
 export async function readSandboxHistory(layout: EveTargetStateLayout, selector: DockerSelector, engineId: string): Promise<SandboxHistory> {
   const roots = await sandboxJournalEntries(layout, "generations");
-  const pointer = await readEveTargetPointer(layout.targetRoot);
+  const pointer = await readEveTargetPointerStrict(layout.targetRoot);
   const currentRoot = pointer === undefined ? undefined : await readEveTargetGeneration(layout.targetRoot);
   if (pointer !== undefined && (currentRoot === undefined || !roots.includes(currentRoot))) {
     unproven("Sandbox CURRENT is not a contained deployment generation.");

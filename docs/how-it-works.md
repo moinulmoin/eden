@@ -632,8 +632,11 @@ IPC volume. It reconciles while fenced before migration and canaries.
 Admission opens only after the new `CURRENT` is proved. A cleanup failure
 after that point retains the deployed result and reports failure.
 If the pointer mutation may have succeeded but history cannot be read
-back, Eden preserves the fenced candidate unchanged and returns
-`DEPLOY_INDETERMINATE`. It does not stop a possibly promoted service.
+back, or the directory sync after the rename fails, Eden preserves the
+fenced candidate unchanged and returns `DEPLOY_INDETERMINATE`. A visible
+`CURRENT` is not proof of a durable one, so nothing is admitted. It does
+not stop a possibly promoted service. A reservation that cannot be released
+at that point keeps the same result and names both recovery actions.
 
 A refusal before predecessor quiescence leaves the previous service and
 `CURRENT` unchanged. Once quiescence begins, Eden never restarts the old
@@ -653,11 +656,16 @@ finite removal inventory. Each worker, workspace and fixed object needs
 its own absence proof. The helper is removed before deletion; the ledger
 is last. Only then can destroy clear the matching `CURRENT`. Tombstones
 are retained for the entire lifetime of an attachable ledger; there is no
-age- or count-based collection.
+age- or count-based collection. Sealed session rows are validated against
+the egress of the generation whose ledger the inventory reads, so a history
+that mixes modes across destroyed and fresh instances is never read through
+its oldest record.
 The JSON writer and reader share a 1 MiB evidence bound. Destroy reserves
-room for the entire finite removal set before stopping writers. A capacity
-refusal leaves the serving target and journal unchanged. This bound does
-not limit the streamed tombstone snapshot.
+room for the entire finite removal set before stopping writers. An update
+first checks that the history it would leave still fits that bound, and
+refuses before writing anything when it does not. A capacity refusal leaves
+the serving target and journal unchanged. This bound does not limit the
+streamed tombstone snapshot.
 Repeating destroy proves the target absent again and retires any remaining
 receipted images. Shared or disputed images stay in `retainedImages`.
 After exact target absence, a retry may clear only the original matching

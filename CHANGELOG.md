@@ -40,6 +40,12 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   Check reservation and inventory capacity before opening a destroy journal.
 - Destroy partial fresh-instance resources from their own receipts, without
   requiring the ledger of an already destroyed instance.
+- Keep a promotion indeterminate when the directory sync after the rename
+  fails, even if `CURRENT` is visible, and when the reservation cannot be
+  released afterwards. Refuse an update before it writes anything when its
+  history would leave no bounded destroy inventory. Read `CURRENT` strictly:
+  only a missing entry is absence. Validate sealed destroy rows by the egress
+  of the ledger's own generation across mixed-mode histories.
 - Pin one immutable transaction proof head. Check writer transitions across
   retries and target absence before cleanup. Wait for authenticated TCP
   Postgres, not its temporary initialization server.
