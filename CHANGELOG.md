@@ -91,6 +91,10 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   the wait before it can hand out a stale worker.
 - Keep quiet commands connected in the internal Docker Linux sandbox until
   they exit or reach the deadline.
+- Keep internal transaction proof failures diagnosable without child
+  output or fixture credentials. Verify the requested image architecture
+  before the arm64 emulation control.
+
 - AWS recovery polls for an exact stopped job and exit code without sending
   it again. An update rechecks the ACM certificate before stopping the service.
 - AWS keeps the primary staging error and reports cleanup failures in text and

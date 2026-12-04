@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL, URL } from "node:url";
 import { Script } from "node:vm";
 import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transaction-control.mjs";
 import { driverArguments } from "./transaction-driver.mjs";
-import { cachedDockerfile, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalTar, checked, cleanImage, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, failureSummary, installedContext, integrity, mockAgent, nodeImage, oneResult, proveNeverStartedLedger, providerName, publicSummary, registryLock, repository, run, sandboxSource, secretCollector, sha256 } from "./transaction-fixture.mjs";
+import { absenceArgs, cachedDockerfile, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, failureSummary, installedContext, integrity, mockAgent, nodeImage, oneResult, proveNeverStartedLedger, providerName, publicSummary, registryLock, repository, run, sandboxSource, secretCollector, sha256 } from "./transaction-fixture.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
 
 const version = "0.17.1", bytes = Buffer.from("exact unpublished provider bytes");
@@ -94,6 +94,76 @@ test("failed validation children expose only fixed operation diagnostics, never 
     assert.equal(JSON.parse(publicSummary(failure, [secret, "unix:///private-endpoint"])).child.reason, "permission");
     return true;
   });
+});
+
+test("absence checks return only engine identity, not a Postgres fixture's private environment", async (t) => {
+  const secret = "private-postgres-fixture-password";
+  const item = { Id: "a".repeat(64), Name: "eden-fixture-volume", Config: { Labels: {}, Env: ["POSTGRES_PASSWORD=" + secret] } };
+  const engine = await fixtureEngine(t, { item });
+  const full = await engine.invoke(["container", "inspect", engine.id]);
+  assert.equal(full.exit, 0); assert.ok(full.stdout.includes(secret));
+  for (const [kind, expected] of [["container", item.Id], ["volume", item.Name], ["network", item.Id], ["image", item.Id]]) {
+    const result = await engine.invoke(absenceArgs(kind, kind === "volume" ? item.Name : item.Id));
+    assert.equal(result.exit, 0); assert.deepEqual(JSON.parse(result.stdout), [expected]);
+    assert.doesNotMatch(result.stdout + result.stderr, /private-postgres-fixture-password/u);
+  }
+});
+
+test("driver refusal diagnostics preserve stable codes and failed checks without messages, selectors or output", () => {
+  const secret = "private-driver-refusal-detail";
+  const value = { command: "eden preflight", ok: false, error: { code: "EVE_BUILD_FAILED", message: secret, remediation: secret },
+    name: secret, candidate: { snapshotRoot: secret }, checks: [{ id: "VAL-BUILD-001", status: "failed", reason: secret },
+      { id: "VAL-SEC-001", status: "passed" }, { id: secret, status: "blocked" }] };
+  const summary = driverSummary(value);
+  assert.deepEqual(JSON.parse(publicSummary(summary, [secret])), { command: "eden preflight", ok: false, code: "EVE_BUILD_FAILED",
+    failedChecks: [{ id: "VAL-BUILD-001", status: "failed" }] });
+  assert.deepEqual(driverSummary({ ...value, command: secret, error: { code: secret }, checks: [] }),
+    { command: "unknown", ok: false, code: null, failedChecks: [] });
+});
+
+test("arm64 proof setup pulls and executes exact amd64 Eve, then restores a verified native helper image", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "tx-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bin = join(root, "bin"), home = join(root, "home"), calls = join(root, "calls.ndjson"), state = join(root, "state.json");
+  await mkdir(bin); await mkdir(home);
+  await writeFile(state, JSON.stringify({ architecture: "arm64", exists: false }));
+  const executable = join(bin, "docker"), id = "c".repeat(64), amd64 = "sha256:" + "a".repeat(64);
+  await writeFile(executable, `#!${process.execPath}
+import fs from "node:fs";
+const path=${JSON.stringify(state)},s=JSON.parse(fs.readFileSync(path)),raw=process.argv.slice(2),a=raw[0]==="--host"?raw.slice(2):raw;
+fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(a)+"\\n");
+const out=value=>console.log(JSON.stringify(value)),missing=()=>{process.stderr.write("No such container\\n");process.exitCode=1};
+if(a[0]==="context")out([{Endpoints:{docker:{Host:"unix:///fixture-only"}}}]);
+else if(a[0]==="info")out({ID:"fixture-engine",OSType:"linux",ServerVersion:"28.0.4",Architecture:"aarch64",CgroupVersion:"2"});
+else if(a[0]==="network")out([{IPAM:{Config:[{Gateway:"192.0.2.1"}]}}]);
+else if(a[0]==="pull"){s.architecture=a.includes("--platform")?a[a.indexOf("--platform")+1].split("/")[1]:"arm64";console.log("pulled")}
+else if(a[0]==="image")out([{Id:s.architecture==="amd64"?${JSON.stringify(amd64)}:"sha256:"+"b".repeat(64),Architecture:s.architecture,Os:"linux"}]);
+else if(a[0]==="create"){
+ if(s.architecture!=="amd64"||!a.includes(${JSON.stringify(amd64)})){process.stderr.write("image does not match the specified platform");process.exitCode=1}
+ else{s.exists=true;s.name=a[a.indexOf("--name")+1];s.labels=Object.fromEntries(a.flatMap((v,i)=>a[i-1]==="--label"?[v.split("=")]:[]));console.log(${JSON.stringify(id)})}
+}else if(a[0]==="container"&&a[1]==="inspect"){
+ if(!s.exists)missing();else if(a.includes("--format"))out(${JSON.stringify(id)});
+ else out([{Id:${JSON.stringify(id)},Name:"/"+s.name,Config:{Labels:s.labels},State:{Running:false,ExitCode:0}}])
+}else if(a[0]==="container"&&a[1]==="rm"){s.exists=false;console.log(${JSON.stringify(id)})}
+else if(a[0]==="start"||a[0]==="update"){}
+else{process.stderr.write("fixture stops after verified image setup");process.exitCode=1}
+fs.writeFileSync(path,JSON.stringify(s));
+`, { mode: 0o700 });
+  const preload = join(root, "linux-arm64.mjs"), output = join(root, "summary.json");
+  await writeFile(preload, 'import process from "node:process";Object.defineProperty(process,"platform",{value:"linux"});Object.defineProperty(process,"arch",{value:"arm64"});\n');
+  await writeFile(join(root, "fixture.json"), JSON.stringify({ root, home, providerVersion: version }));
+  const result = await run(process.execPath, ["--import", preload, fileURLToPath(new URL("./transaction.mjs", import.meta.url)), "run", root, "lifecycle", output], {
+    env: { PATH: bin + ":" + process.env.PATH, HOME: home, GITHUB_ACTIONS: "true", EDEN_TRANSACTION_ISOLATED_RUNNER: "1" } });
+  assert.equal(result.exit, 1);
+  const summary = JSON.parse(await readFile(output, "utf8"));
+  assert.equal(summary.error.phase, "engine-foreign-control", JSON.stringify(summary.error));
+  assert.equal(summary.error.child.operation, "volume:create"); assert.equal(summary.cleanup.ok, true);
+  const commands = (await readFile(calls, "utf8")).trim().split("\n").map(JSON.parse);
+  assert.deepEqual(commands.filter((args) => args[0] === "pull" && args.includes(nodeImage)),
+    [["pull", "--platform", "linux/amd64", nodeImage], ["pull", "--platform", "linux/arm64", nodeImage]]);
+  const create = commands.find((args) => args[0] === "create");
+  assert.ok(create.includes(amd64)); assert.equal(create[create.indexOf("--platform") + 1], "linux/amd64");
+  assert.equal(JSON.parse(await readFile(state, "utf8")).architecture, "arm64");
 });
 
 test("cache fixture retains both production install commands and validates the registry pin twice", () => {

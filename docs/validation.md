@@ -205,7 +205,11 @@ workflow, with the exact commit SHA as `ref`. It runs lifecycle and
 deploy/update/destroy crash lanes on disposable Linux amd64 and arm64
 runners with Engine 28 and cgroup v2. Native helper images use the runner's
 architecture. The existing amd64 Eve image uses pinned emulation on arm64.
-Only a sanitized summary is retained.
+The fixture pulls and verifies amd64 before its emulation control, then
+restores and verifies the native helper image on arm64.
+Only a sanitized summary is retained. Failures retain stable CLI codes,
+failed check IDs and fixed child-operation diagnostics, not raw child
+arguments or output.
 
 The proof stages the exact packed CLI and unpublished provider in a
 private offline npm cache. The project still uses the exact public
