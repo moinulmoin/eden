@@ -671,6 +671,45 @@ An unresolved create remains an intent in the offline snapshot.
 The offline reader refuses staged ledger writes. A restarting broker
 preserves them and starts fenced from the validated committed records.
 
+The internal deployer stores a separate version 2 journal. It authorizes
+mutation from full local creation receipts and exact name, ID,
+configuration and consumer checks, not labels. A missing create receipt
+quarantines the object. The deployer does not use the broker's own create
+recovery path to adopt a fixed resource. The local mutation lock and the
+stopped daemon reservation are never reclaimed automatically.
+
+Eve has no sandbox data or IPC mount and no daemon socket. Only the
+broker has the daemon socket and the read-write ledger. The proxy is the
+only IPC writer; workers mount that exact birth read-only with NoCopy.
+Updates stop old writers before attaching a new broker or rotating IPC.
+The standalone preflight creates only scoped disposable helpers and never
+admits a production broker or migrates the real database.
+It holds the project lock while preparing. An interrupted capacity helper
+or scratch volume blocks later preparation; destroy uses its exact saved
+receipt, including the volume birth, or refuses when ownership is unknown.
+
+The compiled-root canary runs in the exact serving Eve container. Its two
+random session identities and witness nonces stay in memory and stdin.
+The journal contains their hashes, candidate digests, epochs and fixed
+verdicts, not session IDs, state, file bytes, endpoints or credentials.
+The gateway positive-control helper uses host networking only to bind a
+specific numeric bridge address. It has no mounts, daemon socket or app
+environment and is removed before promotion. Workers never receive this
+exception.
+
+Runtime env files cannot supply `EDEN_SANDBOX_*` or `EVE_DEV` in this mode.
+The deployer injects the broker URL and fresh generation bearer after the
+build. The builder gets neither. Cloudflare and the public JustBash path
+keep their existing env handling.
+
+Destroy seals a complete, permission-restricted ledger snapshot before
+session deletion. It cross-checks the finite removal set with immutable
+creation receipts and snapshot rows. Opaque workspace births are private
+evidence, not public output. Pending ledger writes, unknown consumers or
+unproved births block deletion. Tombstones survive until every other
+owned object is absent and the ledger itself can be removed last. No
+automatic rollback follows quiescence or migration.
+
 ## AWS template security boundary (internal)
 
 The AWS target is in development and is not available in a released Eden yet.

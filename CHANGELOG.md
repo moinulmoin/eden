@@ -16,6 +16,11 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - Use the packed relay for broker-created workers in HTTPS modes. Workers
   retry relay startup refusals and keep their workspace if the proxy stays
   unavailable. The `none` mode still has no relay or network route.
+- Add an internal sandbox deployment transaction and a canary loaded from
+  Eve's compiled root binding. Updates retain workspaces, the database and
+  origin. Exact receipts fence interrupted work; offline destroy removes
+  the ledger last. Public CLI selection is still disabled.
+
 - Add a dispatch-only AWS Emulator check for the internal AWS provider. It
   runs the identity pin, network reads, names-free inspection, deploy up to
   the connectivity job, and destroy against a pinned AWS Emulator in Docker,

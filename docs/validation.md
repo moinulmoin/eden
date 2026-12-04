@@ -200,6 +200,19 @@ cleanup after ending or killing a waiting worker.
 The separate `sandbox-measure` suite uses a temporary direct bridge for
 tool timings. It does not prove proxy policy.
 
+The internal transaction proof uses `sandbox-transaction` in the same
+workflow, with the exact commit SHA as `ref`. It runs lifecycle and
+deploy/update/destroy crash lanes on disposable Linux amd64 and arm64
+runners with Engine 28 and cgroup v2. Native helper images use the runner's
+architecture. The existing amd64 Eve image uses pinned emulation on arm64.
+Only a sanitized summary is retained.
+
+The proof stages the exact packed CLI and unpublished provider in a
+private offline npm cache. The project still uses the exact public
+registry-shaped provider pin and unchanged frozen installs. It exercises
+the internal policy argument; it does not enable a public selector.
+Do not run this fault harness against the shared Mac engine.
+
 ## Live check on Cloudflare
 
 Run this before a release that changes deploy, update, destroy, runtime, or

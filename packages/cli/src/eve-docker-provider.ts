@@ -51,14 +51,21 @@ import { revalidateEveRuntimeCandidate } from "./eve-runtime-image.js";
 import { EveRuntimeConfigError } from "./eve-runtime-config.js";
 import { EveCliError, type EveCliEnvironment } from "./eve.js";
 
-export interface DockerDeployment {
+interface DockerDeploymentBase {
   readonly status: "deployed";
   readonly origin: string;
   readonly container: { readonly id: string; readonly name: string };
-  readonly volume: { readonly name: string; readonly mount: typeof DOCKER_SESSIONS };
   readonly network: { readonly id: string; readonly name: string };
   readonly imageId: string;
 }
+
+export type DockerDeployment = DockerDeploymentBase & (
+  | { readonly volume: { readonly name: string; readonly mount: typeof DOCKER_SESSIONS }; readonly sandbox?: never }
+  | { readonly volume?: never; readonly sandbox: {
+    readonly provider: "eden-docker"; readonly protocol: 1; readonly egress: "none" | "registries" | "public";
+    readonly workerImageId: string;
+  } }
+);
 
 interface DockerResult<Command extends string> {
   readonly command: Command;

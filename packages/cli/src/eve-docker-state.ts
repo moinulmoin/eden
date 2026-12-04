@@ -141,6 +141,11 @@ async function optionalFile(path: string): Promise<Record<string, unknown> | und
 }
 
 function readIntent(data: Record<string, unknown>, root: string, selector: DockerSelector, engineId: string): DockerIntent {
+  if (data.schemaVersion === 2 && typeof data.sandbox === "object" && data.sandbox !== null &&
+    (data.sandbox as { readonly provider?: unknown }).provider === "eden-docker") {
+    throw dockerFailure("EVE_DOCKER_SANDBOX_SWITCH", "The recorded target uses the internal Linux sandbox, not JustBash.",
+      "Use a fresh --name and a dedicated Postgres database; live sandbox or egress changes are not supported.");
+  }
   const { instance, releaseId, inheritedNetworkId, requestedPort, priorGenerationId, priorContainerId } = data;
   const inherited = priorGenerationId !== null;
   if (
@@ -274,14 +279,15 @@ export async function readDockerHistory(
   return { records, current, pointer };
 }
 
-export async function dockerApplyProbeReferences(record: DockerRecord): Promise<readonly {
+export async function dockerApplyProbeReferences(record: { readonly root: string; readonly intent: Pick<DockerIntent, "reservationNonce" | "engineId"> },
+  roles: readonly string[] = ["connectivity-network", "migration-network", "connectivity", "migration"]): Promise<readonly {
   readonly kind: "container" | "network";
   readonly name: string;
   readonly id?: string;
 }[]> {
   const { root, intent } = record;
   const references = [];
-  for (const role of ["connectivity-network", "migration-network", "connectivity", "migration"]) {
+  for (const role of roles) {
     const kind = role.endsWith("-network") ? "network" as const : "container" as const;
     const name = dockerProbeResourceName(intent.reservationNonce, role);
     const planned = await optionalFile(join(root, `probe-${role}-intent.json`));

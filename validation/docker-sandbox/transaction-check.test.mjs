@@ -1,0 +1,569 @@
+import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import { constants } from "node:fs";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { stripTypeScriptTypes } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL, URL } from "node:url";
+import { Script } from "node:vm";
+import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transaction-control.mjs";
+import { driverArguments } from "./transaction-driver.mjs";
+import { cachedDockerfile, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalTar, cleanImage, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, installedContext, integrity, mockAgent, nodeImage, oneResult, proveNeverStartedLedger, providerName, publicSummary, registryLock, repository, run, sandboxSource, secretCollector, sha256 } from "./transaction-fixture.mjs";
+import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
+
+const version = "0.17.1", bytes = Buffer.from("exact unpublished provider bytes");
+const productionRoot = process.env.EDEN_TRANSACTION_PRODUCTION_ROOT ?? repository;
+const file = "file:/private/packed-provider.tgz";
+const manifest = { private: true, dependencies: { [providerName]: file, eve: "1.7.0" } };
+const lock = { lockfileVersion: 3, packages: { "": { dependencies: { ...manifest.dependencies } },
+  [`node_modules/${providerName}`]: { version, resolved: file, integrity: integrity(bytes), dependencies: { undici: "7.30.2" } },
+  "node_modules/eve": { version: "1.7.0", integrity: "untouched", resolved: "https://registry.npmjs.org/eve/-/eve-1.7.0.tgz" } } };
+
+async function fixtureEngine(t, properties = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-transaction-proxy-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const statePath = join(root, "engine-state.json"), calls = join(root, "calls.ndjson"), received = join(root, "received-digest"), execReceived = join(root, "received-exec.json"), createReceived = join(root, "received-create.json");
+  const id = "a".repeat(64);
+  const mount = { Type: "volume", Name: "eden-fixture-ledger", Source: "eden-fixture-ledger", Destination: "/var/lib/eden-sandbox", RW: false };
+  const item = { Id: id, Config: { Labels: { "dev.eden.role": "probe", "dev.eden.probe-job": "sandbox-disk", "dev.eden.name": "example" } },
+    Mounts: [mount], HostConfig: { Mounts: [{ Type: "volume", Source: mount.Name, Target: mount.Destination, ReadOnly: true, VolumeOptions: { NoCopy: true } }] }, State: { Running: false } };
+  const state = { item, containers: {}, output: '{"version":1,"minBytes":1073741824,"minInodes":16384}\n', imageId: "sha256:" + "b".repeat(64),
+    archive: canonicalTar([["layer.tar", Buffer.from("public-synthetic-image-layer")]]).toString("base64"),
+    verdict: { version: 1, ok: false, code: "EVE_DOCKER_SANDBOX_PROBE", stage: "load", cleanup: "not-opened" }, ...properties };
+  await writeFile(statePath, JSON.stringify(state));
+  const executable = join(root, "engine.mjs");
+  await writeFile(executable, `#!/usr/bin/env node
+import fs from 'node:fs';import{createHash}from'node:crypto';
+const path=${JSON.stringify(statePath)},c=JSON.parse(fs.readFileSync(path)),a=process.argv.slice(2),op=a[2],ref=a.at(-1);
+fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(a.slice(2,4))+'\\n');
+if(a[3]==='inspect'){
+const item=c.containers[ref]??c.item,f=a.indexOf('--format');
+if(f<0)console.log(JSON.stringify([item]));else{
+const fields=[...a[f+1].matchAll(/{{json \\.([^}]+)}}/g)].map(x=>x[1]);
+console.log(JSON.stringify(fields.map(p=>p.split('.').reduce((v,k)=>v?.[k],item))))}
+}else if(op==='build'){const b=fs.readFileSync(0);fs.writeFileSync(${JSON.stringify(received)},createHash('sha256').update(b).digest('hex'));console.log(c.imageId)}
+else if(op==='create'){fs.writeFileSync(${JSON.stringify(createReceived)},JSON.stringify(a.slice(2)));console.log(c.item.Id)}
+else if(op==='rm'){delete c.containers[ref];fs.writeFileSync(path,JSON.stringify(c))}
+else if(op==='image'&&a[3]==='save')process.stdout.write(Buffer.from(c.archive,'base64'));
+else if(op==='start')process.stdout.write(c.output);
+else if(op==='exec'){fs.writeFileSync(${JSON.stringify(execReceived)},JSON.stringify({args:a,stdin:fs.readFileSync(0,'utf8')}));if(a.includes(${JSON.stringify(canaryHelper)}))process.stdout.write(JSON.stringify(c.verdict)+'\\n')}
+else if(op==='update'||op==='kill'){
+const item=c.containers[ref]??c.item;if(op==='kill')item.State.Running=false;else item.HostConfig={...item.HostConfig,RestartPolicy:{Name:'no'}};fs.writeFileSync(path,JSON.stringify(c));
+}else process.exitCode=2;
+`);
+  await chmod(executable, 0o700);
+  const config = { executable, socket: "unix:///fixture-not-a-daemon", envFiles: [], fixture: join(root, "fixture.json"),
+    plan: join(root, "plan.json"), fired: join(root, "fired.json"), journal: join(root, "events.ndjson") };
+  const configPath = join(root, "config.json");
+  await writeFile(configPath, JSON.stringify(config)); await writeFile(config.fixture, JSON.stringify({ dist: join(root, "dist") }));
+  const invoke = async (args, input, fault) => {
+    await rm(config.fired, { force: true });
+    await writeFile(config.plan, JSON.stringify({ call: "fixture", name: "example", fault }));
+    return run(process.execPath, [new URL("./transaction-proxy.mjs", import.meta.url).pathname, configPath, "--host", config.socket, ...args], {
+      env: { PATH: process.env.PATH, EDEN_SANDBOX_BROKER_TOKEN: "private-synthetic-wrapper-scan-needle" }, input });
+  };
+  return { root, state, statePath, config, configPath, id, calls, received, execReceived, createReceived, invoke };
+}
+
+test("registry staging changes only specs and resolved, preserving the exact tarball integrity", () => {
+  const result = registryLock(manifest, lock, version, bytes);
+  assert.equal(result.manifest.dependencies[providerName], version);
+  assert.equal(result.lock.packages[""].dependencies[providerName], version);
+  assert.equal(result.lock.packages[`node_modules/${providerName}`].resolved, canonicalProvider(version));
+  assert.equal(result.lock.packages[`node_modules/${providerName}`].integrity, integrity(bytes));
+  assert.equal(manifest.dependencies[providerName], file);
+  assert.deepEqual(result.lock.packages["node_modules/eve"], lock.packages["node_modules/eve"]);
+  assert.throws(() => registryLock(manifest, lock, version, Buffer.from("different bytes")), /SHA-512/u);
+  assert.throws(() => registryLock(manifest, lock, "0.17.2", bytes), /exact approved provider/u);
+});
+
+test("cache fixture retains both production install commands and validates the registry pin twice", () => {
+  const source = `FROM example AS builder
+WORKDIR /workspace
+RUN npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/
+RUN test "$(sha256sum package-lock.json | cut -d ' ' -f1)" = "abc"
+FROM builder AS runtime-deps
+RUN npm ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/ --omit=dev
+RUN test "$(sha256sum package-lock.json | cut -d ' ' -f1)" = "abc"
+`;
+  const result = cachedDockerfile(source, { providerVersion: version, providerIntegrity: integrity(bytes) });
+  assert.ok(result.includes("ENV npm_config_offline=true"));
+  assert.equal(result.split("COPY --from=eden-validation-npm").length, 2);
+  for (const line of source.trim().split("\n")) assert.ok(result.includes(line));
+  assert.equal(result.split("RUN node -e ").length, 3);
+  assert.ok(result.includes(canonicalProvider(version)));
+  assert.throws(() => cachedDockerfile(source.replace(" --omit=dev", ""), { providerVersion: version }), /false|assertion/iu);
+});
+
+test("the recovery command has the exact documented parser and rejects duplicate selectors", () => {
+  assert.deepEqual(driverArguments(["destroy", "--project", "/private/project", "--environment", "preview", "--name", "example"]),
+    { command: "destroy", project: "/private/project", environment: "preview", name: "example", validationMode: "real" });
+  assert.throws(() => driverArguments(["destroy", "--project", "/private/project", "--name", "a", "--name", "b"]), /repeat/u);
+  assert.throws(() => driverArguments(["destroy", "--project", "/private/project", "--name", "a", "--environment", "preview", "--environment", "preview"]), /repeat/u);
+  assert.throws(() => driverArguments(["destroy", "--project", "/private/project", "--name", "a", "--sandbox", "docker"]));
+  assert.throws(() => driverArguments(["destroy", "--project", "/private/project", "--name", "a", "--validation-mode", "unknown"]), /real or legacy/u);
+  assert.throws(() => driverArguments(["destroy", "--project", "/private/project", "--name", "a", "--validation-mode", "legacy", "--validation-mode", "real"]), /repeat/u);
+});
+
+test("the validation driver keeps installed real policy and dispatches explicit legacy deploy and destroy with exactly four arguments", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-transaction-driver-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dist = join(root, "dist"), project = join(root, "project"), installedVersion = "0.17.24-fixture";
+  await mkdir(dist); await mkdir(project);
+  await writeFile(join(root, "package.json"), JSON.stringify({ name: "@moinulmoin/eden", version: installedVersion, type: "module" }));
+  await writeFile(join(dist, "eve.js"), "export function parseEveArguments(args) { return { args }; }\n");
+  await writeFile(join(dist, "eve-docker-command.js"), `export async function runEveDockerCommand(...args) {
+    const [invocation,cwd,stdout,,options]=args;
+    stdout(JSON.stringify({argv:invocation.args,cwd,argumentCount:args.length,policy:options?.sandboxPolicy??null}));
+    return {error:undefined};
+  }\n`);
+  const driver = fileURLToPath(new URL("./transaction-driver.mjs", import.meta.url));
+  for (const [command, validationMode] of [["deploy", undefined], ["deploy", "real"], ["deploy", "legacy"], ["destroy", "legacy"], ["destroy", "real"]]) {
+    const result = await run(process.execPath, [driver, command, "--project", project, "--name", "example", "--dist", dist,
+      ...(validationMode ? ["--validation-mode", validationMode] : [])], {
+      env: { ...process.env, EDEN_DOCKER_SANDBOX: validationMode === "legacy" ? "real" : "legacy" },
+    });
+    assert.equal(result.exit, 0); assert.equal(result.signal, null); assert.equal(result.stderr, "");
+    const output = JSON.parse(result.stdout);
+    assert.deepEqual(output.argv, [command, "--target", "docker", "--project", project, "--env", "preview", "--name", "example", "--json"]);
+    assert.equal(output.cwd, project);
+    assert.equal(output.argumentCount, validationMode === "legacy" ? 4 : 5);
+    assert.deepEqual(output.policy, validationMode === "legacy" ? null : { target: "docker", dockerProviderVersion: installedVersion });
+  }
+});
+
+test("output verification refuses extra JSON, false exit success, arrays, and missing remediation", () => {
+  const value = { command: "eden deploy", target: "docker", environment: "preview", name: "example", ok: true, checks: [], warnings: [] };
+  const result = { exit: 0, signal: null, stdout: JSON.stringify(value) };
+  assert.deepEqual(oneResult(result, "deploy", "example"), value);
+  assert.throws(() => oneResult({ ...result, stdout: result.stdout + "\n{}" }, "deploy", "example"));
+  assert.throws(() => oneResult({ ...result, exit: 1 }, "deploy", "example"));
+  assert.throws(() => oneResult({ ...result, stdout: "[]" }, "deploy", "example"));
+  assert.throws(() => oneResult({ ...result, exit: 1, stdout: JSON.stringify({ ...value, ok: false, error: { code: "REFUSED" } }) }, "deploy", "example"));
+});
+
+test("BUSY is lock safety, never reported as resumed recovery", () => {
+  assert.equal(recoveryResult({ ok: true }), "completed");
+  assert.equal(recoveryResult({ ok: false, error: { code: "EVE_DEPLOY_BUSY", remediation: "Resolve the exact lock and reservation, then run node validation/docker-sandbox/transaction-driver.mjs destroy." } }), "lock-refusal");
+  assert.throws(() => recoveryResult({ ok: false, error: { code: "EVE_DEPLOY_BUSY", remediation: "Retry." } }), /internal destroy/u);
+});
+
+test("ledger-last destroy permits only its creation-receipted reservation release", async (t) => {
+  const id = "a".repeat(64), receipt = { event: "resource", kind: "container", role: "reservation", id, name: "eden-fixture-reservation", labels: {
+    "dev.eden.manager": "eden", "dev.eden.role": "reservation", "dev.eden.name": "example", "dev.eden.reservation": "b".repeat(32),
+  } };
+  const ledger = { event: "checkpoint", when: "after", key: "engine:volume:rm:ledger", exit: 0 };
+  const release = { event: "checkpoint", key: "engine:rm:reservation", ref: id };
+  const fixture = await fixtureEngine(t);
+  fixture.state.item = { Id: id, Name: "/" + receipt.name, Config: { Labels: receipt.labels } };
+  await writeFile(fixture.statePath, JSON.stringify(fixture.state));
+  await writeFile(fixture.config.journal, [receipt, ledger].map((event) => JSON.stringify(event)).join("\n") + "\n");
+  assert.equal((await fixture.invoke(["rm", id])).exit, 0);
+  const events = (await readFile(fixture.config.journal, "utf8")).trim().split("\n").map(JSON.parse);
+  assert.equal(events.at(-1).ref, id);
+  assert.doesNotThrow(() => assertLedgerLast(events, "example"));
+  for (const key of ["engine:rm:worker", "engine:volume:rm:workspace", "engine:volume:rm:ledger", "engine:network:rm:control", "engine:container:rm:service"]) {
+    assert.throws(() => assertLedgerLast([...events, { ...release, key, when: "before" }], "example"), /last non-image target deletion/u);
+  }
+  assert.throws(() => assertLedgerLast(events.slice(1), "example"), /exact target creation receipt/u);
+  assert.throws(() => assertLedgerLast([receipt, ledger, { ...release, ref: "c".repeat(64), when: "before" }], "example"), /exact target creation receipt/u);
+  assert.throws(() => assertLedgerLast(events, "different-target"), /exact target creation receipt/u);
+  assert.throws(() => assertLedgerLast([...events, { ...release, when: "before" }], "example"), /not be repeated/u);
+});
+
+test("checkpoints cover evidence only, not source snapshots or copied runtime dependencies", () => {
+  const root = "/private/project/.eden/eve-deploy/providers/docker/targets/preview-example";
+  assert.equal(normalizedEvidence(root + "/generations/docker-abc/quiesce-verified.json"), "generation/quiesce-verified.json");
+  assert.equal(normalizedEvidence(root + "/destroys/nonce/ledger-snapshot.ndjson"), "destroys/ledger-snapshot.ndjson");
+  assert.equal(normalizedEvidence(root + "/CURRENT"), "CURRENT");
+  assert.equal(normalizedEvidence(root + "/generations/docker-abc"), "directory/generations");
+  assert.equal(normalizedEvidence(root + "/generations/docker-abc/snapshot/package.json"), undefined);
+});
+
+test("embedded effective-state, DNS, and raw-network programs parse before a real engine run", () => {
+  for (const source of [workerState, dnsWitness, gatewayWitness("172.18.0.1"), positiveControls([{ host: "172.18.0.2", port: 8080 }])]) new Script(source);
+  for (const command of [connectPolicy(["private.test:443"], [403]), rawWorkerProbe([{ host: "172.18.0.2", port: 8080 }]), relayAbsent]) {
+    assert.match(command, /^node -e '/u);
+    new Script(command.slice(9, -1).replaceAll("'\\''", "'"));
+  }
+});
+
+test("a repeated public command issues a fresh real tool call instead of replaying an old result", () => {
+  const source = mockAgent.split("\n").filter((line) => !line.startsWith("import ")).join("\n").replace("export default ", "const agent = ") + "\nagent";
+  const agent = new Script(source).runInNewContext({ createHash, Buffer, defineAgent: (value) => value, mockModel: (value) => value });
+  const lastUserMessage = "eden-proof-exec:" + Buffer.from("printf repeated").toString("base64");
+  const first = agent.model({ lastUserMessage, toolResults: [], userMessageCount: 1 }).toolCalls[0];
+  assert.equal(first.input.command, "printf repeated");
+  const old = { id: first.id, output: { exitCode: 0 } };
+  const second = agent.model({ lastUserMessage, toolResults: [old], userMessageCount: 2 }).toolCalls[0];
+  assert.notEqual(second.id, first.id);
+  assert.equal(agent.model({ lastUserMessage, toolResults: [old, { id: second.id, output: { exitCode: 0 } }], userMessageCount: 2 }).text, '{"exitCode":0}');
+});
+
+test("the engine wrapper forwards real stdin and sends generated token needles only over private IPC", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "eden-transaction-ipc-"));
+  const needles = [], token = randomBytes(32).toString("hex");
+  const socket = join(scratch, "secret.sock"), collector = await secretCollector(socket, needles);
+  try {
+    const executable = join(scratch, "engine.mjs"), id = "a".repeat(64);
+    await writeFile(executable, `#!/usr/bin/env node\nimport fs from 'node:fs';if(process.argv.includes('inspect'))console.log(JSON.stringify([{Id:'${id}',Config:{Labels:{'dev.eden.role':'broker'}}}]));else process.stdout.write(fs.readFileSync(0));\n`);
+    await chmod(executable, 0o700);
+    const config = { executable, socket: "unix:///fixture-not-a-daemon", secretSocket: socket, envFiles: [],
+      plan: join(scratch, "plan.json"), fired: join(scratch, "fired.json"), journal: join(scratch, "events.ndjson") };
+    const path = join(scratch, "config.json");
+    await writeFile(path, JSON.stringify(config)); await writeFile(config.plan, '{"call":"stdin-check"}\n');
+    const result = await run(process.execPath, [new URL("./transaction-proxy.mjs", import.meta.url).pathname, path,
+      "--host", config.socket, "exec", id, "node", "/opt/eden-sandbox/admin.mjs", "status"], {
+      env: { PATH: process.env.PATH, EDEN_SANDBOX_BROKER_TOKEN: token }, input: "bounded-public-admin-input\n" });
+    assert.equal(result.exit, 0); assert.equal(result.stdout, "bounded-public-admin-input\n"); assert.equal(result.stderr, "");
+    assert.ok(needles.includes(token));
+    for (const file of await readdir(scratch)) if (!file.endsWith(".sock")) assert.ok(!(await readFile(join(scratch, file), "utf8")).includes(token));
+  } finally { await new Promise((resolvePromise) => collector.close(resolvePromise)); await rm(scratch, { recursive: true, force: true }); }
+});
+
+test("image archive scanning reads private FD 3 and refuses a secret in a compressed layer", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "eden-transaction-image-"));
+  try {
+    const executable = join(scratch, "save.mjs");
+    for (const payload of ["clean-layer", "private-synthetic-image-needle"]) {
+      const archive = await run("python3", ["-c", "import base64,gzip,io,sys,tarfile; data=gzip.compress(sys.argv[1].encode()); b=io.BytesIO(); t=tarfile.open(fileobj=b,mode='w'); i=tarfile.TarInfo('layer.tar.gz'); i.size=len(data); t.addfile(i,io.BytesIO(data)); t.close(); print(base64.b64encode(b.getvalue()).decode())", payload]);
+      assert.equal(archive.exit, 0);
+      await writeFile(executable, `#!/usr/bin/env node\nprocess.stdout.write(Buffer.from(${JSON.stringify(archive.stdout.trim())},'base64'));\n`);
+      await chmod(executable, 0o700);
+      const check = cleanImage(executable, "unix:///fixture-not-a-daemon", "sha256:" + "a".repeat(64), ["private-synthetic-image-needle"], process.env);
+      if (payload === "clean-layer") await check;
+      else await assert.rejects(check, /secret appeared/u);
+    }
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+});
+
+test("the file fault fixture really dies before and after CURRENT rename", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "eden-transaction-check-"));
+  try {
+    const target = join(scratch, ".eden/eve-deploy/providers/docker/targets/preview-example");
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(target, { recursive: true });
+    const source = join(target, ".CURRENT-test"), destination = join(target, "CURRENT");
+    const config = { plan: join(scratch, "plan.json"), fired: join(scratch, "fired.json"), journal: join(scratch, "events.ndjson") };
+    const configPath = join(scratch, "config.json");
+    await writeFile(configPath, JSON.stringify(config));
+    const program = join(scratch, "child.mjs");
+    await writeFile(program, `import fs from 'node:fs/promises'; await fs.rename(${JSON.stringify(source)},${JSON.stringify(destination)});`);
+    for (const when of ["before", "after"]) {
+      await rm(config.fired, { force: true }); await rm(destination, { force: true }); await writeFile(source, "staged-pointer");
+      await writeFile(config.plan, JSON.stringify({ call: when, fault: { key: "file:rename:CURRENT", ordinal: 1, when, action: "crash" } }));
+      const result = await run(process.execPath, ["--import", new URL("./transaction-crash.mjs", import.meta.url).pathname, program], { env: { ...process.env, EDEN_TRANSACTION_CONTROL: configPath } });
+      assert.equal(result.signal, "SIGKILL");
+      assert.equal((await readFile(config.fired, "utf8")).includes('"when":"' + when + '"'), true);
+      if (when === "after") assert.equal(await readFile(destination, "utf8"), "staged-pointer");
+      else await assert.rejects(readFile(destination));
+    }
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+});
+
+test("directory fsync has independently fired before and after SIGKILL checkpoints", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "eden-transaction-sync-"));
+  try {
+    const { mkdir } = await import("node:fs/promises");
+    const target = join(scratch, ".eden/eve-deploy/providers/docker/targets/preview-example");
+    await mkdir(target, { recursive: true });
+    const config = { plan: join(scratch, "plan.json"), fired: join(scratch, "fired.json"), journal: join(scratch, "events.ndjson") };
+    const configPath = join(scratch, "config.json"), program = join(scratch, "child.mjs");
+    await writeFile(configPath, JSON.stringify(config));
+    await writeFile(program, `import fs from 'node:fs/promises';const h=await fs.open(${JSON.stringify(target)},'r');await h.sync();await h.close();`);
+    for (const when of ["before", "after"]) {
+      await rm(config.fired, { force: true });
+      await writeFile(config.plan, JSON.stringify({ call: when, fault: { key: "file:sync:directory/target", ordinal: 1, when, action: "crash" } }));
+      const result = await run(process.execPath, ["--import", new URL("./transaction-crash.mjs", import.meta.url).pathname, program], { env: { ...process.env, EDEN_TRANSACTION_CONTROL: configPath } });
+      assert.equal(result.signal, "SIGKILL");
+      assert.equal(JSON.parse(await readFile(config.fired, "utf8")).when, when);
+    }
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+});
+
+test("numeric exclusive writable journal handles fire before and after FileHandle.writeFile", async () => {
+  const scratch = await mkdtemp(join(tmpdir(), "eden-transaction-numeric-"));
+  try {
+    const target = join(scratch, ".eden/eve-deploy/providers/docker/targets/preview-example/generations/docker-fixture");
+    await mkdir(target, { recursive: true });
+    const path = join(target, "intent.json"), configPath = join(scratch, "config.json"), program = join(scratch, "writer.mjs");
+    const config = { plan: join(scratch, "plan.json"), fired: join(scratch, "fired.json"), journal: join(scratch, "events.ndjson") };
+    await writeFile(configPath, JSON.stringify(config));
+    for (const access of [constants.O_WRONLY, constants.O_RDWR]) {
+      const flags = access | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
+      await writeFile(program, `import fs from 'node:fs/promises';const h=await fs.open(${JSON.stringify(path)},${flags},0o600);await h.writeFile('private-journal-bytes');await h.sync();await h.close();`);
+      for (const when of ["before", "after"]) {
+        await rm(path, { force: true }); await rm(config.fired, { force: true });
+        await writeFile(config.plan, JSON.stringify({ call: access + when, fault: { key: "file:writeFile:generation/intent.json", ordinal: 1, when, action: "crash" } }));
+        const result = await run(process.execPath, ["--import", new URL("./transaction-crash.mjs", import.meta.url).pathname, program], { env: { ...process.env, EDEN_TRANSACTION_CONTROL: configPath } });
+        assert.equal(result.signal, "SIGKILL");
+        assert.equal(JSON.parse(await readFile(config.fired, "utf8")).when, when);
+        assert.equal(await readFile(path, "utf8"), when === "before" ? "" : "private-journal-bytes");
+      }
+    }
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+});
+
+test("canonical tar stdin is verified, forwarded unchanged, and quiet helper images are recorded and scanned", async (t) => {
+  const fixture = await fixtureEngine(t), dist = join(fixture.root, "dist");
+  for (const context of ["sandbox-docker", "docker-sandbox-egress"]) await mkdir(join(dist, context), { recursive: true });
+  for (const [context, file, source] of [
+    ["sandbox-docker", "worker.Dockerfile", `FROM ${nodeImage} AS init\nFROM ${nodeImage}\n`],
+    ["sandbox-docker", "broker.Dockerfile", `FROM ${nodeImage}\n`],
+    ["sandbox-docker", "worker-init.c", "int main(void){return 0;}\n"],
+    ["sandbox-docker", "relay.mjs", "export const fixture = true;\n"],
+    ["docker-sandbox-egress", "Dockerfile", `FROM ${nodeImage}\n`],
+    ["docker-sandbox-egress", "proxy.mjs", "export const fixture = true;\n"],
+  ]) await writeFile(join(dist, context, file), source);
+  for (const [file, role] of [["worker.Dockerfile", "worker-image"], ["broker.Dockerfile", "broker-image"], ["Dockerfile", "proxy-image"]]) {
+    const expected = await installedContext(dist, file);
+    const args = ["build", "--quiet", "--network", "none", "--platform", "linux/amd64", "--file", file, "--tag", "fixture-image", "--label", "dev.eden.role=" + role, "-"];
+    const result = await fixture.invoke(args, expected.tar);
+    assert.equal(result.exit, 0, result.stderr); assert.equal(result.stdout.trim(), fixture.state.imageId);
+    assert.equal(await readFile(fixture.received, "utf8"), sha256(expected.tar));
+    const events = (await readFile(fixture.config.journal, "utf8")).trim().split("\n").map(JSON.parse);
+    assert.ok(events.some((event) => event.event === "installed-context" && event.dockerfile === file && event.sourceContextDigest === expected.digest && event.installedAssetsVerified));
+    assert.ok(events.some((event) => event.event === "image-built" && event.id === fixture.state.imageId));
+    assert.ok(events.some((event) => event.event === "image-scanned" && event.id === fixture.state.imageId && event.ok));
+    await rm(fixture.received);
+    const changed = Buffer.from(expected.tar); changed[512] ^= 1;
+    const refused = await fixture.invoke(args, changed);
+    assert.notEqual(refused.exit, 0); assert.match(refused.stderr, /differs from its exact installed assets/u);
+    await assert.rejects(readFile(fixture.received));
+  }
+  const privateRoot = await mkdtemp("/tmp/eden-private-"), historical = randomBytes(32).toString("hex");
+  const socket = join(privateRoot, "scanner.sock"), collector = await secretCollector(socket, [historical]);
+  try {
+    fixture.config.secretSocket = socket;
+    await writeFile(fixture.configPath, JSON.stringify(fixture.config));
+    fixture.state.archive = canonicalTar([["layer.tar", Buffer.from(historical)]]).toString("base64");
+    await writeFile(fixture.statePath, JSON.stringify(fixture.state));
+    const expected = await installedContext(dist, "broker.Dockerfile");
+    const refused = await fixture.invoke(["build", "--quiet", "--file", "broker.Dockerfile", "--label", "dev.eden.role=broker-image", "-"], expected.tar);
+    assert.equal(refused.exit, 1); assert.equal(refused.stdout, ""); assert.match(refused.stderr, /runtime secret appeared/u);
+    assert.ok(!(await readFile(fixture.configPath, "utf8")).includes(historical));
+  } finally {
+    await new Promise((resolvePromise) => collector.close(resolvePromise)); await rm(privateRoot, { recursive: true, force: true });
+  }
+});
+
+test("helper disk, corrupt export, and incomplete export faults alter only the public engine response", async (t) => {
+  for (const action of ["disk-low", "ledger-corrupt", "ledger-incomplete"]) {
+    const fixture = await fixtureEngine(t), helper = action === "disk-low" ? "disk" : "inventory";
+    fixture.state.item.Config.Labels["dev.eden.probe-job"] = "sandbox-" + helper;
+    if (helper === "inventory") fixture.state.output = [{ type: "ledger", version: 1 }, { type: "session", row: { hash: "c".repeat(64) } }, { type: "complete", records: 1 }].map((row) => JSON.stringify(row)).join("\n") + "\n";
+    await writeFile(fixture.statePath, JSON.stringify(fixture.state));
+    const result = await fixture.invoke(["start", "--attach", "--interactive", fixture.id], "{}", { key: "engine:start:offline-" + helper + ":probe", ordinal: 1, when: "after", action });
+    assert.equal(JSON.parse(await readFile(fixture.config.fired, "utf8")).action, action);
+    assert.equal(JSON.parse(await readFile(fixture.statePath, "utf8")).output, fixture.state.output);
+    if (action === "disk-low") {
+      assert.equal(result.exit, 1); assert.equal(JSON.parse(result.stdout).error.code, "EVE_DOCKER_SANDBOX_DISK");
+    } else {
+      assert.equal(result.exit, 0);
+      const lines = result.stdout.trim().split("\n");
+      if (action === "ledger-corrupt") assert.throws(() => lines.map(JSON.parse));
+      else assert.ok(lines.every((line) => JSON.parse(line).type !== "complete"));
+    }
+  }
+});
+
+test("helper mount escape and missing-ledger observations do not mount or remove real storage", async (t) => {
+  const fixture = await fixtureEngine(t);
+  const escaped = await fixture.invoke(["container", "inspect", "--format", "[{{json .Mounts}},{{json .HostConfig.Mounts}}]", fixture.id], undefined,
+    { key: "engine:container:inspect:offline-disk:probe", ordinal: 1, when: "after", action: "helper-mount-escape" });
+  assert.equal(escaped.exit, 0);
+  assert.ok(JSON.parse(escaped.stdout).flat().every((mount) => mount.Type === "bind" && mount.Source === "/eden-validation-disallowed"));
+  assert.equal(JSON.parse(await readFile(fixture.statePath, "utf8")).item.Mounts[0].Type, "volume");
+  fixture.state.item = { Name: "eden-fixture-ledger", Labels: { "dev.eden.role": "ledger" }, Driver: "local", Scope: "local" };
+  await writeFile(fixture.statePath, JSON.stringify(fixture.state));
+  const missing = await fixture.invoke(["volume", "inspect", "--format", "[{{json .Name}}]", "eden-fixture-ledger"], undefined,
+    { key: "engine:volume:inspect:ledger", ordinal: 1, when: "after", action: "ledger-missing" });
+  assert.equal(missing.exit, 1); assert.equal(missing.stdout, ""); assert.match(missing.stderr, /No such volume/u);
+  const calls = (await readFile(fixture.calls, "utf8")).trim().split("\n").map(JSON.parse);
+  assert.ok(calls.every(([kind, verb]) => ["container", "volume"].includes(kind) && verb === "inspect"));
+});
+
+test("the exact compiled helper, not the real DNS exec beside it, is selected inside canary evidence", async (t) => {
+  const fixture = await fixtureEngine(t);
+  fixture.state.item.Config.Labels = { "dev.eden.role": "service", "dev.eden.name": "example" };
+  await writeFile(fixture.statePath, JSON.stringify(fixture.state));
+  await writeFile(fixture.config.journal, JSON.stringify({ event: "checkpoint", when: "after", key: "file:writeFile:generation/canary-intent.json" }) + "\n");
+  assert.equal((await fixture.invoke(["exec", fixture.id, "node", "--input-type=module", "-e", "await import('node:dns/promises')"])).exit, 0);
+  assert.equal((await fixture.invoke(["exec", "--interactive", fixture.id, "node", canaryHelper], '{"version":1,"stage":"probe"}')).exit, 0);
+  await appendFile(fixture.config.journal, JSON.stringify({ event: "checkpoint", when: "before", key: "file:writeFile:generation/canary-proof.json" }) + "\n");
+  const events = (await readFile(fixture.config.journal, "utf8")).trim().split("\n").map(JSON.parse);
+  const selected = canaryCheckpoint(events).point;
+  assert.equal(selected.key, "engine:exec:canary:service");
+  assert.equal(events.filter((event) => event.when === "before" && event.key === "engine:exec:service").length, 1);
+  assert.throws(() => canaryCheckpoint([...events.slice(0, -1), selected, events.at(-1)]), /exactly one/u);
+  assert.ok(events.some((event) => event.event === "canary-verdict" && event.ok === false && event.code === "EVE_DOCKER_SANDBOX_PROBE"));
+});
+
+test("broker-down injection kills only the receipted broker, observes green Eve health, then executes the real helper command", async (t) => {
+  const fixture = await fixtureEngine(t), brokerId = "b".repeat(64);
+  fixture.state.containers[fixture.id] = { Id: fixture.id, Config: { Labels: { "dev.eden.role": "service", "dev.eden.name": "example" } }, State: { Running: true } };
+  fixture.state.containers[brokerId] = { Id: brokerId, Config: { Labels: { "dev.eden.role": "broker", "dev.eden.name": "example" } }, State: { Running: true } };
+  await writeFile(fixture.statePath, JSON.stringify(fixture.state));
+  await writeFile(fixture.config.journal, JSON.stringify({ call: "fixture", event: "resource", role: "broker", id: brokerId }) + "\n");
+  const result = await fixture.invoke(["exec", "--interactive", fixture.id, "node", canaryHelper], '{"version":1,"stage":"probe"}',
+    { key: "engine:exec:canary:service", ordinal: 1, when: "before", action: "broker-down" });
+  assert.equal(result.exit, 0); assert.equal(JSON.parse(result.stdout).ok, false);
+  const after = JSON.parse(await readFile(fixture.statePath, "utf8"));
+  assert.equal(after.containers[brokerId].State.Running, false); assert.equal(after.containers[brokerId].HostConfig.RestartPolicy.Name, "no");
+  assert.equal(after.containers[fixture.id].State.Running, true);
+  const calls = (await readFile(fixture.calls, "utf8")).trim().split("\n").map(JSON.parse);
+  assert.equal(calls.filter(([op]) => op === "kill").length, 1); assert.equal(calls.filter(([op]) => op === "exec").length, 2);
+  assert.ok((await readFile(fixture.config.journal, "utf8")).includes('"event":"broker-down-health-green","ok":true'));
+});
+
+test("the unchanged authored literal passes the actual production selection grammar", async () => {
+  const policy = await readFile(join(productionRoot, "packages/cli/src/eve-docker-sandbox-build.ts"), "utf8");
+  const start = policy.indexOf("export function dockerSandboxEgress("), end = policy.indexOf("export function selectDockerSandbox(");
+  assert.ok(start >= 0 && end > start);
+  const context = {};
+  new Script(stripTypeScriptTypes(policy.slice(start, end).replace("export function", "function")) + ";globalThis.select = dockerSandboxEgress;").runInNewContext(context);
+  for (const egress of ["none", "registries", "public"]) assert.equal(context.select(sandboxSource(egress)), egress);
+  assert.equal(context.select(sandboxSource("none").replace("export const environment", 'throw new Error("invalid authored statement");\nexport const environment')), undefined);
+});
+
+test("the wrapper injects the exact-root loader only into a receipted disposable runtime dry-load and forwards its real stdin", async (t) => {
+  const fixture = await fixtureEngine(t);
+  const labels = { "dev.eden.role": "probe", "dev.eden.probe-job": "runtime-boot" };
+  fixture.state.item = { Id: fixture.id, Image: fixture.state.imageId, Name: "/eden-fixture-runtime", Config: { Labels: labels }, State: { Running: true } };
+  await writeFile(fixture.statePath, JSON.stringify(fixture.state));
+  const observed = [{ call: "fixture", event: "resource", kind: "container", role: "probe", id: fixture.id, name: "eden-fixture-runtime", labels },
+    { call: "fixture", event: "image-built", id: fixture.state.imageId }];
+  await writeFile(fixture.config.journal, observed.map((event) => JSON.stringify(event)).join("\n") + "\n");
+  const input = JSON.stringify({ version: 1, stage: "dry-load", build: { metadata: { nodeId: "__root__", bindingSha256: "c".repeat(64) } } });
+  const fault = { key: "engine:exec:dry-load:probe", ordinal: 1, when: "before", action: "dry-load-import" };
+  const result = await fixture.invoke(["exec", "--interactive", fixture.id, "node", canaryHelper], input, fault);
+  assert.equal(result.exit, 0);
+  const forwarded = JSON.parse(await readFile(fixture.execReceived, "utf8"));
+  assert.equal(forwarded.stdin, input);
+  assert.deepEqual(forwarded.args.slice(2), ["exec", "--interactive", fixture.id, "node", "--import", dryLoadImportFault(), canaryHelper]);
+  assert.ok(Buffer.from(dryLoadImportFault().split(",")[1], "base64").toString().includes(JSON.stringify(canaryBinding)));
+  const events = (await readFile(fixture.config.journal, "utf8")).trim().split("\n").map(JSON.parse);
+  assert.ok(events.some((event) => event.event === "dry-load-import-fault" && event.boundRootOnly && event.immutableImageObserved));
+  assert.ok(events.some((event) => event.event === "canary-verdict" && event.inputStage === "dry-load" && event.stage === "load"));
+  await writeFile(fixture.config.journal, "");
+  const unreceipted = await fixture.invoke(["exec", "--interactive", fixture.id, "node", canaryHelper], input, fault);
+  assert.equal(unreceipted.exit, 1); assert.equal(unreceipted.stdout, "");
+});
+
+test("the unchanged production helper reports a real Node loader refusal only for its exact bound root", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-transaction-canary-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const compile = join(root, ".output/.eve/compile"), sourcePath = "agent/sandbox/sandbox.ts", source = sandboxSource("none");
+  const helperBytes = await readFile(join(productionRoot, "packages/cli/sandbox-docker/canary.mjs"));
+  const binding = "export default { fixture: true };\n", templateKey = "c".repeat(64), artifact = { provider: "eden-docker", version: 1, egress: "none", templateKey, seeds: [] };
+  const revisionHash = sha256(Buffer.concat([Buffer.from("sandbox-source\0"), Buffer.from(source)]));
+  const manifest = { version: 57, appRoot: root, sandbox: { providerName: "eden-docker", sourceId: "sandbox-root", exportName: "default", environmentExportName: "environment", revisionHash },
+    bindings: { "sandbox-root": { backing: { kind: "filesystem", sourcePath: join(root, sourcePath) } } } };
+  const manifestBytes = JSON.stringify(manifest), preparedBytes = JSON.stringify({ kind: "eve-sandbox-prepared-artifacts", version: 2,
+    entries: [{ nodeId: "__root__", providerName: "eden-docker", artifact }] }), descriptor = JSON.stringify(artifact);
+  const put = async (path, value) => { await mkdir(join(root, path, ".."), { recursive: true }); await writeFile(join(root, path), value); };
+  for (const [name, packageVersion] of [["eve", "1.7.0"], ["@workflow/world-postgres", "5.5.2"], [providerName, version]]) {
+    await put(`node_modules/${name}/package.json`, JSON.stringify({ name, version: packageVersion, type: "module" }));
+  }
+  await put(sourcePath, source);
+  await put(".output/.eve/compile/compiled-agent-manifest.json", manifestBytes);
+  await put(".output/.eve/compile/sandbox-prepared-artifacts.json", preparedBytes);
+  await put(`.eve/sandbox-cache/eden-docker/templates/${templateKey}/descriptor.json`, descriptor);
+  await put(".output/.eve/compile/eden-docker-sandbox-root.mjs", binding);
+  await put(".output/.eve/compile/eden-docker-sandbox-canary.mjs", helperBytes);
+  const metadata = { version: 1, nodeId: "__root__", provider: "eden-docker", protocol: 1, providerVersion: version, egress: "none", sourceId: "sandbox-root", sourcePath,
+    exportName: "default", environmentExportName: "environment", revisionHash, manifestSha256: sha256(manifestBytes), preparedSha256: sha256(preparedBytes),
+    artifactSha256: sha256(JSON.stringify(artifact)), descriptorSha256: sha256(descriptor), templateKey, bindingSha256: sha256(binding), helperSha256: sha256(helperBytes) };
+  const metadataBytes = JSON.stringify(metadata) + "\n";
+  await put(".output/.eve/compile/eden-docker-sandbox-canary.json", metadataBytes);
+  for (const [path, code] of [
+    ["runtime/resolve-sandbox", 'export const resolveSandboxDefinition=async()=>({kind:"independent",environment:{}});'],
+    ["runtime/sandbox/prepared-artifacts", `export const loadSandboxPreparedArtifact=async()=>(${descriptor});`],
+    ["execution/sandbox/ensure", 'export const ensureSandboxAccess=()=>{throw new Error("not opened by a dry-load")};'],
+    ["shared/sandbox-environment", 'export const getSandboxEnvironmentRuntime=()=>({providerName:"eden-docker",stateProtocolVersion:1});'],
+  ]) await put(`node_modules/eve/dist/src/${path}.js`, code);
+  const input = JSON.stringify({ version: 1, stage: "dry-load", build: { metadata, metadataSha256: sha256(metadataBytes) } });
+  const env = { ...process.env, EVE_DEV: "0" }, helper = join(compile, "eden-docker-sandbox-canary.mjs");
+  const healthy = await run(process.execPath, [helper], { cwd: root, env, input });
+  assert.equal(healthy.exit, 0); assert.equal(JSON.parse(healthy.stdout).stage, "complete");
+  const rootUrl = pathToFileURL(join(compile, "eden-docker-sandbox-root.mjs")).href, preload = dryLoadImportFault(rootUrl);
+  const neighbor = await run(process.execPath, ["--import", preload, "--input-type=module", "-e", `await import(${JSON.stringify(rootUrl + "?neighbor")});`], { cwd: root, env });
+  assert.equal(neighbor.exit, 0);
+  const failed = await run(process.execPath, ["--import", preload, helper], { cwd: root, env, input });
+  assert.equal(failed.exit, 1); assert.equal(failed.stderr, "");
+  assert.deepEqual(JSON.parse(failed.stdout), { version: 1, ok: false, stage: "load", code: "EVE_DOCKER_SANDBOX_PROBE", cleanup: "not-opened" });
+  assert.equal(sha256(await readFile(helper)), sha256(helperBytes)); assert.equal(await readFile(join(root, sourcePath), "utf8"), source);
+});
+
+test("empty-ledger reader uses UID 0 with a single read-only NoCopy mount and no permission changes", async (t) => {
+  const fixture = await fixtureEngine(t);
+  const args = emptyLedgerReaderArgs("eden-fixture-empty", "eden-fixture-ledger", "io.eden.validation.transaction=fixture");
+  assert.equal((await fixture.invoke(args)).exit, 0);
+  const calls = (await readFile(fixture.calls, "utf8")).trim().split("\n").map(JSON.parse);
+  const create = JSON.parse(await readFile(fixture.createReceived, "utf8"));
+  assert.deepEqual(create, ["create", "--name", "eden-fixture-empty", "--label", "io.eden.validation.transaction=fixture",
+    "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "0:0",
+    "--mount", "type=volume,source=eden-fixture-ledger,target=/var/lib/eden-sandbox,readonly,volume-nocopy",
+    "--entrypoint", "node", nodeImage, "-e", emptyLedgerProgram()]);
+  assert.equal(calls.some((call) => call.some((value) => /chmod|chown/u.test(value))), false);
+});
+
+test("never-started ledger cleanup requires exact births, stopped writers and an actual empty read, without masking prior starts or nonempty data", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-transaction-empty-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const labels = { "dev.eden.manager": "eden", "dev.eden.role": "ledger", "dev.eden.birth": "b".repeat(32), "dev.eden.project": "c".repeat(64),
+    "dev.eden.environment": "preview", "dev.eden.name": "example", "dev.eden.instance": "d".repeat(32) };
+  const receipt = { kind: "volume", role: "ledger", id: "eden-fixture-ledger", name: "eden-fixture-ledger", labels };
+  const ledger = { Name: receipt.name, Driver: "local", Scope: "local", Options: {}, Labels: labels, Mountpoint: root };
+  const broker = { Id: "a".repeat(64), Name: "/eden-fixture-broker", RestartCount: 0, Config: { Labels: { ...labels, "dev.eden.role": "broker" } },
+    Mounts: [{ Type: "volume", Name: receipt.name, Destination: "/var/lib/eden-sandbox", RW: true }], HostConfig: { RestartPolicy: { Name: "no" } },
+    State: { Running: false, Restarting: false, Status: "created", StartedAt: "0001-01-01T00:00:00Z", FinishedAt: "0001-01-01T00:00:00Z" } };
+  const created = { kind: "container", role: "broker", id: broker.Id, name: "eden-fixture-broker", labels: broker.Config.Labels };
+  const observation = () => JSON.parse(JSON.stringify({ receipt, ledger, receipts: [receipt, created], containers: [broker], events: [] }));
+  let reads = 0;
+  const readOnly = async (name) => {
+    reads++; assert.equal(name, receipt.name);
+    const result = await run(process.execPath, ["-e", emptyLedgerProgram(root)]);
+    assert.equal(result.exit, 0, "The actual ledger directory was not empty.");
+    return result.stdout;
+  };
+  for (const action of ["short-id", "wrong-id", "empty-id"]) {
+    const engine = await fixtureEngine(t, { item: broker });
+    const response = await engine.invoke(["create", "--name", created.name, "--restart", "no", "--mount", `type=volume,source=${receipt.name},target=/var/lib/eden-sandbox,volume-nocopy`,
+      ...Object.entries(created.labels).flatMap(([key, value]) => ["--label", key + "=" + value]), nodeImage], undefined,
+      { key: "engine:create:broker", ordinal: 1, when: "after", action });
+    assert.equal(response.exit, 0); assert.notEqual(response.stdout.trim(), broker.Id);
+    const proof = observation(); proof.events = (await readFile(engine.config.journal, "utf8")).trim().split("\n").map(JSON.parse);
+    const exact = proof.events.find((event) => event.event === "resource" && event.role === "broker");
+    assert.equal(exact.id, broker.Id); proof.receipts = [receipt, exact];
+    assert.equal(await proveNeverStartedLedger({ ...proof, readOnly }), true);
+  }
+  assert.equal(reads, 3);
+  for (const mutate of [
+    (proof) => { proof.ledger.Labels["dev.eden.birth"] = "f".repeat(32); },
+    (proof) => { proof.containers[0].State.Running = true; },
+    (proof) => { proof.containers[0].HostConfig.RestartPolicy.Name = "unless-stopped"; },
+    (proof) => { proof.receipts.pop(); },
+    (proof) => { proof.events.push({ event: "checkpoint", key: "engine:start:broker", when: "after", exit: 0, ref: broker.Id }); },
+  ]) {
+    const proof = observation(); mutate(proof);
+    await assert.rejects(proveNeverStartedLedger({ ...proof, readOnly }));
+  }
+  assert.equal(reads, 3);
+  const started = observation(); started.containers[0].State.Status = "exited"; started.containers[0].State.StartedAt = "2026-12-04T00:00:00Z";
+  assert.equal(await proveNeverStartedLedger({ ...started, readOnly }), false); assert.equal(reads, 3);
+  await writeFile(join(root, "ledger.json"), "retained-private-ledger-bytes");
+  await assert.rejects(proveNeverStartedLedger({ ...observation(), readOnly }), /actual ledger directory was not empty/u);
+  assert.equal(await readFile(join(root, "ledger.json"), "utf8"), "retained-private-ledger-bytes"); assert.equal(reads, 4);
+});
+
+test("public summaries refuse private endpoints, credentials, sessions, nonces, and retained state bytes", () => {
+  const privateValues = ["172.31.22.1", "postgres://private:password@172.31.22.1/db", "private-session-id", "private-transaction-nonce", "private-workspace-bytes"];
+  const summary = { ok: true, engine: { version: "28.0.4", architecture: "aarch64", cgroupVersion: "2" }, imageId: "sha256:" + "a".repeat(64) };
+  assert.deepEqual(JSON.parse(publicSummary(summary, privateValues)), summary);
+  for (const value of privateValues) assert.throws(() => publicSummary({ ...summary, leaked: value }, privateValues), /private transaction evidence/u);
+});

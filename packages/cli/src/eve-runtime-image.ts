@@ -20,6 +20,7 @@ import {
   resolve,
 } from "node:path";
 import {
+  isDeepStrictEqual,
   promisify,
 } from "node:util";
 
@@ -48,6 +49,10 @@ import {
   assertDockerTemplateLayout, DOCKER_SANDBOX_POLICY_CODE, DOCKER_SANDBOX_REMEDIATION,
 } from "./eve-docker-sandbox-build.js";
 import type { EveCliTarget } from "./eve.js";
+import {
+  DOCKER_SANDBOX_PROBE_REMEDIATION, readDockerSandboxCanaryBuild, runDockerSandboxCanary,
+  type DockerSandboxCanaryExecutor,
+} from "./eve-docker-sandbox-canary.js";
 import {
   bootstrapEveDockerPostgresProbe,
   createEveDockerProbeContainer,
@@ -189,6 +194,7 @@ export interface EveRuntimeImageRequest {
    * schema already present.
    */
   readonly workflowWorld?: string;
+  readonly sandboxCanaryExec?: DockerSandboxCanaryExecutor;
   /**
    * Preflight must remove its disposable runtime image after health proof.
    * Deploy may retain the exact image for the publication handoff.
@@ -683,6 +689,10 @@ async function verifyRuntimeDockerTemplates(candidate: EveProjectBuildCandidate,
   try {
     if (candidate.sandboxCache?.present !== true) throw new Error();
     await assertDockerTemplateLayout(root, candidate.dockerSandbox.templateKeys);
+    const canary = candidate.dockerSandbox.canary;
+    if (canary !== undefined && !isDeepStrictEqual(canary, await readDockerSandboxCanaryBuild(root, {
+      providerVersion: canary.metadata.providerVersion, egress: candidate.dockerSandbox.egress,
+    }))) throw new Error();
   } catch {
     throw packagingError(
       DOCKER_SANDBOX_POLICY_CODE,
@@ -1731,6 +1741,12 @@ export async function buildEveRuntimeImage(
         "Select explicit JustBash as described in docs/deploy.md, then retry eden preflight.",
       );
     }
+    if (request.candidate.dockerSandbox !== undefined && request.sandboxCanaryExec !== undefined && request.candidate.dockerSandbox.canary === undefined) {
+      throw packagingError(DOCKER_SANDBOX_POLICY_CODE, "compiled root canary", "The internal Docker runtime requires a materialized compiler-selected root binding.", DOCKER_SANDBOX_REMEDIATION);
+    }
+    if (request.candidate.dockerSandbox?.canary !== undefined && request.sandboxCanaryExec === undefined) {
+      throw packagingError("EVE_DOCKER_SANDBOX_PROBE", "compiled root canary", "The disposable runtime has no bounded compiled-root dry-load executor.", DOCKER_SANDBOX_PROBE_REMEDIATION);
+    }
     const { dockerHost, bootNetwork, bootPostgresUrl, bootProbeEvidence } = request;
     if (dockerHost !== undefined) eveDockerHostArgs(dockerHost);
     const scopedBoot = bootNetwork !== undefined && bootPostgresUrl !== undefined && bootProbeEvidence !== undefined;
@@ -1938,6 +1954,14 @@ export async function buildEveRuntimeImage(
         closure.sandbox.files.map(({ sha256, path }) =>
           `printf '%s  %s\\n' '${sha256}' '/workspace/${path}' | sha256sum -c --status`).join(" && "),
       ]);
+      const canary = request.candidate.dockerSandbox.canary;
+      if (canary !== undefined && request.sandboxCanaryExec !== undefined) {
+        const verdict = await runDockerSandboxCanary(request.sandboxCanaryExec, state.containerId, { version: 1, stage: "dry-load", build: canary })
+          .catch(() => undefined);
+        if (verdict?.ok !== true || verdict.cleanup !== "not-opened") {
+          throw packagingError("EVE_DOCKER_SANDBOX_PROBE", "compiled root canary", "The captured Eve root sandbox binding could not be dry-loaded in the disposable runtime.", DOCKER_SANDBOX_PROBE_REMEDIATION);
+        }
+      }
     } else {
       const sandboxTemplatePaths = await eveSandboxTemplateBootPaths(request.candidate);
       if (sandboxTemplatePaths.length > 0) {

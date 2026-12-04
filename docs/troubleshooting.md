@@ -712,6 +712,42 @@ Pass `target: "docker"` and the exact `dockerProviderVersion` in its
 `sandboxPolicy`. The public `eden preflight` command does not pass that
 policy; use explicit JustBash for public preflight.
 
+### Internal Docker sandbox transaction refusals
+
+The public CLI still has no sandbox selector. These codes apply to the
+repository's internal validation driver. Preserve `.eden/` and the exact
+engine evidence when a mutation is uncertain. A failure before predecessor
+quiescence leaves the old service serving. After that boundary it stays
+stopped; do not restart it or infer a database rollback.
+
+| Code | Next action |
+| --- | --- |
+| `EVE_DOCKER_SANDBOX_SWITCH` | Use a fresh `--name` and dedicated database. A live target cannot change sandbox mode, egress, provider pin or database, even while stopped. |
+| `EVE_DOCKER_SANDBOX_PROBE` | Restore the exact supported production build and inspect the compiled-root canary failure. Keep an unpromoted candidate fenced. Use exact destroy before a fresh deployment if quiescence began. |
+| `EVE_DOCKER_SANDBOX_ISOLATION` | Keep the candidate fenced and stopped. Inspect the exact engine, network, mounts and proxy; do not promote by bypassing the canary. |
+| `EVE_DOCKER_SANDBOX_DISK` | Free engine storage, then rerun the internal preflight. On the Mac keep at least 8 GiB free on `/System/Volumes/Data` before builds. Never prune or restart the shared engine. |
+| `EVE_DOCKER_SANDBOX_LIMIT` | End unused sessions or reduce work and transfer size, then rerun the internal preflight. Preserve existing workspace receipts. |
+| `EVE_DOCKER_SANDBOX_NO_QUOTA` | This warning means low-water checks do not enforce a disk quota. Use a dedicated capacity-limited Docker disk if exhaustion must be bounded. |
+
+For `DEPLOY_INDETERMINATE`, `EVE_DOCKER_OWNERSHIP_UNPROVEN` or
+`CLEANUP_UNVERIFIED`, resolve the exact recorded ownership, local lock and
+daemon reservation first. Do not reclaim them by age or PID. From the
+Eden checkout, set `--project` to the selected project and run:
+
+```sh
+node validation/docker-sandbox/transaction-driver.mjs destroy --project . --environment preview --name <name>
+```
+
+Destroy reads exact receipts and a complete offline ledger snapshot. It
+needs no env file or database. An unknown object, unresolved create or
+pending ledger write can still block it. Do not delete the ledger or
+clear `CURRENT` to bypass that refusal. A proved promotion with a later
+cleanup error keeps its deployed JSON object and returns a nonzero exit.
+
+`EVE_ENV_RESERVED_VARIABLE` also refuses `EDEN_SANDBOX_*` and `EVE_DEV`
+in the internal sandbox's explicit env file. Remove those names and
+rerun its preflight. Public targets keep their existing env rules.
+
 The internal broker also uses the `EVE_DOCKER_SANDBOX_` codes below.
 Use the broker and engine for the exact target. Keep the ledger if a
 mutation is uncertain. `INCOMPLETE` is returned only by private admin
