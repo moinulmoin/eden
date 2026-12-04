@@ -1143,7 +1143,7 @@ async function destroySandboxTransaction(input: {
             if (sessions.length > 66) throw dockerFailure("EVE_DOCKER_SANDBOX_LIMIT", "The ledger exceeds its bounded retained resource inventory.");
           }
         }
-      } else if (records.some((record) => record.resources.ledger !== undefined)) {
+      } else if (ledger !== undefined) {
         unproven("The ledger is absent without a complete earlier destroy snapshot and absence trail.");
       }
       await verifyInventory(engine, identity, fixed, sessions, reservation);
