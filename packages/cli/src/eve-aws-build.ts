@@ -178,6 +178,7 @@ async function bootAwsRuntime(
     },
   };
   let retainedId: string | undefined;
+  let callbackFailure: { error: unknown } | undefined;
   const discard = async () => {
     const imageId = retainedId;
     if (imageId === undefined) return;
@@ -191,70 +192,82 @@ async function bootAwsRuntime(
     await revalidateRuntimePath(request, runtimeConfig);
     await engine.assertPinned();
     return await withEveDockerPostgresProbe(engine.socket, request.projectRoot, probeEvidence, async (probe) => {
-      const result = await buildEveRuntimeImage({
-        candidate, nodeImage: DEFAULT_EVE_NODE_IMAGE, hostRequirements: DEFAULT_EVE_HOST_REQUIREMENTS,
-        dockerHost: engine.socket, assertPinned: () => engine.assertPinned(),
-        bootNetwork: probe.network, bootPostgresUrl: probe.postgresUrl, bootProbeEvidence: probeEvidence,
-        workflowWorld: "@workflow/world-postgres", retainImage,
-      });
-      const { image, cleanup } = result;
-      const imageId = image?.imageId;
-      if (imageId !== undefined && AWS_DIGEST.test(imageId) && cleanup.imageRetained &&
-          cleanup.imageIdentity === "exact") retainedId = imageId;
-      if (result.returnCode === "CLEANUP_UNVERIFIED" || !cleanup.verified || !cleanup.bootContainerRemoved) {
-        throw cleanupFailure(retainedId);
-      }
-      if (!result.deployable || image === null || imageId === undefined || !AWS_DIGEST.test(imageId) ||
-          image.platform !== "linux/amd64" || image.imageDigest !== imageId || image.imageReference !== imageId ||
-          result.runtime?.healthVerified !== true ||
-          result.candidateImageId !== imageId || cleanup.imageIdentity !== "exact" || cleanup.imageRetained !== retainImage) {
-        throw new EveCliError({
-          code: result.returnCode === "EVE_PACKAGE_READY" || result.returnCode === "EVE_HEALTH_FAILED" ? "EVE_BUILD_FAILED" : result.returnCode,
-          source: "aws",
-          message: "The Linux/amd64 image did not prove an exact, healthy Eve boot against disposable Postgres.",
-          remediation: "Check local Docker access and Eve startup without real env-file values, then rerun preflight.",
+      try {
+        const result = await buildEveRuntimeImage({
+          candidate, nodeImage: DEFAULT_EVE_NODE_IMAGE, hostRequirements: DEFAULT_EVE_HOST_REQUIREMENTS,
+          dockerHost: engine.socket, assertPinned: () => engine.assertPinned(),
+          bootNetwork: probe.network, bootPostgresUrl: probe.postgresUrl, bootProbeEvidence: probeEvidence,
+          workflowWorld: "@workflow/world-postgres", retainImage,
         });
-      }
-      const evidence: VerifiedAwsRuntime = {
-        ok: true, imageDigest: imageId, imageReference: imageId, cleanup,
-        checks: result.checks.map(({ id, status, reason, remediation }) =>
-          check(id, status === "pass" ? "passed" : "failed", reason, remediation ?? undefined)),
-      };
-      const revalidate = async () => {
-        await verifyGeneration();
-        await revalidateRuntimePath(request, runtimeConfig);
-        try {
-          await revalidateEveProjectCandidateInputs(candidate, runtimeConfigExclusion(runtimeConfig));
-          if ((await revalidateEveRuntimeCandidate(candidate)).digest !== image.runtimeClosure.digest) throw new Error();
-        } catch {
+        const { image, cleanup } = result;
+        const imageId = image?.imageId;
+        if (imageId !== undefined && AWS_DIGEST.test(imageId) && cleanup.imageRetained &&
+            cleanup.imageIdentity === "exact") retainedId = imageId;
+        if (result.returnCode === "CLEANUP_UNVERIFIED" || !cleanup.verified || !cleanup.bootContainerRemoved) {
+          throw cleanupFailure(retainedId);
+        }
+        if (!result.deployable || image === null || imageId === undefined || !AWS_DIGEST.test(imageId) ||
+            image.platform !== "linux/amd64" || image.imageDigest !== imageId || image.imageReference !== imageId ||
+            result.runtime?.healthVerified !== true ||
+            result.candidateImageId !== imageId || cleanup.imageIdentity !== "exact" || cleanup.imageRetained !== retainImage) {
           throw new EveCliError({
-            code: "SOURCE_RACE", source: "aws",
-            message: "The selected project inputs or runtime closure changed after the AWS candidate was verified.",
-            remediation: "Discard the stale candidate and retry with unchanged source, lockfile and env file.",
+            code: result.returnCode === "EVE_PACKAGE_READY" || result.returnCode === "EVE_HEALTH_FAILED" ? "EVE_BUILD_FAILED" : result.returnCode,
+            source: "aws",
+            message: "The Linux/amd64 image did not prove an exact, healthy Eve boot against disposable Postgres.",
+            remediation: "Check local Docker access and Eve startup without real env-file values, then rerun preflight.",
           });
         }
-        await engine.assertPinned().catch(() => {
-          throw awsFailure("EVE_AWS_ACCESS_FAILED", "The selected local Docker engine could not be revalidated.");
-        });
-      };
-      return { imageId, evidence, revalidate, discard };
+        const evidence: VerifiedAwsRuntime = {
+          ok: true, imageDigest: imageId, imageReference: imageId, cleanup,
+          checks: result.checks.map(({ id, status, reason, remediation }) =>
+            check(id, status === "pass" ? "passed" : "failed", reason, remediation ?? undefined)),
+        };
+        const revalidate = async () => {
+          await verifyGeneration();
+          await revalidateRuntimePath(request, runtimeConfig);
+          try {
+            await revalidateEveProjectCandidateInputs(candidate, runtimeConfigExclusion(runtimeConfig));
+            if ((await revalidateEveRuntimeCandidate(candidate)).digest !== image.runtimeClosure.digest) throw new Error();
+          } catch {
+            throw new EveCliError({
+              code: "SOURCE_RACE", source: "aws",
+              message: "The selected project inputs or runtime closure changed after the AWS candidate was verified.",
+              remediation: "Discard the stale candidate and retry with unchanged source, lockfile and env file.",
+            });
+          }
+          await engine.assertPinned().catch(() => {
+            throw awsFailure("EVE_AWS_ACCESS_FAILED", "The selected local Docker engine could not be revalidated.");
+          });
+        };
+        return { imageId, evidence, revalidate, discard };
+      } catch (error: unknown) {
+        callbackFailure = { error };
+        throw error;
+      }
     });
   } catch (error: unknown) {
+    const primary = callbackFailure === undefined ? error : callbackFailure.error;
     let failure: EveCliError;
-    if (error instanceof EveDockerPostgresError) {
-      failure = error.code === "CLEANUP_UNVERIFIED"
-        ? new EveCliError({ code: error.code, source: "aws", message: error.message, remediation: error.remediation })
+    if (primary instanceof EveDockerPostgresError) {
+      failure = primary.code === "CLEANUP_UNVERIFIED"
+        ? new EveCliError({ code: primary.code, source: "aws", message: primary.message, remediation: primary.remediation })
         : new EveCliError({
         code: "WORLD_MIGRATION_FAILED", source: "aws",
         message: "The disposable Postgres sidecar could not be started and proved ready.",
         remediation: "Restore access to a local Docker engine with isolated bridge networks, then rerun preflight.",
       });
-    } else if (error instanceof EveCliError) {
-      failure = error;
-    } else if (error instanceof EveRuntimeConfigError) {
-      failure = new EveCliError({ code: error.code, source: error.source ?? "aws", message: error.message, remediation: error.remediation });
+    } else if (primary instanceof EveCliError) {
+      failure = primary;
+    } else if (primary instanceof EveRuntimeConfigError) {
+      failure = new EveCliError({ code: primary.code, source: primary.source ?? "aws", message: primary.message, remediation: primary.remediation });
     } else {
       failure = awsFailure("EVE_AWS_ACCESS_FAILED", "The pinned local runtime build could not complete safely.");
+    }
+    if (callbackFailure !== undefined && callbackFailure.error !== error) {
+      const cleanup = error instanceof EveDockerPostgresError
+        ? new EveCliError({ code: error.code, source: "aws", message: error.message, remediation: error.remediation })
+        : error instanceof EveCliError ? error : cleanupFailure(retainedId);
+      failure = awsWithCleanupFailure(failure, cleanup);
     }
     try {
       await discard();

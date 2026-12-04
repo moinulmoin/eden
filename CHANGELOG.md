@@ -49,6 +49,8 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - AWS destroy keeps a proved terminal status when local lock cleanup fails,
   while still returning the cleanup error and a nonzero exit.
 - AWS keeps probe recovery instructions when candidate image cleanup also fails.
+- AWS keeps the boot failure first when probe cleanup also fails, and appends
+  probe and image cleanup instructions.
 - AWS preflight refuses keepalive URL options before provider access rather
   than waiting for the migration fence to reject them after quiescing.
 - Keep other sessions and broker admin calls responsive while an HTTPS

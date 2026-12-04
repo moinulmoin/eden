@@ -672,6 +672,9 @@ names the path and leaves it in place. If staging and its cleanup both
 fail, Eden reports the staging failure and includes a cleanup diagnostic.
 If probe cleanup and image cleanup both fail, it keeps the probe recovery
 instructions and adds the image cleanup diagnostic.
+If boot failed first, its error and remediation stay primary. Probe and
+image cleanup failures are appended in text and JSON. A cleanup-only failure
+after successful boot remains the primary error.
 After a proved destroy, a local lock cleanup failure keeps the terminal
 `destroyed` or `absent` status, but reports `ok: false` and exits 1.
 
