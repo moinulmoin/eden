@@ -417,8 +417,12 @@ the agent sleeps takes about 10–15 seconds.
   after verifying the recorded role ARN and role ID if one was set.
 - If internal AWS reports `EVE_AWS_ACCESS_FAILED` and names ambient proxy
   variables, unset them and rerun preflight with direct AWS access.
+- If internal AWS reports `EVE_ENV_RESERVED_VARIABLE` for a Postgres override
+  such as `PGAPPNAME` or `PGSSLNEGOTIATION`, remove it from `--env-file` and
+  use only `WORKFLOW_POSTGRES_URL` for the database.
 - For AWS `EVE_AWS_FENCE_REFUSED` (exit 75) or `EVE_AWS_FENCE_LOST` (exit 76),
-  keep the service down, check the named task and direct Postgres connection,
-  then run deploy to reconcile or destroy with the same selectors. Do not
-  clear or steal a lock to make a task start.
+  keep the service down. For exit 75, check the named task's wrapper log for
+  the loader, connection, busy-lock, or task-init marker in the remediation.
+  For exit 76, restore the direct Postgres session. Then run deploy to
+  reconcile or destroy with the same selectors. Do not steal the lock.
 - Look up any other code in `docs/troubleshooting.md`.

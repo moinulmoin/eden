@@ -1,8 +1,8 @@
-import { link } from "node:fs/promises";
+import { link, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 
-import { AWS_GENERATION_ID, awsFailure, type AwsDeployment } from "../src/eve-aws-contract.js";
+import { AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure, type AwsDeployment } from "../src/eve-aws-contract.js";
 import {
   canary, dbUrl, evidence, fakeProvider, fixture, imageId, invoke, jsonOutcome, prepareAwsRuntime, type Provider, unexpected,
 } from "./fixtures/aws-cli.js";
@@ -86,6 +86,35 @@ test.each([
   const outcome = await jsonOutcome(["preflight", ...Object.values(settings)], provider);
   expect(outcome.code).toBe(1);
   expect(outcome.result).toMatchObject({ ok: false, candidate: null, error: { code, remediation: expect.any(String) } });
+  expect(provider).not.toHaveBeenCalled();
+});
+
+test("preflight and the task wrapper agree on Postgres environment overrides", async () => {
+  const entryAtEbf6887 = /^(?:PG(?:HOST(?:ADDR)?|PORT|DATABASE|USER|PASS(?:WORD|FILE)|SERVICE(?:FILE)?|SSL.*|OPTIONS|REPLICATION|BINARY|CLIENT_ENCODING|APPNAME|CONNECT_TIMEOUT)|NODE_PG_FORCE_NATIVE)$/u;
+  const wrapper = await readFile(new URL("../src/eve-aws-entry.ts", import.meta.url), "utf8")
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+  const wrapperRule = wrapper === undefined ? entryAtEbf6887.toString()
+    : /Object\.keys\(process\.env\)\.some\(\(name\) =>\s*(\/\^[^\r\n]+\$\/u)\.test\(name\)/u.exec(wrapper)?.[1];
+  expect(AWS_POSTGRES_ENV_OVERRIDES.toString()).toBe(wrapperRule);
+});
+
+test.each([
+  "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD", "PGPASSFILE",
+  "PGSERVICE", "PGSERVICEFILE", "PGSSL", "PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY",
+  "PGSSLNEGOTIATION", "PGSSL_FUTURE_SETTING", "PGOPTIONS", "PGREPLICATION", "PGBINARY",
+  "PGCLIENT_ENCODING", "PGAPPNAME", "PGCONNECT_TIMEOUT", "NODE_PG_FORCE_NATIVE",
+])("rejects the wrapper's reserved env name %s before provider access", async (key) => {
+  const { settings } = await fixture(`WORKFLOW_POSTGRES_URL=${dbUrl}\n${key}=${canary}\n`);
+  const provider = fakeProvider();
+  const outcome = await jsonOutcome(["preflight", ...Object.values(settings)], provider);
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({
+    ok: false, candidate: null,
+    error: { code: "EVE_ENV_RESERVED_VARIABLE", remediation: expect.any(String) },
+  });
   expect(provider).not.toHaveBeenCalled();
 });
 

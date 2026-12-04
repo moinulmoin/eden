@@ -714,6 +714,10 @@ Eden uses direct AWS access. It refuses ambient
 forms) and `NODE_USE_ENV_PROXY` or `NODE_USE_PROXY`. It prints the names to
 unset, never their values.
 
+AWS preflight refuses the fence wrapper's Postgres environment overrides, so
+they can't override the connection set in `WORKFLOW_POSTGRES_URL`. Eden does
+not read task logs to classify fence exits.
+
 Reconciliation reads secret version metadata, not the values. The journal
 records AWS error codes and HTTP outcome metadata, not response text or
 bodies. Eden does not adopt resources from a matching name or tag alone,

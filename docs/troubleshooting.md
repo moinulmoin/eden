@@ -2229,10 +2229,11 @@ Docker commands.
 | `EVE_AWS_NETWORK_INVALID` | Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight. The subnets must be in different availability zones. |
 | `EVE_AWS_WORLD_REQUIRED` | Configure compiled `@workflow/world-postgres` paired with Eve and rerun preflight. |
 | `EVE_AWS_POSTGRES_UNAVAILABLE` | Use a direct DNS hostname, username, password and database in `WORKFLOW_POSTGRES_URL`. Use `sslmode=verify-full` without `sslnegotiation`. Percent-encode non-ASCII characters. Rerun preflight. Check reachability from both task subnets, the certificate and `LISTEN`/`NOTIFY`. A transaction pooler can move the task off the session that holds its lock. |
+| `EVE_ENV_RESERVED_VARIABLE` | Remove [Postgres environment overrides](./reference.md#reserved-names) and other reserved names from `--env-file`. Configure the database only through `WORKFLOW_POSTGRES_URL`, then rerun preflight. |
 | `EVE_AWS_OWNERSHIP_UNPROVEN` | Keep the journal and follow the exact-resource checks below before retrying. A matching name or tag is not proof. |
 | `EVE_AWS_DRIFT` | Restore the recorded resource configuration or reconcile the listed native IDs before retrying. Do not delete or adopt a foreign resource. |
 | `EVE_AWS_FENCE_FAILED` | Keep the service down. Inspect the named fence failure and direct Postgres connection, then run deploy to reconcile or destroy. A pooler can hand a task a session that still holds another task's lock. A lock timeout alone does not prove another target owns the database. |
-| `EVE_AWS_FENCE_REFUSED` | The exact serving or migration wrapper stopped with exit 75. Keep the service down and inspect the named task's wrapper logs, direct Postgres access and current lock holder. Do not steal the lock. Run deploy to reconcile or destroy with the same AWS config and selectors. |
+| `EVE_AWS_FENCE_REFUSED` | The exact serving or migration wrapper stopped with exit 75. Keep the service down and [check the startup marker](#read-an-aws-fence-refusal) in the named task's wrapper log. |
 | `EVE_AWS_FENCE_LOST` | The exact serving or migration wrapper stopped with exit 76. Keep the service down, check the named task and restore the direct Postgres session, then run deploy to reconcile or destroy with the same AWS config and selectors. |
 | `EVE_AWS_DATABASE_SHARED` | Give this target its own database or stop the independently proved other target before retrying. |
 | `EVE_AWS_DNS_PENDING` | Set the returned DNS-only CNAME and verify the hostname. Eden proved the load balancer worked, not that the public name worked. |
@@ -2241,6 +2242,21 @@ Docker commands.
 | `EVE_DESTROY_ABSENCE_UNPROVEN` or `EVE_DESTROY_POINTER_UNCLEARED` | Keep the delete journal and `CURRENT`. Run destroy with the same config and selectors to recheck the exact deletion and absence. |
 | `CLEANUP_UNVERIFIED` | Keep the AWS deployment and records. Check the exact local image, staging directory, or operation lock named by the error or diagnostic. Leave an unproved directory in place. Follow the lock procedure below; don't run another deploy to clean up local files. |
 | `EVE_DEPLOY_BUSY` | Check the exact target lock or stack nonce named in the error. Wait for a running command; never steal its reservation. For a killed process, use the lock procedure below. |
+
+### Read an AWS fence refusal
+
+For `EVE_AWS_FENCE_REFUSED`, inspect the named ECS task's wrapper log. Eden
+reports exit 75 without reading that log. The marker tells you what to check:
+
+| Marker | Meaning and next check |
+| --- | --- |
+| `EDEN_AWS_FENCE_ENV <name>` | The wrapper refused a loader variable. Remove it from the task environment. The name is percent-encoded; no value is logged. |
+| `EDEN_AWS_FENCE_CONNECT` | The wrapper could not establish or verify the database session before locking. Check direct Postgres access, TLS and authentication. |
+| `EDEN_AWS_FENCE_BUSY` | Another session held the lock on the last check before the deadline. Check the existing owner and wait for it to release the lock. Do not steal the lock. |
+| `EDEN_AWS_FENCE_INIT` | The wrapper could not prove task init reaps. Check that task init is enabled and reaps child processes. |
+
+Keep the service down while correcting the problem. Run deploy to reconcile or
+destroy with the same AWS config and selectors.
 
 ### Reconcile an interrupted AWS operation
 

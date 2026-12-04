@@ -626,9 +626,11 @@ not resend the job.
 
 AWS preflight requires a direct Postgres URL with a DNS hostname, nonempty
 credentials and `sslmode=verify-full`. It rejects raw non-ASCII characters
-and SSL negotiation overrides before tasks start. If a proved migration
-or current serving task stops with a wrapper fence exit, Eden names the
-task and exit instead of reporting a generic task or health failure.
+and SSL negotiation overrides. It also rejects Postgres environment overrides
+that the fence wrapper would refuse. If a proved migration or current
+serving task stops with a wrapper fence exit, Eden names the task and exit.
+It directs the operator to the wrapper's startup markers for exit 75 without
+reading the task log.
 
 For a settled release, Eden inspects the service's current tasks. An old
 serving task can disappear from ECS after the service replaces it. This

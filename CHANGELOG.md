@@ -32,9 +32,10 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - The internal AWS provider limits stack event reads to the operation it
   must prove, refreshes stale stopped-job inventory without resending
   tasks, and names unproved local staging directories without removing them.
-- The internal AWS preflight rejects Postgres URLs the fencing wrapper
-  cannot use. Deploy reports distinct refused-fence and lost-fence exits
-  for the exact migration or serving task.
+- The internal AWS preflight rejects Postgres URLs and environment overrides
+  the fencing wrapper cannot use. Deploy reports distinct refused-fence and
+  lost-fence exits for the exact migration or serving task. A refusal names
+  the four markers to look for in the task's wrapper log.
 
 ### Fixed
 

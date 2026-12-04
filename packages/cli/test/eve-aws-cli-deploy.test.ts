@@ -97,6 +97,12 @@ test.each([
     code, message: expect.stringContaining(`AWS ${role} task ${failedTask} exited ${exitCode}`),
     remediation: expect.stringMatching(/run deploy to reconcile or destroy/iu),
   }, checks: expect.arrayContaining([expect.objectContaining({ id: "AWS-FENCE", status: "failed" })]) });
+  if (exitCode === 75) {
+    expect(result.result).toMatchObject({ error: {
+      remediation: expect.stringMatching(/EDEN_AWS_FENCE_ENV.*EDEN_AWS_FENCE_CONNECT.*EDEN_AWS_FENCE_BUSY.*EDEN_AWS_FENCE_INIT/u),
+    } });
+  }
+  expect(aws.reads.filter(({ action }) => /^(?:GetLogEvents|FilterLogEvents|StartQuery)$/u.test(action))).toEqual([]);
   expect(result.result).not.toHaveProperty("deployment");
   expect(phases(txn).at(-1)).toBe(role === "migration" ? "migration" : "activate");
   expect(phases(txn).filter((phase) => phase === "migration")).toHaveLength(1);

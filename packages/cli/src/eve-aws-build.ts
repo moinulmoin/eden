@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
-import { AWS_DIGEST, AWS_GENERATION_ID, awsFailure } from "./eve-aws-contract.js";
+import { AWS_DIGEST, AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure } from "./eve-aws-contract.js";
 import { prepareAwsImageArchive } from "./eve-aws-image.js";
 import { awsLayout, verifyAwsLayout } from "./eve-aws-state.js";
 import { validateAwsSecretKeys } from "./eve-aws-template.js";
@@ -27,7 +27,6 @@ import { EveCliError, type EveCliExecutionRequest } from "./eve.js";
 
 const exec = promisify(execFile);
 const MAX_SECRET_BYTES = 65_536;
-const POSTGRES_ENV_OVERRIDES = /^(?:PGHOST(?:ADDR)?|PGPORT|PGDATABASE|PGUSER|PGPASSWORD|PGPASSFILE|PGSERVICE(?:FILE)?|PGSSL(?:MODE|ROOTCERT|CERT|KEY)|PGOPTIONS)$/u;
 const POSTGRES_URL_OVERRIDES = /^(?:host(?:addr)?|port|user|password|database|dbname|connectionstring|ssl|sslcert|sslkey|sslpassword|sslnegotiation)$/iu;
 
 function postgresFingerprint(value: string | undefined): string {
@@ -69,11 +68,11 @@ export async function validateAwsRuntimeConfig(config: EveRuntimeConfig): Promis
   await config.revalidate();
   const secretKeys = config.seam.variableNames;
   validateAwsSecretKeys(secretKeys);
-  if (secretKeys.some((key) => POSTGRES_ENV_OVERRIDES.test(key) || key === "BASH_ENV" || key === "ENV")) {
+  if (secretKeys.some((key) => AWS_POSTGRES_ENV_OVERRIDES.test(key) || key === "BASH_ENV" || key === "ENV")) {
     throw new EveCliError({
       code: "EVE_ENV_RESERVED_VARIABLE", source: "aws",
       message: "The AWS runtime environment contains a reserved Postgres or shell control variable.",
-      remediation: "Remove the control variable and configure the database only through WORKFLOW_POSTGRES_URL.",
+      remediation: "Remove the control variable from --env-file and configure the database only through WORKFLOW_POSTGRES_URL, then rerun eden preflight --target aws.",
     });
   }
   const databaseFingerprint = config.withProtectedValues((values) => {

@@ -10,6 +10,7 @@ export const AWS_PROJECT_ID = /^[a-f0-9]{64}$/u;
 export const AWS_ROLE_ID = /^AROA[A-Z0-9]{12,32}$/u;
 export const AWS_GENERATION_ID = /^aws-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 export const AWS_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+export const AWS_POSTGRES_ENV_OVERRIDES = /^(?:PG(?:HOST(?:ADDR)?|PORT|DATABASE|USER|PASS(?:WORD|FILE)|SERVICE(?:FILE)?|SSL.*|OPTIONS|REPLICATION|BINARY|CLIENT_ENCODING|APPNAME|CONNECT_TIMEOUT)|NODE_PG_FORCE_NATIVE)$/u;
 
 const REMEDIATIONS = {
   EVE_AWS_ACCESS_FAILED: "Restore the selected AWS credentials and local Docker access, then rerun preflight.",
@@ -20,7 +21,12 @@ const REMEDIATIONS = {
   EVE_AWS_DRIFT: "Restore the recorded resource configuration or reconcile the listed native IDs before retrying.",
   EVE_AWS_FENCE_FAILED: "Keep the service down. Check the named fence failure, then run deploy to reconcile or destroy with the same AWS config and selectors.",
   EVE_AWS_FENCE_LOST: "Keep the service down. Check the named ECS task and restore the direct Postgres session, then run deploy to reconcile or destroy with the same AWS config and selectors.",
-  EVE_AWS_FENCE_REFUSED: "Keep the service down. Check the named ECS task's wrapper logs, direct Postgres access and existing lock holder. Do not steal the lock. Run deploy to reconcile or destroy with the same AWS config and selectors.",
+  EVE_AWS_FENCE_REFUSED: "Keep the service down. In the named ECS task's wrapper log, " +
+    "EDEN_AWS_FENCE_ENV <name> means a loader variable was refused (encoded name only); " +
+    "EDEN_AWS_FENCE_CONNECT means the database session could not be established or verified before locking; " +
+    "EDEN_AWS_FENCE_BUSY means another session held the lock on the last check before the deadline; " +
+    "EDEN_AWS_FENCE_INIT means the wrapper could not prove task init reaps. " +
+    "Correct the indicated problem. Do not steal the lock. Run deploy to reconcile or destroy with the same AWS config and selectors.",
   EVE_AWS_NETWORK_INVALID: "Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight.",
   EVE_AWS_OWNERSHIP_UNPROVEN: "Keep the AWS journal. Use the exact-resource checks in docs/troubleshooting.md to reconcile before retrying.",
   EVE_AWS_POSTGRES_UNAVAILABLE: "Supply a direct TLS Postgres endpoint reachable from both task subnets, then deploy again.",

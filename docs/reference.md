@@ -433,6 +433,13 @@ On Docker, client, shell, and runtime settings such as `HTTP_PROXY`, `PATH`,
 and `NODE_OPTIONS` are also reserved. Remove them from `--env-file` if Eden
 reports `EVE_ENV_RESERVED_VARIABLE`.
 
+The internal AWS target also refuses the fence wrapper's Postgres overrides in
+`--env-file`: `PGHOST`, `PGHOSTADDR`, `PGPORT`, `PGDATABASE`, `PGUSER`,
+`PGPASSWORD`, `PGPASSFILE`, `PGSERVICE`, `PGSERVICEFILE`, names starting
+with `PGSSL` (including `PGSSLNEGOTIATION`), `PGOPTIONS`, `PGREPLICATION`,
+`PGBINARY`, `PGCLIENT_ENCODING`, `PGAPPNAME`, `PGCONNECT_TIMEOUT`, and
+`NODE_PG_FORCE_NATIVE`. Use `WORKFLOW_POSTGRES_URL` instead.
+
 On Cloudflare, `EDEN_EVE_RUNTIME_REVISION` passes the environment file parser
 but is reserved on the Worker side. A file that defines it fails the
 publish step with `EVE_HOST_CONFIG_INVALID`; the Worker-side check is
