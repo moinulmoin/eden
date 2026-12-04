@@ -25,6 +25,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   that disappears during a read reports `EVE_ENV_FILE_RACE` instead of
   `EVE_ENV_FILE_INVALID`.
 - The Docker update docs now explain what stays and why an Eve upgrade requires new sessions.
+- The Docker quick starts show how to get from a fresh Eve project to a
+  first authenticated chat and keep Postgres reachable on a fixed port.
+  The update docs record a tested same-Eve redeploy that kept a session usable.
 
 ## 0.17.1 — 2026-12-03
 

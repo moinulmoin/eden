@@ -139,15 +139,54 @@ deletes by prefix or broad account search. Cloudflare may keep some
 ### Docker
 
 Use a trusted local Docker Engine (stable 28 or later) with a Unix socket and
-Linux/amd64 support. No Cloudflare login or `cf` is needed. Configure the
-[Postgres World](https://github.com/moinulmoin/eden/blob/main/docs/deploy.md#durable-state-postgres-world)
-paired with Eve. The latest tested pair is Eve `1.7.0` and `@workflow/world-postgres`
-`5.5.2`. Give this target its own database. In a private env file, set
-`WORKFLOW_POSTGRES_URL` to a direct, unpooled URL reachable from the
-container, not its own `127.0.0.1`. Add any model keys and Eve auth values
-the project needs.
+Linux/amd64 support. No Cloudflare login or `cf` is needed.
 
-From inside the Eve project:
+For a fresh project, scaffold Eve and install the paired Postgres World:
+
+```sh
+npx eve@1.7.0 init my-agent --non-interactive
+cd my-agent
+npm pkg set dependencies.eve="1.7.0"
+npm install just-bash @workflow/world-postgres@5.5.2
+```
+
+Copy the sandbox and channel auth examples (steps 1 and 2 of the
+[fresh-project setup](https://github.com/moinulmoin/eden#starting-from-a-fresh-eve-project)).
+In `agent/agent.ts`, set `experimental.workflow.world` to
+`"@workflow/world-postgres"`.
+Keep `package-lock.json` and add `.eden/` to `.gitignore`.
+If you already have a project, use the
+[Postgres World paired with your Eve version](https://github.com/moinulmoin/eden/blob/main/docs/deploy.md#durable-state-postgres-world).
+
+Give this target its own database. Use a fixed address and port: on OrbStack,
+a randomly published Postgres port changed after an engine restart, leaving
+the agent trying the old port. For local Postgres on OrbStack, put
+`POSTGRES_PASSWORD=<your database password>` in a private
+`~/.config/my-agent/postgres.env` file and start Postgres 16 on a fixed
+loopback port:
+
+```sh
+docker run -d --name my-agent-postgres \
+  --env-file ~/.config/my-agent/postgres.env \
+  --volume my-agent-pgdata:/var/lib/postgresql/data \
+  --publish 127.0.0.1:32797:5432 postgres:16
+```
+
+In a private `~/.config/my-agent/docker.env` file outside the project, set
+these values for the OrbStack example with a Vercel AI Gateway model:
+
+```text
+WORKFLOW_POSTGRES_URL=postgres://postgres:<url-encoded-password>@host.docker.internal:32797/postgres
+AI_GATEWAY_API_KEY=<your key>
+AGENT_AUTH_TOKEN=<a long random string>
+```
+
+Use a direct, unpooled database URL and verify it from a container, where
+`127.0.0.1` is not the Docker host. In a test on OrbStack, the agent
+container retried on its own and was ready about a minute after Postgres
+was reachable again at the original address and port.
+
+From the Eve project root, run preflight and deploy with Eden from npm:
 
 ```sh
 npx -- @moinulmoin/eden preflight --target docker --name my-agent \
@@ -156,13 +195,38 @@ npx -- @moinulmoin/eden deploy --target docker --name my-agent \
   --env-file ~/.config/my-agent/docker.env --json
 ```
 
-Read `deployment.origin` for the loopback URL. Deploy again with the same
-options and database to keep that URL, the conversation volume, and
+Set `ORIGIN` to the loopback URL in `deployment.origin` and load the env
+file's bearer token into `AGENT_AUTH_TOKEN` without printing it. Send a first
+message:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+  curl -sS -i "$ORIGIN/eve/v1/session" -H @- \
+    -H 'Content-Type: application/json' \
+    -d '{"message":"Reply with one word: ready"}'
+```
+
+Expect HTTP 202. Set `SESSION_ID` to the returned `sessionId` and read the
+reply from the stream:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+  curl -sSN "$ORIGIN/eve/v1/session/$SESSION_ID/stream" -H @-
+```
+
+Stop the stream after `turn.settled`.
+
+Deploy again with the same options and database to keep the URL, the conversation volume, and
 replayable session history. After an Eve version upgrade, new messages to
 existing sessions on Docker's Postgres World return
 [HTTP 409 `session_stranded`](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade),
-so start new sessions. Eve's documented behavior is to keep sessions on
-skill and code updates that stay on the same Eve version.
+so start new sessions.
+
+On Docker, a one-line change to `agent/instructions.md` and redeploy with
+Eden `0.17.1`, Eve `1.7.0`, and Postgres World `5.5.2` replaced the image
+and container but kept the URL, network, and conversation volume. The same
+session replayed its history, accepted a new turn (HTTP 202), recalled its
+first turn, and read its pre-update file.
 
 The update can interrupt service. To expose the app beyond the host,
 bring your own
