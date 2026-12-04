@@ -55,6 +55,34 @@ test("destroys an exact AWS deployment and all three recorded images without rep
   expect(records).not.toContain("mock private AWS diagnostic");
 });
 
+test.each(["wrong-repository", "wrong-registry", "default-registry"] as const)("requires the selected ECR repository before removing a tag (%s)", async (mode) => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const pointer = await readlink(txn.current);
+  let imageTag: string | undefined;
+  txn.aws.control.mutation = async (phase, _action, input) => {
+    if (phase !== "BatchDeleteImage") return;
+    imageTag = String((input.imageIds as AwsData[])[0]!.imageTag);
+    if (mode === "wrong-repository") input.repositoryName = "not-the-selected-repository";
+    else if (mode === "wrong-registry") input.registryId = "999999999999";
+    else delete input.registryId;
+  };
+  const outcome = await txn.invoke("destroy");
+  if (mode === "default-registry") {
+    expect(outcome.result, outcome.serialized).toMatchObject({ ok: true, status: "destroyed" });
+    await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  } else {
+    expect(outcome.code).toBe(1);
+    expect(outcome.result).toMatchObject({ ok: false, status: "indeterminate", error: { code: "DEPLOY_INDETERMINATE" } });
+    expect(phases(txn).at(-1)).toBe("BatchDeleteImage");
+    expect(phases(txn)).not.toContain("DeleteStack");
+    expect(await readlink(txn.current)).toBe(pointer);
+    expect(imageTag).toBeDefined();
+    const images = await txn.aws.api.read("ListImages", { registryId: txn.aws.config.account, repositoryName: txn.aws.names.repository });
+    expect(images.imageIds).toContainEqual(expect.objectContaining({ imageTag }));
+  }
+});
+
 test("re-proves native absence on repeated destroy without writing", async () => {
   const txn = await transactionWithLostReplies();
   const { aws, invoke } = txn;

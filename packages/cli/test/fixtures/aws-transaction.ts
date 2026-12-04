@@ -478,6 +478,10 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         return { tasks: [job], failures: [] };
       }
       case "BatchDeleteImage": {
+        const account = String(input.registryId ?? config.account);
+        if (!selected() || input.repositoryName !== registry.repositoryName || account !== registry.registryId) {
+          return noRepository(input.repositoryName, account);
+        }
         const imageTag = String(array(input.imageIds)[0]?.imageTag);
         const imageDigest = images.get(imageTag)?.imageDigest;
         images.delete(imageTag);
