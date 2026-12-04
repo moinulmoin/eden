@@ -55,7 +55,7 @@ else if(op==='create'){fs.writeFileSync(${JSON.stringify(createReceived)},JSON.s
 else if(op==='rm'){delete c.containers[ref];fs.writeFileSync(path,JSON.stringify(c))}
 else if(op==='image'&&a[3]==='save')process.stdout.write(Buffer.from(c.archive,'base64'));
 else if(op==='start'||op==='stop'){
-const item=c.containers[ref];if(item){item.State.Running=op==='start'&&!c.transientStart;fs.writeFileSync(path,JSON.stringify(c))}process.stdout.write(c.output);
+const item=c.containers[ref];if(item){item.State.Running=op==='start'&&!c.transientStart;fs.writeFileSync(path,JSON.stringify(c))}process.stdout.write(c.output);if(c.loseCompletion===op)process.kill(process.ppid,'SIGKILL');
 }
 else if(op==='exec'){fs.writeFileSync(${JSON.stringify(execReceived)},JSON.stringify({args:a,stdin:fs.readFileSync(0,'utf8')}));if(a.includes(${JSON.stringify(canaryHelper)}))process.stdout.write(JSON.stringify(c.verdict)+'\\n')}
 else if(op==='update'||op==='kill'){
@@ -314,6 +314,66 @@ test("writer mutation observations span stop, start, crash and rerun, with only 
     /lacks its after observation/u);
   assert.throws(() => proveSingleWriter(events.filter((event) => !(event.event === "writers" && event.when === "invoke-before" && event.call === "rerun-start"))),
     /bounded by writer observations/u);
+});
+
+test("a writer mutation that reached the engine but lost its completion record fails the proof instead of passing on before-only samples", async (t) => {
+  const fixture = await fixtureEngine(t), oldBroker = "d".repeat(64), newBroker = "e".repeat(64);
+  const item = (id, running) => ({ Id: id, Config: { Labels: { "dev.eden.role": "broker", "dev.eden.name": "example" } },
+    State: { Running: running, Restarting: false }, HostConfig: { RestartPolicy: { Name: "no" } } });
+  fixture.state.containers = { [oldBroker]: item(oldBroker, true), [newBroker]: item(newBroker, false) };
+  fixture.state.loseCompletion = "start";
+  await writeFile(fixture.statePath, JSON.stringify(fixture.state));
+  const docker = (args) => checked(fixture.config.executable, ["--host", fixture.config.socket, ...args], { env: { PATH: process.env.PATH } });
+  const record = (event) => appendFile(fixture.config.journal, JSON.stringify({ call: "lost-start", ...event }) + "\n", { mode: 0o600 });
+  await observeWriters(docker, "example", record, { when: "invoke-before" });
+  const lost = await fixture.invoke(["start", newBroker], undefined, undefined, { call: "lost-start" });
+  assert.equal(lost.signal, "SIGKILL");
+  const overlapped = JSON.parse(await readFile(fixture.statePath, "utf8"));
+  assert.equal(overlapped.containers[newBroker].State.Running, true, "The lost mutation must have reached the engine.");
+  assert.equal(overlapped.containers[oldBroker].State.Running, true, "The predecessor must be eligible while the lost mutation is dispatched.");
+  assert.deepEqual((await readFile(fixture.calls, "utf8")).trim().split("\n").map(JSON.parse).filter(([operation]) => operation === "start"), [["start", newBroker]]);
+  overlapped.containers[oldBroker].State.Running = false;
+  await writeFile(fixture.statePath, JSON.stringify(overlapped));
+  await observeWriters(docker, "example", record, { when: "invoke-after" });
+  const events = await readEvents(fixture.config.journal);
+  assert.ok(events.filter((event) => event.event === "writers").every((sample) => sample.writers.filter((writer) => writer.running).length === 1));
+  assert.ok(!events.some((event) => event.when === "after" && event.key === "engine:start:broker"));
+  assert.throws(() => proveSingleWriter(events), /neither a completion observation nor an explicit not-dispatched record/u);
+});
+
+test("a withheld writer dispatch passes the proof only through its explicit exact-point record, never through the before-only shape", async (t) => {
+  const fixture = await fixtureEngine(t), oldBroker = "d".repeat(64), newBroker = "e".repeat(64);
+  const item = (id, running) => ({ Id: id, Config: { Labels: { "dev.eden.role": "broker", "dev.eden.name": "example" } },
+    State: { Running: running, Restarting: false }, HostConfig: { RestartPolicy: { Name: "no" } } });
+  fixture.state.containers = { [oldBroker]: item(oldBroker, true), [newBroker]: item(newBroker, false) };
+  await writeFile(fixture.statePath, JSON.stringify(fixture.state));
+  const docker = (args) => checked(fixture.config.executable, ["--host", fixture.config.socket, ...args], { env: { PATH: process.env.PATH } });
+  for (const [action, ended] of [["crash", { signal: "SIGKILL", exit: null }], ["deny", { signal: null, exit: 92 }], ["lost-reply", { signal: null, exit: 92 }]]) {
+    const call = "withheld-" + action;
+    const record = (event) => appendFile(fixture.config.journal, JSON.stringify({ call, ...event }) + "\n", { mode: 0o600 });
+    await observeWriters(docker, "example", record, { when: "invoke-before" });
+    const result = await fixture.invoke(["start", newBroker], undefined, { key: "engine:start:broker", ordinal: 1, when: "before", action }, { call });
+    await observeWriters(docker, "example", record, { when: "invoke-after" });
+    assert.deepEqual({ signal: result.signal, exit: result.exit }, ended);
+    const after = JSON.parse(await readFile(fixture.statePath, "utf8"));
+    assert.equal(after.containers[newBroker].State.Running, false); assert.equal(after.containers[oldBroker].State.Running, true);
+  }
+  assert.ok(!(await readFile(fixture.calls, "utf8")).includes('"start"'), "A withheld dispatch must never reach the engine.");
+  const record = (event) => appendFile(fixture.config.journal, JSON.stringify({ call: "completed-stop", ...event }) + "\n", { mode: 0o600 });
+  await observeWriters(docker, "example", record, { when: "invoke-before" });
+  assert.equal((await fixture.invoke(["stop", oldBroker], undefined, undefined, { call: "completed-stop" })).exit, 0);
+  await observeWriters(docker, "example", record, { when: "invoke-after" });
+  const events = await readEvents(fixture.config.journal);
+  const withheld = events.filter((event) => event.event === "not-dispatched");
+  assert.deepEqual(withheld, ["crash", "deny", "lost-reply"].map((action) => ({ call: "withheld-" + action, event: "not-dispatched",
+    key: "engine:start:broker", ordinal: 1, when: "before", action })));
+  assert.deepEqual(proveSingleWriter(events), { singleWriter: true, samples: 13, transitions: 1 });
+  for (const recorded of withheld) {
+    assert.throws(() => proveSingleWriter(events.filter((event) => event !== recorded)), /neither a completion observation nor an explicit not-dispatched record/u);
+    assert.throws(() => proveSingleWriter(events.map((event) => event === recorded ? { ...event, ordinal: 2 } : event)), /neither a completion observation nor an explicit not-dispatched record/u);
+  }
+  assert.throws(() => proveSingleWriter([...events, { call: "completed-stop", event: "not-dispatched", key: "engine:stop:broker", ordinal: 1, when: "before", action: "crash" }]),
+    /also records a withheld dispatch/u);
 });
 
 test("overlap during a rerun fails even when a started writer exits before the final inspection", async (t) => {
