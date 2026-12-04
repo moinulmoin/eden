@@ -1,0 +1,30 @@
+name: AWS Emulator
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  aws-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install and build Eden
+        run: |
+          git rev-parse HEAD
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Run the internal AWS provider against AWS Emulator
+        run: validation/aws-emulator/run.sh

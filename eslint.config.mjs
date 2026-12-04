@@ -40,7 +40,7 @@ export default tseslint.config(
   },
   {
     files: ["packages/cli/sandbox-docker/*.mjs", "packages/cli/test/eve-docker-sandbox-fake.mjs",
-      "test/eve-docker-sandbox-broker.test.mjs", "validation/sandbox-docker/*.mjs"],
+      "test/eve-docker-sandbox-broker.test.mjs", "validation/sandbox-docker/*.mjs", "validation/aws-emulator/*.mjs"],
     languageOptions: {
       globals: {
         AbortController: "readonly",

@@ -18,6 +18,7 @@
     "check:live": "node validation/live-cloudflare/run.mjs"
   },
   "devDependencies": {
+    "@aws-sdk/client-route-53": "3.1183.0",
     "@cloudflare/workers-types": "5.20261006.1",
     "@eslint/js": "9.39.5",
     "esbuild": "0.28.2",
