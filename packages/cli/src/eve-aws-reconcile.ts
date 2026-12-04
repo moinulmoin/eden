@@ -165,7 +165,7 @@ async function proveAwsLiveRecovery(
       (change === pending && change.phase !== "foundation" && prior?.fields.resources === undefined)) {
     ownership("The interrupted AWS operation has no exact stack phase and resource inventory.");
   }
-  const quiesce = pending?.phase === "quiesce" ? pending : refused?.phase === "quiesce" ? refused : undefined;
+  const quiesce = pending?.phase === "quiesce" ? pending : undefined;
   const inspectTasks = new Set(quiesce?.fields.predecessorTaskArns);
   if (quiesce !== undefined && quiesce.fields.predecessorTaskArns === undefined) {
     ownership("The interrupted quiesce has no recorded predecessor task inventory.");

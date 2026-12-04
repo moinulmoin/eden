@@ -643,6 +643,9 @@ It is not reported as evidence of invalid network configuration.
 For a settled release, Eden inspects the service's current tasks. An old
 serving task can disappear from ECS after the service replaces it. This
 does not waive proof of the exact predecessors in a pending quiesce.
+A corroborated eligible quiesce refusal uses the unchanged committed
+phase's current service tasks. Its recorded predecessor may have expired;
+Eden still requires the refused-token event check before closing it.
 Before promotion the candidate's image digest identifies the local image.
 After promotion the candidate and deployment both report the ECR manifest
 digest.

@@ -760,6 +760,43 @@ test.each(["deploy", "destroy"] as const)("uses live predecessors for %s after a
   await expectNoReplay(txn);
 });
 
+test.each((["deploy", "destroy"] as const).flatMap((next) => (["refused", "unknown"] as const).map((outcome) => [next, outcome] as const)))(
+  "keeps predecessor proof for %s after a quiesce outcome is %s", async (next, outcome) => {
+    const txn = await transaction();
+    const previous = await deployed(txn);
+    const pointer = await readlink(txn.current);
+    txn.aws.control.mutation = async (phase, action) => {
+      if (phase === "quiesce") await cloudFormationFailure(action,
+        outcome === "refused" ? "AccessDenied" : "ServiceUnavailable", outcome === "refused" ? 403 : 503);
+    };
+    expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+    const token = txn.aws.writes.at(-1)!.request.ClientRequestToken;
+    txn.aws.control.mutation = undefined;
+    const replacement = txn.aws.replaceServingTask();
+    expect(replacement).not.toBe(previous.taskArn);
+    txn.aws.expireStoppedTasks();
+    const writes = txn.aws.writes.length;
+    const recovered = await txn.invoke(next);
+    if (outcome === "refused") {
+      expect(recovered.result.ok, recovered.serialized).toBe(true);
+      const [closed] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"));
+      expect(JSON.parse(closed!)).toMatchObject({ action: "UpdateStack", requestToken: token });
+      const predecessors = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-quiesce-request.json")))
+        .map((text) => JSON.parse(text) as { requestToken: string; fields: { predecessorTaskArns: string[] } });
+      expect(predecessors).toHaveLength(2);
+      expect(predecessors.find((request) => request.requestToken === token)?.fields.predecessorTaskArns).toEqual([previous.taskArn]);
+      expect(predecessors.find((request) => request.requestToken !== token)?.fields.predecessorTaskArns).toEqual([replacement]);
+      expect(txn.aws.writes[writes]!.request.ClientRequestToken).not.toBe(token);
+      await expectNoReplay(txn);
+    } else {
+      expect(recovered.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+      expect(txn.aws.writes).toHaveLength(writes);
+      expect(await readlink(txn.current)).toBe(pointer);
+      expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"))).toEqual([]);
+    }
+  },
+);
+
 test("names the failed stack policy read without echoing AWS diagnostics", async () => {
   const txn = await transaction();
   const { stackId } = await deployed(txn);

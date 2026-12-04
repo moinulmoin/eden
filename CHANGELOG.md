@@ -39,6 +39,8 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- AWS can reconcile a corroborated quiesce refusal after ECS replaces its
+  predecessor. Possibly landed quiesces still require exact predecessor proof.
 - AWS reports transient network read failures with the action and retry
   guidance instead of calling the network configuration invalid.
 - AWS destroy keeps a proved terminal status when local lock cleanup fails,
