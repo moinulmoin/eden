@@ -3,12 +3,35 @@ import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 
 import { EveCliError } from "../src/eve.js";
+import { AwsRequestFailure } from "../src/eve-aws-api.js";
 import { AWS_FENCE_REFUSED_ENV_KEYS, AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure, type AwsDeployment } from "../src/eve-aws-contract.js";
 import {
-  canary, dbUrl, evidence, fakeProvider, fixture, imageId, invoke, jsonOutcome, prepareAwsRuntime, type Provider, unexpected,
+  canary, dbUrl, evidence, fakeProvider, fixture, imageId, invoke, jsonOutcome, prepareAwsRuntime, transaction, type Provider, unexpected,
 } from "./fixtures/aws-cli.js";
 
 const retained = [{ id: "fs-11223344", reason: "The owned file system is retained." }];
+
+test.each(["DescribeRouteTables", "DescribeCertificate"].flatMap((action) => (["503", "timeout"] as const).map((kind) => [action, kind] as const)))(
+  "reports the failed %s read with retry guidance for %s", async (action, kind) => {
+    const txn = await transaction();
+    txn.aws.control.readback = async (sent, _request, original) => {
+      if (sent === action) throw new AwsRequestFailure(kind === "503"
+        ? { name: "ServiceUnavailable", message: canary, $fault: "server",
+          $metadata: { httpStatusCode: 503, requestId: "synthetic-read-response" }, $response: { statusCode: 503 } }
+        : Object.assign(new Error(canary), { name: "TimeoutError" }));
+      return original();
+    };
+    const outcome = await txn.invoke("preflight");
+    expect(outcome.code).toBe(1);
+    expect(outcome.result).toMatchObject({ ok: false, error: {
+      code: "EVE_AWS_ACCESS_FAILED", message: `AWS could not complete the required ${action} read.`,
+      remediation: expect.stringContaining("Retry eden preflight --target aws"),
+    } });
+    expect(outcome.serialized).not.toContain(canary);
+    expect(outcome.result).not.toHaveProperty("cause");
+    expect(txn.aws.writes).toEqual([]);
+  },
+);
 const deployment: AwsDeployment = {
   status: "deployed", origin: "https://eve.example.test",
   dns: { status: "pending", record: { name: "eve.example.test", type: "CNAME", value: "eden-1.us-east-1.elb.amazonaws.com" } },

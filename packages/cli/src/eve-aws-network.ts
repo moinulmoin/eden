@@ -70,7 +70,11 @@ async function response(
         remediation: "Restore permission for the named AWS read in the selected account and region, then rerun preflight.",
       });
     }
-    invalid("Required AWS network evidence could not be read.");
+    throw new EveCliError({
+      code: "EVE_AWS_ACCESS_FAILED", source: "aws",
+      message: `AWS could not complete the required ${action} read.`,
+      remediation: "Retry eden preflight --target aws with the same config and selectors. If this read still fails, check AWS service availability and the selected credentials.",
+    });
   }
   return record(output);
 }

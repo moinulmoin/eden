@@ -637,6 +637,9 @@ and exit.
 It directs the operator to the wrapper's startup markers for exit 75 without
 reading the task log.
 
+A failed network read names the AWS action and asks the operator to retry.
+It is not reported as evidence of invalid network configuration.
+
 For a settled release, Eden inspects the service's current tasks. An old
 serving task can disappear from ECS after the service replaces it. This
 does not waive proof of the exact predecessors in a pending quiesce.

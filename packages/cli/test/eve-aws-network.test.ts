@@ -189,7 +189,12 @@ test.each(["partial", "unreadable"] as const)("refuses a %s trailing page withou
     },
   });
   const error = await verifyAwsNetwork(config, read, () => now).catch((failure: unknown) => failure);
-  expect(error).toMatchObject({ ...refusal, message: expect.not.stringContaining(hidden), diagnostics: [] });
+  expect(error).toMatchObject({
+    ...(kind === "unreadable"
+      ? { code: "EVE_AWS_ACCESS_FAILED", source: "aws", remediation: expect.stringContaining("Retry eden preflight") }
+      : refusal),
+    message: expect.not.stringContaining(hidden), diagnostics: [],
+  });
   expect(error).toHaveProperty("remediation", expect.not.stringContaining(hidden));
   expect(error).not.toHaveProperty("cause");
 });

@@ -39,6 +39,8 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- AWS reports transient network read failures with the action and retry
+  guidance instead of calling the network configuration invalid.
 - AWS destroy keeps a proved terminal status when local lock cleanup fails,
   while still returning the cleanup error and a nonzero exit.
 - AWS keeps probe recovery instructions when candidate image cleanup also fails.
