@@ -170,7 +170,7 @@ export async function transaction(selected = transactionConfig) {
       return Promise.all((include === undefined ? paths : paths.filter(include)).map((path) => readFile(path, "utf8")));
     }))).flat();
   };
-  return { aws, root, state, current, dispose, healthy, cname, invoke, evidenceFiles };
+  return { aws, root, state, current, dispose, healthy, cname, invoke, evidenceFiles, provider, settings };
 }
 
 export type Transaction = Awaited<ReturnType<typeof transaction>>;

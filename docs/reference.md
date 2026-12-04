@@ -345,6 +345,22 @@ the app beyond the host, see the [Docker security boundary](./security.md#docker
 See [Docker results](#docker-results) for the JSON shape and
 [Docker troubleshooting](./troubleshooting.md#docker-target) for refusals.
 
+## AWS certificate (internal)
+
+The AWS target is in development and is not available in a released Eden yet.
+
+AWS v1 accepts only a classic public Amazon-issued ACM server certificate
+on the Amazon Trust Services chain. The internal config's `certificateArn`
+must name that certificate in the selected account and region. It must be
+issued, valid now and cover the configured hostname.
+
+Imported certificates, even publicly trusted ones, private-CA certificates,
+Amazon N2 certificates and unproved trust metadata are unsupported. This is
+an accepted v1 limit, checked in preflight and again before quiescing.
+`EVE_AWS_CERTIFICATE_UNSUPPORTED` asks for a public ACM certificate for the
+hostname. Eden does not add custom roots, trust settings or IAM grants.
+Explicit destroy remains available without a supported certificate.
+
 ## Environment file
 
 `--env-file` points at a plain text file of runtime values. Eden parses the

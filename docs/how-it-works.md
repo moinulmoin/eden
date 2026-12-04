@@ -623,8 +623,9 @@ attempt locally. It closes a refused stack write as not landed only when
 native reads also prove the new birth absent or the prior stack unchanged.
 Earlier proved writes stay in the journal, including any quiesce or jobs
 that finished at count zero. Before quiescing an existing service, deploy
-rechecks the exact ACM certificate's status, validity and hostname match. If
-that check fails, Eden leaves the current pointer in place and does not
+rechecks the exact ACM certificate's status, validity, hostname match and
+accepted public-server trust metadata. If that check fails, Eden leaves
+the current pointer in place and does not
 quiesce the service. A fresh deploy quiesces under a new nonce, verifies that
 the tasks and network drained, then runs and activates the new candidate. It
 never starts an old revision to recover. If an outcome is unknown, Eden
@@ -656,6 +657,19 @@ reading the task log.
 
 A failed network read names the AWS action and asks the operator to retry.
 It is not reported as evidence of invalid network configuration.
+
+AWS v1 accepts only classic public ACM server certificates issued by Amazon
+on the Amazon Trust Services chain. This is an accepted v1 limit. Imported
+certificates, including publicly trusted imports, private-CA certificates,
+Amazon N2 certificates and unproved metadata are refused in preflight and
+again before quiescing. Eden uses the existing DescribeCertificate read:
+`Type` must be `AMAZON_ISSUED`; `CertificateAuthorityArn`,
+`RootHierarchyType` and `CertificateUsage` must be absent. Extended key usage
+must include `TLS_WEB_SERVER_AUTHENTICATION` with OID
+`1.3.6.1.5.5.7.3.1`. N2 also uses
+`AMAZON_ISSUED`, so type alone is not enough.
+Eden adds no custom roots, trust settings or IAM grants for this check.
+Explicit destroy does not require an accepted certificate.
 
 For a settled release, Eden inspects the service's current tasks. An old
 serving task can disappear from ECS after the service replaces it. This

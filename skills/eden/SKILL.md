@@ -421,6 +421,16 @@ the agent sleeps takes about 10–15 seconds.
   local cleanup fails. It still reports `ok: false`, exit 1 and
   `CLEANUP_UNVERIFIED`. Recover the exact local artifact or operation lock;
   do not repeat an AWS write to clean it up.
+- The AWS target is in development. AWS v1 accepts only classic public
+  Amazon-issued ACM server certificates on the Amazon Trust Services chain.
+  Imported certificates, even publicly trusted ones, private-CA certificates,
+  Amazon N2 and unproved metadata are unsupported. For
+  `EVE_AWS_CERTIFICATE_UNSUPPORTED`, request a public Amazon-issued ACM
+  certificate for the configured hostname in the selected account and region,
+  set `certificateArn` to its ARN, then rerun `eden preflight --target aws`.
+  Preflight and the pre-quiesce recheck enforce this accepted v1 limit.
+  Add no custom roots, trust settings or grants. Explicit destroy remains
+  available after this refusal.
 - If internal AWS reports `EVE_AWS_ACCESS_FAILED` and names ambient proxy
   variables, unset them and rerun preflight with direct AWS access. If it
   names a denied network read, restore permission for that exact read in

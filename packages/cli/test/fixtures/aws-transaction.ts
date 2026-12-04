@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { CertificateDetail } from "@aws-sdk/client-acm";
 
 import { AwsRequestFailure, type AwsApi, type AwsClock, type AwsData, type AwsRead } from "../../src/eve-aws-api.js";
 import type { AwsConfig } from "../../src/eve-aws-config.js";
@@ -188,7 +189,8 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         Associations: [{ Main: true }], Routes: [{ DestinationCidrBlock: "0.0.0.0/0", GatewayId: mainRoute, State: "active" }] }] };
       case "DescribeInternetGateways": return { InternetGateways: [{ InternetGatewayId: mainRoute, Attachments: [{ VpcId: config.vpc, State: "available" }] }] };
       case "DescribeCertificate": return { Certificate: { CertificateArn: config.certificateArn, DomainName: config.hostname, Status: "ISSUED",
-        SubjectAlternativeNames: [config.hostname], NotBefore: new Date(+born - 3600_000), NotAfter: new Date(+born + 86_400_000) } };
+        Type: "AMAZON_ISSUED", ExtendedKeyUsages: [{ Name: "TLS_WEB_SERVER_AUTHENTICATION", OID: "1.3.6.1.5.5.7.3.1" }],
+        SubjectAlternativeNames: [config.hostname], NotBefore: new Date(+born - 3600_000), NotAfter: new Date(+born + 86_400_000) } satisfies CertificateDetail };
       case "DescribeStacks": {
         const id = request.StackName;
         const reusedId = arn("cloudformation", `stack/${names.stack}/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`);

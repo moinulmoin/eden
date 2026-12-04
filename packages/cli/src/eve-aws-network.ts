@@ -220,7 +220,15 @@ export async function verifyAwsCertificate(config: AwsConfig, read: NetworkRead,
   const result = await response(read, "DescribeCertificate", { CertificateArn: config.certificateArn });
   const verifiedAt = now();
   const certificate = record(result.Certificate);
-  const { NotBefore, NotAfter, SubjectAlternativeNames } = certificate;
+  const { NotBefore, NotAfter, SubjectAlternativeNames, ExtendedKeyUsages } = certificate;
+  if (certificate.Type !== "AMAZON_ISSUED" || certificate.CertificateAuthorityArn !== undefined ||
+      certificate.RootHierarchyType !== undefined || certificate.CertificateUsage !== undefined ||
+      !Array.isArray(ExtendedKeyUsages) || !Array.from(ExtendedKeyUsages).some((usage: unknown) =>
+        typeof usage === "object" && usage !== null && "Name" in usage && usage.Name === "TLS_WEB_SERVER_AUTHENTICATION" &&
+        "OID" in usage && usage.OID === "1.3.6.1.5.5.7.3.1")) {
+    throw awsFailure("EVE_AWS_CERTIFICATE_UNSUPPORTED",
+      "The configured ACM certificate is not proved to be a classic public Amazon Trust Services server certificate.");
+  }
   const wildcard = `*${config.hostname.slice(config.hostname.indexOf("."))}`;
   if (result.NextToken != null || certificate.CertificateArn !== config.certificateArn || certificate.Status !== "ISSUED" ||
       !(NotBefore instanceof Date) || !(NotAfter instanceof Date) || !(NotBefore.getTime() <= verifiedAt && verifiedAt < NotAfter.getTime()) ||

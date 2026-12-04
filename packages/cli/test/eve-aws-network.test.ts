@@ -1,3 +1,4 @@
+import type { CertificateDetail } from "@aws-sdk/client-acm";
 import { expect, test, vi } from "vitest";
 
 import type { AwsConfig } from "../src/eve-aws-config.js";
@@ -43,8 +44,9 @@ const explicit = {
 const group = { GroupId: clientConfig.dbSecurityGroup, VpcId: config.vpc, IpPermissions: [], IpPermissionsEgress: [{ IpProtocol: "-1" }] };
 const certificate = {
   CertificateArn: config.certificateArn, Status: "ISSUED", DomainName: "www.example.test",
+  Type: "AMAZON_ISSUED", ExtendedKeyUsages: [{ Name: "TLS_WEB_SERVER_AUTHENTICATION", OID: "1.3.6.1.5.5.7.3.1" }],
   NotBefore: new Date(now), NotAfter: new Date(now + 60_000), SubjectAlternativeNames: ["www.example.test", config.hostname],
-};
+} satisfies CertificateDetail;
 
 const baseline = {
   DescribeVpcs: { Vpcs: [vpc] },

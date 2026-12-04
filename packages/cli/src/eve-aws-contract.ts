@@ -17,6 +17,7 @@ export const AWS_FENCE_REFUSED_ENV_KEYS = Object.freeze([
 
 const REMEDIATIONS = {
   EVE_AWS_ACCESS_FAILED: "Restore the selected AWS credentials and local Docker access, then rerun preflight.",
+  EVE_AWS_CERTIFICATE_UNSUPPORTED: "Request a public Amazon-issued ACM certificate for the configured hostname in the selected account and region, set certificateArn to that ARN, then rerun eden preflight --target aws.",
   EVE_AWS_CONFIG_INVALID: "Correct the named field in the nonsecret AWS config and retry.",
   EVE_AWS_DATABASE_SHARED: "Give this target its own database or stop the independently proved other target before retrying.",
   EVE_AWS_DATA_RETAINED: "Review the listed file systems, logs and external resources; remove them separately only if no longer needed.",

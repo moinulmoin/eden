@@ -669,6 +669,16 @@ preserves them and starts fenced from the validated committed records.
 
 The AWS target is in development and is not available in a released Eden yet.
 
+AWS v1 accepts only classic public Amazon-issued ACM server certificates on
+the Amazon Trust Services chain. Imported certificates, including publicly
+trusted imports, private-CA certificates, Amazon N2 certificates and unproved
+trust metadata are refused before deployment writes and again before an
+update quiesces the service. This accepted v1 limit uses DescribeCertificate
+metadata and adds no IAM grants, custom roots or trust configuration.
+The later HTTPS probe still verifies the chain and hostname with Node.js's
+default trust policy; Eden never disables TLS verification. Explicit destroy
+does not depend on certificate acceptance.
+
 The templates use private ECR and reference secret keys by version in ECS.
 They contain no runtime values, and the migration and connectivity task
 definitions receive only the database variable. The execution role can read

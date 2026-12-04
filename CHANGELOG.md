@@ -39,6 +39,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   trust store and loader environment overrides the fencing wrapper refuses.
   Deploy distinguishes refused-fence and lost-fence exits for the exact
   migration or serving task and names all seven refusal markers.
+- AWS v1 accepts only classic public Amazon-issued ACM server certificates
+  on the Amazon Trust Services chain. Preflight and the pre-quiesce recheck
+  refuse imported, private, Amazon N2 and unproved certificate types.
 
 ### Fixed
 
