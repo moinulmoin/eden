@@ -22,7 +22,7 @@ function awsRetained(config: AwsConfig, resources: readonly AwsNativeIdentity[],
     ...resources.map((item) => ({
       id: item.id,
       reason: item.kind === "AWS::EFS::FileSystem" ? "Encrypted session storage was retained and can still incur charges."
-        : item.kind === "AWS::Logs::LogGroup" ? "The log group was retained with seven-day event retention."
+        : item.kind === "AWS::Logs::LogGroup" ? "The log group was retained."
           : "ECS task or inactive revision metadata was not purged.",
     })),
     { id: config.vpc, reason: "External VPC was not modified." },
@@ -129,7 +129,7 @@ export async function destroyAwsTransaction(
         try {
           return await proveAwsDeleted(api.read, input, intent, token, tombstone) ? { result: true } : undefined;
         } catch (error: unknown) {
-          if (error instanceof EveCliError && error.code === "EVE_DEPLOY_BUSY") throw error;
+          if (error instanceof EveCliError && (error.code === "EVE_DEPLOY_BUSY" || error.code === "EVE_AWS_SCOPE_MISMATCH")) throw error;
           throw new EveCliError({
             code: "EVE_DESTROY_ABSENCE_UNPROVEN", source: "aws",
             message: "AWS did not prove the exact deletion and native resource absence after the delete request.",

@@ -440,6 +440,11 @@ with `PGSSL` (including `PGSSLNEGOTIATION`), `PGOPTIONS`, `PGREPLICATION`,
 `PGBINARY`, `PGCLIENT_ENCODING`, `PGAPPNAME`, `PGCONNECT_TIMEOUT`, and
 `NODE_PG_FORCE_NATIVE`. Use `WORKFLOW_POSTGRES_URL` instead.
 
+AWS also reserves `NODE_OPTIONS`, `NODE_PATH`, `NODE_EXTRA_CA_CERTS`,
+`NODE_TLS_REJECT_UNAUTHORIZED`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, and names
+starting with `LD_` or `DYLD_`. These can change how the fence wrapper loads
+or trusts code and certificates. Remove them from `--env-file`.
+
 On Cloudflare, `EDEN_EVE_RUNTIME_REVISION` passes the environment file parser
 but is reserved on the Worker side. A file that defines it fails the
 publish step with `EVE_HOST_CONFIG_INVALID`; the Worker-side check is

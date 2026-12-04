@@ -1,10 +1,12 @@
 import { readFile, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import { canary, evidence, fakeProvider, fixture, imageId, jsonOutcome, prepareAwsRuntime, unexpected } from "./fixtures/aws-cli.js";
+import { EveCliError } from "../src/eve.js";
+import { canary, evidence, fakeProvider, fixture, imageId, invoke, jsonOutcome, prepareAwsRuntime, unexpected } from "./fixtures/aws-cli.js";
 
 let stagingPath: string | undefined;
+let failInitialIdentity: boolean;
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
   return {
@@ -14,7 +16,7 @@ vi.mock("node:fs/promises", async (original) => {
       if (typeof path === "string" && basename(path).startsWith("eden-aws-image-") && stagingPath === undefined) {
         stagingPath = path;
         await fs.writeFile(join(path, "unproved"), "leave this file intact");
-        throw Object.assign(new Error(canary), { code: "EACCES" });
+        if (failInitialIdentity) throw Object.assign(new Error(canary), { code: "EACCES" });
       }
       return fs.lstat(...args);
     },
@@ -38,28 +40,64 @@ vi.mock("../src/eve-runtime-image.js", async (original) => ({
   discardEveRuntimeImage: async () => true,
 }));
 
-test("reports the exact staging path without removing it when its initial identity cannot be proved", async () => {
+beforeEach(async () => {
+  stagingPath = undefined;
+  failInitialIdentity = true;
   const actual = await vi.importActual<typeof import("../src/eve-aws-build.js")>("../src/eve-aws-build.js");
   vi.mocked(prepareAwsRuntime).mockImplementation(actual.prepareAwsRuntime);
-  const { settings } = await fixture();
-  const provider = fakeProvider({
+});
+
+afterEach(async () => {
+  if (stagingPath !== undefined) await rm(stagingPath, { force: true, recursive: true });
+});
+
+function stagingProvider(assertPinned = async () => {}) {
+  return fakeProvider({
     async checkAccess() {
       return { checks: [], warnings: [], scope: {
-        engine: { id: "fixture-engine", socket: "unix:///fixture.sock", assertPinned: async () => {},
+        engine: { id: "fixture-engine", socket: "unix:///fixture.sock", assertPinned,
           read: unexpected, mutate: unexpected, inspect: unexpected },
         api: { assertScope: unexpected, read: unexpected, write: unexpected },
       } };
     },
   });
-  try {
-    const outcome = await jsonOutcome(["deploy", ...Object.values(settings)], provider);
-    expect(stagingPath, outcome.serialized).toBeDefined();
+}
+
+test("reports the exact staging path without removing it when its initial identity cannot be proved", async () => {
+  const { settings } = await fixture();
+  const outcome = await jsonOutcome(["deploy", ...Object.values(settings)], stagingProvider());
+  expect(stagingPath, outcome.serialized).toBeDefined();
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: {
+    code: "CLEANUP_UNVERIFIED", remediation: expect.stringContaining(stagingPath!),
+  } });
+  expect(await readFile(join(stagingPath!, "unproved"), "utf8")).toBe("leave this file intact");
+});
+
+test.each(["JSON", "text"] as const)("keeps the staging failure and reports failed cleanup in %s", async (format) => {
+  failInitialIdentity = false;
+  const { settings } = await fixture();
+  const provider = stagingProvider(async () => {
+    if (stagingPath !== undefined) throw new EveCliError({ code: "EVE_DOCKER_ENGINE_MISMATCH", message: canary });
+  });
+  const argv = ["deploy", ...Object.values(settings)];
+  if (format === "JSON") {
+    const outcome = await jsonOutcome(argv, provider);
     expect(outcome.code).toBe(1);
+    expect(stagingPath, outcome.serialized).toBeDefined();
     expect(outcome.result).toMatchObject({ ok: false, error: {
-      code: "CLEANUP_UNVERIFIED", remediation: expect.stringContaining(stagingPath!),
+      code: "EVE_AWS_ACCESS_FAILED", message: "The selected local Docker engine could not be proved.",
+      diagnostics: [{ code: "CLEANUP_UNVERIFIED", message: expect.stringContaining(stagingPath!) }],
     } });
-    expect(await readFile(join(stagingPath!, "unproved"), "utf8")).toBe("leave this file intact");
-  } finally {
-    if (stagingPath !== undefined) await rm(stagingPath, { force: true, recursive: true });
+  } else {
+    const outcome = await invoke(argv, provider);
+    expect(outcome.code).toBe(1);
+    expect(outcome.stdout).toEqual([]);
+    const stderr = outcome.stderr.join("");
+    expect(stagingPath, stderr).toBeDefined();
+    expect(stderr).toMatch(/EVE_AWS_ACCESS_FAILED: The selected local Docker engine could not be proved\.[\s\S]*CLEANUP_UNVERIFIED:/u);
+    expect(stderr).toContain(stagingPath!);
+    expect(stderr).not.toContain(canary);
   }
+  expect(await readFile(join(stagingPath!, "unproved"), "utf8")).toBe("leave this file intact");
 });

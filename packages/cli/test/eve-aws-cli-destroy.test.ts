@@ -1,4 +1,4 @@
-import { readlink } from "node:fs/promises";
+import { lstat, readlink } from "node:fs/promises";
 import { expect, test } from "vitest";
 
 import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
@@ -17,7 +17,7 @@ test("destroys an exact AWS deployment and all three recorded images without rep
   expect(destroy.result).toMatchObject({ ok: true, status: "destroyed", retained: expect.arrayContaining([
     expect.objectContaining({ id: aws.resources.FileSystem }), expect.objectContaining({ id: aws.resources.LogGroup }),
   ]) });
-  expect(await readlink(current).catch(() => null)).toBeNull();
+  await expect(lstat(current)).rejects.toHaveProperty("code", "ENOENT");
   expect(aws.writes.filter(({ phase }) => phase === "BatchDeleteImage")).toHaveLength(3);
   expect(aws.writes.find(({ phase }) => phase === "DeleteStack")?.request).toEqual({
     StackName: aws.stackId, ClientRequestToken: expect.any(String),
@@ -39,6 +39,12 @@ test("re-proves native absence on repeated destroy without writing", async () =>
   const destroy = await invoke("destroy");
   expect(destroy.result.ok, destroy.serialized).toBe(true);
   const before = aws.writes.length;
+  aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (action !== "DescribeLogGroups") return reply;
+    return { logGroups: (reply.logGroups as AwsData[]).map((group) => ({ ...group, retentionInDays: 30 })) };
+  };
+  expect(destroy.result).toMatchObject({ retained: expect.arrayContaining([{ id: aws.resources.LogGroup, reason: "The log group was retained." }]) });
   expect((await invoke("destroy")).result).toMatchObject({ ok: true, status: "absent", retained: (destroy.result as { retained: unknown }).retained });
   expect(aws.writes).toHaveLength(before);
   aws.control.readback = async (action, _request, original) => {
@@ -47,6 +53,34 @@ test("re-proves native absence on repeated destroy without writing", async () =>
   };
   expect((await invoke("destroy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
   expect(aws.writes).toHaveLength(before);
+});
+
+test("preserves a pinned role mismatch after DeleteStack without clearing CURRENT", async () => {
+  const txn = await transaction();
+  const { aws } = txn;
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const current = await readlink(txn.current);
+  let stack: AwsData | undefined;
+  aws.control.readback = async (action, request, original) => {
+    if (action !== "DescribeStacks" || request.StackName !== aws.stackId) return original();
+    if (aws.status === "DELETE_COMPLETE") {
+      if (stack === undefined) throw new Error("The fixture must have captured the exact stack.");
+      return { Stacks: [{ ...stack, StackStatus: aws.status, RoleARN: "arn:aws:iam::123456789012:role/other-role" }] };
+    }
+    const reply = await original();
+    [stack] = reply.Stacks as AwsData[];
+    return reply;
+  };
+  const outcome = await txn.invoke("destroy");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_SCOPE_MISMATCH", remediation: expect.stringContaining("recorded AWS account"),
+  } });
+  expect(await readlink(txn.current)).toBe(current);
+  aws.control.readback = undefined;
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "absent" });
+  await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
 });
 
 test.each(["unknown-delete", "unreadable-absence"] as const)("preserves CURRENT for destroy with %s", async (mode) => {
@@ -88,5 +122,6 @@ test.each([true, false])("only accepts a deleted-cluster task refusal with exact
     ok: false, status: "indeterminate", error: { code: "EVE_DESTROY_ABSENCE_UNPROVEN" },
   });
   expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
-  expect(await readlink(txn.current).catch(() => null)).toBe(proved ? null : pointer);
+  if (proved) await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  else expect(await readlink(txn.current)).toBe(pointer);
 });

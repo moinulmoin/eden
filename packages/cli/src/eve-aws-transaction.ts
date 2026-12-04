@@ -4,13 +4,14 @@ import { proveAwsNamesFree } from "./eve-aws-absence.js";
 import { type AwsApi, type AwsClock, type AwsData, beforeDeadline, ownership } from "./eve-aws-api.js";
 import { type AwsPreparedRuntime } from "./eve-aws-build.js";
 import { EVE_AWS_CONNECTIVITY_SOURCE } from "./eve-aws-connectivity.js";
-import { AWS_GENERATION_ID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags } from "./eve-aws-contract.js";
+import { AWS_GENERATION_ID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags, awsWithCleanupFailure } from "./eve-aws-contract.js";
 import {
   type AwsKnownRelease, type AwsTargetInspection, awsKnownImages, awsLatestVersion, awsTaskResolver,
   inspectAwsTarget, readAwsTarget, requireAwsVersions,
 } from "./eve-aws-inspect.js";
 import { type AwsJournal, awsBusy, awsCleanup, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
 import { type AwsNative, type AwsTaskResolver, awsTaskReceipt, compareAwsMembers, inspectAwsNative, isAwsDrained, readAwsOwnedRepository } from "./eve-aws-native.js";
+import { verifyAwsCertificate } from "./eve-aws-network.js";
 import { reconcileAwsTarget } from "./eve-aws-reconcile.js";
 import { publishAwsImage, readAwsImages, type AwsMutation } from "./eve-aws-registry.js";
 import { proveAwsSecretAbsent, readAwsSecret } from "./eve-aws-secret.js";
@@ -22,7 +23,7 @@ import {
 import { type AwsStackChange, type AwsStackInput, awsTemplateDigest, renderAwsStackPhase } from "./eve-aws-template.js";
 import type { EveRuntimeConfig } from "./eve-runtime-config.js";
 import { EveCliError } from "./eve.js";
-import { AWS_JOB_OBSERVATION_MS, readAwsJob } from "./eve-aws-jobs.js";
+import { AWS_JOB_OBSERVATION_MS, readAwsJobExit } from "./eve-aws-jobs.js";
 
 const STACK_TIMEOUT = 15 * 60_000;
 
@@ -46,10 +47,7 @@ export async function withAwsLock<T>(
     if (released) throw error;
     const cleanup = awsCleanup();
     if (!(error instanceof EveCliError)) throw cleanup;
-    throw new EveCliError({
-      code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws",
-      diagnostics: [...error.diagnostics, { code: cleanup.code, source: "aws", message: `${cleanup.message} ${cleanup.remediation}` }],
-    });
+    throw awsWithCleanupFailure(error, cleanup);
   }
   if (!released) throw awsCleanup();
   return settled.value;
@@ -212,6 +210,7 @@ export async function deployAwsTransaction(
         const current = await operation.refresh(active.native, oldResolver, active.taskArns);
         requireAwsVersions(current, chain, oldSecret);
         await readAwsImages(api.read, current.repository, known, removed);
+        await verifyAwsCertificate(input.config, api.read, () => clock.now());
         return current.tasks.filter((task) => task.status !== "STOPPED" || active.taskArns.includes(task.arn))
           .map((task) => task.arn);
       }
@@ -276,8 +275,8 @@ export async function deployAwsTransaction(
         },
         observe: async (reply, token) => {
           await operation.requireLive(native);
-          const task = (await readAwsJob(api.read, input, native.ecs.clusterArn, candidate, phase, definition, token, reply))?.task;
-          if (task?.status !== "STOPPED" || task.exitCode === undefined) return undefined;
+          const task = await readAwsJobExit(api.read, input, native.ecs.clusterArn, candidate, phase, definition, token, reply);
+          if (task === undefined) return undefined;
           return { result: task, fields: { taskArn: task.arn, startedBy: token, exitCode: task.exitCode,
             ...(task.interfaceId === undefined ? {} : { eniId: task.interfaceId }) } };
         },

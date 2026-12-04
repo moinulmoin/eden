@@ -8,7 +8,7 @@ import type { AwsStackInput } from "./eve-aws-template.js";
 
 export const AWS_JOB_OBSERVATION_MS = 6 * 60_000;
 
-export async function readAwsJob(
+export async function readAwsJobExit(
   read: AwsRead, input: AwsStackInput, cluster: string, candidate: AwsKnownRelease, role: "connectivity" | "migration",
   definition: string, token: string, reply: AwsData | undefined,
 ) {
@@ -59,7 +59,9 @@ export async function readAwsJob(
     ownership("More than one native ECS task matches the exact recorded job request.");
   }
   const [task] = matching;
-  return { task: task === undefined ? undefined : proveAwsTask(input, task, cluster, {
+  if (task === undefined) return undefined;
+  const proved = proveAwsTask(input, task, cluster, {
     definition, imageDigest: candidate.imageDigest, release: candidate.generationId, role, token,
-  }) };
+  });
+  return proved.status === "STOPPED" && proved.exitCode !== undefined ? { ...proved, exitCode: proved.exitCode } : undefined;
 }

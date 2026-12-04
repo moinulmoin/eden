@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 
 import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
+import { awsFailure } from "../src/eve-aws-contract.js";
 import {
   canary, imageId, phases, prepareAwsRuntime, transaction, transactionConfig, transactionWithLostReplies,
 } from "./fixtures/aws-cli.js";
@@ -26,6 +27,8 @@ test("creates an exact AWS deployment without replaying lost writes", async () =
   expect(cname).toHaveBeenCalledWith(transactionConfig.hostname);
   expect(phases(txn)).toEqual(["create", "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload",
     "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload", "PutImage", "PutSecretValue", "candidate", "connectivity", "migration", "activate"]);
+  expect(aws.writes.filter(({ action }) => action === "RunTask").map(({ request }) => request.taskDefinition))
+    .toEqual([aws.resources.ConnectivityDefinition, aws.resources.MigrationDefinition]);
   const responses = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-response.json")))
     .map((text) => JSON.parse(text) as { response: { kind: string }; action: string });
   expect(responses.map(({ response, action }) => [action, response.kind])).toEqual(aws.writes.map(({ phase, action }) =>
@@ -61,6 +64,66 @@ test("the exact public CNAME only verifies DNS after HTTPS through that hostname
     [transactionConfig.hostname, transactionConfig.hostname],
     [txn.aws.alb, transactionConfig.hostname],
   ]);
+});
+
+test("an ACM certificate expiring after inspection leaves the serving release in place", async () => {
+  const txn = await transaction();
+  const { aws } = txn;
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const current = await readlink(txn.current);
+  const { nonce } = aws;
+  const start = aws.writes.length;
+  const expires = aws.clock.now() + 1;
+  const descriptions: number[] = [];
+  aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (action === "DescribeCertificate") {
+      descriptions.push(aws.clock.now());
+      return { Certificate: { ...reply.Certificate as AwsData, NotAfter: new Date(expires) } };
+    }
+    if (action === "DescribeStacks" && descriptions.length !== 0 && aws.clock.now() < expires) await aws.clock.sleep(1);
+    return reply;
+  };
+  const outcome = await txn.invoke("deploy");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false,
+    checks: expect.arrayContaining([expect.objectContaining({ id: "AWS-NETWORK", status: "failed" })]),
+    error: { code: "EVE_AWS_NETWORK_INVALID", remediation: expect.stringContaining("rerun preflight") },
+  });
+  expect(descriptions).toEqual([expires - 1, expires]);
+  expect(aws.writes).toHaveLength(start);
+  expect(aws.nonce).toBe(nonce);
+  expect(aws.desired).toBe(1);
+  expect(await readlink(txn.current)).toBe(current);
+
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "destroyed" });
+  expect(descriptions).toHaveLength(2);
+});
+
+test.each([
+  ["DescribeSubnets", "UnauthorizedOperation", 403, "EVE_AWS_ACCESS_FAILED"],
+  ["DescribeSubnets", "Client.UnauthorizedOperation", 403, "EVE_AWS_ACCESS_FAILED"],
+  ["DescribeCertificate", "AccessDeniedException", 403, "EVE_AWS_ACCESS_FAILED"],
+  ["DescribeCertificate", "NotAuthorized", 401, "EVE_AWS_ACCESS_FAILED"],
+  ["DescribeCertificate", "scope", undefined, "EVE_AWS_SCOPE_MISMATCH"],
+  ["DescribeCertificate", "AccessDeniedException", undefined, "EVE_AWS_NETWORK_INVALID"],
+] as const)("reports %s %s (HTTP %s) as %s", async (read, refusal, httpStatusCode, code) => {
+  const txn = await transaction();
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action !== read) return original();
+    if (refusal === "scope") throw awsFailure("EVE_AWS_SCOPE_MISMATCH", "The selected AWS principal changed during the read.");
+    throw new AwsRequestFailure({
+      name: refusal, message: canary, $fault: "client",
+      ...(httpStatusCode === undefined ? {} : { $metadata: { httpStatusCode, requestId: "fixture-network-read" }, $response: { statusCode: httpStatusCode } }),
+    });
+  };
+  const outcome = await txn.invoke("preflight");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: { code,
+    remediation: expect.stringContaining(code === "EVE_AWS_SCOPE_MISMATCH" ? "recorded AWS account"
+      : code === "EVE_AWS_ACCESS_FAILED" ? "permission for the named AWS read" : "Correct the VPC"),
+  } });
+  expect(txn.aws.writes).toHaveLength(0);
 });
 
 test.each([
@@ -99,9 +162,16 @@ test.each([
   }, checks: expect.arrayContaining([expect.objectContaining({ id: "AWS-FENCE", status: "failed" })]) });
   if (exitCode === 75) {
     expect(result.result).toMatchObject({ error: {
-      remediation: expect.stringMatching(/EDEN_AWS_FENCE_ENV.*EDEN_AWS_FENCE_CONNECT.*EDEN_AWS_FENCE_BUSY.*EDEN_AWS_FENCE_INIT/u),
+      remediation: expect.stringMatching(/EDEN_AWS_FENCE_ENV.*EDEN_AWS_FENCE_CONFIG.*EDEN_AWS_FENCE_INIT.*EDEN_AWS_FENCE_CONNECT.*EDEN_AWS_FENCE_KEEPALIVE.*EDEN_AWS_FENCE_POOLED.*EDEN_AWS_FENCE_BUSY/u),
+    } });
+  } else {
+    expect(result.result).toMatchObject({ error: {
+      remediation: expect.stringContaining("lost proof after acquiring the lock"),
     } });
   }
+  expect(result.result).toMatchObject({ error: {
+    remediation: expect.stringMatching(/direct Postgres endpoint.*pooler.*old.*session.*server lifetime.*safe pooler restart.*Do not steal the lock/u),
+  } });
   expect(aws.reads.filter(({ action }) => /^(?:GetLogEvents|FilterLogEvents|StartQuery)$/u.test(action))).toEqual([]);
   expect(result.result).not.toHaveProperty("deployment");
   expect(phases(txn).at(-1)).toBe(role === "migration" ? "migration" : "activate");

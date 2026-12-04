@@ -701,7 +701,9 @@ participating processes is not a hard distributed fence. Eden validates the
 database URL without printing it. Fence exit diagnostics name the task and
 exit status without fetching its logs. The AWS template
 does not manage the database, VPC, subnets, client security group, certificate,
-or DNS. Destroy retains the conversation file system and seven days of logs.
+or DNS. Destroy retains the conversation file system and log group. The
+template sets seven-day event retention; destroy doesn't prove the current
+retention setting.
 Each new birth uses a different log group and ECS names. Use the exact
 birth's generated grants. Eden pins the instance locally before it renders
 them and keeps it through attempts that never send a write. After a proved
@@ -715,8 +717,11 @@ forms) and `NODE_USE_ENV_PROXY` or `NODE_USE_PROXY`. It prints the names to
 unset, never their values.
 
 AWS preflight refuses the fence wrapper's Postgres environment overrides, so
-they can't override the connection set in `WORKFLOW_POSTGRES_URL`. Eden does
-not read task logs to classify fence exits.
+they can't override the connection set in `WORKFLOW_POSTGRES_URL`. It also
+refuses the wrapper's [Node.js, trust store and loader overrides](./reference.md#reserved-names).
+This guards against accidental misconfiguration. It doesn't protect against
+code that already ran before the wrapper. Eden does not read task logs to
+classify fence exits.
 
 Reconciliation reads secret version metadata, not the values. The journal
 records AWS error codes and HTTP outcome metadata, not response text or

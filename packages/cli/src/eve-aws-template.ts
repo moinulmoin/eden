@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import { awsPartition, type AwsConfig } from "./eve-aws-config.js";
 import {
-  AWS_DIGEST, AWS_ENV_NAME, AWS_GENERATION_ID, AWS_SESSIONS_PATH, AWS_UUID, awsFailure,
+  AWS_DIGEST, AWS_ENV_NAME, AWS_FENCE_REFUSED_ENV_KEYS, AWS_GENERATION_ID, AWS_SESSIONS_PATH, AWS_UUID, awsFailure,
   awsResourceNames, awsStackName, awsTags, validateAwsHarnessOptions, type AwsHarnessOptions, type AwsTargetIdentity,
 } from "./eve-aws-contract.js";
 import { EVE_RESERVED_HOST_VARIABLES } from "./eve-runtime-config.js";
@@ -67,14 +67,16 @@ export function awsBoundaryArns(config: AwsConfig, selector: AwsTargetIdentity) 
 
 export function validateAwsSecretKeys(keys: readonly string[]): void {
   if (!keys.includes(DB_URL)) throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The explicit runtime environment must contain WORKFLOW_POSTGRES_URL.");
-  const host = new Set<string>([...EVE_RESERVED_HOST_VARIABLES, "PATH", "HOME", "PWD", "TMPDIR", "CBOR_NATIVE_ACCELERATION_DISABLED"]);
+  const host = new Set<string>([
+    ...EVE_RESERVED_HOST_VARIABLES, ...AWS_FENCE_REFUSED_ENV_KEYS, "PATH", "HOME", "PWD", "TMPDIR", "CBOR_NATIVE_ACCELERATION_DISABLED",
+  ]);
   if (new Set(keys).size !== keys.length ||
       keys.some((key) => !AWS_ENV_NAME.test(key) || host.has(key) || /^(?:AWS|ECS|DOCKER|EDEN_AWS|NODE|LD|DYLD)_/u.test(key))) {
     throw new EveCliError({
       code: "EVE_ENV_RESERVED_VARIABLE",
       message: "The AWS runtime environment contains an invalid, repeated or reserved variable name.",
       source: "aws",
-      remediation: "Remove invalid, repeated and host, AWS or ECS control variables from the explicit env file and retry.",
+      remediation: "Remove invalid, repeated or reserved names, including AWS, ECS and fence controls, from the explicit env file (--env-file), then rerun preflight.",
     });
   }
 }

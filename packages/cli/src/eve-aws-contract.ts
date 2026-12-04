@@ -11,6 +11,9 @@ export const AWS_ROLE_ID = /^AROA[A-Z0-9]{12,32}$/u;
 export const AWS_GENERATION_ID = /^aws-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 export const AWS_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 export const AWS_POSTGRES_ENV_OVERRIDES = /^(?:PG(?:HOST(?:ADDR)?|PORT|DATABASE|USER|PASS(?:WORD|FILE)|SERVICE(?:FILE)?|SSL.*|OPTIONS|REPLICATION|BINARY|CLIENT_ENCODING|APPNAME|CONNECT_TIMEOUT)|NODE_PG_FORCE_NATIVE)$/u;
+export const AWS_FENCE_REFUSED_ENV_KEYS = Object.freeze([
+  "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "SSL_CERT_FILE", "SSL_CERT_DIR",
+] as const);
 
 const REMEDIATIONS = {
   EVE_AWS_ACCESS_FAILED: "Restore the selected AWS credentials and local Docker access, then rerun preflight.",
@@ -20,12 +23,21 @@ const REMEDIATIONS = {
   EVE_AWS_DNS_PENDING: "Set the returned DNS-only CNAME and verify the hostname.",
   EVE_AWS_DRIFT: "Restore the recorded resource configuration or reconcile the listed native IDs before retrying.",
   EVE_AWS_FENCE_FAILED: "Keep the service down. Check the named fence failure, then run deploy to reconcile or destroy with the same AWS config and selectors.",
-  EVE_AWS_FENCE_LOST: "Keep the service down. Check the named ECS task and restore the direct Postgres session, then run deploy to reconcile or destroy with the same AWS config and selectors.",
+  EVE_AWS_FENCE_LOST: "Keep the service down. EDEN_AWS_FENCE_LOST means the wrapper lost proof after acquiring the lock. " +
+    "Check the named ECS task and use the direct Postgres endpoint; a transaction pooler can move the holder to a different session. " +
+    "A direct retry can report EDEN_AWS_FENCE_BUSY until the pooler closes the old lock-holding session. " +
+    "Wait for its configured server lifetime or arrange a safe pooler restart. Do not steal the lock. " +
+    "Run deploy to reconcile or destroy with the same AWS config and selectors.",
   EVE_AWS_FENCE_REFUSED: "Keep the service down. In the named ECS task's wrapper log, " +
-    "EDEN_AWS_FENCE_ENV <name> means a loader variable was refused (encoded name only); " +
+    "EDEN_AWS_FENCE_ENV <name> means a Node.js, trust store or loader variable was refused (encoded name only); " +
+    "EDEN_AWS_FENCE_CONFIG means the wrapper rejected its task mode, platform, Postgres configuration or installed packages; " +
+    "EDEN_AWS_FENCE_INIT means the wrapper could not prove task init reaps; " +
     "EDEN_AWS_FENCE_CONNECT means the database session could not be established or verified before locking; " +
-    "EDEN_AWS_FENCE_BUSY means another session held the lock on the last check before the deadline; " +
-    "EDEN_AWS_FENCE_INIT means the wrapper could not prove task init reaps. " +
+    "EDEN_AWS_FENCE_KEEPALIVE means the connected session's setup or required keepalives could not be verified; " +
+    "EDEN_AWS_FENCE_POOLED means the wrapper found a reused or unproved session before locking; use the direct Postgres endpoint; " +
+    "EDEN_AWS_FENCE_BUSY means another session held the lock on the last check before the deadline. " +
+    "A transaction pooler can end a holder with EDEN_AWS_FENCE_LOST and leave a direct retry BUSY until it closes the old session. " +
+    "Wait for its configured server lifetime or arrange a safe pooler restart. " +
     "Correct the indicated problem. Do not steal the lock. Run deploy to reconcile or destroy with the same AWS config and selectors.",
   EVE_AWS_NETWORK_INVALID: "Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight.",
   EVE_AWS_OWNERSHIP_UNPROVEN: "Keep the AWS journal. Use the exact-resource checks in docs/troubleshooting.md to reconcile before retrying.",
@@ -45,8 +57,15 @@ export const AWS_CHECK = {
   serving: "AWS-SERVING",
 } as const;
 
-export function awsFailure(code: AwsCode, message: string): EveCliError {
-  return new EveCliError({ code, message, source: "aws", remediation: REMEDIATIONS[code] });
+export function awsFailure(code: AwsCode, message: string, diagnostics?: readonly EveCliDiagnostic[]): EveCliError {
+  return new EveCliError({ code, message, source: "aws", remediation: REMEDIATIONS[code], ...(diagnostics === undefined ? {} : { diagnostics }) });
+}
+
+export function awsWithCleanupFailure(error: EveCliError | undefined, cleanup: EveCliError): EveCliError {
+  return error === undefined ? cleanup : new EveCliError({
+    code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws",
+    diagnostics: [...error.diagnostics, { code: cleanup.code, source: "aws", message: `${cleanup.message} ${cleanup.remediation}` }],
+  });
 }
 
 export function awsWarning(id: "EVE_AWS_DNS_PENDING" | "EVE_AWS_DATA_RETAINED", message: string): EvePreflightWarning {

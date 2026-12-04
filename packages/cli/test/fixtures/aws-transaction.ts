@@ -130,9 +130,8 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
     ]));
   };
   const tagList = (role: string) => tagFields(awsTags(identity, role));
-  const newTask = (logical: string, role: string, startedBy: string, group: string, exit = 0, requestTags?: AwsData[]) => {
-    const service = logical === "ServiceDefinition";
-    const taskDefinitionArn = currentDefs[logical]!;
+  const newTask = (taskDefinitionArn: string, role: string, startedBy: string, group: string, exit = 0, requestTags?: AwsData[]) => {
+    const service = role === "service";
     const definition = definitions.get(taskDefinitionArn)!;
     const release = definition.tags.find(({ key }) => key === "dev.eden.release")?.value as string;
     const imageDigest = String(array(definition.native.containerDefinitions)[0]?.image).split("@")[1];
@@ -435,7 +434,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
             });
           }
         }
-        if (phase === "activate") currentServiceTask = newTask("ServiceDefinition", "service", "ecs-svc/1234", `service:${names.service}`);
+        if (phase === "activate") currentServiceTask = newTask(currentDefs.ServiceDefinition!, "service", "ecs-svc/1234", `service:${names.service}`);
         if (phase === "quiesce" && currentServiceTask !== undefined) {
           currentServiceTask.desiredStatus = "STOPPED";
           currentServiceTask.lastStatus = "STOPPING";
@@ -473,7 +472,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         return { ARN: secretArn, VersionId: newest(versions) };
       case "connectivity":
       case "migration": {
-        const job = newTask(phase === "connectivity" ? "ConnectivityDefinition" : "MigrationDefinition",
+        const job = newTask(String(input.taskDefinition),
           phase, String(input.startedBy), String(input.group), phase === "migration" ? control.failMigration : control.failConnectivity,
           input.tags === undefined ? [] : array(input.tags));
         return { tasks: [job], failures: [] };
@@ -516,7 +515,10 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
     async write(action, request) {
       const phase = action === "CreateStack" ? "create" : action === "UpdateStack"
         ? request.TemplateBody === undefined ? array(request.Parameters).some((row) => row.ParameterValue === "1") ? "activate" : "quiesce" : "candidate"
-        : action === "RunTask" ? request.taskDefinition === currentDefs.ConnectivityDefinition ? "connectivity" : "migration" : action;
+        : action === "RunTask" && typeof request.taskDefinition === "string"
+          ? request.taskDefinition === currentDefs.ConnectivityDefinition ? "connectivity"
+            : request.taskDefinition === currentDefs.MigrationDefinition ? "migration" : action
+          : action;
       const recorded = Object.fromEntries(Object.entries(request).filter(([key]) => key !== "SecretString" && key !== "layerPartBlob"));
       writes.push({ phase, action, request: recorded, time });
       await control.mutation?.(phase, action, request);
@@ -538,7 +540,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
       currentServiceTask.desiredStatus = "STOPPED";
       settleAt = time;
       stopped();
-      currentServiceTask = newTask("ServiceDefinition", "service", "ecs-svc/1234", `service:${names.service}`);
+      currentServiceTask = newTask(currentDefs.ServiceDefinition!, "service", "ecs-svc/1234", `service:${names.service}`);
       infra = infrastructure(true);
       return currentServiceTask.taskArn;
     },

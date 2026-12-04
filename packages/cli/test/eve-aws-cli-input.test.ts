@@ -2,7 +2,7 @@ import { link, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 
-import { AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure, type AwsDeployment } from "../src/eve-aws-contract.js";
+import { AWS_FENCE_REFUSED_ENV_KEYS, AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure, type AwsDeployment } from "../src/eve-aws-contract.js";
 import {
   canary, dbUrl, evidence, fakeProvider, fixture, imageId, invoke, jsonOutcome, prepareAwsRuntime, type Provider, unexpected,
 } from "./fixtures/aws-cli.js";
@@ -89,15 +89,12 @@ test.each([
   expect(provider).not.toHaveBeenCalled();
 });
 
-test("preflight and the task wrapper agree on Postgres environment overrides", async () => {
-  const entryAtEbf6887 = /^(?:PG(?:HOST(?:ADDR)?|PORT|DATABASE|USER|PASS(?:WORD|FILE)|SERVICE(?:FILE)?|SSL.*|OPTIONS|REPLICATION|BINARY|CLIENT_ENCODING|APPNAME|CONNECT_TIMEOUT)|NODE_PG_FORCE_NATIVE)$/u;
-  const wrapper = await readFile(new URL("../src/eve-aws-entry.ts", import.meta.url), "utf8")
-    .catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return undefined;
-      throw error;
-    });
-  const wrapperRule = wrapper === undefined ? entryAtEbf6887.toString()
-    : /Object\.keys\(process\.env\)\.some\(\(name\) =>\s*(\/\^[^\r\n]+\$\/u)\.test\(name\)/u.exec(wrapper)?.[1];
+test("preflight matches the task wrapper's exported refused keys and Postgres predicate", async () => {
+  const wrapper = await readFile(new URL("../src/eve-aws-entry.ts", import.meta.url), "utf8");
+  const keys = /export const EVE_AWS_REFUSED_ENV_KEYS = Object\.freeze\((\[[^\]]+\]) as const\);/u.exec(wrapper)?.[1];
+  expect(keys).toBeDefined();
+  expect(JSON.parse(keys!.replace(/,\s*\]$/u, "]"))).toEqual(AWS_FENCE_REFUSED_ENV_KEYS);
+  const wrapperRule = /Object\.keys\(process\.env\)\.some\(\(name\) =>\s*(\/\^[^\r\n]+\$\/u)\.test\(name\)/u.exec(wrapper)?.[1];
   expect(AWS_POSTGRES_ENV_OVERRIDES.toString()).toBe(wrapperRule);
 });
 
@@ -106,6 +103,7 @@ test.each([
   "PGSERVICE", "PGSERVICEFILE", "PGSSL", "PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY",
   "PGSSLNEGOTIATION", "PGSSL_FUTURE_SETTING", "PGOPTIONS", "PGREPLICATION", "PGBINARY",
   "PGCLIENT_ENCODING", "PGAPPNAME", "PGCONNECT_TIMEOUT", "NODE_PG_FORCE_NATIVE",
+  ...AWS_FENCE_REFUSED_ENV_KEYS, "LD_PRELOAD", "DYLD_INSERT_LIBRARIES",
 ])("rejects the wrapper's reserved env name %s before provider access", async (key) => {
   const { settings } = await fixture(`WORKFLOW_POSTGRES_URL=${dbUrl}\n${key}=${canary}\n`);
   const provider = fakeProvider();

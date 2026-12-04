@@ -1,7 +1,9 @@
 import { isIPv4 } from "node:net";
 
+import { AwsRequestFailure } from "./eve-aws-api.js";
 import { awsPartition, isAwsHostname, type AwsConfig } from "./eve-aws-config.js";
 import { AWS_UUID, awsFailure } from "./eve-aws-contract.js";
+import { EveCliError } from "./eve.js";
 
 type Row = Record<string, unknown>;
 type NetworkRead = (action: string, input: Readonly<Row>) => Promise<Row>;
@@ -53,11 +55,24 @@ function ipv4Cidr(value: unknown): boolean {
 async function response(
   read: NetworkRead, action: keyof typeof LIST_FIELDS | "DescribeCertificate", input: Readonly<Row>,
 ): Promise<Row> {
+  let output;
   try {
-    return record(await read(action, input));
-  } catch {
+    output = await read(action, input);
+  } catch (error: unknown) {
+    if (error instanceof EveCliError && (error.code === "EVE_AWS_SCOPE_MISMATCH" || error.code === "EVE_AWS_ACCESS_FAILED")) throw error;
+    const denial = error instanceof AwsRequestFailure ? error.response : undefined;
+    if (denial?.kind === "service-error" && denial.fault === "client" && denial.retryable !== true &&
+        ((denial.httpStatus === 403 && /^(?:AccessDenied(?:Exception)?|(?:Client\.)?UnauthorizedOperation)$/u.test(denial.code)) ||
+          (denial.httpStatus === 401 && denial.code === "NotAuthorized"))) {
+      throw new EveCliError({
+        code: "EVE_AWS_ACCESS_FAILED", source: "aws",
+        message: `AWS denied the required ${action} read.`,
+        remediation: "Restore permission for the named AWS read in the selected account and region, then rerun preflight.",
+      });
+    }
     invalid("Required AWS network evidence could not be read.");
   }
+  return record(output);
 }
 
 async function list(read: NetworkRead, action: keyof typeof LIST_FIELDS, input: Readonly<Row>): Promise<Row[]> {
@@ -147,13 +162,16 @@ async function routedGateway(config: AwsConfig, read: NetworkRead): Promise<stri
   return gateway;
 }
 
-export async function verifyAwsNetwork(config: AwsConfig, read: NetworkRead, now: () => number): Promise<void> {
+function requireAwsCertificateScope(config: AwsConfig): void {
   const scope = `arn:${awsPartition(config.region)}:acm:${config.region}:${config.account}:certificate/`;
   if (!config.certificateArn.startsWith(scope) || !AWS_UUID.test(config.certificateArn.slice(scope.length)) ||
       !isAwsHostname(config.hostname)) {
     invalid("The AWS certificate scope or hostname is invalid.");
   }
+}
 
+export async function verifyAwsNetwork(config: AwsConfig, read: NetworkRead, now: () => number): Promise<void> {
+  requireAwsCertificateScope(config);
   const vpcs = await list(read, "DescribeVpcs", { VpcIds: [config.vpc] });
   const [vpc] = vpcs;
   if (vpcs.length !== 1 || !vpc || vpc.VpcId !== config.vpc || vpc.OwnerId !== config.account || vpc.State !== "available") {
@@ -190,6 +208,11 @@ export async function verifyAwsNetwork(config: AwsConfig, read: NetworkRead, now
     }
   }
 
+  await verifyAwsCertificate(config, read, now);
+}
+
+export async function verifyAwsCertificate(config: AwsConfig, read: NetworkRead, now: () => number): Promise<void> {
+  requireAwsCertificateScope(config);
   const result = await response(read, "DescribeCertificate", { CertificateArn: config.certificateArn });
   const verifiedAt = now();
   const certificate = record(result.Certificate);

@@ -127,6 +127,63 @@ test("refreshes a stale stopped-task listing when destroy reconciles a lost job 
   expect(results).toMatchObject([{ requestToken: startedBy, fields: { startedBy, exitCode: 0 } }]);
 });
 
+test.each(["finishes", "stays pending"] as const)("reconciles without replay when the exact interrupted job %s", async (outcome) => {
+  const txn = await transaction();
+  const { aws } = txn;
+  aws.control.lose.add("connectivity");
+  const restore = dieAfter(txn, "connectivity");
+  const interrupt = aws.control.afterWrite!;
+  let job: AwsData | undefined;
+  aws.control.afterWrite = (...args) => {
+    if (args[0] === "connectivity") [job] = args[3].tasks as AwsData[];
+    return interrupt(...args);
+  };
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  restore();
+  const { taskArn, startedBy } = job!;
+  const start = aws.writes.length;
+  const startTime = aws.clock.now();
+  const stopAfter = outcome === "finishes" ? 1_000 : Infinity;
+  const observations = new Set<string>();
+  aws.control.readback = async (action, request, original) => {
+    const reply = await original();
+    const elapsed = aws.clock.now() - startTime;
+    if (action === "ListTasks" && elapsed < stopAfter) {
+      if (request.startedBy === startedBy && elapsed >= 500) return { taskArns: [taskArn] };
+      if (request.desiredStatus === "STOPPED") {
+        return { ...reply, taskArns: (reply.taskArns as string[]).filter((arn) => arn !== taskArn) };
+      }
+    }
+    if (action !== "DescribeTasks" || elapsed >= stopAfter + 500) return reply;
+    return { ...reply, tasks: (reply.tasks as AwsData[]).map((task) => {
+      if (task.taskArn !== taskArn) return task;
+      if (elapsed < stopAfter) {
+        observations.add("PENDING");
+        return { ...task, desiredStatus: "RUNNING", lastStatus: "PENDING", containers: [] };
+      }
+      observations.add("STOPPED without exit");
+      return { ...task, containers: (task.containers as AwsData[]).map((container) => ({ ...container, exitCode: undefined })) };
+    }) };
+  };
+  const result = await txn.invoke("destroy");
+  const receipts = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-connectivity-result.json")))
+    .map((text) => JSON.parse(text) as AwsData);
+  if (outcome === "finishes") {
+    expect(result.result, result.serialized).toMatchObject({ ok: true, status: "destroyed" });
+    expect(observations).toEqual(new Set(["PENDING", "STOPPED without exit"]));
+    expect(receipts).toMatchObject([{ requestToken: startedBy, fields: { taskArn, startedBy, exitCode: 0 } }]);
+  } else {
+    expect(result.result).toMatchObject({ ok: false, status: "indeterminate", error: {
+      code: "DEPLOY_INDETERMINATE", message: expect.stringContaining(String(startedBy)),
+    } });
+    expect(observations).toEqual(new Set(["PENDING"]));
+    expect(aws.clock.now() - startTime).toBe(6 * 60_000);
+    expect(receipts).toEqual([]);
+    expect(aws.writes).toHaveLength(start);
+  }
+  expect(aws.writes.filter(({ action }) => action === "RunTask")).toHaveLength(1);
+});
+
 function expireProofWindow(txn: Transaction, phase: string) {
   const { aws } = txn;
   aws.control.mutation = async (sent) => {
@@ -286,6 +343,7 @@ test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretVal
     expect(stopped.result.ok, stopped.serialized).toBe(false);
     expect(phases(txn).at(-1)).toBe(phase);
     const { stackId, nonce } = txn.aws;
+    const interrupted = txn.aws.writes.at(-1)!;
     expect(txn.aws.desired).toBe(0);
     expect(await readlink(txn.current).catch(() => null)).toBe(oldPointer);
     revive();
@@ -308,6 +366,11 @@ test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretVal
     expect(phases(txn).slice(start)[0]).toBe("quiesce");
     expect(phases(txn).slice(start, -4)).not.toContain("create");
     expect(phases(txn).slice(start).slice(-4)).toEqual(["candidate", "connectivity", "migration", "activate"]);
+    if (phase === "CompleteLayerUpload") {
+      const { registryId, repositoryName, uploadId, layerDigests } = interrupted.request;
+      expect(txn.aws.writes.slice(start).filter(({ action }) => action === phase).map(({ request }) => request))
+        .not.toContainEqual(expect.objectContaining({ registryId, repositoryName, uploadId, layerDigests }));
+    }
     expect(await readlink(txn.current)).not.toBe(oldPointer);
     await expectNoReplay(txn);
   },

@@ -2224,36 +2224,51 @@ Docker commands.
 | Code | What to do |
 | --- | --- |
 | `EVE_AWS_CONFIG_INVALID` | Correct the named field in the nonsecret AWS config and retry. Use a single JSON object with the documented fields. Do not add credentials or endpoints. |
-| `EVE_AWS_ACCESS_FAILED` | Restore the selected AWS credentials and local Docker access, then rerun preflight. If Eden names proxy variables, unset them and use direct AWS access. |
-| `EVE_AWS_SCOPE_MISMATCH` | Select the recorded AWS account, region and role before retrying. Check that the certificate ARN uses that account and region. |
-| `EVE_AWS_NETWORK_INVALID` | Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight. The subnets must be in different availability zones. |
+| `EVE_AWS_ACCESS_FAILED` | Restore the selected AWS credentials and local Docker access, then rerun preflight. If Eden names a denied network read, restore permission for that read in the selected account and region. If it names proxy variables, unset them and use direct AWS access. |
+| `EVE_AWS_SCOPE_MISMATCH` | Select the recorded AWS account, region and role before retrying. Check that the certificate ARN uses that account and region. If destroy already sent the delete, keep `CURRENT` and run destroy with the same config and selectors to reconcile before any further write. |
+| `EVE_AWS_NETWORK_INVALID` | Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight. The subnets must be in different availability zones. An update rechecks that the certificate is still issued, valid and matched to the hostname before stopping the current service. |
 | `EVE_AWS_WORLD_REQUIRED` | Configure compiled `@workflow/world-postgres` paired with Eve and rerun preflight. |
 | `EVE_AWS_POSTGRES_UNAVAILABLE` | Use a direct DNS hostname, username, password and database in `WORKFLOW_POSTGRES_URL`. Use `sslmode=verify-full` without `sslnegotiation`. Percent-encode non-ASCII characters. Rerun preflight. Check reachability from both task subnets, the certificate and `LISTEN`/`NOTIFY`. A transaction pooler can move the task off the session that holds its lock. |
-| `EVE_ENV_RESERVED_VARIABLE` | Remove [Postgres environment overrides](./reference.md#reserved-names) and other reserved names from `--env-file`. Configure the database only through `WORKFLOW_POSTGRES_URL`, then rerun preflight. |
+| `EVE_ENV_RESERVED_VARIABLE` | Remove [reserved names](./reference.md#reserved-names), including Postgres overrides and fence controls, from `--env-file`. Configure the database only through `WORKFLOW_POSTGRES_URL`, then rerun preflight. |
 | `EVE_AWS_OWNERSHIP_UNPROVEN` | Keep the journal and follow the exact-resource checks below before retrying. A matching name or tag is not proof. |
 | `EVE_AWS_DRIFT` | Restore the recorded resource configuration or reconcile the listed native IDs before retrying. Do not delete or adopt a foreign resource. |
 | `EVE_AWS_FENCE_FAILED` | Keep the service down. Inspect the named fence failure and direct Postgres connection, then run deploy to reconcile or destroy. A pooler can hand a task a session that still holds another task's lock. A lock timeout alone does not prove another target owns the database. |
 | `EVE_AWS_FENCE_REFUSED` | The exact serving or migration wrapper stopped with exit 75. Keep the service down and [check the startup marker](#read-an-aws-fence-refusal) in the named task's wrapper log. |
-| `EVE_AWS_FENCE_LOST` | The exact serving or migration wrapper stopped with exit 76. Keep the service down, check the named task and restore the direct Postgres session, then run deploy to reconcile or destroy with the same AWS config and selectors. |
+| `EVE_AWS_FENCE_LOST` | The exact serving or migration wrapper stopped with exit 76 after acquiring the lock. Keep the service down and use the direct Postgres endpoint. A pooler can leave its old session holding the lock, so a direct retry can report `EDEN_AWS_FENCE_BUSY`. Follow the [fence marker checks](#read-an-aws-fence-refusal), then run deploy to reconcile or destroy with the same AWS config and selectors. |
 | `EVE_AWS_DATABASE_SHARED` | Give this target its own database or stop the independently proved other target before retrying. |
 | `EVE_AWS_DNS_PENDING` | Set the returned DNS-only CNAME and verify the hostname. Eden proved the load balancer worked, not that the public name worked. |
 | `EVE_AWS_DATA_RETAINED` | Review the listed file systems, logs and external resources. Remove them separately only if no longer needed. Retained AWS resources can still cost money. |
 | `DEPLOY_INDETERMINATE` | Keep the latest journal. If preflight reports this, run deploy to reconcile, or destroy, with the same AWS config and selectors. If a mutation reports this, follow the read named in the message before running it again. |
 | `EVE_DESTROY_ABSENCE_UNPROVEN` or `EVE_DESTROY_POINTER_UNCLEARED` | Keep the delete journal and `CURRENT`. Run destroy with the same config and selectors to recheck the exact deletion and absence. |
-| `CLEANUP_UNVERIFIED` | Keep the AWS deployment and records. Check the exact local image, staging directory, or operation lock named by the error or diagnostic. Leave an unproved directory in place. Follow the lock procedure below; don't run another deploy to clean up local files. |
+| `CLEANUP_UNVERIFIED` | Keep the AWS deployment and records. Check the exact local image, staging directory, or operation lock named by the error or diagnostic. Leave an unproved directory in place. If cleanup failed after another error, Eden reports both; fix the primary error separately. Follow the lock procedure below; don't run another deploy to clean up local files. |
 | `EVE_DEPLOY_BUSY` | Check the exact target lock or stack nonce named in the error. Wait for a running command; never steal its reservation. For a killed process, use the lock procedure below. |
 
 ### Read an AWS fence refusal
 
-For `EVE_AWS_FENCE_REFUSED`, inspect the named ECS task's wrapper log. Eden
-reports exit 75 without reading that log. The marker tells you what to check:
+For `EVE_AWS_FENCE_REFUSED` (exit 75) or `EVE_AWS_FENCE_LOST` (exit 76),
+inspect the named ECS task's wrapper log. Eden reports the exit without reading
+that log. Use a direct `WORKFLOW_POSTGRES_URL` with a DNS hostname,
+`sslmode=verify-full` and a trusted certificate. Put connection settings in
+the URL, not separate `PG*` variables. The marker tells you what to check:
 
 | Marker | Meaning and next check |
 | --- | --- |
-| `EDEN_AWS_FENCE_ENV <name>` | The wrapper refused a loader variable. Remove it from the task environment. The name is percent-encoded; no value is logged. |
+| `EDEN_AWS_FENCE_ENV <name>` | The wrapper refused a Node.js, trust store or loader variable. Remove it from the task environment. The name is percent-encoded; no value is logged. |
+| `EDEN_AWS_FENCE_CONFIG` | The wrapper rejected its task mode, platform, Postgres configuration or installed packages. Check the Linux entry, the `serve` or `migrate` mode, Eve and Postgres World packages, and the direct Postgres TLS configuration, including any configured CA file. |
+| `EDEN_AWS_FENCE_INIT` | The wrapper could not prove task init reaps. Enable `linuxParameters.initProcessEnabled` and check that it reaps child processes. |
 | `EDEN_AWS_FENCE_CONNECT` | The wrapper could not establish or verify the database session before locking. Check direct Postgres access, TLS and authentication. |
-| `EDEN_AWS_FENCE_BUSY` | Another session held the lock on the last check before the deadline. Check the existing owner and wait for it to release the lock. Do not steal the lock. |
-| `EDEN_AWS_FENCE_INIT` | The wrapper could not prove task init reaps. Check that task init is enabled and reaps child processes. |
+| `EDEN_AWS_FENCE_KEEPALIVE` | The connected session's setup query failed or did not prove the required TCP settings. Check that the direct endpoint accepts session setup and applies keepalives: 5-second idle, 2-second interval, 5 probes, and a 15-second `tcp_user_timeout` when exposed. |
+| `EDEN_AWS_FENCE_POOLED` | The wrapper found a reused session or could not prove it still owned the session before locking. Set `WORKFLOW_POSTGRES_URL` to the direct Postgres endpoint. |
+| `EDEN_AWS_FENCE_BUSY` | Another session held the lock on the last check before the admission window ended. Check the existing service or migration and wait for it to release the lock. This does not identify another Eden target. Do not steal the lock. |
+| `EDEN_AWS_FENCE_LOST` | The wrapper lost proof after acquiring the lock and kills its child process group if one started. Check the task network and use the direct Postgres endpoint. |
+
+The first seven markers are exit 75; `EDEN_AWS_FENCE_LOST` is exit 76.
+Ordinary traffic through a transaction pooler can send a holder's heartbeat
+to a different session and end the holder with `EDEN_AWS_FENCE_LOST`, even
+when Postgres is healthy. After switching to the direct endpoint, the old
+pooled session may still hold the lock and a direct retry can report
+`EDEN_AWS_FENCE_BUSY`. Wait for the pooler to close the old session at the end
+of its configured server lifetime, or arrange a safe pooler restart.
 
 Keep the service down while correcting the problem. Run deploy to reconcile or
 destroy with the same AWS config and selectors.
@@ -2278,18 +2293,30 @@ The AWS target is in development and is not available in a released Eden yet.
    `list-stack-resources`. For other phases, use the reads below.
 3. Rerun deploy or destroy with the same config and selectors when the
    reads can prove what happened. If a request is still in progress, wait
-   for AWS to finish and check again. Eden will not resend an uncertain
-   write, restart the old revision or resume halfway through a migration.
+   for AWS to finish and check again. For an interrupted ECS job, Eden polls
+   for exact stopped-task evidence and its exit code within the observation
+   window. Eden will not resend an uncertain write, restart the old revision
+   or resume halfway through a migration.
 
 | Stuck request | Exact read and next action |
 | --- | --- |
-| First `CreateStack` | If the name resolves, check its ARN, nonce, matching create events and exact native members. Rerun Eden when it can read the committed stack. If the name is absent, only a journaled pre-create refusal can be closed. Eden also checks the exact ECR, ECS, IAM, log group, secret, security group and load balancer names and the EFS inventory for this instance. Fix the refused permission and restore those reads. If the reply was lost and the name stays absent, take the token and inventory to the account owner or AWS Support; don't create by hand. |
-| Quiesce, candidate or activation `UpdateStack` | Check the stack by name and ARN, its nonce and count, and `describe-stack-events` for the token. Use `get-template`, `get-stack-policy` and `list-stack-resources` to compare the last proved phase, then verify the exact native members. For quiesce, use `describe-tasks` on recorded predecessors, `describe-network-interfaces` on the task security group and `describe-target-health` on the exact target group to check the drain. For a recorded refusal, restore the refused permission; Eden checks the prior committed phase and that no event uses the refused token before proceeding with a new nonce. If the reply was lost and there is no matching commit, ask the account owner or AWS Support to investigate. Do not scale up the old service. |
+| First `CreateStack` | If the name resolves, check its ARN, nonce, matching create events and exact native members. Rerun Eden when it can read the committed stack. If the name is absent, only a journaled pre-create refusal can be closed. Eden also checks the exact ECR, ECS, IAM, log group, secret, security group and load balancer names and the EFS inventory for this instance. Follow the recorded refusal code below and restore the required reads. If the reply was lost and the name stays absent, take the token and inventory to the account owner or AWS Support; don't create by hand. |
+| Quiesce, candidate or activation `UpdateStack` | Check the stack by name and ARN, its nonce and count, and `describe-stack-events` for the token. Use `get-template`, `get-stack-policy` and `list-stack-resources` to compare the last proved phase, then verify the exact native members. For quiesce, use `describe-tasks` on recorded predecessors, `describe-network-interfaces` on the task security group and `describe-target-health` on the exact target group to check the drain. Follow the recorded refusal code below. Eden checks the prior committed phase and that no event uses the refused token before proceeding with a new nonce. If the reply was lost and there is no matching commit, ask the account owner or AWS Support to investigate. Do not scale up the old service. |
 | ECR `InitiateLayerUpload` or `UploadLayerPart` | The journal names the repository, token, and any upload ID and byte range. ECR has no read for an in-progress upload or part. `batch-check-layer-availability` can show a completed layer, not prove which part request landed. Give the exact upload identifiers to the account owner or AWS Support. Don't resume or restart the upload to get past the journal. |
 | ECR `CompleteLayerUpload`, `PutImage` or `BatchDeleteImage` | Use `batch-check-layer-availability` for the recorded layer digest. Use `batch-get-image` for the exact recorded tag and digest; compare the manifest and config digest, or the exact tag absence for removal. Restore those reads and rerun Eden if they prove the effect. If they can't, let the owner check the exact repository, tag and digest. Don't publish or remove another image to try to resolve it. |
 | Secrets Manager `PutSecretValue` | Run `describe-secret` and `list-secret-version-ids --include-deprecated` on the exact ARN. Compare the recorded version and `AWSCURRENT`; don't fetch the secret value. If they match, restore access and rerun Eden. If the version is missing or different, ask the account owner to check that ARN and version. Don't put a new value to force the proof. |
-| ECS connectivity or migration `RunTask` | Run `list-tasks --cluster <arn> --started-by <token>` and separately list with `--desired-status STOPPED`. Run `describe-tasks` on the matching task ARN to check its definition, image digest, `STOPPED` status and exit code. Rerun Eden as soon as this proof is available. If a proved job failed, fix its reported connectivity or migration error before a new deploy. If ECS no longer describes it, give the task ARN, token and redacted job logs to the account owner; do not rerun the job or infer success from missing tasks. |
+| ECS connectivity or migration `RunTask` | Run `aws ecs list-tasks --cluster <cluster-arn> --started-by <token>` and `aws ecs list-tasks --cluster <cluster-arn> --desired-status STOPPED`. Run `aws ecs describe-tasks --cluster <cluster-arn> --tasks <task-arn> --include TAGS` on the matching task. Check its request token, definition, tags, image digest, `STOPPED` status and exit code. Rerun Eden as soon as this proof is available. If a proved job failed, fix its reported connectivity or migration error before a new deploy. If ECS no longer describes it, give the task ARN, token and redacted job logs to the account owner; do not rerun the job or infer success from missing tasks. |
 | Stack deletion `DeleteStack` | Use the exact ARN with `describe-stacks` and `describe-stack-events`. Eden needs `DELETE_COMPLETE` for the recorded token, an unused stack name, and exact native absence and retention checks. For a dropped request that never started, use the account-owner procedure below. For `DELETE_FAILED`, a reused name or missing events, have the owner check those exact resources and events before any further write. |
+
+For a recorded CloudFormation refusal, use the code in the response receipt:
+`AccessDenied` or `AccessDeniedException` needs the selected role's permission
+for the exact operation. `InsufficientCapabilities` or
+`InsufficientCapabilitiesException` on first create means CloudFormation did
+not accept the required IAM capability acknowledgement. Check the request for
+`CAPABILITY_NAMED_IAM` with the maintainer. For `ValidationError`, review the
+recorded stack ID or name and request configuration with the account owner.
+None of these codes proves that no write landed. Keep the journal and use the
+native reads above before retrying through Eden.
 
 AWS says [DescribeTasks describes stopped tasks for at least one hour](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_DescribeTasks.html).
 The [ECS console documentation](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/resolve-stopped-errors.html)
@@ -2332,49 +2359,6 @@ remove it based on a PID check. As with the other providers, wait for a
 running command. Remove only that lock by hand if the account owner has
 confirmed the owning process exited and no other operator is using the
 selector. Leave the journal in place for the next command to reconcile.
-
-For `EVE_AWS_FENCE_FAILED`, check the task's direct `WORKFLOW_POSTGRES_URL`.
-Use a DNS hostname and `sslmode=verify-full` with a certificate trusted by
-the task. Put the connection settings in the URL, not separate `PG*`
-variables. Check the task's fence marker:
-
-- `EDEN_AWS_FENCE_ENV <name>` (exit 75) names a refused loader or trust override.
-  Remove the named key from the task environment and retry. The marker
-  does not include its value. Special characters in the name are percent-encoded.
-- `EDEN_AWS_FENCE_INIT` (exit 75) means the wrapper could not prove the task
-  init reaps processes. Enable `linuxParameters.initProcessEnabled` and retry.
-- `EDEN_AWS_FENCE_CONFIG` (exit 75) means the wrapper refused its arguments,
-  database settings, or installed packages before connecting. Use the `serve`
-  or `migrate` task command, a direct verified URL, and the built Eve
-  image with Eve and Postgres World installed. Remove separate Postgres
-  connection variables and check the CA file path if present.
-- `EDEN_AWS_FENCE_CONNECT` (exit 75) means the wrapper could not establish or
-  verify a database session before acquiring the lock. Check credentials,
-  certificate trust and hostname, and the task network before retrying.
-- `EDEN_AWS_FENCE_KEEPALIVE` (exit 75) means the connected session's setup
-  query failed or did not prove the required TCP settings. Check that the
-  direct Postgres endpoint accepts session setup and applies keepalives
-  (5-second idle, 2-second interval, 5 probes) and a 15-second
-  `tcp_user_timeout` when the server exposes it.
-- `EDEN_AWS_FENCE_POOLED` (exit 75) means the wrapper found a reused session
-  or could not prove it still owned the session before taking the lock.
-  Set `WORKFLOW_POSTGRES_URL` to the direct Postgres endpoint. A transaction
-  pooler can also stop a running holder with `EDEN_AWS_FENCE_LOST`. After
-  switching endpoints, the old pooled session may still hold the lock and
-  a direct retry may report `EDEN_AWS_FENCE_BUSY`. Wait for the pooler to
-  close the old session at the end of its configured server lifetime, or
-  arrange a safe pooler restart.
-- `EDEN_AWS_FENCE_BUSY` (exit 75) means another session still held the lock
-  on the last check before the admission window ended. Check for an existing
-  service or migration before retrying. This does not identify another Eden target.
-- `EDEN_AWS_FENCE_LOST` (exit 76) means the wrapper lost proof after acquiring
-  the lock. It kills its child process group if one has started. Ordinary
-  traffic through a transaction pooler can cause this by sending a heartbeat
-  to a different Postgres session. Check the task network and use the direct
-  Postgres endpoint. A replacement may still report `EDEN_AWS_FENCE_BUSY`
-  if the old pooled session holds the lock. Wait for the pooler to close
-  that session at the end of its configured server lifetime, or arrange a
-  safe pooler restart.
 
 ## Before you ask for help
 

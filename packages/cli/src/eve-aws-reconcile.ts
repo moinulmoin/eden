@@ -5,7 +5,7 @@ import {
   type AwsTargetInspection, awsBirthHistory, awsKnownImages, awsLatestVersion,
   awsNeedsRecovery, inspectAwsLive, isAwsStackReceipt, lastAwsStackReceipt, readAwsTarget, requireAwsVersions,
 } from "./eve-aws-inspect.js";
-import { AWS_JOB_OBSERVATION_MS, readAwsJob } from "./eve-aws-jobs.js";
+import { AWS_JOB_OBSERVATION_MS, readAwsJobExit } from "./eve-aws-jobs.js";
 import { awsBusy, awsIndeterminate } from "./eve-aws-mutation.js";
 import { awsTaskReceipt, compareAwsMembers, isAwsDrained } from "./eve-aws-native.js";
 import { proveAwsRegistryWrite, readAwsImages } from "./eve-aws-registry.js";
@@ -189,10 +189,9 @@ async function proveAwsLiveRecovery(
       ownership("The interrupted RunTask request does not match the exact candidate.");
     }
     const { taskDefinitionArn, imageDigest } = fields;
-    const observation = await beforeDeadline(clock, AWS_JOB_OBSERVATION_MS, () =>
-      readAwsJob(read, input, cluster, { generationId: intent.generationId, imageDigest }, phase, taskDefinitionArn, requestToken, undefined));
-    const job = observation?.task;
-    if (job?.status !== "STOPPED" || job.exitCode === undefined) ownership("ECS did not prove one stopped task and its exit code.");
+    const job = await beforeDeadline(clock, AWS_JOB_OBSERVATION_MS, () =>
+      readAwsJobExit(read, input, cluster, { generationId: intent.generationId, imageDigest }, phase, taskDefinitionArn, requestToken, undefined));
+    if (job === undefined) ownership("ECS did not prove one stopped task and its exit code.");
     result = { ...pending, fields: { ...fields, taskArn: job.arn, exitCode: job.exitCode, startedBy: requestToken,
       ...(job.interfaceId === undefined ? {} : { eniId: job.interfaceId }) } };
   }

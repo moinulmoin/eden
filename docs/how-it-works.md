@@ -605,10 +605,13 @@ nonce, request events and native resource evidence. Eden closes a no-send
 attempt locally. It closes a refused stack write as not landed only when
 native reads also prove the new birth absent or the prior stack unchanged.
 Earlier proved writes stay in the journal, including any quiesce or jobs
-that finished at count zero. A fresh deploy quiesces under a new nonce,
-verifies that the tasks and network drained, then runs and activates the
-new candidate. It never starts an old revision to recover. If an outcome
-is unknown, Eden keeps the journal and stops; preflight reports the
+that finished at count zero. Before quiescing an existing service, deploy
+rechecks the exact ACM certificate's status, validity and hostname match. If
+that check fails, Eden leaves the current pointer in place and does not
+quiesce the service. A fresh deploy quiesces under a new nonce, verifies that
+the tasks and network drained, then runs and activates the new candidate. It
+never starts an old revision to recover. If an outcome is unknown, Eden
+keeps the journal and stops; preflight reports the
 interruption instead of taking the lock. If a read finishes after the
 observation deadline, Eden leaves that request pending for the next
 command to reconcile.
@@ -619,16 +622,18 @@ stack, it checks for conflicting events back to the last proved stack
 operation's terminal event. The refused request was sent after that event
 was proved. Neither check scans older operations.
 
-While observing a job, Eden refreshes the task lists if a task found only
-in the stopped list reads as exactly missing. This does not replace proof
-for a task returned by RunTask or listed for its request token. Eden does
-not resend the job.
+During deploy and recovery, Eden polls for the exact ECS job to stop with
+an exit code. It refreshes the task lists if a task found only in the
+stopped list reads as exactly missing. This does not replace proof for a
+task returned by RunTask or listed for its request token. Eden does not
+resend the job.
 
 AWS preflight requires a direct Postgres URL with a DNS hostname, nonempty
 credentials and `sslmode=verify-full`. It rejects raw non-ASCII characters
-and SSL negotiation overrides. It also rejects Postgres environment overrides
-that the fence wrapper would refuse. If a proved migration or current
-serving task stops with a wrapper fence exit, Eden names the task and exit.
+and SSL negotiation overrides. It also rejects the fence wrapper's Postgres,
+Node.js, trust store and loader environment overrides. If a proved migration
+or current serving task stops with a wrapper fence exit, Eden names the task
+and exit.
 It directs the operator to the wrapper's startup markers for exit 75 without
 reading the task log.
 
@@ -640,13 +645,15 @@ After promotion the candidate and deployment both report the ECR manifest
 digest.
 
 If Eden cannot prove ownership of a local image staging directory, it
-names the path and leaves it in place.
+names the path and leaves it in place. If staging and its cleanup both
+fail, Eden reports the staging failure and includes a cleanup diagnostic.
 
 Destroy clears `CURRENT` only after it proves the exact deletion and
 records what remains. The same environment and name can then be deployed
 again with a newly pinned instance. The new instance has a distinct log
 group, ECS cluster, service and task families. The former log group and
-file system are retained, not adopted by the new stack.
+file system are retained, not adopted by the new stack. Destroy checks
+the retained log group's identity, not its current log retention setting.
 
 ## Limits
 

@@ -32,15 +32,21 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - The internal AWS provider limits stack event reads to the operation it
   must prove, refreshes stale stopped-job inventory without resending
   tasks, and names unproved local staging directories without removing them.
-- The internal AWS preflight rejects Postgres URLs and environment overrides
-  the fencing wrapper cannot use. Deploy reports distinct refused-fence and
-  lost-fence exits for the exact migration or serving task. A refusal names
-  the four markers to look for in the task's wrapper log.
+- The internal AWS preflight rejects Postgres URLs and Postgres, Node.js,
+  trust store and loader environment overrides the fencing wrapper refuses.
+  Deploy distinguishes refused-fence and lost-fence exits for the exact
+  migration or serving task and names all seven refusal markers.
 
 ### Fixed
 
 - Keep quiet commands connected in the internal Docker Linux sandbox until
   they exit or reach the deadline.
+- AWS recovery polls for an exact stopped job and exit code without sending
+  it again. An update rechecks the ACM certificate before stopping the service.
+- AWS keeps the primary staging error and reports cleanup failures in text and
+  JSON. It distinguishes AWS scope and read permission failures from invalid
+  network or deletion evidence and reports retained log groups without
+  claiming their current retention setting.
 - On file systems with stable device and inode numbers, Eden refuses to copy
   the explicit `--env-file` from another included source path on any target.
 - A project file that disappears during a read now reports `SOURCE_RACE`

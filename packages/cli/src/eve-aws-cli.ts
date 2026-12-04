@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { prepareAwsRuntime, validateAwsRuntimeConfig, verifyAwsRuntime, type AwsPreparedRuntime } from "./eve-aws-build.js";
 import { readAwsConfig } from "./eve-aws-config.js";
 import {
-  AWS_CHECK, awsFailure, awsProjectId, validateAwsHarnessOptions, type AwsCandidateSummary, type AwsCommandResult,
+  AWS_CHECK, awsFailure, awsProjectId, awsWithCleanupFailure, validateAwsHarnessOptions, type AwsCandidateSummary, type AwsCommandResult,
   type AwsDeployment, type AwsHarnessOptions, type AwsRetainedItem,
 } from "./eve-aws-contract.js";
 import type { createAwsProvider } from "./eve-aws-provider.js";
@@ -171,7 +171,7 @@ function awsRunFailure(error: unknown): EveCliError {
   }
   if (error instanceof EveCliError) {
     if (error.code !== "EVE_DOCKER_DAEMON_UNAVAILABLE" && error.code !== "EVE_DOCKER_ENGINE_MISMATCH") return error;
-    return awsFailure("EVE_AWS_ACCESS_FAILED", "The selected local Docker engine could not be proved.");
+    return awsFailure("EVE_AWS_ACCESS_FAILED", "The selected local Docker engine could not be proved.", error.diagnostics);
   }
   return new EveCliError({
     code: "EVE_EXECUTION_FAILED", source: "aws", message: "The AWS command stopped without a verified outcome.",
@@ -376,10 +376,7 @@ export async function runEveAwsCli(
         message: "The disposable local AWS image or archive could not be verified removed.",
         remediation: "Inspect only the recorded local image and staging artifacts. Do not redeploy a promoted target to clean up local files.",
       });
-      error = error === undefined ? cleanup : new EveCliError({
-        code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws",
-        diagnostics: [...error.diagnostics, { code: cleanup.code, source: "aws", message: `${cleanup.message} ${cleanup.remediation}` }],
-      });
+      error = awsWithCleanupFailure(error, cleanup);
     }
   }
 
@@ -426,7 +423,8 @@ export async function runEveAwsCli(
         const failedChecks = output.checks.filter(({ status }) => status === "failed" || status === "blocked")
           .map(({ id, message, remediation }) => `${id}: ${message}${remediation === undefined ? "" : `\n  ${remediation}`}`);
         if (deployment !== undefined) notices.unshift(`The proved AWS deployment is serving at ${deployment.origin}.`);
-        stderr(`${[...failedChecks, `${output.error.code}: ${output.error.message}\n  ${output.error.remediation}`, ...notices].join("\n")}\n`);
+        const diagnostics = output.error.diagnostics.map(({ code, message }) => `${code}: ${message}`);
+        stderr(`${[...failedChecks, `${output.error.code}: ${output.error.message}\n  ${output.error.remediation}`, ...diagnostics, ...notices].join("\n")}\n`);
       }
     }
     return error === undefined ? 0 : 1;

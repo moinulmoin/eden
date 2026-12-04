@@ -416,13 +416,19 @@ the agent sleeps takes about 10–15 seconds.
   account owner can handle a dropped delete outside Eden as documented,
   after verifying the recorded role ARN and role ID if one was set.
 - If internal AWS reports `EVE_AWS_ACCESS_FAILED` and names ambient proxy
-  variables, unset them and rerun preflight with direct AWS access.
+  variables, unset them and rerun preflight with direct AWS access. If it
+  names a denied network read, restore permission for that exact read in
+  the selected account and region before rerunning preflight.
 - If internal AWS reports `EVE_ENV_RESERVED_VARIABLE` for a Postgres override
   such as `PGAPPNAME` or `PGSSLNEGOTIATION`, remove it from `--env-file` and
-  use only `WORKFLOW_POSTGRES_URL` for the database.
+  use only `WORKFLOW_POSTGRES_URL` for the database. Remove the wrapper's
+  reserved Node.js, trust store and loader settings from that file too.
 - For AWS `EVE_AWS_FENCE_REFUSED` (exit 75) or `EVE_AWS_FENCE_LOST` (exit 76),
   keep the service down. For exit 75, check the named task's wrapper log for
-  the loader, connection, busy-lock, or task-init marker in the remediation.
-  For exit 76, restore the direct Postgres session. Then run deploy to
-  reconcile or destroy with the same selectors. Do not steal the lock.
+  the env, config, init, connect, keepalive, pooled or busy marker in the
+  remediation. A pooled marker needs the direct Postgres endpoint. A pooler
+  can end a holder with lost-fence exit 76 and keep its old session locked;
+  a direct retry can then report busy until that session closes. Wait for
+  its configured server lifetime or arrange a safe pooler restart. Then run
+  deploy to reconcile or destroy with the same selectors. Do not steal the lock.
 - Look up any other code in `docs/troubleshooting.md`.

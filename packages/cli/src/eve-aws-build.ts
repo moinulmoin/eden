@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
-import { AWS_DIGEST, AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure } from "./eve-aws-contract.js";
+import { AWS_DIGEST, AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure, awsWithCleanupFailure } from "./eve-aws-contract.js";
 import { prepareAwsImageArchive } from "./eve-aws-image.js";
 import { awsLayout, verifyAwsLayout } from "./eve-aws-state.js";
 import { validateAwsSecretKeys } from "./eve-aws-template.js";
@@ -322,7 +322,7 @@ export async function prepareAwsRuntime(
   };
   try {
     const path = tempPath = await mkdtemp(join(await realpath(tmpdir()), "eden-aws-image-"));
-    tempIdentity = await lstat(path);
+    tempIdentity = await lstat(path).catch(() => undefined);
     await verifyTemp(path);
     const savedImage = join(path, "image.tar");
     await engine.assertPinned();
@@ -340,8 +340,14 @@ export async function prepareAwsRuntime(
     await rm(savedImage);
     return { ...runtime.evidence, imageId, archive, revalidate, dispose };
   } catch (error: unknown) {
-    await dispose();
-    if (error instanceof EveCliError || error instanceof EveRuntimeConfigError) throw error;
-    throw awsFailure("EVE_AWS_ACCESS_FAILED", "The exact Linux/amd64 image could not be saved or staged for AWS publication.");
+    const primary = error instanceof EveCliError ? error : error instanceof EveRuntimeConfigError
+      ? new EveCliError({ code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws" })
+      : awsFailure("EVE_AWS_ACCESS_FAILED", "The exact Linux/amd64 image could not be saved or staged for AWS publication.");
+    try {
+      await dispose();
+    } catch (cleanup: unknown) {
+      throw awsWithCleanupFailure(primary, cleanup instanceof EveCliError ? cleanup : cleanupFailure(imageId, tempPath));
+    }
+    throw primary;
   }
 }
