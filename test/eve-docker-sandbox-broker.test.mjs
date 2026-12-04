@@ -86,7 +86,7 @@ async function fixture({ egress = "none", ...options } = {}) {
       expect((await admin("admit")).body).toMatchObject({ admission: "open", reconciled: true });
     },
     first: async (session, value) => {
-      const reply = await invoke("start", { session, template: template(value) });
+      const reply = await invoke("start", { session, template: template(value, config.egress) });
       expect(reply.status).toBe(200);
       return reply.body.state;
     },
@@ -173,6 +173,192 @@ it("returns a retryable relay refusal without losing or reseeding the session", 
   error(await f.invoke("spawn", command("A", state, "never-sent")), 409, "BUSY");
   f.engine.faults.relayReady = true;
   expect(await f.invoke("resume", { session: "A", state })).toMatchObject({ status: 200, body: { state } });
+});
+
+it("keeps other sessions and admin disk responsive while a relay waits", async () => {
+  const f = await fixture({ egress: "registries" });
+  await f.open();
+  const b = await f.first("B");
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  cleanups.push(() => release.resolve(false));
+  f.engine.faults.relayReady = (worker) => {
+    if (worker.Config.Labels["dev.eden.session"] !== hashFor(f, "A")) return true;
+    entered.resolve();
+    return release.promise;
+  };
+  const pending = f.invoke("start", { session: "A", template: template("original", "registries") });
+  await entered.promise;
+  const quick = async (run) => {
+    const before = performance.now();
+    const result = await run();
+    expect(performance.now() - before).toBeLessThan(1000);
+    return result;
+  };
+  expect(await quick(async () => collect(events(await f.rpc("spawn", command("B", b, "done"))))))
+    .toMatchObject([{ type: "started" }, { type: "stdout" }, { type: "exit", exitCode: 0 }]);
+  expect((await quick(() => f.admin("disk"))).status).toBe(200);
+  const running = await quick(() => started(f, command("B", b, "hold")));
+  expect((await quick(() => f.invoke("kill", { session: "B", state: b, process: running.process }))).status).toBe(200);
+  expect(await collect(running.stream)).toEqual([{ type: "exit", exitCode: 137 }]);
+  expect((await quick(() => f.invoke("resume", { session: "B", state: b }))).status).toBe(200);
+  expect((await quick(() => f.invoke("end", { session: "B", state: b }))).status).toBe(200);
+  expect(f.worker("A").State.Running).toBe(true);
+  release.resolve(false);
+  error(await pending, 409, "BUSY");
+  expect(f.worker("A")).toBeUndefined();
+  f.engine.faults.relayReady = true;
+  const a = await f.first("A", "replacement");
+  expect((await f.invoke("readFile", { session: "A", state: a, path: "/workspace/born.txt" })).body).toEqual({ data: b64("original") });
+});
+
+for (const op of ["start", "resume", "spawn"]) {
+  for (const action of ["drain", "reconcile", "fence"]) {
+    it(`lets ${action} defeat a waiting ${op} without starting another worker`, async () => {
+      const f = await fixture({ egress: "registries" });
+      await f.open();
+      const state = await f.first("A");
+      expect((await f.invoke("stop", { session: "A", state })).status).toBe(200);
+      const entered = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      cleanups.push(() => release.resolve(true));
+      f.engine.faults.relayReady = () => { entered.resolve(); return release.promise; };
+      const body = op === "start" ? { session: "A", template: template("replacement", "registries") } :
+        op === "spawn" ? command("A", state, "never-sent") : { session: "A", state };
+      const pending = f.invoke(op, body);
+      await entered.promise;
+      const before = performance.now();
+      expect((await f.admin(action)).status).toBe(200);
+      expect(performance.now() - before).toBeLessThan(1000);
+      error(await pending, 503, "FENCED");
+      release.resolve(true);
+      expect(f.worker("A")).toBeUndefined();
+      expect((await f.admin("status")).body).toMatchObject({ admission: "fenced", active: 0 });
+      await f.offline();
+      expect(readInventory(f).records).toMatchObject([
+        { type: "ledger" }, { type: "session", row: { phase: "ready", worker: { stage: "removed" } } },
+        { type: "complete", records: 1 },
+      ]);
+    });
+  }
+  it(`lets end remove the same session during a waiting ${op}`, async () => {
+    const f = await fixture({ egress: "registries" });
+    await f.open();
+    const state = await f.first("A");
+    expect((await f.invoke("stop", { session: "A", state })).status).toBe(200);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    cleanups.push(() => release.resolve(true));
+    f.engine.faults.relayReady = () => { entered.resolve(); return release.promise; };
+    const body = op === "start" ? { session: "A", template: template("replacement", "registries") } :
+      op === "spawn" ? command("A", state, "never-sent") : { session: "A", state };
+    const pending = f.invoke(op, body);
+    await entered.promise;
+    expect((await f.invoke("end", { session: "A", state })).status).toBe(200);
+    error(await pending, 404, "GONE");
+    expect(f.worker("A")).toBeUndefined();
+    expect(f.workspace("A")).toBeUndefined();
+    await f.offline();
+    expect(readInventory(f).records).toMatchObject([
+      { type: "ledger" }, { type: "session", row: { phase: "ended", volume: "removed", worker: { stage: "removed" } } },
+      { type: "complete", records: 1 },
+    ]);
+  });
+}
+
+it("does not let a stale RPC process token kill a waiting worker", async () => {
+  const f = await fixture({ egress: "registries" });
+  await f.open();
+  const state = await f.first("A");
+  const old = await started(f, command("A", state, "hold"));
+  expect((await f.invoke("kill", { session: "A", state, process: old.process })).status).toBe(200);
+  expect(await collect(old.stream)).toEqual([{ type: "exit", exitCode: 137 }]);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  cleanups.push(() => release.resolve(true));
+  f.engine.faults.relayReady = () => { entered.resolve(); return release.promise; };
+  const pending = f.invoke("spawn", command("A", state, "never-sent"));
+  await entered.promise;
+  const worker = f.worker("A");
+  error(await f.invoke("kill", { session: "A", state, process: old.process }), 404, "GONE");
+  expect(f.worker("A")).toBe(worker);
+  expect(worker.State.Running).toBe(true);
+  expect((await f.invoke("end", { session: "A", state })).status).toBe(200);
+  error(await pending, 404, "GONE");
+});
+
+it("removes the exact waiting worker when its HTTP caller disconnects", async () => {
+  const f = await fixture({ egress: "registries" });
+  await f.open();
+  const state = await f.first("A");
+  expect((await f.invoke("stop", { session: "A", state })).status).toBe(200);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  cleanups.push(() => release.resolve(true));
+  f.engine.faults.relayReady = () => { entered.resolve(); return release.promise; };
+  const abort = new AbortController();
+  const pending = f.rpc("spawn", command("A", state, "never-sent"), abort.signal);
+  await entered.promise;
+  abort.abort();
+  await expect(pending).rejects.toThrow();
+  await eventually(() => !f.worker("A"));
+  expect(f.workspace("A")).toBeDefined();
+  f.engine.faults.relayReady = true;
+  expect(await f.invoke("resume", { session: "A", state })).toMatchObject({ status: 200, body: { state } });
+});
+
+it("removes a killed waiting worker without leaving an ambiguous receipt", async () => {
+  const f = await fixture({ egress: "registries" });
+  await f.open();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  cleanups.push(() => release.resolve(true));
+  f.engine.faults.relayReady = () => { entered.resolve(); return release.promise; };
+  const pending = f.invoke("start", { session: "A", template: template("original", "registries") });
+  await entered.promise;
+  f.engine.stop(f.worker("A"));
+  error(await pending, 503, "INDETERMINATE");
+  expect(f.worker("A")).toBeUndefined();
+  await f.offline();
+  expect(readInventory(f).records).toMatchObject([
+    { type: "ledger" }, { type: "session", row: { phase: "ready", worker: { stage: "removed" } } },
+    { type: "complete", records: 1 },
+  ]);
+});
+
+it("counts waiting workers against all four production slots and both canary slots", async () => {
+  const f = await fixture({ egress: "registries" });
+  await f.open();
+  const b = await f.first("B");
+  for (const session of ["C", "D"]) await f.first(session);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  cleanups.push(() => release.resolve(false));
+  f.engine.faults.relayReady = () => { entered.resolve(); return release.promise; };
+  const a = f.invoke("start", { session: "A", template: template("A", "registries") });
+  await entered.promise;
+  error(await f.invoke("start", { session: "E", template: template("E", "registries") }), 413, "LIMIT");
+  expect(f.workspace("E")).toBeUndefined();
+  expect(f.engine.containers.size).toBe(4);
+  release.resolve(true);
+  expect((await a).status).toBe(200);
+  expect((await f.admin("canaries", { sessions: ["canary-a", "canary-b"] })).status).toBe(200);
+  const canaries = Promise.withResolvers();
+  const waiting = Promise.withResolvers();
+  let count = 0;
+  cleanups.push(() => canaries.resolve(true));
+  f.engine.faults.relayReady = () => {
+    if (++count === 2) waiting.resolve();
+    return canaries.promise;
+  };
+  const pending = ["canary-a", "canary-b"].map((session) => f.invoke("start", { session, template: template(session, "registries") }));
+  await waiting.promise;
+  expect(f.engine.containers.size).toBe(6);
+  error(await f.invoke("start", { session: "canary-a", template: template("canary-a", "registries") }), 409, "BUSY");
+  error(await f.invoke("resume", { session: "E", state: b }), 503, "FENCED");
+  expect((await f.admin("drain")).status).toBe(200);
+  for (const reply of await Promise.all(pending)) error(reply, 503, "FENCED");
+  expect(f.engine.containers.size).toBe(0);
 });
 
 it("authenticates before parsing and accepts only the local admission actions", async () => {

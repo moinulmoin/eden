@@ -111,8 +111,11 @@ Linux amd64 and arm64 runners and build from a fresh CLI tarball.
 `sandbox` tests the broker and the lack of a relay route in `none`.
 `sandbox-relay` checks that the same worker survives a transient proxy
 refusal and reaches the npm registry through the real proxy in
-`registries`. The separate `sandbox-measure` suite uses a temporary
-direct bridge for tool timings. It does not prove proxy policy.
+`registries`. It also checks other sessions' response times during a
+full relay startup refusal, cancellation by drain and reconcile, and
+cleanup after ending or killing a waiting worker.
+The separate `sandbox-measure` suite uses a temporary direct bridge for
+tool timings. It does not prove proxy policy.
 
 ## Live check on Cloudflare
 

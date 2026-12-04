@@ -296,8 +296,9 @@ export class Docker {
     requireThat((await this.worker(row))?.State.Running, "INDETERMINATE");
   }
 
-  async relayReady(row) {
-    const exec = await this.exec(row.worker.id, ["relay-ready"], false, AbortSignal.timeout(RELAY_START_MS + 5000));
+  async relayReady(row, signal) {
+    const exec = await this.exec(row.worker.id, ["relay-ready"], false,
+      AbortSignal.any([signal, AbortSignal.timeout(RELAY_START_MS + 5000)]));
     try {
       let output = "";
       for await (const frame of exec.frames) {

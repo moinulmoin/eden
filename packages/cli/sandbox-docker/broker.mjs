@@ -70,7 +70,7 @@ function requestHandler(broker, token) {
         if (!res.destroyed) res.end(`${JSON.stringify({ type: "exit", ...result })}\n`);
       } else {
         const payload = op === "input" ? await broker.input(body, abort.signal) :
-          await broker.serial(() => broker.execute(op, body));
+          await broker.execute(op, body, abort.signal);
         json(res, 200, payload);
       }
     } catch (error) {
@@ -143,6 +143,7 @@ export async function serve(configuration, token, options = {}) {
     close: () => {
       if (closing) return closing;
       clearInterval(sweep);
+      broker.cancelRelays();
       const writes = ledger.close();
       for (const command of broker.active.values()) command.controller.abort();
       closing = Promise.all([writes, ...[admin, server].map((listener) => new Promise((resolve) => {

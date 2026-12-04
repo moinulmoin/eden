@@ -154,8 +154,8 @@ async function startBroker(role, image, ledger) {
   return rpcAt("http://" + address, tokens.at(-2) ?? "wrong");
 }
 
-async function invoke(op, body, status = 200, code) {
-  const response = await rpc(op, body, AbortSignal.timeout(40_000));
+async function invoke(op, body, status = 200, code, timeout = 40_000) {
+  const response = await rpc(op, body, AbortSignal.timeout(timeout));
   const value = await response.json();
   assert.equal(response.status, status, `${op}: ${JSON.stringify(value)}`);
   if (code) assert.equal(value.error.code, `EVE_DOCKER_SANDBOX_${code}`);
@@ -422,20 +422,23 @@ async function relay() {
       return true;
     } catch { return false; }
   }, 10_000, 100);
-  await startBroker("broker", build("broker"), createVolume("ledger"));
+  const image = build("broker");
+  const ledger = createVolume("ledger");
+  await startBroker("broker", image, ledger);
   assert.equal(admin("reconcile").admission, "fenced");
   assert.equal(admin("admit").admission, "open");
 
+  const waitingWorker = () => eventually(() => {
+    if (missing("container", names("A").worker)) return false;
+    return docker(["container", "inspect", "--format", "{{.State.Running}}", names("A").worker]) === "true" && worker("A");
+  }, 10_000, 100);
   docker(["pause", proxy]);
   const pending = invoke("start", { session: "A", template: template("through the relay", "registries") });
   let settled = false;
   void pending.then(() => { settled = true; }, () => { settled = true; });
   let id;
   try {
-    id = await eventually(() => {
-      if (missing("container", names("A").worker)) return false;
-      return docker(["container", "inspect", "--format", "{{.State.Running}}", names("A").worker]) === "true" && worker("A");
-    }, 10_000, 100);
+    id = await waitingWorker();
     await delay(2300);
     assert.equal(settled, false, "start must not hand out a worker before the relay is ready");
   } finally {
@@ -455,9 +458,108 @@ async function relay() {
   const metadata = JSON.parse(await shell("A", state, `curl -fsS --max-time 20 ${url}`));
   assert.deepEqual([metadata.name, metadata.version], ["is-number", "7.0.0"]);
   await shell("A", state, `! curl -fsS --noproxy '*' --max-time 4 ${url} >/dev/null 2>&1`);
-  await invoke("end", { session: "A", state });
   proof.push(["Same broker-created worker becomes ready after a temporary proxy refusal", "pass"],
     ["Packed registries worker reaches registry.npmjs.org through the real proxy, without a direct route", "pass"]);
+
+  const { state: b } = await invoke("start", { session: "B", template: template("B", "registries") });
+  const quick = async (name, run) => {
+    const before = performance.now();
+    const result = await run();
+    const ms = Math.round(performance.now() - before);
+    assert.ok(ms < 1000, name + " took " + ms + " ms while A waited");
+    proof.push([name + " during A's relay wait", ms + " ms"]);
+    return result;
+  };
+  await invoke("stop", { session: "A", state });
+  docker(["pause", proxy]);
+  const beforeRefusal = performance.now();
+  const refused = invoke("resume", { session: "A", state }, 409, "BUSY", 80_000);
+  void refused.catch(() => {});
+  try {
+    const refusedWorker = await waitingWorker();
+    assert.equal(await quick("B spawn", () => shell("B", b, "printf responsive")), "responsive");
+    await quick("B resume", () => invoke("resume", { session: "B", state: b }));
+    const held = await quick("B holding spawn", () => spawn("B", b, "exec sleep 300"));
+    await quick("B kill", () => invoke("kill", { session: "B", state: b, process: held.process }));
+    assert.deepEqual((await collect(held.stream)).at(-1), { type: "exit", exitCode: 137 });
+    assert.deepEqual(await quick("Admin disk", async () => admin("disk")),
+      { version: 1, minBytes: 1_073_741_824, minInodes: 16_384 });
+    await quick("B end", () => invoke("end", { session: "B", state: b }));
+    await refused;
+    const ms = Math.round(performance.now() - beforeRefusal);
+    assert.ok(ms >= 60_000 && ms < 75_000, "relay refusal did not use its bounded startup budget: " + ms + " ms");
+    assert.ok(missing("container", refusedWorker));
+    assert.ok(!missing("volume", names("A").workspace));
+    proof.push(["A gets BUSY after the full relay startup refusal", ms + " ms"]);
+  } finally {
+    docker(["unpause", proxy]);
+  }
+  assert.deepEqual(await invoke("start", { session: "A", template: template("must not reseed", "registries") }), { state });
+  assert.deepEqual(await invoke("readFile", { session: "A", state, path: "/workspace/born.txt" }), { data: b64("through the relay") });
+
+  for (const action of ["drain", "reconcile"]) {
+    await invoke("stop", { session: "A", state });
+    docker(["pause", proxy]);
+    const canceled = invoke("spawn", command("A", state, "printf must-not-run"), 503, "FENCED", 80_000);
+    void canceled.catch(() => {});
+    try {
+      const canceledWorker = await waitingWorker();
+      assert.equal((await quick("Admin " + action, async () => admin(action))).admission, "fenced");
+      await canceled;
+      assert.ok(missing("container", canceledWorker));
+      assert.ok(!missing("volume", names("A").workspace));
+      assert.equal(admin("status").active, 0);
+    } finally {
+      docker(["unpause", proxy]);
+    }
+    assert.equal(admin("reconcile").admission, "fenced");
+    assert.equal(admin("admit").admission, "open");
+    assert.deepEqual(await invoke("resume", { session: "A", state }), { state });
+  }
+
+  await invoke("stop", { session: "A", state });
+  docker(["pause", proxy]);
+  const killed = invoke("resume", { session: "A", state }, 503, "INDETERMINATE", 80_000);
+  void killed.catch(() => {});
+  try {
+    const killedWorker = await waitingWorker();
+    docker(["kill", "--signal", "KILL", killedWorker]);
+    await killed;
+    assert.ok(missing("container", killedWorker));
+    assert.ok(!missing("volume", names("A").workspace));
+    assert.equal(admin("status").active, 0);
+  } finally {
+    docker(["unpause", proxy]);
+  }
+  assert.deepEqual(await invoke("resume", { session: "A", state }), { state });
+  await invoke("stop", { session: "A", state });
+  docker(["pause", proxy]);
+  const ended = invoke("start", { session: "A", template: template("must not restart", "registries") }, 404, "GONE", 80_000);
+  void ended.catch(() => {});
+  try {
+    const endedWorker = await waitingWorker();
+    await quick("A stale RPC kill", () => invoke("kill", { session: "A", state, process: "f".repeat(32) }, 404, "GONE"));
+    assert.equal(worker("A"), endedWorker);
+    await quick("A end", () => invoke("end", { session: "A", state }));
+    await ended;
+    assert.ok(missing("container", endedWorker));
+    assert.ok(missing("volume", names("A").workspace));
+  } finally {
+    docker(["unpause", proxy]);
+  }
+  assert.equal(admin("status").active, 0);
+  docker(["stop", "--time", "10", broker]);
+  assert.equal(docker(["container", "inspect", "--format", "{{.State.ExitCode}}", broker]), "0");
+  const inventory = readOffline(image, ledger);
+  assert.deepEqual(inventory.at(-1), { type: "complete", records: 2 });
+  for (const { row } of inventory.slice(1, -1)) {
+    assert.equal(row.phase, "ended");
+    assert.equal(row.volume, "removed");
+    assert.equal(row.worker.stage, "removed");
+  }
+  proof.push(["Drain and reconcile defeat a pending spawn without publishing a process", "pass"],
+    ["Exact external kill and RPC end remove waiting workers without ambiguous receipts", "pass"],
+    ["Complete offline ledger retains both ended sessions", "pass"]);
 }
 
 function measure() {

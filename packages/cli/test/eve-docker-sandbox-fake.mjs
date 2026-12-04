@@ -193,7 +193,8 @@ export async function fakeEngine(socketPath) {
         end({});
       });
     } else if (mode === "relay-ready") {
-      end({ ready: faults.relayReady });
+      void Promise.resolve(typeof faults.relayReady === "function" ? faults.relayReady(worker) : faults.relayReady)
+        .then((ready) => end({ ready }));
     } else {
       frame(socket, { type: "started" });
       if (command === "hold") return;

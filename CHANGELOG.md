@@ -19,6 +19,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- Keep other sessions and broker admin calls responsive while an HTTPS
+  worker waits for its relay. Drain, reconcile, and session cleanup cancel
+  the wait before it can hand out a stale worker.
 - Keep quiet commands connected in the internal Docker Linux sandbox until
   they exit or reach the deadline.
 - On file systems with stable device and inode numbers, Eden refuses to copy

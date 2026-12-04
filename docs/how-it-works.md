@@ -552,16 +552,26 @@ the IPC volume in `none` mode.
 The probe spends the proxy's shared connection budget. A relay startup
 refusal is retried with increasing delays within a 65-second budget.
 The broker waits for readiness before returning a started or resumed
-HTTPS session or running its command. If the relay stays unavailable,
+HTTPS session or running its command. This wait does not block other
+sessions or admin calls. A fence, drain, reconcile, or session end can
+cancel it. The waiting worker still uses a worker slot.
+If the relay stays unavailable,
 the broker removes the exact worker and returns `BUSY`. It keeps the
 workspace so the same session can retry without applying seeds again.
+
+Readiness is checked once per worker, not before every network request.
+If the proxy stops later, a command reports its tool's network error and
+exit code, without a sandbox error code. The operator must check the
+live proxy on the exact IPC volume and restore it before retrying.
 
 On SIGTERM, the proxy closes its listener and connections and removes
 its socket. SIGKILL leaves the socket behind. The proxy refuses to start
 over that path and does not unlink it. Replace the IPC volume with a
-fresh one. The deployment transaction must verify ownership and
-consumers before retiring the old volume; proxy readiness does not do
-that.
+fresh one and configure the broker with that volume's new birth before
+reconciling and admitting workers. Reusing the old birth causes
+`OWNERSHIP`; admission stays `FENCED` until reconciliation succeeds.
+The deployment transaction must verify ownership and consumers before
+retiring the old volume; proxy readiness does not do that.
 
 ### Docker Linux sandbox transaction (internal)
 

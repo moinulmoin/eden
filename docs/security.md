@@ -226,8 +226,9 @@ The proxy allows 64 active connections and 384 admitted starts per minute
 for the whole target, not per worker. One worker can exhaust the shared
 budget and leave others with `EVE_DOCKER_SANDBOX_EGRESS_BUSY`. Worker
 startup retries the readiness probe within a fixed budget. It does not
-give the worker another connection path. Bytes and tunnel lifetime are
-also bounded.
+give the worker another connection path or block other sessions' calls
+while waiting. Readiness is not a continuous proxy health check. Bytes
+and tunnel lifetime are also bounded.
 
 CONNECT carries opaque bytes. The proxy does not intercept TLS, check
 SNI, or inspect paths, headers, or content inside a tunnel. It does not log
