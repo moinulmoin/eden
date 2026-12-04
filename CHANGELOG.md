@@ -13,6 +13,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   builds the packed assets and checks isolation and socket replacement.
   The proxy retries a timed-out DNS lookup once. The CLI and existing
   targets are unchanged.
+- Use the packed relay for broker-created workers in HTTPS modes. Workers
+  retry relay startup refusals and keep their workspace if the proxy stays
+  unavailable. The `none` mode still has no relay or network route.
 
 ### Changed
 
@@ -48,6 +51,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - AWS keeps probe recovery instructions when candidate image cleanup also fails.
 - AWS preflight refuses keepalive URL options before provider access rather
   than waiting for the migration fence to reject them after quiescing.
+- Keep other sessions and broker admin calls responsive while an HTTPS
+  worker waits for its relay. Drain, reconcile, and session cleanup cancel
+  the wait before it can hand out a stale worker.
 - Keep quiet commands connected in the internal Docker Linux sandbox until
   they exit or reach the deadline.
 - AWS recovery polls for an exact stopped job and exit code without sending

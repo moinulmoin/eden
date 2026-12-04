@@ -207,7 +207,13 @@ const distributionPackages = [
   {
     directory: "packages/cli",
     name: "@moinulmoin/eden",
-    requiredDistFiles: ["dist/index.js", "dist/index.d.ts"],
+    requiredDistFiles: [
+      "dist/index.js", "dist/index.d.ts",
+      "dist/sandbox-docker/broker.Dockerfile", "dist/sandbox-docker/worker.Dockerfile",
+      "dist/sandbox-docker/worker-init.c", "dist/sandbox-docker/relay.mjs", "dist/sandbox-docker/sockets.mjs",
+      "dist/docker-sandbox-egress/Dockerfile", "dist/docker-sandbox-egress/policy.mjs",
+      "dist/docker-sandbox-egress/proxy.mjs", "dist/docker-sandbox-egress/relay.mjs", "dist/docker-sandbox-egress/sockets.mjs",
+    ],
     requiredRootFiles: ["README.md"],
     dependencies: {
       "@moinulmoin/eden-runtime-cloudflare": releaseVersion,

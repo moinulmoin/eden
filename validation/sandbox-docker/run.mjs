@@ -1,18 +1,22 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { b64, collect, command, digest, events, eventually, rpcAt, template } from "./client.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
-const context = fileURLToPath(new URL("../../packages/cli/sandbox-docker", import.meta.url));
+const cli = fileURLToPath(new URL("../../packages/cli/", import.meta.url));
 const nonce = () => randomBytes(16).toString("hex");
 const marker = randomBytes(6).toString("hex");
 const prefix = `eden-sbx-EDEN-59-${marker}-`;
 const imagePrefix = prefix.toLowerCase();
-const proofLabel = `dev.eden.proof=${marker}`;
+const proofKey = "dev.eden-proof.sandbox";
+const proofLabel = `${proofKey}=${marker}`;
 const suite = process.env.EDEN_DOCKER_SANDBOX_SUITE;
 const proof = [];
 const containers = new Map();
@@ -23,9 +27,9 @@ const observedWorkers = new Set();
 const tokens = [];
 const productionSessions = ["A", "B"];
 const canarySessions = ["canary-a", "canary-b"];
-let broker, workerImage, config, rpc;
+let broker, workerImage, config, rpc, dist;
 
-assert.ok(["sandbox", "sandbox-measure"].includes(suite), "Select a dispatch-only sandbox suite.");
+assert.ok(["sandbox", "sandbox-relay", "sandbox-measure"].includes(suite), "Select a dispatch-only sandbox suite.");
 assert.equal(process.platform, "linux", "This harness runs on the Linux runner, not the paired device.");
 
 function docker(args, options = {}) {
@@ -51,24 +55,33 @@ function missing(kind, ref) {
 }
 
 function build(role) {
+  const context = join(dist, role === "proxy" ? "docker-sandbox-egress" : "sandbox-docker");
+  const dockerfile = role === "proxy" ? "Dockerfile" : `${role}.Dockerfile`;
   const tag = imagePrefix + role;
-  docker(["build", "--tag", tag, "--file", `${context}/${role}.Dockerfile`, context], { timeout: 300_000 });
+  docker(["build", "--tag", tag, "--file", join(context, dockerfile), context], { timeout: 300_000 });
   const id = docker(["image", "inspect", "--format", "{{.Id}}", tag]);
   assert.match(id, /^sha256:[a-f0-9]{64}$/u);
   images.set(tag, id);
   return id;
 }
 
-function createVolume(role) {
-  const name = prefix + role;
-  assert.equal(docker(["volume", "create", "--label", proofLabel, name]), name);
-  assert.equal(docker(["volume", "inspect", "--format", '{{index .Labels "dev.eden.proof"}}', name]), marker);
+function createVolume(role, { name = prefix + role, labels = [] } = {}) {
+  assert.equal(docker(["volume", "create", "--label", proofLabel, ...labels.flatMap((label) => ["--label", label]), name]), name);
+  assert.equal(docker(["volume", "inspect", "--format", `{{index .Labels "${proofKey}"}}`, name]), marker);
   volumes.add(name);
   return name;
 }
 
+function createNetwork(role) {
+  const name = prefix + role;
+  const id = docker(["network", "create", "--label", proofLabel, name]);
+  assert.match(id, /^[a-f0-9]{64}$/u);
+  networks.set(name, id);
+  return id;
+}
+
 function removeVolume(name) {
-  assert.equal(docker(["volume", "inspect", "--format", '{{index .Labels "dev.eden.proof"}}', name]), marker);
+  assert.equal(docker(["volume", "inspect", "--format", `{{index .Labels "${proofKey}"}}`, name]), marker);
   docker(["volume", "rm", name]);
   assert.ok(missing("volume", name));
   volumes.delete(name);
@@ -141,8 +154,8 @@ async function startBroker(role, image, ledger) {
   return rpcAt("http://" + address, tokens.at(-2) ?? "wrong");
 }
 
-async function invoke(op, body, status = 200, code) {
-  const response = await rpc(op, body, AbortSignal.timeout(40_000));
+async function invoke(op, body, status = 200, code, timeout = 40_000) {
+  const response = await rpc(op, body, AbortSignal.timeout(timeout));
   const value = await response.json();
   assert.equal(response.status, status, `${op}: ${JSON.stringify(value)}`);
   if (code) assert.equal(value.error.code, `EVE_DOCKER_SANDBOX_${code}`);
@@ -169,10 +182,14 @@ async function shell(session, state, script, options) {
   return text(lines).trim();
 }
 
+function targetName(role) {
+  const key = digest(`${config.environment}\n${config.name}`).slice(0, 24);
+  return `${prefix}eden-docker-${role}-${key}-${config.instance}`;
+}
+
 function names(session) {
   const hash = digest(JSON.stringify([config.instance, "eden-docker", session]));
-  const key = digest(`${config.environment}\n${config.name}`).slice(0, 24);
-  return Object.fromEntries(["worker", "workspace"].map((role) => [role, `${prefix}eden-docker-${role}-${key}-${config.instance}-${hash}`]));
+  return Object.fromEntries(["worker", "workspace"].map((role) => [role, `${targetName(role)}-${hash}`]));
 }
 
 function worker(session) {
@@ -207,11 +224,12 @@ console.log(JSON.stringify({
   pids: cg("pids.max"), sec: read("/proc/self/status").split("\\n").filter((line) => /^(CapEff|Seccomp|NoNewPrivs):/.test(line)),
   root, tmp: tmp.bsize * tmp.blocks, interfaces: fs.readdirSync("/sys/class/net"), home: process.env.HOME,
   socket: fs.existsSync("/var/run/docker.sock"), appEnv: ["EDEN_SANDBOX_BROKER_CONFIG", "EDEN_SANDBOX_BROKER_TOKEN",
-    "EDEN_SANDBOX_PROOF_APP_ONLY", "OPENAI_API_KEY", "WORKFLOW_POSTGRES_URL", "HTTPS_PROXY", "https_proxy"].some((name) => name in process.env)
+    "EDEN_SANDBOX_PROOF_APP_ONLY", "OPENAI_API_KEY", "WORKFLOW_POSTGRES_URL"].some((name) => name in process.env),
+  proxy: process.env.HTTPS_PROXY, proxyLower: process.env.https_proxy
 }));`;
 const quoted = (script) => "'" + script.replaceAll("'", "'\\''") + "'";
 
-function verifyLimits(result, offline) {
+function verifyLimits(result, loopbackOnly, proxy) {
   const [cpu, period] = result.cpu.split(" ").map(Number);
   assert.ok(cpu > 0 && cpu === period);
   assert.deepEqual([result.uid, result.gid, result.memory, result.swap, result.pids], [1000, 1000, "1073741824", "0", "256"]);
@@ -220,10 +238,11 @@ function verifyLimits(result, offline) {
   assert.deepEqual(Object.fromEntries(result.sec.map((line) => line.split(/:\s*/u))), {
     CapEff: "0000000000000000", NoNewPrivs: "1", Seccomp: "2",
   });
-  if (offline) assert.deepEqual(result.interfaces, ["lo"]);
+  if (loopbackOnly) assert.deepEqual(result.interfaces, ["lo"]);
   assert.equal(result.home, "/workspace/.home");
   assert.equal(result.socket, false);
   assert.equal(result.appEnv, false);
+  assert.deepEqual([result.proxy, result.proxyLower], [proxy, proxy]);
 }
 
 async function offline() {
@@ -260,8 +279,11 @@ async function offline() {
 
   const limits = JSON.parse(await shell("A", a, `node -e ${quoted(effective)}`));
   verifyLimits(limits, true);
+  await shell("A", a, "test ! -e /run/eden-proxy/proxy.sock && { " +
+    "curl -sS --max-time 4 --noproxy '' -x http://127.0.0.1:17801 https://registry.npmjs.org/ >/dev/null 2>&1; test \"$?\" -eq 7; }");
   const tools = await shell("A", a, "node --version && npm --version && git --version && python3 --version && uname -m");
-  proof.push(["Offline worker limits, only lo, no daemon socket or app env", "pass"], ["Worker tools", tools.replaceAll("\n", "; ")]);
+  proof.push(["Offline worker limits, only lo, no relay route, daemon socket or app env", "pass"],
+    ["Worker tools", tools.replaceAll("\n", "; ")]);
 
   const envValue = "\u0001".repeat(32 * 1024 - 1);
   const envDigest = 'require("node:crypto").createHash("sha256").update(process.env.X).digest("hex")';
@@ -382,11 +404,166 @@ async function offline() {
   proof.push(["Fenced drain, exact canary absences, graceful SIGTERM and offline ledger export", "pass"]);
 }
 
+async function relay() {
+  const ipc = createVolume("proxy-ipc", { name: targetName("proxy-ipc"), labels: [
+    "dev.eden.manager=eden", "dev.eden.schema=1", "dev.eden.provider=docker", `dev.eden.project=${config.projectId}`,
+    `dev.eden.environment=${config.environment}`, `dev.eden.name=${config.name}`, `dev.eden.instance=${config.instance}`,
+    "dev.eden.role=proxy-ipc", `dev.eden.birth=${config.proxyIpc.birth}`,
+  ] });
+  const network = createNetwork("egress");
+  const socket = "/run/eden-proxy/proxy.sock";
+  const proxy = launch("proxy", [
+    "--network", network, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+    "--mount", `type=volume,source=${ipc},target=/run/eden-proxy`, build("proxy"), "registries", socket,
+  ]);
+  await eventually(() => {
+    try {
+      docker(["exec", proxy, "node", "/opt/eden-egress/proxy.mjs", "--check", socket]);
+      return true;
+    } catch { return false; }
+  }, 10_000, 100);
+  const image = build("broker");
+  const ledger = createVolume("ledger");
+  await startBroker("broker", image, ledger);
+  assert.equal(admin("reconcile").admission, "fenced");
+  assert.equal(admin("admit").admission, "open");
+
+  const waitingWorker = () => eventually(() => {
+    if (missing("container", names("A").worker)) return false;
+    return docker(["container", "inspect", "--format", "{{.State.Running}}", names("A").worker]) === "true" && worker("A");
+  }, 10_000, 100);
+  docker(["pause", proxy]);
+  const pending = invoke("start", { session: "A", template: template("through the relay", "registries") });
+  let settled = false;
+  void pending.then(() => { settled = true; }, () => { settled = true; });
+  let id;
+  try {
+    id = await waitingWorker();
+    await delay(2300);
+    assert.equal(settled, false, "start must not hand out a worker before the relay is ready");
+  } finally {
+    docker(["unpause", proxy]);
+  }
+  const { state } = await pending;
+  assert.equal(worker("A"), id, "the broker should keep the same worker through retry");
+  const mount = JSON.parse(docker(["container", "inspect", "--format", "{{json .Mounts}}", id]))
+    .find(({ Destination }) => Destination === "/run/eden-proxy");
+  assert.equal(mount.Name, ipc);
+  assert.equal(mount.RW, false);
+  const proxyURL = "http://127.0.0.1:17801";
+  verifyLimits(JSON.parse(await shell("A", state, `node -e ${quoted(effective)}`, {
+    env: { HTTPS_PROXY: "must-not-replace", https_proxy: "must-not-replace", NO_PROXY: "*" },
+  })), true, proxyURL);
+  const url = "https://registry.npmjs.org/is-number/7.0.0";
+  const metadata = JSON.parse(await shell("A", state, `curl -fsS --max-time 20 ${url}`));
+  assert.deepEqual([metadata.name, metadata.version], ["is-number", "7.0.0"]);
+  await shell("A", state, `! curl -fsS --noproxy '*' --max-time 4 ${url} >/dev/null 2>&1`);
+  proof.push(["Same broker-created worker becomes ready after a temporary proxy refusal", "pass"],
+    ["Packed registries worker reaches registry.npmjs.org through the real proxy, without a direct route", "pass"]);
+
+  const { state: b } = await invoke("start", { session: "B", template: template("B", "registries") });
+  const quick = async (name, run) => {
+    const before = performance.now();
+    const result = await run();
+    const ms = Math.round(performance.now() - before);
+    assert.ok(ms < 1000, name + " took " + ms + " ms while A waited");
+    proof.push([name + " during A's relay wait", ms + " ms"]);
+    return result;
+  };
+  await invoke("stop", { session: "A", state });
+  docker(["pause", proxy]);
+  const beforeRefusal = performance.now();
+  const refused = invoke("resume", { session: "A", state }, 409, "BUSY", 80_000);
+  void refused.catch(() => {});
+  try {
+    const refusedWorker = await waitingWorker();
+    assert.equal(await quick("B spawn", () => shell("B", b, "printf responsive")), "responsive");
+    await quick("B resume", () => invoke("resume", { session: "B", state: b }));
+    const held = await quick("B holding spawn", () => spawn("B", b, "exec sleep 300"));
+    await quick("B kill", () => invoke("kill", { session: "B", state: b, process: held.process }));
+    assert.deepEqual((await collect(held.stream)).at(-1), { type: "exit", exitCode: 137 });
+    assert.deepEqual(await quick("Admin disk", async () => admin("disk")),
+      { version: 1, minBytes: 1_073_741_824, minInodes: 16_384 });
+    await quick("B end", () => invoke("end", { session: "B", state: b }));
+    await refused;
+    const ms = Math.round(performance.now() - beforeRefusal);
+    assert.ok(ms >= 60_000 && ms < 75_000, "relay refusal did not use its bounded startup budget: " + ms + " ms");
+    assert.ok(missing("container", refusedWorker));
+    assert.ok(!missing("volume", names("A").workspace));
+    proof.push(["A gets BUSY after the full relay startup refusal", ms + " ms"]);
+  } finally {
+    docker(["unpause", proxy]);
+  }
+  assert.deepEqual(await invoke("start", { session: "A", template: template("must not reseed", "registries") }), { state });
+  assert.deepEqual(await invoke("readFile", { session: "A", state, path: "/workspace/born.txt" }), { data: b64("through the relay") });
+
+  for (const action of ["drain", "reconcile"]) {
+    await invoke("stop", { session: "A", state });
+    docker(["pause", proxy]);
+    const canceled = invoke("spawn", command("A", state, "printf must-not-run"), 503, "FENCED", 80_000);
+    void canceled.catch(() => {});
+    try {
+      const canceledWorker = await waitingWorker();
+      assert.equal((await quick("Admin " + action, async () => admin(action))).admission, "fenced");
+      await canceled;
+      assert.ok(missing("container", canceledWorker));
+      assert.ok(!missing("volume", names("A").workspace));
+      assert.equal(admin("status").active, 0);
+    } finally {
+      docker(["unpause", proxy]);
+    }
+    assert.equal(admin("reconcile").admission, "fenced");
+    assert.equal(admin("admit").admission, "open");
+    assert.deepEqual(await invoke("resume", { session: "A", state }), { state });
+  }
+
+  await invoke("stop", { session: "A", state });
+  docker(["pause", proxy]);
+  const killed = invoke("resume", { session: "A", state }, 503, "INDETERMINATE", 80_000);
+  void killed.catch(() => {});
+  try {
+    const killedWorker = await waitingWorker();
+    docker(["kill", "--signal", "KILL", killedWorker]);
+    await killed;
+    assert.ok(missing("container", killedWorker));
+    assert.ok(!missing("volume", names("A").workspace));
+    assert.equal(admin("status").active, 0);
+  } finally {
+    docker(["unpause", proxy]);
+  }
+  assert.deepEqual(await invoke("resume", { session: "A", state }), { state });
+  await invoke("stop", { session: "A", state });
+  docker(["pause", proxy]);
+  const ended = invoke("start", { session: "A", template: template("must not restart", "registries") }, 404, "GONE", 80_000);
+  void ended.catch(() => {});
+  try {
+    const endedWorker = await waitingWorker();
+    await quick("A stale RPC kill", () => invoke("kill", { session: "A", state, process: "f".repeat(32) }, 404, "GONE"));
+    assert.equal(worker("A"), endedWorker);
+    await quick("A end", () => invoke("end", { session: "A", state }));
+    await ended;
+    assert.ok(missing("container", endedWorker));
+    assert.ok(missing("volume", names("A").workspace));
+  } finally {
+    docker(["unpause", proxy]);
+  }
+  assert.equal(admin("status").active, 0);
+  docker(["stop", "--time", "10", broker]);
+  assert.equal(docker(["container", "inspect", "--format", "{{.State.ExitCode}}", broker]), "0");
+  const inventory = readOffline(image, ledger);
+  assert.deepEqual(inventory.at(-1), { type: "complete", records: 2 });
+  for (const { row } of inventory.slice(1, -1)) {
+    assert.equal(row.phase, "ended");
+    assert.equal(row.volume, "removed");
+    assert.equal(row.worker.stage, "removed");
+  }
+  proof.push(["Drain and reconcile defeat a pending spawn without publishing a process", "pass"],
+    ["Exact external kill and RPC end remove waiting workers without ambiguous receipts", "pass"],
+    ["Complete offline ledger retains both ended sessions", "pass"]);
+}
+
 function measure() {
-  const name = prefix + "measurement-network";
-  const network = docker(["network", "create", "--label", proofLabel, name]);
-  assert.match(network, /^[a-f0-9]{64}$/u);
-  networks.set(name, network);
+  const network = createNetwork("measurement-network");
   const data = createVolume("measurement-data");
   const id = launch("measurement", [
     "--network", network, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
@@ -443,8 +620,19 @@ async function cleanup() {
   assert.equal(failures.length, 0, failures.join("\n"));
 }
 
+const scratch = mkdtempSync(join(tmpdir(), prefix));
 let failure;
 try {
+  execFileSync("pnpm", ["--dir", cli, "pack", "--pack-destination", scratch], { timeout: 120_000, stdio: "pipe" });
+  const archives = readdirSync(scratch).filter((name) => name.endsWith(".tgz"));
+  assert.equal(archives.length, 1);
+  execFileSync("tar", ["-xzf", join(scratch, archives[0]), "-C", scratch], { timeout: 10_000 });
+  dist = join(scratch, "package", "dist");
+  for (const name of ["relay.mjs", "sockets.mjs"]) {
+    assert.deepEqual(readFileSync(join(dist, "sandbox-docker", name)), readFileSync(join(dist, "docker-sandbox-egress", name)));
+  }
+  assert.deepEqual(readdirSync(join(dist, "docker-sandbox-egress")).sort(), ["Dockerfile", "policy.mjs", "proxy.mjs", "relay.mjs", "sockets.mjs"]);
+  proof.push(["Fresh CLI tarball includes both Docker build contexts and identical relay assets", "pass"]);
   const engine = docker(["info", "--format", "{{.ID}} {{.ServerVersion}} {{.Architecture}} {{.CgroupVersion}}"]).split(" ");
   proof.push(["Engine / architecture / cgroup", engine.slice(1).join(" ")]);
   proof.push(["Engine limits / security", docker(["info", "--format",
@@ -452,9 +640,11 @@ try {
   workerImage = build("worker");
   config = {
     version: 1, engineId: engine[0], projectId: digest(prefix), environment: "preview", name: "proof",
-    instance: nonce(), egress: "none", workerImageId: workerImage, proxyIpc: null,
+    instance: nonce(), egress: suite === "sandbox-relay" ? "registries" : "none",
+    workerImageId: workerImage, proxyIpc: suite === "sandbox-relay" ? { birth: nonce() } : null,
   };
   if (suite === "sandbox") await offline();
+  else if (suite === "sandbox-relay") await relay();
   else measure();
 } catch (error) {
   failure = error;
@@ -464,6 +654,8 @@ try {
   proof.push(["Scoped proof resource cleanup", "pass"]);
 } catch (error) {
   failure = failure ? new AggregateError([failure, error], "Sandbox proof and cleanup failed") : error;
+} finally {
+  rmSync(scratch, { recursive: true, force: true });
 }
 for (const [name, value] of proof) console.log(`${name}: ${value}`);
 if (process.env.GITHUB_STEP_SUMMARY) {

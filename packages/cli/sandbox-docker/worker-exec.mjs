@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { constants } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 
-import { BODY_LIMIT, CALL_ENV, COMMAND_MS, HOME, INPUT_LIMIT, parseJson, readBytes } from "./protocol.mjs";
+import { BODY_LIMIT, CALL_ENV, COMMAND_MS, HOME, INPUT_LIMIT, RELAY_RESULT, RELAY_START_MS, parseJson, readBytes } from "./protocol.mjs";
 import { directory, workspaceOperation } from "./workspace.mjs";
 
 async function emit(event) {
@@ -56,6 +58,19 @@ async function command(cwd, script, entries, useStdin) {
 try {
   if (process.argv[2] === "files") {
     await emit(await workspaceOperation(parseJson(await readBytes(process.stdin, BODY_LIMIT))));
+  } else if (process.argv[2] === "relay-ready") {
+    const deadline = performance.now() + RELAY_START_MS + 1000;
+    while (performance.now() < deadline) {
+      const result = await readFile(RELAY_RESULT, "utf8").catch((error) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      if (result === "ready" || result === "unavailable") {
+        await emit({ ready: result === "ready" });
+        break;
+      }
+      if (result !== undefined) throw new Error("Invalid relay readiness response");
+      await delay(100);
+    }
   } else if (process.argv[2] === "command") {
     const values = Buffer.from(process.env[CALL_ENV], "base64").toString("utf8").split("\0");
     delete process.env[CALL_ENV];
