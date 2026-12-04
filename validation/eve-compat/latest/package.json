@@ -18,7 +18,7 @@
     "eve": "1.7.0",
     "just-bash": "3.6.1",
     "zod": "4.5.4",
-    "@workflow/world-postgres": "5.5.2",
+    "@workflow/world-postgres": "5.5.3",
     "pg": "8.16.3"
   },
   "devDependencies": {
