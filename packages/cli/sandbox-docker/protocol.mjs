@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { tmpdir } from "node:os";
 
 export const ROOT = "/workspace";
 export const HOME = `${ROOT}/.home`;
@@ -6,6 +7,8 @@ export const LEDGER = "/var/lib/eden-sandbox";
 export const ADMIN = "/tmp/eden-broker/admin.sock";
 export const IPC = "/run/eden-proxy";
 export const RELAY_PORT = 17801;
+export const RELAY_RESULT = `${tmpdir()}/.eden-relay-result`;
+export const RELAY_START_MS = 65_000;
 export const BROKER_PORT = 17800;
 export const PROGRAM = "/opt/eden-sandbox";
 export const NODE = "/usr/local/bin/node";

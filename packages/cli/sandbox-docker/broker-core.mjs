@@ -35,6 +35,8 @@ export class Broker {
     this.reconciled = false;
     this.draining = false;
     this.lastUsed = new Map();
+    this.readyRelays = new Set();
+    this.waitingRelays = new Map();
     this.active = new Map();
   }
 
@@ -70,7 +72,12 @@ export class Broker {
 
   async quarantine() {
     this.reconciled = false;
+    this.cancelRelays();
     if (this.ledger.meta.admission !== "fenced") await this.ledger.admission("fenced").catch(() => {});
+  }
+
+  cancelRelays() {
+    for (const waiting of this.waitingRelays.values()) waiting.controller.abort();
   }
 
   async admin(op, data) {
@@ -82,7 +89,10 @@ export class Broker {
       return diskThresholds;
     }
     if (op === "promotion") return this.promotion();
-    if (op === "fence" || op === "reconcile") await this.ledger.admission("fenced");
+    if (op === "fence" || op === "reconcile") {
+      await this.ledger.admission("fenced");
+      this.cancelRelays();
+    }
     if (op === "reconcile") {
       this.reconciled = false;
       requireThat(this.active.size === 0, "BUSY");
@@ -121,9 +131,11 @@ export class Broker {
           requireThat(canaries.every((hash) => !this.ledger.rows.has(hash)));
         }
         await this.ledger.admission("canaries", canaries);
+        this.cancelRelays();
       } else {
         requireThat(!unfinished, "FENCED");
         await this.ledger.admission("open");
+        this.cancelRelays();
       }
     }
     return this.status();
@@ -166,6 +178,7 @@ export class Broker {
     const previouslyReconciled = this.reconciled;
     this.draining = true;
     this.reconciled = false;
+    this.cancelRelays();
     const work = this.drainToQuiescence(signal, previouslyReconciled).finally(() => { this.draining = false; });
     return beforeDeadline(work, signal);
   }
@@ -297,6 +310,76 @@ export class Broker {
     requireThat(reserved < limit, "LIMIT");
   }
 
+  async withWorker(op, body, signal, finish) {
+    const hash = this.hash(body.session);
+    const prepared = await this.serial(async () => {
+      this.assertAdmitted(op, hash);
+      requireThat(!signal.aborted, "IO");
+      requireThat(!this.waitingRelays.has(hash) && (op !== "spawn" || !this.active.has(hash)), "BUSY");
+      await this.engine.pin();
+      await this.checkSpace();
+      if (op === "resume" && !this.ledger.rows.has(hash)) {
+        const missing = newRow(hash, null, null, "ended", null);
+        await this.engine.worker(missing);
+        await this.engine.workspace(missing);
+      }
+      const row = op === "start" ? await this.start(hash, body.template) :
+        await this.ensureWorker(this.existing(hash, body.state));
+      if (row.worker.proxyBirth === null || this.readyRelays.has(row.worker.id)) {
+        if (op === "spawn") {
+          this.assertAdmitted(op, hash);
+          requireThat(!signal.aborted, "IO");
+        }
+        return { result: finish(row) };
+      }
+      const waiting = { row, epoch: this.ledger.meta.epoch, controller: new AbortController() };
+      this.waitingRelays.set(hash, waiting);
+      return { waiting };
+    });
+    if (!prepared.waiting) return prepared.result;
+    const { waiting } = prepared;
+    let available, failure;
+    try {
+      available = await this.engine.relayReady(waiting.row, AbortSignal.any([signal, waiting.controller.signal]));
+    } catch (error) {
+      failure = error;
+    }
+    return this.serial(async () => {
+      let row = this.ledger.rows.get(hash);
+      const sameWorker = row?.birth === waiting.row.birth && row.worker?.stage === "created" &&
+        row.worker.id === waiting.row.worker.id && row.worker.birth === waiting.row.worker.birth;
+      try {
+        this.assertAdmitted(op, hash);
+        requireThat(this.ledger.meta.epoch === waiting.epoch, "FENCED");
+        row = this.existing(hash, stateOf(waiting.row.birth));
+        requireThat(sameWorker, "GONE");
+        requireThat(!signal.aborted, "IO");
+        requireThat(!waiting.controller.signal.aborted, "GONE");
+        requireThat(op !== "spawn" || !this.active.has(hash), "BUSY");
+        if (failure) throw failure;
+        requireThat(available, "BUSY", "The sandbox relay is not ready. Check the live proxy and retry the same session.");
+        await this.engine.pin();
+        requireThat((await this.engine.worker(row))?.State.Running, "GONE");
+        requireThat(await this.engine.workspace(row, row.worker.id), "GONE");
+        await this.engine.proxy(row.worker.proxyBirth);
+        this.assertAdmitted(op, hash);
+        requireThat(!signal.aborted, "IO");
+        this.readyRelays.add(row.worker.id);
+        return finish(row);
+      } catch (error) {
+        if (sameWorker && !this.ledger.closed && !this.ledger.failed) {
+          await this.stopWorker(row).catch(async (failure) => {
+            await this.quarantine();
+            throw failure;
+          });
+        }
+        throw error;
+      } finally {
+        if (this.waitingRelays.get(hash) === waiting) this.waitingRelays.delete(hash);
+      }
+    });
+  }
+
   async start(hash, template) {
     const files = readTemplate(template, this.config.egress);
     const existing = this.ledger.rows.get(hash);
@@ -304,8 +387,7 @@ export class Broker {
       requireThat(existing.phase !== "ended" && existing.phase !== "ending", "GONE");
       requireThat(existing.phase === "ready", "INDETERMINATE",
         "The workspace did not finish creation. End the incomplete session and start a new Eve session.");
-      await this.ensureWorker(existing);
-      return { state: stateOf(existing.birth) };
+      return this.ensureWorker(existing);
     }
     let retained = 0;
     for (const row of this.ledger.rows.values()) if (retainsWorkspace(row)) retained++;
@@ -321,12 +403,13 @@ export class Broker {
     row = await this.ledger.write(row, { volume: "created" });
     row = await this.ensureWorker(row);
     if (files.length > 0) await this.files(row, { op: "writeFiles", files });
-    await this.ledger.write(row, { phase: "ready" });
-    return { state: stateOf(row.birth) };
+    return this.ledger.write(row, { phase: "ready" });
   }
 
   async stopWorker(row, terminal, signal) {
     requireThat(row.worker?.stage !== "intent", "INDETERMINATE");
+    const waiting = this.waitingRelays.get(row.hash);
+    if (waiting && waiting.row.worker.id === row.worker?.id) waiting.controller.abort();
     const command = this.active.get(row.hash);
     if (command && terminal !== undefined && command.outcome === undefined) {
       command.outcome = terminal;
@@ -337,6 +420,7 @@ export class Broker {
       await this.engine.workspace(row, worker?.Id, signal);
       if (row.worker?.stage === "created") {
         await this.engine.removeWorker(row, signal);
+        this.readyRelays.delete(row.worker.id);
         row = await this.ledger.write(row, { worker: { ...row.worker, stage: "removed" } });
       }
       this.lastUsed.delete(row.hash);
@@ -405,7 +489,12 @@ export class Broker {
     return data;
   }
 
-  async execute(op, body) {
+  execute(op, body, signal) {
+    if (op === "start" || op === "resume") return this.withWorker(op, body, signal, (row) => ({ state: stateOf(row.birth) }));
+    return this.serial(() => this.executeLocked(op, body));
+  }
+
+  async executeLocked(op, body) {
     const hash = this.hash(body.session);
     this.assertAdmitted(op, hash);
     if (op === "kill") {
@@ -417,16 +506,9 @@ export class Broker {
     await this.engine.pin();
     if (op === "stop" || op === "idle" || op === "end") return this.stopOrEnd(op, hash, body.state);
     await this.checkSpace();
-    if (op === "start") return this.start(hash, body.template);
-    if (op === "resume" && !this.ledger.rows.has(hash)) {
-      const missing = newRow(hash, null, null, "ended", null);
-      await this.engine.worker(missing);
-      await this.engine.workspace(missing);
-    }
     let row = this.existing(hash, body.state);
-    if (op !== "resume") requireThat(!this.active.has(hash), "BUSY");
+    requireThat(!this.active.has(hash), "BUSY");
     row = await this.ensureWorker(row);
-    if (op === "resume") return { state: stateOf(row.birth) };
     const { path, files, recursive, force } = body;
     return this.files(row, { op, path, files, recursive, force });
   }
@@ -465,13 +547,7 @@ export class Broker {
 
   async spawn(body, signal, send) {
     const hash = this.hash(body.session);
-    const command = await this.serial(async () => {
-      this.assertAdmitted("spawn", hash);
-      requireThat(!signal.aborted, "IO");
-      requireThat(!this.active.has(hash), "BUSY");
-      await this.engine.pin();
-      await this.checkSpace();
-      const row = await this.ensureWorker(this.existing(hash, body.state));
+    const command = await this.withWorker("spawn", body, signal, (row) => {
       const value = { id: nonce(), stdin: body.stdin, row, controller: new AbortController(), completion: Promise.withResolvers() };
       this.active.set(hash, value);
       return value;

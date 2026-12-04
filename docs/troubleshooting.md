@@ -714,13 +714,13 @@ operations; the other codes can reach the provider.
 | `UNAUTHORIZED` | Restore the matching Eve and broker generation. |
 | `POLICY` | Restore the supported sandbox module, protocol, and egress policy. |
 | `GONE` | Start a new Eve session. |
-| `BUSY` | Retry after the active sandbox operation finishes. |
+| `BUSY` | Retry after the active sandbox operation finishes. For a relay startup refusal, check the live proxy and retry the same session. |
 | `LIMIT` | Reduce sandbox work or transfer size, or end unused sessions. |
 | `TIMEOUT` | Shorten the command and run it again explicitly. |
 | `IO` | Check the sandbox path, permissions, and worker status. |
 | `DISK` | Free storage on the Docker engine. The storage reserve is not a per-session quota. |
-| `FENCED` | Reconcile the broker and have the Docker operator restore admission. |
-| `OWNERSHIP` | Check the Docker objects against the ledger receipts before retrying. |
+| `FENCED` | Reconcile the broker and have the Docker operator restore admission. After replacing proxy IPC, configure its new birth first. |
+| `OWNERSHIP` | Check the Docker objects against the ledger receipts before retrying. A replacement proxy IPC volume needs its new birth in the broker config. |
 | `INCOMPLETE` | Destroy the sandbox target using the exact Docker receipts before retrying. |
 | `INDETERMINATE` | Inspect the Docker engine and ledger and reconcile before retrying. Never replay an uncertain command. |
 
@@ -2200,6 +2200,7 @@ are not CLI deploy results.
 
 | Code | What to do |
 | --- | --- |
+| No sandbox code; the tool reports a network error or connection reset | Relay readiness is checked once per worker. If the proxy stops later, check and restore the live proxy on the exact IPC volume, then retry the command. |
 | `EVE_DOCKER_SANDBOX_EGRESS_BAD_CONNECT` | Use CONNECT with a DNS hostname and port 443. |
 | `EVE_DOCKER_SANDBOX_EGRESS_DESTINATION` | Choose an allowed HTTPS destination on port 443. |
 | `EVE_DOCKER_SANDBOX_EGRESS_HEADER_LIMIT` | Reduce the CONNECT headers. |
@@ -2208,11 +2209,16 @@ are not CLI deploy results.
 | `EVE_DOCKER_SANDBOX_EGRESS_TIMEOUT` | Retry with a responsive HTTPS destination. |
 | `EVE_DOCKER_SANDBOX_EGRESS_PROXY_START` | Check the HTTPS policy and start the proxy with a fresh, owned IPC volume. |
 | `EVE_DOCKER_SANDBOX_EGRESS_PROXY_NOT_READY` | Check that the proxy is running on the exact owned IPC volume and retry the Unix probe. |
-| `EVE_DOCKER_SANDBOX_EGRESS_RELAY_START` | Verify the live proxy socket and free the worker's loopback relay port. |
+| `EVE_DOCKER_SANDBOX_EGRESS_RELAY_START` | Verify the live proxy socket and the worker's loopback port. If the proxy hit its connection limit, wait for capacity. The worker retries within a fixed budget. |
 | `EVE_DOCKER_SANDBOX_ISOLATION` | Check Docker, disk space, and the failed fixture step; rerun the egress proof. |
 
 The proxy closes an already open tunnel when it hits its byte or time
 limit. It cannot send an HTTP error inside that tunnel.
+
+After a killed proxy leaves a stale socket, use a fresh owned IPC volume
+and configure the broker with its new birth. Verify the exact volume and
+consumers, then reconcile and admit. Otherwise `OWNERSHIP` and
+`FENCED` prevent new workers; the broker does not adopt the new volume.
 
 ## AWS codes (internal)
 
