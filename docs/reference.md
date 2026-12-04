@@ -928,6 +928,14 @@ resolution, unresolved `environment` and `name` are `null`.
 - Destroy includes `status` of `"failed"` or `"indeterminate"`, and
   `retainedImages`, empty if no retained images are known.
 
+## Internal AWS results
+
+The AWS target is in development and is not available in a released Eden yet.
+Its destroy result keeps `status: "destroyed"` or `"absent"` when native
+deletion or absence was proved but local cleanup failed. It still returns
+`ok: false`, exit 1 and `CLEANUP_UNVERIFIED`. Check all three; do not repeat
+an AWS write to recover a local operation lock.
+
 Docker output contains no raw Docker inspection or Cloudflare fields.
 
 Return to the [documentation index](./README.md).

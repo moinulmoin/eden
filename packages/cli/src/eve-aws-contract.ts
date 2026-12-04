@@ -242,5 +242,5 @@ export type AwsCommandResult = AwsResultBase & (
     { readonly deployment?: never; readonly retained?: never } |
     { readonly deployment: AwsDeployment; readonly retained: readonly AwsRetainedItem[] }
   ) & AwsRefusal)
-  | ({ readonly command: "eden destroy"; readonly status: "failed" | "indeterminate"; readonly retained: readonly AwsRetainedItem[] } & AwsRefusal)
+  | ({ readonly command: "eden destroy"; readonly status: "failed" | "indeterminate" | "destroyed" | "absent"; readonly retained: readonly AwsRetainedItem[] } & AwsRefusal)
 );

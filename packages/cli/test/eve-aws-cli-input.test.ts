@@ -2,6 +2,7 @@ import { link, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 
+import { EveCliError } from "../src/eve.js";
 import { AWS_FENCE_REFUSED_ENV_KEYS, AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure, type AwsDeployment } from "../src/eve-aws-contract.js";
 import {
   canary, dbUrl, evidence, fakeProvider, fixture, imageId, invoke, jsonOutcome, prepareAwsRuntime, type Provider, unexpected,
@@ -16,6 +17,34 @@ const deployment: AwsDeployment = {
   taskArn: `arn:aws:ecs:us-east-1:123456789012:task/eden-example/${"b".repeat(32)}`,
   imageDigest: `sha256:${"d".repeat(64)}`,
 };
+
+test.each((["destroyed", "absent"] as const).flatMap((status) => (["JSON", "text"] as const).map((format) => [status, format] as const)))(
+  "keeps proved destroy status %s after cleanup fails in %s", async (status, format) => {
+    const { settings: { envFile: _envFile, ...flags } } = await fixture();
+    const provider = fakeProvider({
+      async destroy(request, _options, checks, _state, emit) {
+        emit({ command: "eden destroy", target: "aws", ok: true, environment: request.environment, name: request.name,
+          status, retained, checks, warnings: [] });
+        throw new EveCliError({ code: "CLEANUP_UNVERIFIED", source: "aws",
+          message: "The operation lock could not be released.", remediation: "Inspect the exact operation lock." });
+      },
+    });
+    const argv = ["destroy", ...Object.values(flags)];
+    if (format === "JSON") {
+      const outcome = await jsonOutcome(argv, provider);
+      expect(outcome.code).toBe(1);
+      expect(outcome.result).toMatchObject({ ok: false, status, retained,
+        error: { code: "CLEANUP_UNVERIFIED", remediation: "Inspect the exact operation lock." } });
+    } else {
+      const outcome = await invoke(argv, provider);
+      expect(outcome.code).toBe(1);
+      expect(outcome.stdout).toEqual([]);
+      expect(outcome.stderr.join("")).toContain(`The AWS target is proved ${status}.`);
+      expect(outcome.stderr.join("")).toContain("CLEANUP_UNVERIFIED");
+      expect(outcome.stderr.join("")).toContain("Inspect the exact operation lock.");
+    }
+  },
+);
 
 test.each([
   ["target", "EVE_TARGET_INVALID"], ["project", "EVE_PROJECT_INVALID"], ["environment", "EVE_ENV_INVALID"],

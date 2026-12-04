@@ -391,7 +391,7 @@ export async function runEveAwsCli(
       else reportedChecks[index] = failed;
     }
     const retained = (items: readonly AwsRetainedItem[]) => items.map(({ id, reason }) => ({ id, reason: safeText(reason) }));
-    const destroyStatus = error === undefined ? destroy?.status :
+    const destroyStatus = error === undefined || destroy?.status === "destroyed" || destroy?.status === "absent" ? destroy?.status :
       destroy?.status === "indeterminate" || error.code === "DEPLOY_INDETERMINATE" ||
       error.code === "EVE_DESTROY_INDETERMINATE" || error.code === "EVE_DESTROY_ABSENCE_UNPROVEN" ? "indeterminate" : "failed";
     const output = {
@@ -423,6 +423,9 @@ export async function runEveAwsCli(
         const failedChecks = output.checks.filter(({ status }) => status === "failed" || status === "blocked")
           .map(({ id, message, remediation }) => `${id}: ${message}${remediation === undefined ? "" : `\n  ${remediation}`}`);
         if (deployment !== undefined) notices.unshift(`The proved AWS deployment is serving at ${deployment.origin}.`);
+        if (command === "destroy" && (destroyStatus === "destroyed" || destroyStatus === "absent")) {
+          notices.unshift(`The AWS target is proved ${destroyStatus}.`);
+        }
         const diagnostics = output.error.diagnostics.map(({ code, message }) => `${code}: ${message}`);
         stderr(`${[...failedChecks, `${output.error.code}: ${output.error.message}\n  ${output.error.remediation}`, ...diagnostics, ...notices].join("\n")}\n`);
       }

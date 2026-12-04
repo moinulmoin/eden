@@ -1,8 +1,32 @@
-import { lstat, readlink } from "node:fs/promises";
+import { lstat, readlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, test } from "vitest";
 
 import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
 import { canary, password, phases, transaction, transactionWithLostReplies } from "./fixtures/aws-cli.js";
+
+test.each(["destroyed", "absent"] as const)("preserves %s after a real target lock release failure", async (status) => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  if (status === "absent") expect((await txn.invoke("destroy")).result.ok).toBe(true);
+  const lock = join(txn.state, "../../locks/preview-fixture.lock");
+  if (status === "destroyed") {
+    txn.aws.control.afterWrite = async (phase) => {
+      if (phase === "DeleteStack") await writeFile(lock, "changed reservation");
+    };
+  } else {
+    txn.aws.control.readback = async (action, _request, original) => {
+      if (action === "DescribeStackEvents") await writeFile(lock, "changed reservation");
+      return original();
+    };
+  }
+  const outcome = await txn.invoke("destroy");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, status, error: { code: "CLEANUP_UNVERIFIED" } });
+  await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/tombstone.json"))).toHaveLength(1);
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
+});
 
 test("destroys an exact AWS deployment and all three recorded images without replaying lost writes", async () => {
   const txn = await transactionWithLostReplies();

@@ -415,6 +415,10 @@ the agent sleeps takes about 10–15 seconds.
   a refusal. Do not replay the request or start the old task. Only the AWS
   account owner can handle a dropped delete outside Eden as documented,
   after verifying the recorded role ARN and role ID if one was set.
+- Internal AWS destroy keeps proved `destroyed` or `absent` status when
+  local cleanup fails. It still reports `ok: false`, exit 1 and
+  `CLEANUP_UNVERIFIED`. Recover the exact local artifact or operation lock;
+  do not repeat an AWS write to clean it up.
 - If internal AWS reports `EVE_AWS_ACCESS_FAILED` and names ambient proxy
   variables, unset them and rerun preflight with direct AWS access. If it
   names a denied network read, restore permission for that exact read in

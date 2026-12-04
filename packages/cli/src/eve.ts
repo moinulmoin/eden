@@ -215,6 +215,8 @@ EVE_SUPERSEDED_IMAGE_NOT_DELETED; destroy tries to remove the image later.
 Destroy only the exact owned Eve target after ownership verification.${docker ? `
 Docker removes the owned conversation volume and leaves the supplied Postgres database alone.` : ""}
 
+With --json, check ok and the exit code as well as any proved result.
+
 Options:
   --target <provider>  cloudflare or docker (default: cloudflare)
   --name <name>        Required exact target name
