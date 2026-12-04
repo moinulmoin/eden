@@ -2176,13 +2176,23 @@ variables. Check the task's fence marker:
   `tcp_user_timeout` when the server exposes it.
 - `EDEN_AWS_FENCE_POOLED` (exit 75) means the wrapper found a reused session
   or could not prove it still owned the session before taking the lock.
-  Set `WORKFLOW_POSTGRES_URL` to the direct Postgres endpoint and retry.
+  Set `WORKFLOW_POSTGRES_URL` to the direct Postgres endpoint. A transaction
+  pooler can also stop a running holder with `EDEN_AWS_FENCE_LOST`. After
+  switching endpoints, the old pooled session may still hold the lock and
+  a direct retry may report `EDEN_AWS_FENCE_BUSY`. Wait for the pooler to
+  close the old session at the end of its configured server lifetime, or
+  arrange a safe pooler restart.
 - `EDEN_AWS_FENCE_BUSY` (exit 75) means another session still held the lock
   on the last check before the admission window ended. Check for an existing
   service or migration before retrying. This does not identify another Eden target.
 - `EDEN_AWS_FENCE_LOST` (exit 76) means the wrapper lost proof after acquiring
-  the lock. It kills its child process group if one has started. Check the
-  direct database connection and task network before starting a replacement.
+  the lock. It kills its child process group if one has started. Ordinary
+  traffic through a transaction pooler can cause this by sending a heartbeat
+  to a different Postgres session. Check the task network and use the direct
+  Postgres endpoint. A replacement may still report `EDEN_AWS_FENCE_BUSY`
+  if the old pooled session holds the lock. Wait for the pooler to close
+  that session at the end of its configured server lifetime, or arrange a
+  safe pooler restart.
 
 ## Before you ask for help
 

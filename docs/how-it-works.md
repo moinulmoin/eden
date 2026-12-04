@@ -531,6 +531,14 @@ Both task definitions enable the container init. The wrapper checks that it
 reaps an orphaned process before starting Eve or setup. On normal stop it
 keeps the lock until the kernel reports that the child process group is gone.
 
+Ordinary traffic through a transaction pooler can send a running holder's
+heartbeat to a different Postgres session. The wrapper then stops the child
+and exits 76 with `EDEN_AWS_FENCE_LOST`, even if Postgres is healthy. After you
+switch to a direct endpoint, the old pooled session may still hold the lock.
+If the lock outlasts the admission window, the replacement reports
+`EDEN_AWS_FENCE_BUSY`. Wait for the pooler to close the session at the end of
+its configured server lifetime, or arrange a safe pooler restart.
+
 Give each target its own database and conversation storage. This is not a
 hard distributed fence: if a task cannot run its wrapper long enough to
 notice a lost lock, it may still be writing when another task starts.
