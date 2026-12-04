@@ -106,7 +106,7 @@ test.each([
   ["DescribeCertificate", "AccessDeniedException", 403, "EVE_AWS_ACCESS_FAILED"],
   ["DescribeCertificate", "NotAuthorized", 401, "EVE_AWS_ACCESS_FAILED"],
   ["DescribeCertificate", "scope", undefined, "EVE_AWS_SCOPE_MISMATCH"],
-  ["DescribeCertificate", "AccessDeniedException", undefined, "EVE_AWS_NETWORK_INVALID"],
+  ["DescribeCertificate", "AccessDeniedException", undefined, "EVE_AWS_ACCESS_FAILED"],
 ] as const)("reports %s %s (HTTP %s) as %s", async (read, refusal, httpStatusCode, code) => {
   const txn = await transaction();
   txn.aws.control.readback = async (action, _request, original) => {
@@ -121,9 +121,10 @@ test.each([
   expect(outcome.code).toBe(1);
   expect(outcome.result).toMatchObject({ ok: false, error: { code,
     remediation: expect.stringContaining(code === "EVE_AWS_SCOPE_MISMATCH" ? "recorded AWS account"
-      : code === "EVE_AWS_ACCESS_FAILED" ? "permission for the named AWS read" : "Correct the VPC"),
+      : httpStatusCode === undefined ? "Retry eden preflight" : "permission for the named AWS read"),
   } });
   expect(txn.aws.writes).toHaveLength(0);
+  expect(outcome.serialized).not.toContain(canary);
 });
 
 test.each([
