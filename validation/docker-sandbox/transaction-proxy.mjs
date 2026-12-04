@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import process from "node:process";
-import { cachedDockerfile, canaryHelper, cleanImage, dryLoadImportFault, installedContext, sha256 } from "./transaction-fixture.mjs";
+import { cachedDockerfile, canaryHelper, childFailure, cleanImage, dryLoadImportFault, installedContext, sha256 } from "./transaction-fixture.mjs";
 import { control } from "./transaction-control.mjs";
 import { assertWriterTransition, observeWriters } from "./transaction-observation.mjs";
 
@@ -196,6 +196,8 @@ const result = real(args, input ? { input, stdio: ["pipe", "pipe", "pipe"] } : {
 let output = result.stdout ?? "";
 let status = result.status ?? 1;
 let stderr = result.stderr ?? "";
+if (result.status !== 0 && mutating) state.record({ event: "child-failure",
+  ...childFailure(config.executable, args, { exit: result.status, signal: result.signal, stderr }) });
 const kind = command === "create" || command === "run" ? "container" : ["volume", "network"].includes(command) && verb === "create" ? command : undefined;
 if (result.status === 0 && kind) {
   const ref = output.trim();

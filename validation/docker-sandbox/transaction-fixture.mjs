@@ -41,33 +41,55 @@ export function run(file, args, { cwd, env, input, timeout = 1_200_000 } = {}) {
 }
 
 export async function checked(file, args, options) {
-  const result = await run(file, args, options);
-  if (result.exit !== 0 || result.signal !== null) {
-    const name = file.split("/").at(-1);
-    const command = ["docker", "node", "git", "sh", "sudo", "npm", "corepack", "python3", "df"].includes(name) ? name : "child";
-    const argv = args[0] === "--host" ? args.slice(2) : args;
-    const verbs = ["info", "inspect", "network", "volume", "image", "container", "context", "start", "update", "rm", "pull", "stop", "create", "exec", "ls", "save", "build", "history", "restart", "kill"];
-    const operation = command === "docker" ? [argv[0], ...(["network", "volume", "image", "container", "context"].includes(argv[0]) ? [argv[1]] : [])]
-      .filter((value) => verbs.includes(value)).join(":") || "unknown" : command;
-    const reason = [
-      ["rate-limited", /too many requests|rate.?limit|toomanyrequests/iu],
-      ["permission", /permission denied|operation not permitted|access denied/iu],
-      ["not-found", /no such|not found|does not exist|manifest unknown/iu],
-      ["in-use", /in use|active endpoints|already in use/iu],
-      ["unavailable", /cannot connect|connection refused|daemon is not running/iu],
-      ["platform-mismatch", /does not match the specified platform|no matching manifest|requested image.*platform/iu],
-      ["invalid-argument", /unknown flag|invalid (?:argument|reference|mount|name)|requires (?:at least|exactly)|accepts (?:at most|no)/iu],
-    ].find(([, pattern]) => pattern.test(result.stderr))?.[0] ?? (result.signal ? "interrupted" : "child-failed");
+  let result;
+  try { result = await run(file, args, options); }
+  catch { result = { exit: null, signal: null, stderr: "", spawnFailed: true }; }
+  if (result.spawnFailed || result.exit !== 0 || result.signal !== null) {
     const error = new Error("A validation child did not exit successfully.");
-    error.validationChild = { command, operation, exit: result.exit, signal: result.signal, reason };
+    error.validationChild = childFailure(file, args, result);
     throw error;
   }
   return result.stdout.trim();
 }
 
+export function childFailure(file, args, result) {
+  const name = file.split("/").at(-1);
+  const command = ["docker", "node", "git", "sh", "sudo", "npm", "corepack", "python3", "df"].includes(name) ? name : "child";
+  const argv = args[0] === "--host" ? args.slice(2) : args;
+  const verbs = ["info", "inspect", "network", "volume", "image", "container", "context", "start", "update", "rm", "pull", "stop", "create", "exec", "ls", "save", "build", "history", "restart", "kill"];
+  const operation = command === "docker" ? [argv[0], ...(["network", "volume", "image", "container", "context"].includes(argv[0]) ? [argv[1]] : [])]
+    .filter((value) => verbs.includes(value)).join(":") || "unknown" : command;
+  const reason = [
+    ["offline-cache-miss", /ENOTCACHED|cache mode is ['"]?only-if-cached/iu],
+    ["rate-limited", /too many requests|rate.?limit|toomanyrequests/iu],
+    ["permission", /permission denied|operation not permitted|access denied/iu],
+    ["not-found", /no such|not found|does not exist|manifest unknown/iu],
+    ["in-use", /in use|active endpoints|already in use/iu],
+    ["unavailable", /cannot connect|connection refused|daemon is not running/iu],
+    ["platform-mismatch", /does not (?:match|provide).*platform|no matching manifest|requested image.*platform/iu],
+    ["invalid-argument", /unknown flag|invalid (?:argument|reference|mount|name)|requires (?:at least|exactly)|accepts (?:at most|no)/iu],
+  ].find(([, pattern]) => pattern.test(result.stderr))?.[0] ?? (result.signal ? "interrupted" : "child-failed");
+  return { command, operation, exit: result.exit, signal: result.signal, reason: result.spawnFailed ? "spawn-failed" : reason };
+}
+
 export function failureSummary(error) {
   return { sites: [...new Set(error.stack?.match(/transaction[-\w]*\.mjs:\d+:\d+/gu) ?? [])].slice(0, 5),
     child: error.validationChild ?? null };
+}
+
+export async function nodePlatformImages(docker, architecture) {
+  assert.ok(["amd64", "arm64"].includes(architecture), "The proof supports only Linux amd64 and arm64.");
+  const index = JSON.parse(await docker(["buildx", "imagetools", "inspect", "--raw", nodeImage]));
+  assert.equal(index.schemaVersion, 2);
+  assert.ok(["application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"].includes(index.mediaType));
+  assert.ok(Array.isArray(index.manifests));
+  const select = (arch) => {
+    const matches = index.manifests.filter((item) => item.platform?.os === "linux" && item.platform.architecture === arch);
+    assert.equal(matches.length, 1, "The pinned Node index must select one exact platform manifest.");
+    assert.match(matches[0].digest, /^sha256:[a-f0-9]{64}$/u);
+    return nodeImage.slice(0, nodeImage.indexOf("@") + 1) + matches[0].digest;
+  };
+  return { eve: select("amd64"), native: select(architecture) };
 }
 
 export function absenceArgs(kind, ref) {
@@ -207,11 +229,11 @@ export function emptyLedgerProgram(path = "/var/lib/eden-sandbox") {
   })().catch(()=>{process.exitCode=1});`;
 }
 
-export function emptyLedgerReaderArgs(name, volume, label) {
+export function emptyLedgerReaderArgs(name, volume, label, image = nodeImage) {
   return ["create", "--name", name, "--label", label,
     "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "0:0",
     "--mount", `type=volume,source=${volume},target=/var/lib/eden-sandbox,readonly,volume-nocopy`,
-    "--entrypoint", "node", nodeImage, "-e", emptyLedgerProgram()];
+    "--entrypoint", "node", image, "-e", emptyLedgerProgram()];
 }
 
 export async function proveNeverStartedLedger({ receipt, ledger, receipts, containers, events, readOnly }) {
@@ -267,12 +289,24 @@ export default defineAgent({
 });
 `;
 
+export async function stageNpmToolchain(root, env) {
+  const toolchain = join(root, "toolchain"), offline = join(root, "offline-toolchain");
+  await mkdir(toolchain, { mode: 0o700 });
+  const install = ["install", "--global", `npm@${npmVersion}`, "--ignore-scripts", "--no-audit", "--no-fund", "--registry=https://registry.npmjs.org/"];
+  await checked("npm", [...install, "--prefix", toolchain], { env });
+  const executable = join(toolchain, "lib/node_modules/npm/bin/npm-cli.js");
+  await checked(process.execPath, [executable, ...install, "--prefix", offline, "--offline"], { env });
+  assert.equal(await checked(process.execPath, [join(offline, "lib/node_modules/npm/bin/npm-cli.js"), "--version"], { env }), npmVersion);
+  await rm(offline, { recursive: true });
+  return executable;
+}
+
 export async function stageFixture(root) {
   await mkdir(root, { recursive: false, mode: 0o700 });
   root = await realpath(root);
   const home = join(root, "home"), cache = join(root, "npm-cache"), project = join(root, "source");
-  const archives = join(root, "archives"), installed = join(root, "installed"), toolchain = join(root, "toolchain");
-  for (const directory of [home, cache, archives, installed, toolchain]) await mkdir(directory, { mode: 0o700 });
+  const archives = join(root, "archives"), installed = join(root, "installed");
+  for (const directory of [home, cache, archives, installed]) await mkdir(directory, { mode: 0o700 });
   const npmrc = join(root, "npmrc"), globalNpmrc = join(root, "global-npmrc");
   await writeFile(npmrc, "registry=https://registry.npmjs.org/\naudit=false\nfund=false\n", { mode: 0o600 });
   await writeFile(globalNpmrc, "", { mode: 0o600 });
@@ -281,8 +315,8 @@ export async function stageFixture(root) {
     NPM_CONFIG_CACHE: cache, NPM_CONFIG_USERCONFIG: npmrc, NPM_CONFIG_GLOBALCONFIG: globalNpmrc,
     NPM_CONFIG_REGISTRY: "https://registry.npmjs.org/", EVE_TELEMETRY_DISABLED: "1", EDEN_TELEMETRY: "off",
   };
-  await checked("npm", ["install", "--prefix", toolchain, "--ignore-scripts", "--save-exact", `npm@${npmVersion}`], { env });
-  const npm = (args, cwd = project) => checked(process.execPath, [join(toolchain, "node_modules/npm/bin/npm-cli.js"), ...args], { cwd, env });
+  const toolchain = await stageNpmToolchain(root, env);
+  const npm = (args, cwd = project) => checked(process.execPath, [toolchain, ...args], { cwd, env });
   assert.equal(await npm(["--version"], root), npmVersion);
   await checked(process.execPath, [join(repository, "validation/docker-sandbox/real-build.mjs"), "stage", project], { env });
   for (const file of ["pnpm-lock.yaml", "pnpm-workspace.yaml"]) await rm(join(project, file));
