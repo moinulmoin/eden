@@ -99,6 +99,8 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - Preserve a fenced candidate when promotion readback is unavailable.
   Recover the exact local destroy pointer clear and completed destroy tails.
   Check reservation and inventory capacity before opening a destroy journal.
+- Destroy partial fresh-instance resources from their own receipts, without
+  requiring the ledger of an already destroyed instance.
 - Pin one immutable transaction proof head. Check writer transitions across
   retries and target absence before cleanup. Wait for authenticated TCP
   Postgres, not its temporary initialization server.

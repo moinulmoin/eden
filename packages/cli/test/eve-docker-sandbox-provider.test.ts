@@ -30,6 +30,8 @@ const seams = vi.hoisted(() => ({
   clearRefused: false,
   retirementUnavailable: false,
   syncDeniedPath: "",
+  ledgerCreateRefused: false,
+  unreceiptedLedger: false,
 }));
 
 vi.mock("node:fs/promises", async (original) => {
@@ -123,6 +125,8 @@ afterEach(async () => {
   seams.clearRefused = false;
   seams.retirementUnavailable = false;
   seams.syncDeniedPath = "";
+  seams.ledgerCreateRefused = false;
+  seams.unreceiptedLedger = false;
 });
 
 function fakeEngine(socket: string, brokerPath: string) {
@@ -173,6 +177,10 @@ function fakeEngine(socket: string, brokerPath: string) {
       }
       if (args[0] === "volume" && args[1] === "create") {
         const name = args.at(-1)!;
+        if (seams.ledgerCreateRefused && labels["dev.eden.role"] === "ledger") {
+          if (seams.unreceiptedLedger) objects.volume.set(name, { Name: name, Driver: "local", Scope: "local", Options: {}, Labels: labels });
+          throw new Error("The fixture refused ledger creation.");
+        }
         objects.volume.set(name, { Name: name, Driver: "local", Scope: "local", Options: {}, Labels: labels });
         return name;
       }
@@ -323,8 +331,7 @@ async function destroy(fixture: Fixture) {
     history: await readSandboxHistory(fixture.layout, fixture.request, ENGINE), checks: [], warnings: [] });
 }
 
-async function nextGeneration(fixture: Fixture, generationId: string) {
-  const image = structuredClone(fixture.find("image", fixture.runtimeImageId));
+async function nextGeneration(fixture: Fixture, generationId: string, image = structuredClone(fixture.find("image", fixture.runtimeImageId))) {
   const generationRoot = join(fixture.layout.generationsRoot, generationId);
   await mkdir(generationRoot, { mode: 0o700 });
   fixture.candidate = { ...fixture.candidate, generationId, generationRoot };
@@ -587,6 +594,44 @@ describe("integrated Docker sandbox provider transaction", () => {
     expect(await readdir(root!)).toEqual(expect.arrayContaining(["current-clear-verified.json", "finished.json"]));
     expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).pointer).toBeUndefined();
     expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
+  });
+
+  test.each([false, true])("scopes partial fresh-instance destroy to its own ledger evidence (unreceipted birth: %s)", async (unreceipted) => {
+    const fixture = await setup();
+    expect((await apply(fixture)).failure).toBeUndefined();
+    const first = (await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current!;
+    const image = structuredClone(fixture.find("image", fixture.runtimeImageId));
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "destroyed" });
+    const priorEvidence = await evidence(first.root);
+    await nextGeneration(fixture, `docker-${"b".repeat(32)}`, image);
+    seams.ledgerCreateRefused = true;
+    seams.unreceiptedLedger = unreceipted;
+    await expect(apply(fixture)).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE" });
+    seams.ledgerCreateRefused = false;
+    const interrupted = await readSandboxHistory(fixture.layout, fixture.request, ENGINE);
+    const partial = interrupted.records.find((record) => !record.destroyed)!;
+    expect(partial.intent.instance).not.toBe(first.intent.instance);
+    expect(interrupted.pointer).toBeUndefined();
+    expect(Object.keys(partial.resources).sort()).toEqual(["app", "control"]);
+    expect(await readdir(partial.root)).toContain("ledger-intent.json");
+    expect(await readdir(partial.root)).not.toContain("ledger-created.json");
+    if (unreceipted) {
+      const before = resources(fixture);
+      const commands = structuredClone(fixture.argv);
+      const journal = await evidence(fixture.layout.targetRoot);
+      await expect(destroy(fixture)).rejects.toMatchObject({ code: "EVE_DOCKER_OWNERSHIP_UNPROVEN" });
+      expect(resources(fixture)).toEqual(before);
+      expect(fixture.argv).toEqual(commands);
+      expect(await evidence(fixture.layout.targetRoot)).toBe(journal);
+      expect(await evidence(first.root)).toBe(priorEvidence);
+      expect(await sandboxJournalEntries(fixture.layout, "destroys")).toHaveLength(1);
+      return;
+    }
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "destroyed" });
+    expect(await evidence(first.root)).toBe(priorEvidence);
+    expect([...fixture.objects.container.values(), ...fixture.objects.network.values(), ...fixture.objects.volume.values()]).toEqual([]);
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
+    expect(await evidence(first.root)).toBe(priorEvidence);
   });
 
   test.each([true, false])("seals an interrupted destroy tail without borrowing a later instance's resources (repeat first: %s)", async (repeatFirst) => {

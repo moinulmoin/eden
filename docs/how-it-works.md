@@ -792,6 +792,9 @@ After exact target absence, a retry may clear only the original matching
 local pointer. It does not replay Docker execution. A completed destroy
 tail is sealed from its own snapshot, receipts and fresh absence checks;
 it never borrows resources or clears `CURRENT` from a later instance.
+A partial fresh instance that never created a ledger can remove its
+receipted fixed resources after proving its planned ledger absent. A
+historical instance's ledger receipt is not authority for that cleanup.
 
 Only the repository validation driver supplies the internal policy:
 
