@@ -8,12 +8,22 @@ on:
         type: string
         required: false
         default: ''
+      suite:
+        description: Live deploy, offline sandbox proof, or sandbox tool timings with temporary direct egress
+        type: choice
+        required: false
+        default: live
+        options:
+          - live
+          - sandbox
+          - sandbox-measure
 
 permissions:
   contents: read
 
 jobs:
   docker-live-latest:
+    if: ${{ inputs.suite == 'live' || inputs.suite == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -65,3 +75,35 @@ jobs:
         env:
           EDEN_TEST_DOCKER: '1'
         run: pnpm exec vitest run --maxWorkers=1 --reporter=verbose packages/cli/test/eve-docker-live.test.ts
+
+  docker-sandbox:
+    if: ${{ inputs.suite == 'sandbox' || inputs.suite == 'sandbox-measure' }}
+    name: Docker ${{ inputs.suite }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out the code under test
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Run the selected sandbox proof
+        env:
+          EDEN_DOCKER_SANDBOX_SUITE: ${{ inputs.suite }}
+        run: |
+          git rev-parse HEAD
+          docker version
+          node validation/sandbox-docker/run.mjs

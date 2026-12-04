@@ -38,6 +38,27 @@ export default tseslint.config(
       },
     },
   },
+  {
+    files: ["packages/cli/sandbox-docker/*.mjs", "packages/cli/test/eve-docker-sandbox-fake.mjs",
+      "test/eve-docker-sandbox-broker.test.mjs", "validation/sandbox-docker/*.mjs"],
+    languageOptions: {
+      globals: {
+        AbortController: "readonly",
+        AbortSignal: "readonly",
+        Buffer: "readonly",
+        TextDecoder: "readonly",
+        URL: "readonly",
+        clearInterval: "readonly",
+        clearTimeout: "readonly",
+        console: "readonly",
+        fetch: "readonly",
+        performance: "readonly",
+        process: "readonly",
+        setInterval: "readonly",
+        setTimeout: "readonly",
+      },
+    },
+  },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
   {

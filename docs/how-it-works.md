@@ -556,6 +556,38 @@ fresh one. The deployment transaction must verify ownership and
 consumers before retiring the old volume; proxy readiness does not do
 that.
 
+### Docker Linux sandbox transaction (internal)
+
+The Docker Linux sandbox is in development and is not available in a released Eden yet.
+
+The broker tracks worker and workspace births in a target-bound ledger.
+Its private admin socket can fence and drain workers without deleting
+workspaces. Reconcile checks the pinned engine and its exact receipts.
+If a create reply is lost, reconcile reads the exact name. It records a
+matching object or its absence. A disputed create stays blocked for that
+session. Reconcile does not resume an incomplete workspace.
+Before promotion, the broker verifies that both canary births ended and that
+their containers and volumes are absent.
+
+Production has four worker slots. The broker reserves two additional slots
+for the authorized canary sessions.
+
+Worker file paths have a 255-byte limit per component. Replacing a regular
+file keeps its ordinary permission bits. New files use mode `0600`. The
+32 KiB command environment limit counts the decoded names and values.
+The worker sets `HOME`, `PATH`, `LANG`, `TERM`, `TMPDIR`, and the
+proxy environment itself.
+
+The disk preflight checks at least 1 GiB of free space. It also checks for
+16,384 free inodes on file systems that report an inode total. It does not
+stop workers. The broker's separate pressure sweep may stop workers, but it
+does not delete workspaces.
+
+On SIGTERM the broker closes admission and lets its current ledger write
+settle. It exits with status 1 if shutdown takes longer than 7.5 seconds.
+A replacement starts fenced from validated committed receipts. It does not
+apply or delete staged writes left behind by an interrupted broker.
+
 ## Limits
 
 - **Sandbox:** `just-bash`, a simulated shell. Files, `grep`/`sed`/`jq`/

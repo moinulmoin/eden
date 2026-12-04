@@ -704,8 +704,10 @@ Pass `target: "docker"` and the exact `dockerProviderVersion` in its
 `sandboxPolicy`. The public `eden preflight` command does not pass that
 policy; use explicit JustBash for public preflight.
 
-The unreleased provider can also receive these broker errors. The names
-below use the `EVE_DOCKER_SANDBOX_` prefix.
+The internal broker also uses the `EVE_DOCKER_SANDBOX_` codes below.
+Use the broker and engine for the exact target. Keep the ledger if a
+mutation is uncertain. `INCOMPLETE` is returned only by private admin
+operations; the other codes can reach the provider.
 
 | Suffix | Next action |
 | --- | --- |
@@ -716,10 +718,16 @@ below use the `EVE_DOCKER_SANDBOX_` prefix.
 | `LIMIT` | Reduce sandbox work or transfer size, or end unused sessions. |
 | `TIMEOUT` | Shorten the command and run it again explicitly. |
 | `IO` | Check the sandbox path, permissions, and worker status. |
-| `DISK` | Free storage on the Docker engine. |
+| `DISK` | Free storage on the Docker engine. The storage reserve is not a per-session quota. |
 | `FENCED` | Reconcile the broker and have the Docker operator restore admission. |
 | `OWNERSHIP` | Check the Docker objects against the ledger receipts before retrying. |
-| `INDETERMINATE` | Inspect the Docker engine and ledger and reconcile before retrying. |
+| `INCOMPLETE` | Destroy the sandbox target using the exact Docker receipts before retrying. |
+| `INDETERMINATE` | Inspect the Docker engine and ledger and reconcile before retrying. Never replay an uncertain command. |
+
+Reconcile does not replay a failed seed. After the broker verifies the
+receipts and admits the affected session, call `POST /v1/end` on the broker
+for that session with `state: null`. Then start a new Eve session. Do not
+reuse the old session ID.
 
 ### `UNSUPPORTED_HOST_REQUIREMENT`
 

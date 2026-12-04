@@ -637,6 +637,31 @@ telemetry for that run and changes nothing.
 The collector cannot tell an Eden install from anyone else posting the same
 shape, so its counts are not authenticated.
 
+## Docker Linux sandbox broker security boundary (internal)
+
+The Docker Linux sandbox is in development and is not available in a released Eden yet.
+
+The broker holds the Docker socket and has daemon-admin authority. Its
+generation bearer lets Eve operate on any session on that target. Workers
+do not get the bearer, Docker socket, or Eve's environment. Docker
+administrators can inspect both the broker and its workers.
+
+Worker files use separate Docker volumes. A worker shares the engine's
+kernel, so this is not a boundary for hostile tenants. Limits stop compute,
+not disk growth between samples. A lost create reply is recovered only from
+the exact name, stored birth, complete configuration and allowed consumers.
+A disputed Docker object is neither adopted nor removed. Keep the ledger.
+
+Drain fences admission, checks receipts before stopping workers, and checks
+the inventory and workspace consumers again before it reports success.
+Reconcile does not make an incomplete workspace usable. An offline ledger
+read requires the writer to be stopped and the exact volume mounted read-only
+without a Docker socket. Use the snapshot only after its complete record and a
+successful exit. It does not authorize Docker removal on its own.
+An unresolved create remains an intent in the offline snapshot.
+The offline reader refuses staged ledger writes. A restarting broker
+preserves them and starts fenced from the validated committed records.
+
 ## AWS template security boundary (internal)
 
 The AWS target is in development and is not available in a released Eden yet.

@@ -30,6 +30,8 @@
     "dist/**/*.d.ts",
     "dist/SKILL.md",
     "dist/docker-sandbox-egress/Dockerfile",
+    "dist/sandbox-docker/*.Dockerfile",
+    "dist/sandbox-docker/worker-init.c",
     "LICENSE",
     "NOTICE"
   ],
@@ -39,7 +41,7 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "postbuild": "chmod 755 dist/index.js && cp ../../skills/eden/SKILL.md dist/SKILL.md && mkdir -p dist/docker-sandbox-egress && cp docker-sandbox-egress/*.mjs docker-sandbox-egress/Dockerfile dist/docker-sandbox-egress/",
+    "postbuild": "chmod 755 dist/index.js && cp ../../skills/eden/SKILL.md dist/SKILL.md && mkdir -p dist/docker-sandbox-egress && cp docker-sandbox-egress/*.mjs docker-sandbox-egress/Dockerfile dist/docker-sandbox-egress/ && mkdir -p dist/sandbox-docker && cp sandbox-docker/*.mjs sandbox-docker/*.Dockerfile sandbox-docker/worker-init.c dist/sandbox-docker/",
     "prepack": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && pnpm run build",
     "typecheck": "tsc -b --pretty false",
     "lint": "eslint src --max-warnings 0",
