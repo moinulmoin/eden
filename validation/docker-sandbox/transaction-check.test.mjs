@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL, URL } from "node:url";
 import { Script } from "node:vm";
 import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transaction-control.mjs";
 import { driverArguments } from "./transaction-driver.mjs";
-import { cachedDockerfile, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalTar, cleanImage, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, installedContext, integrity, mockAgent, nodeImage, oneResult, proveNeverStartedLedger, providerName, publicSummary, registryLock, repository, run, sandboxSource, secretCollector, sha256 } from "./transaction-fixture.mjs";
+import { cachedDockerfile, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalTar, checked, cleanImage, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, failureSummary, installedContext, integrity, mockAgent, nodeImage, oneResult, proveNeverStartedLedger, providerName, publicSummary, registryLock, repository, run, sandboxSource, secretCollector, sha256 } from "./transaction-fixture.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
 
 const version = "0.17.1", bytes = Buffer.from("exact unpublished provider bytes");
@@ -79,6 +79,21 @@ test("registry staging changes only specs and resolved, preserving the exact tar
   assert.deepEqual(result.lock.packages["node_modules/eve"], lock.packages["node_modules/eve"]);
   assert.throws(() => registryLock(manifest, lock, version, Buffer.from("different bytes")), /SHA-512/u);
   assert.throws(() => registryLock(manifest, lock, "0.17.2", bytes), /exact approved provider/u);
+});
+
+test("failed validation children expose only fixed operation diagnostics, never private argv or child output", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-transaction-diagnostic-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const executable = join(root, "docker"), secret = "private-child-argument-output";
+  await writeFile(executable, `#!${process.execPath}\nprocess.stdout.write(${JSON.stringify(secret)});process.stderr.write("permission denied: "+${JSON.stringify(secret)});process.exitCode=17;\n`, { mode: 0o700 });
+  await assert.rejects(checked(executable, ["--host", "unix:///private-endpoint", "container", "rm", secret]), (error) => {
+    const failure = failureSummary(error);
+    assert.deepEqual(failure.child, { command: "docker", operation: "container:rm", exit: 17, signal: null, reason: "permission" });
+    assert.ok(failure.sites.length > 0);
+    assert.doesNotMatch(error.message, /private/u);
+    assert.equal(JSON.parse(publicSummary(failure, [secret, "unix:///private-endpoint"])).child.reason, "permission");
+    return true;
+  });
 });
 
 test("cache fixture retains both production install commands and validates the registry pin twice", () => {

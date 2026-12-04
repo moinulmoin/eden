@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
 import { assertLedgerLast, recoveryResult } from "./transaction-control.mjs";
-import { canaryCheckpoint, checked, cleanImage, copyFixture, emptyLedgerReaderArgs, fixturePath, nodeImage, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture } from "./transaction-fixture.mjs";
+import { canaryCheckpoint, checked, cleanImage, copyFixture, emptyLedgerReaderArgs, failureSummary, fixturePath, nodeImage, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture } from "./transaction-fixture.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -869,18 +869,23 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     assert.ok(gateway);
     engineId = info.ID; bridgeGateway = gateway;
     summary.engine = { version: info.ServerVersion, architecture: info.Architecture, cgroupVersion: info.CgroupVersion };
+    phase = "engine-pull-postgres";
     await docker(["pull", "postgres:16"]);
+    phase = "engine-pull-node";
     await docker(["pull", nodeImage]);
+    phase = "engine-emulation";
     const emulation = await own("container", ["create", "--name", `${prefix}-emulation`, "--label", `${proofKey}=${nonce}`,
       "--network", "none", "--platform", "linux/amd64", "--entrypoint", "node", nodeImage, "-e", "if(process.arch!=='x64')process.exit(1)"]);
     await docker(["start", "--attach", emulation]);
     assert.equal((await inspect("container", emulation)).State.ExitCode, 0);
     await remove(infrastructure.find((receipt) => receipt.id === emulation));
+    phase = "engine-foreign-control";
     foreignVolume = await own("volume", ["volume", "create", "--label", `${proofKey}=${nonce}`, `${prefix}-foreign`]);
     foreign = await own("container", ["create", "--name", `${prefix}-foreign`, "--label", `${proofKey}=${nonce}`, "--network", "none", "--restart", "unless-stopped",
       "--mount", `type=volume,source=${foreignVolume},target=/workspace`, "--entrypoint", "sh", nodeImage,
       "-c", "printf unrelated-fixture-survives > /workspace/foreign-marker; exec sleep infinity"]);
     await docker(["start", foreign]);
+    phase = "engine-postgres";
     const postgresVolume = await own("volume", ["volume", "create", "--label", `${proofKey}=${nonce}`, `${prefix}-postgres`]);
     postgres = await own("container", ["create", "--name", `${prefix}-postgres`, "--label", `${proofKey}=${nonce}`, "--restart", "unless-stopped",
       "--publish", `${gateway}:55458:5432`, "--env", "POSTGRES_PASSWORD", "--mount", `type=volume,source=${postgresVolume},target=/var/lib/postgresql/data`,
@@ -983,14 +988,16 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
   } catch (error) {
     summary.error = { code: "DOCKER_TRANSACTION_PROOF_FAILED", phase,
       site: /transaction[-\w]*\.mjs:\d+:\d+/u.exec(error.stack ?? "")?.[0] ?? null,
+      ...failureSummary(error),
       remediation: "Inspect the fixed assertion at the named proof phase. Resolve exact lock/reservation evidence before using node validation/docker-sandbox/transaction-driver.mjs destroy --project <path> --environment preview --name <name>." };
   } finally {
     let clean = true;
+    const failures = [];
     for (const scenario of scenarios.filter((item) => !item.destroyed).reverse()) {
-      try { await cleanupScenario(scenario); } catch { clean = false; }
+      try { await cleanupScenario(scenario); } catch (error) { clean = false; failures.push({ operation: "scenario", ...failureSummary(error) }); }
     }
     for (const receipt of [...infrastructure.filter((item) => item.kind === "container").reverse(), ...infrastructure.filter((item) => item.kind === "volume").reverse()]) {
-      try { await remove(receipt); } catch { clean = false; }
+      try { await remove(receipt); } catch (error) { clean = false; failures.push({ operation: receipt.kind, ...failureSummary(error) }); }
     }
     const built = new Set((await Promise.all(scenarios.map((scenario) => readEvents(scenario.journal)))).flat()
       .filter((event) => event.event === "image-built").map((event) => event.id));
@@ -1003,9 +1010,9 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
           await docker(["image", "rm", id]);
         }
         assert.ok(await absent("image", id));
-      } catch { retainedImages.push(id); clean = false; }
+      } catch (error) { retainedImages.push(id); clean = false; failures.push({ operation: "image", ...failureSummary(error) }); }
     }
-    summary.cleanup = { ok: clean, builtImages: built.size, retainedImages };
+    summary.cleanup = { ok: clean, builtImages: built.size, retainedImages, failures };
     summary.ok &&= clean;
     if (secretScanner) await new Promise((resolvePromise) => secretScanner.close(resolvePromise));
     const text = publicSummary(summary, [...values, nonce, engineId, bridgeGateway,

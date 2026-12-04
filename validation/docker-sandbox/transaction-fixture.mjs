@@ -42,9 +42,31 @@ export function run(file, args, { cwd, env, input, timeout = 1_200_000 } = {}) {
 
 export async function checked(file, args, options) {
   const result = await run(file, args, options);
-  assert.equal(result.exit, 0, `Validation child ${file.split("/").at(-1)} did not exit successfully.`);
-  assert.equal(result.signal, null, "A validation child was interrupted.");
+  if (result.exit !== 0 || result.signal !== null) {
+    const name = file.split("/").at(-1);
+    const command = ["docker", "node", "git", "sh", "sudo", "npm", "corepack", "python3", "df"].includes(name) ? name : "child";
+    const argv = args[0] === "--host" ? args.slice(2) : args;
+    const verbs = ["info", "inspect", "network", "volume", "image", "container", "context", "start", "update", "rm", "pull", "stop", "create", "exec", "ls", "save", "build", "history", "restart", "kill"];
+    const operation = command === "docker" ? [argv[0], ...(["network", "volume", "image", "container", "context"].includes(argv[0]) ? [argv[1]] : [])]
+      .filter((value) => verbs.includes(value)).join(":") || "unknown" : command;
+    const reason = [
+      ["rate-limited", /too many requests|rate.?limit|toomanyrequests/iu],
+      ["permission", /permission denied|operation not permitted|access denied/iu],
+      ["not-found", /no such|not found|does not exist|manifest unknown/iu],
+      ["in-use", /in use|active endpoints|already in use/iu],
+      ["unavailable", /cannot connect|connection refused|daemon is not running/iu],
+      ["invalid-argument", /unknown flag|invalid (?:argument|reference|mount|name)|requires (?:at least|exactly)|accepts (?:at most|no)/iu],
+    ].find(([, pattern]) => pattern.test(result.stderr))?.[0] ?? (result.signal ? "interrupted" : "child-failed");
+    const error = new Error("A validation child did not exit successfully.");
+    error.validationChild = { command, operation, exit: result.exit, signal: result.signal, reason };
+    throw error;
+  }
   return result.stdout.trim();
+}
+
+export function failureSummary(error) {
+  return { sites: [...new Set(error.stack?.match(/transaction[-\w]*\.mjs:\d+:\d+/gu) ?? [])].slice(0, 5),
+    child: error.validationChild ?? null };
 }
 
 export async function cleanImage(executable, socket, image, needles, env) {
