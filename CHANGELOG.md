@@ -30,6 +30,8 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- Resolve the internal compiled-root canary's omitted default export name
+  using Eve's compiler rule.
 - Keep other sessions and broker admin calls responsive while an HTTPS
   worker waits for its relay. Drain, reconcile, and session cleanup cancel
   the wait before it can hand out a stale worker.

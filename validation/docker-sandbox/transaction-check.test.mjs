@@ -207,6 +207,8 @@ test("failed Buildx output retains only fixed failing-step diagnostics and canar
       { phase: "eve-build", reason: "native-binding", canary: null }],
     [`#8 [builder 7/8] RUN <<'EDEN_DOCKER_CANARY_BUILD'\n#8 0.1 {"version":1,"ok":false,"code":"EVE_DOCKER_SANDBOX_PROBE","stage":"materialize","private":"${secret}"}\n#8 ERROR: process failed\n`,
       { phase: "canary-materialize", reason: "unknown", canary: { code: "EVE_DOCKER_SANDBOX_PROBE", stage: "materialize" } }],
+    [`#8 [builder 7/8] RUN <<'EDEN_DOCKER_CANARY_BUILD'\n#8 const guard = /permission denied|ENOENT/;\n#8 0.1 {"version":1,"ok":false,"code":"EVE_DOCKER_SANDBOX_PROBE","stage":"materialize"}\n#8 ERROR: process failed\n`,
+      { phase: "canary-materialize", reason: "unknown", canary: { code: "EVE_DOCKER_SANDBOX_PROBE", stage: "materialize" } }],
   ]) {
     await writeFile(executable, `#!${process.execPath}\nprocess.stderr.write(${JSON.stringify(stderr)});process.exitCode=1;\n`, { mode: 0o700 });
     await assert.rejects(checked(executable, ["--host", "unix:///" + secret, "buildx", "build", "--file", secret, "."]), (error) => {
