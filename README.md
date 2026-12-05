@@ -57,10 +57,10 @@ Linux/amd64 support. No Cloudflare login or `cf` is needed.
 For a fresh project, scaffold Eve and install the paired Postgres World:
 
 ```sh
-npx eve@1.7.0 init my-agent --non-interactive
+npx eve@1.9.0 init my-agent --non-interactive
 cd my-agent
-npm pkg set dependencies.eve="1.7.0"
-npm install just-bash @workflow/world-postgres@5.5.2
+npm pkg set dependencies.eve="1.9.0"
+npm install just-bash@3.6.2 @workflow/world-postgres@5.5.3
 ```
 
 Copy the sandbox and channel auth examples (steps 1 and 2 of the
@@ -258,13 +258,13 @@ Eden needs Eve `0.91.0` or later; see [Eve compatibility](./docs/eve-compatibili
 for the tested versions, the World each one needs, and how to redeploy an
 older project unchanged.
 
-To start a new project on Eve `1.7.0`, the latest release Eden tests:
+To start a new project on Eve `1.9.0`, the latest release Eden tests:
 
 ```sh
-npx eve@1.7.0 init my-agent --non-interactive
+npx eve@1.9.0 init my-agent --non-interactive
 cd my-agent
-npm pkg set dependencies.eve="1.7.0"
-npm install just-bash @moinulmoin/eden-world-cloudflare
+npm pkg set dependencies.eve="1.9.0"
+npm install just-bash@3.6.2 @moinulmoin/eden-world-cloudflare
 ```
 
 Then make the five changes below. They are the same ones the

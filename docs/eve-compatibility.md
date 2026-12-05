@@ -22,24 +22,35 @@ for what happens to running sessions.
 | Eve | Postgres World | Cloudflare World | Tested |
 | --- | --- | --- | --- |
 | `0.91.0`, the oldest supported | `@workflow/world-postgres` `5.0.5` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
-| `1.7.0`, the latest tested | `@workflow/world-postgres` `5.5.2` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
+| `1.9.0`, the latest tested | `@workflow/world-postgres` `5.5.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
+| `1.8.0`, accepted between the endpoints | `@workflow/world-postgres` `5.5.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Local production build and preflight version/pairing tests; not a separate CI or live fixture |
 
-Versions between the two, such as `1.5.0`, are still accepted by
+Versions between the floor and latest, such as `1.5.0`, are still accepted by
 `eden preflight` and `eden deploy`, but the gate no longer tests them.
-Eve `1.7.0` still bundles Workflow core `5.8.0` and
-`@workflow/world` `5.4.0`. Postgres World `5.5.2` uses
-`@workflow/world` `5.4.1`, on the same compatible version line. It repairs
-skipped migrations on databases set up by Postgres World `4.3` or `4.4`.
-The new migration fixes invocation and snapshot timestamp types on older
-databases and leaves already-correct columns alone. `eden deploy` runs the
-World's `bootstrap` before starting the new version.
+Eve `1.8.0` and `1.9.0` bundle Workflow core `5.9.0` and
+`@workflow/world` `5.4.2`. Postgres World `5.5.3` uses that same World
+version and reports lost database connections as retryable transport errors.
+Workflow `5.9.0` improves replay memory and transient-error handling. Eve
+reduces per-step copying and sandbox skill I/O; `1.9.0` also avoids loading
+the Vercel CLI credential reader on cold starts. The production start
+supervisor and compiled manifest schema are unchanged from `1.7.0`.
+
+For databases created before Postgres World `5.0`, upstream requires
+`bootstrap` before upgrading so migration `0034` runs. `eden deploy` already
+runs the World's `bootstrap` before starting the new version. An upgrade
+from such an old database has not been tested here.
+
+The latest fixture also pins `just-bash` `3.6.2`, whose guarded-fetch update
+resolves patched undici dependencies. The in-development Docker Linux
+sandbox has its own reviewed Eve `1.7.0` / Postgres World `5.5.2` pair;
+its socket-free build proof does not follow the latest compatibility fixture.
 
 Projects that use Eve's experimental MCP event subscriptions need to switch
 to the new `eve__search` and `eve__subscribe` tools. See the
 [Eve 1.6.0 changelog](https://github.com/vercel/eve/blob/eve%401.6.0/packages/eve/CHANGELOG.md#160).
 
 Eve `1.5.0` no longer sets `WORKFLOW_SPEC_VERSION=9`, so new runs use the
-spec version the World declares. The Postgres World `5.5.2` declares spec 10.
+spec version the World declares. The Postgres World `5.5.3` declares spec 10.
 The Cloudflare World declares spec 8, so its runs stay on Workflow's earlier
 execution engine. `rateLimit` from `eve/experimental/workflow` needs a
 spec 10 run and cannot be used there.
@@ -63,7 +74,7 @@ From `1.0.0-rc.6`, Eve refuses to start a session unless the World creates the
 session's run and its start hook together. Older Worlds fail every new session
 with HTTP 500, so preflight stops them with `EVE_WORLD_PAIRING`.
 
-New Eve `1.7.0` projects pin `engines.node` to `26.x`. Eden builds and runs
+New Eve `1.9.0` projects pin `engines.node` to `26.x`. Eden builds and runs
 every project on Node.js `24.17.0`, which Eve still supports, so the pin needs
 no change.
 
@@ -104,7 +115,7 @@ all three.
   the installed World version line, atomic start hooks, and the Cloudflare
   World's RPC auth. None of these checks changes Cloudflare.
 - **CI** builds and boots two pinned projects under `validation/eve-compat/`,
-  one per row above, and requires a real session to start. It does this twice:
+  the floor and latest rows above, and requires a real session to start. It does this twice:
   with `eve start` on the Postgres World, and with `eden preflight` and Eden's
   own image on the Cloudflare World built from this repository. The second run
   uses the World's core over local RPC, not a Durable Object. Both legs run

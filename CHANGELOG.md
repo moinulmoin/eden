@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Changed
+
+- Test Eve `1.9.0` with Postgres World `5.5.3` and `just-bash` `3.6.2`
+  on the Cloudflare and Docker targets. Eve `1.8.0` is also accepted;
+  the gate still tests only the floor and latest. The in-development Docker
+  Linux sandbox keeps its separately reviewed `1.7.0` / `5.5.2` pair.
+
 ### Added
 
 The Docker Linux sandbox is in development and is not available in a released Eden yet.
