@@ -197,9 +197,9 @@ export async function readAwsJobTasks(
   return stale ? undefined : tasks;
 }
 
-function resolve(value: unknown, references: AwsData): unknown {
+function resolve(value: unknown, references: AwsData, mappings: AwsData | undefined): unknown {
   if (typeof value === "string" || typeof value === "boolean" || typeof value === "number") return value;
-  if (Array.isArray(value)) return value.map((part) => resolve(part, references));
+  if (Array.isArray(value)) return value.map((part) => resolve(part, references, mappings));
   const expression = record(value);
   if (Object.hasOwn(expression, "Ref") || Object.hasOwn(expression, "Fn::GetAtt")) {
     const attribute = expression["Fn::GetAtt"];
@@ -217,15 +217,26 @@ function resolve(value: unknown, references: AwsData): unknown {
     if (Object.keys(expression).length !== 1 || !Array.isArray(join) || join.length !== 2 || join[0] !== "" || !Array.isArray(join[1])) {
       ownership("The ECS template has an unsupported stack expression.");
     }
-    const parts = join[1].map((part: unknown) => resolve(part, references));
+    const parts = join[1].map((part: unknown) => resolve(part, references, mappings));
     if (parts.some((part: unknown) => typeof part !== "string")) ownership("The ECS template has an unresolved string reference.");
     return parts.join("");
+  }
+  if (Object.hasOwn(expression, "Fn::FindInMap")) {
+    const lookup = expression["Fn::FindInMap"];
+    if (Object.keys(expression).length !== 1 || !Array.isArray(lookup) || lookup.length !== 3) {
+      ownership("The ECS template has an unsupported stack expression.");
+    }
+    const [group, name, field] = lookup.map((part: unknown) => resolve(part, references, mappings));
+    const found = typeof group === "string" && typeof name === "string" && typeof field === "string" && mappings !== undefined
+      ? object(object(mappings[group])?.[name])?.[field] : undefined;
+    if (typeof found !== "string" || found.length === 0) ownership("The ECS template has an unresolved stack mapping.");
+    return found;
   }
   return Object.fromEntries(Object.entries(expression).map(([key, part]) => {
     if (key.startsWith("Fn::")) ownership("The ECS template has an unsupported stack expression.");
     const nativeKey = key === "EFSVolumeConfiguration" ? "efsVolumeConfiguration" : key === "FilesystemId"
       ? "fileSystemId" : key === "IAM" ? "iam" : key.charAt(0).toLowerCase() + key.slice(1);
-    return [nativeKey, resolve(part, references)];
+    return [nativeKey, resolve(part, references, mappings)];
   }));
 }
 
@@ -456,6 +467,7 @@ export async function verifyAwsEcs(
   }
 
   const definitions: Record<string, string> = {};
+  const mappings = object(template.Mappings);
   const references: AwsData = {
     Cluster: clusterArn, DesiredCount: stack.desired,
     "Repository.RepositoryUri": stack.outputs.RepositoryUri,
@@ -496,7 +508,7 @@ export async function verifyAwsEcs(
         observed.revision !== Number(output.slice(prefix.length)) || observed.status !== "ACTIVE") {
       ownership("AWS did not confirm the exact active ECS task definition revision.");
     }
-    const expected = normalizedDefinition(record(resolve(without(taskDefinition.properties, ["Tags"]), references)));
+    const expected = normalizedDefinition(record(resolve(without(taskDefinition.properties, ["Tags"]), references, mappings)));
     const image = list(expected.containerDefinitions)[0]?.image;
     const repository = references["Repository.RepositoryUri"];
     if (typeof image !== "string" || typeof repository !== "string" || !image.startsWith(`${repository}@`) ||
@@ -528,7 +540,7 @@ export async function verifyAwsEcs(
         list(observed.taskSets, true).length !== 0) {
       drift("The ECS service has an unexpected platform, role or task set.");
     }
-    const expected = normalizedService(record(resolve(without(target.properties, ["Tags"]), references)));
+    const expected = normalizedService(record(resolve(without(target.properties, ["Tags"]), references, mappings)));
     const actual = normalizedService({
       ...without(observed, [
         "serviceArn", "clusterArn", "status", "createdAt", "createdBy", "currentServiceDeployment", "currentServiceRevisions",

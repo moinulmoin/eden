@@ -136,7 +136,9 @@ beforeEach(() => {
   });
 });
 
-export async function transaction(selected = transactionConfig) {
+const shippedEntry = async () => (await import("../../dist/eve-aws-entry.js")).EVE_AWS_ENTRY_SOURCE;
+
+export async function transaction(selected = transactionConfig, entry: "stub" | "shipped" = "stub") {
   const { root, settings } = await fixture();
   await writeFile(join(root, "aws.json"), JSON.stringify(selected));
   const aws = awsTransactionFixture({ projectRoot: root, environment: "preview", name: "fixture" }, selected);
@@ -147,7 +149,7 @@ export async function transaction(selected = transactionConfig) {
   const cname = vi.fn(async (): Promise<string[]> => []);
   const provider: NonNullable<AwsCliDependencies["provider"]> = (config, options) =>
     createAwsProvider(config, options, { api: aws.api, clock: aws.clock, engine: async () => engine,
-      entry: async () => "process.exit(0)", serving: { healthy, cname } });
+      entry: entry === "shipped" ? shippedEntry : async () => "process.exit(0)", serving: { healthy, cname } });
   vi.mocked(prepareAwsRuntime).mockImplementation(async (_request, _built, _engine, _runtime, release) => {
     const archive = transactionArchive(release);
     return {

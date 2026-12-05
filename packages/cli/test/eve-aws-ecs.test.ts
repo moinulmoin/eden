@@ -30,6 +30,8 @@ const serviceDefinitionArn = `${scope}task-definition/${names.serviceFamily}:2`;
 const creationTime = new Date("2026-12-03T11:00:00.000Z");
 const ownershipError = { code: "EVE_AWS_OWNERSHIP_UNPROVEN", remediation: expect.stringContaining("reconcile") };
 const driftError = { code: "EVE_AWS_DRIFT", remediation: expect.stringContaining("configuration") };
+const entrySource = "process.exit(0)";
+const connectivitySource = "process.exit(1)";
 
 const tags = (role: string, release?: string) =>
   Object.entries(awsTags(input.identity, role, release)).map(([key, value]) => ({ key, value }));
@@ -72,8 +74,6 @@ function candidate() {
   const release = `aws-${nonce}`;
   const secretVersion = "33333333-3333-4333-8333-333333333333";
   const imageDigest = `sha256:${"b".repeat(64)}`;
-  const entrySource = "process.exit(0)";
-  const connectivitySource = "process.exit(1)";
   const phase = renderAwsStackPhase(input, {
     phase: "candidate",
     candidate: { release, imageDigest, secretVersion, secretKeys: ["WORKFLOW_POSTGRES_URL", "EVE_AUTH_TOKEN"], entrySource, connectivitySource },
@@ -288,6 +288,19 @@ test("accepts AWS defaults while independently proving the three pinned definiti
     ...members.ServiceDefinition, parentId: stack.id, birth: { createdAt: creationTime.toISOString() },
     configuration: expect.stringMatching(/^[a-f0-9]{64}$/u),
   });
+});
+
+test.each([
+  ["a different entry", { EdenEntry: { Source: { Value: `${entrySource} ` } } }, driftError, "does not match the committed workload configuration"],
+  ["an empty entry", { EdenEntry: { Source: { Value: "" } } }, ownershipError, "unresolved stack mapping"],
+  ["no entry mapping", {}, ownershipError, "unresolved stack mapping"],
+  ["no mappings section", undefined, ownershipError, "unresolved stack mapping"],
+] as const)("refuses %s in the committed template", async (_label, mappings, code, message) => {
+  const { stack, template, members, read } = candidate();
+  const changed = { ...template };
+  if (mappings === undefined) delete changed.Mappings;
+  else changed.Mappings = mappings;
+  await expect(verifyAwsEcs(input, stack, changed, members, read)).rejects.toMatchObject({ ...code, message: expect.stringContaining(message) });
 });
 
 test("does not infer stability from matching task counts when ECS reports an active deployment", async () => {

@@ -15,6 +15,7 @@ export interface AwsCfnTemplate {
   readonly AWSTemplateFormatVersion: "2010-09-09";
   readonly Description: string;
   readonly Parameters?: Readonly<Record<string, CfnObject>>;
+  readonly Mappings?: Readonly<Record<string, Readonly<Record<string, CfnObject>>>>;
   readonly Resources: Readonly<Record<string, CfnObject>>;
   readonly Outputs?: Readonly<Record<string, CfnObject>>;
 }
@@ -58,6 +59,7 @@ const parameters = {
 } as const;
 const retained = { DeletionPolicy: "Retain", UpdateReplacePolicy: "Retain" } as const;
 const DB_URL = "WORKFLOW_POSTGRES_URL";
+const ENTRY = { "Fn::FindInMap": ["EdenEntry", "Source", "Value"] } as const;
 
 export function awsBoundaryArns(config: AwsConfig, selector: AwsTargetIdentity) {
   const stem = awsStackName(selector);
@@ -337,7 +339,7 @@ function candidateResources(input: AwsStackInput, candidate: AwsCandidateInput) 
         Image: concatenate(attribute("Repository", "RepositoryUri"), "@", candidate.imageDigest),
         Essential: true,
         WorkingDirectory: "/workspace",
-        EntryPoint: ["node", "--input-type=commonjs", "-e", mode === "probe" ? candidate.connectivitySource : candidate.entrySource, "--"],
+        EntryPoint: ["node", "--input-type=commonjs", "-e", mode === "probe" ? candidate.connectivitySource : ENTRY, "--"],
         Command: [mode],
         StopTimeout: 30,
         ...(mode === "probe" ? {} : { LinuxParameters: { InitProcessEnabled: true } }),
@@ -422,39 +424,43 @@ export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase):
           },
         ],
       },
-      template: {
+      template: inline({
         AWSTemplateFormatVersion: "2010-09-09",
         Description: "Eden AWS target foundation",
         Parameters: parameters,
         Resources: base.resources,
         Outputs: base.outputs,
-      },
+      }),
     };
   }
   if (phase.phase !== "candidate") throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", "The AWS stack phase is not recognized.");
-  const template: AwsCfnTemplate = {
-    AWSTemplateFormatVersion: "2010-09-09",
-    Description: "Eden AWS target and digest-pinned task definitions",
-    Parameters: parameters,
-    Resources: { ...base.resources, ...candidateResources(input, phase.candidate) },
-    Outputs: {
-      ...base.outputs,
-      ServiceArn: { Value: attribute("Service", "ServiceArn") },
-      ServiceTaskDefinitionArn: { Value: ref("ServiceDefinition") },
-      ConnectivityTaskDefinitionArn: { Value: ref("ConnectivityDefinition") },
-      MigrationTaskDefinitionArn: { Value: ref("MigrationDefinition") },
-    },
+  return {
+    phase: "candidate",
+    parameters: changeParameters,
+    disableRollback: true,
+    template: inline({
+      AWSTemplateFormatVersion: "2010-09-09",
+      Description: "Eden AWS target and digest-pinned task definitions",
+      Parameters: parameters,
+      Mappings: { EdenEntry: { Source: { Value: phase.candidate.entrySource } } },
+      Resources: { ...base.resources, ...candidateResources(input, phase.candidate) },
+      Outputs: {
+        ...base.outputs,
+        ServiceArn: { Value: attribute("Service", "ServiceArn") },
+        ServiceTaskDefinitionArn: { Value: ref("ServiceDefinition") },
+        ConnectivityTaskDefinitionArn: { Value: ref("ConnectivityDefinition") },
+        MigrationTaskDefinitionArn: { Value: ref("MigrationDefinition") },
+      },
+    }),
   };
+}
+
+function inline(template: AwsCfnTemplate): AwsCfnTemplate {
   if (Buffer.byteLength(JSON.stringify(template), "utf8") > 51_200) {
     throw new EveCliError({
       code: "EVE_RUNTIME_INJECTION_INVALID", message: "The AWS task configuration exceeds the CloudFormation inline template limit.", source: "aws",
       remediation: "Remove unused variables from the explicit env file or use an Eden build with a smaller AWS entry, then retry.",
     });
   }
-  return {
-    phase: "candidate",
-    parameters: changeParameters,
-    disableRollback: true,
-    template,
-  };
+  return template;
 }

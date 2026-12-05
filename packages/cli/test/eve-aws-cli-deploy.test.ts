@@ -2,6 +2,7 @@ import { readFile, readlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 
+import { EVE_AWS_ENTRY_SOURCE } from "../dist/eve-aws-entry.js";
 import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
 import { awsFailure } from "../src/eve-aws-contract.js";
 import {
@@ -33,6 +34,18 @@ test("creates an exact AWS deployment without replaying lost writes", async () =
     .map((text) => JSON.parse(text) as { response: { kind: string }; action: string });
   expect(responses.map(({ response, action }) => [action, response.kind])).toEqual(aws.writes.map(({ phase, action }) =>
     [action, aws.control.lose.has(phase) ? "unknown" : "acknowledged"]));
+});
+
+test("deploys with the shipped entry, which the candidate template carries once", async () => {
+  const txn = await transaction(transactionConfig, "shipped");
+  const result = await txn.invoke("deploy");
+  expect(result.result, result.serialized).toMatchObject({ ok: true, command: "eden deploy", deployment: { status: "deployed" } });
+  expect(txn.aws.fixtureErrors).toEqual([]);
+  expect(phases(txn).at(-1)).toBe("activate");
+  const body = txn.aws.writes.find(({ phase }) => phase === "candidate")?.request.TemplateBody;
+  expect(typeof body === "string" && body.length).toBeGreaterThan(0);
+  expect(String(body).split(JSON.stringify(EVE_AWS_ENTRY_SOURCE))).toHaveLength(2);
+  expect(JSON.parse(String(body)).Mappings).toEqual({ EdenEntry: { Source: { Value: EVE_AWS_ENTRY_SOURCE } } });
 });
 
 test.each(["during-deploy", "between-deploys"] as const)("refuses a provisioner recreated under the same ARN %s", async (mode) => {

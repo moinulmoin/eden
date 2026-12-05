@@ -45,6 +45,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- AWS deploy carries the task entry once in the stack template. The shipped
+  fencing entry no longer exceeds CloudFormation's inline template limit, so
+  a deploy no longer refuses with `EVE_RUNTIME_INJECTION_INVALID`.
 - AWS can reconcile a corroborated quiesce refusal after ECS replaces its
   predecessor. Possibly landed quiesces still require exact predecessor proof.
 - AWS reports transient network read failures with the action and retry

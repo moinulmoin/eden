@@ -2729,7 +2729,13 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
             "node",
             "--input-type=commonjs",
             "-e",
-            "process.exit(0)",
+            {
+              "Fn::FindInMap": [
+                "EdenEntry",
+                "Source",
+                "Value",
+              ],
+            },
             "--",
           ],
           "Essential": true,
@@ -2975,7 +2981,13 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
             "node",
             "--input-type=commonjs",
             "-e",
-            "process.exit(0)",
+            {
+              "Fn::FindInMap": [
+                "EdenEntry",
+                "Source",
+                "Value",
+              ],
+            },
             "--",
           ],
           "Essential": true,
@@ -3152,6 +3164,13 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
     "Type": "AWS::ECS::TaskDefinition",
   },
   "disableRollback": true,
+  "mappings": {
+    "EdenEntry": {
+      "Source": {
+        "Value": "process.exit(0)",
+      },
+    },
+  },
   "outputs": {
     "AccessPointId": {
       "Value": {

@@ -126,6 +126,12 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
       return references[key];
     }
     if (Array.isArray(item["Fn::Join"])) return (resolve(item["Fn::Join"][1], references, native) as string[]).join("");
+    if (Array.isArray(item["Fn::FindInMap"])) {
+      const [group, name, field] = item["Fn::FindInMap"] as string[];
+      const found = as(as(as(template?.Mappings)[group])[name])[field];
+      if (typeof found !== "string") throw new Error(`Fixture mapping is unknown: ${group}.${name}.${field}`);
+      return found;
+    }
     return Object.fromEntries(Object.entries(item).map(([key, entry]) => [
       native ? propertyNames[key] ?? key[0]!.toLowerCase() + key.slice(1) : key, resolve(entry, references, native),
     ]));
