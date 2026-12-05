@@ -187,10 +187,39 @@ const failureCategories = [
   ["sandbox-cli", "The sandbox command did not return complete, verified evidence."],
   ["docker-mutation", "Docker did not confirm the exact requested mutation."],
   ["broker-wire-refusal", "The sandbox broker refused a safe transaction proof; the exact resources and receipts are retained."],
+  ["interrupted-transaction", "An interrupted sandbox transaction is retained; no predecessor will be restarted."],
+  ["docker-identity", "Docker did not prove the identity or absence of an exact resource."],
+  ["docker-identity", "Docker returned an unreadable resource identity."],
+  ["creation-receipt", "Docker did not return a full sandbox creation receipt. Preserve the create intent without adopting the object."],
+  ["mutation-final-state", "The exact sandbox mutation did not have a verified final state."],
+  ["prior-mutation-evidence", "A prior Docker mutation left unresolved contained evidence; Eden will not replay create or restart the predecessor."],
+  ["apply-not-reconciled", "Apply failed and the exact failed generation could not be reconciled; the intent is retained."],
+  ["current-write-outcome", "Eden could not prove the outcome of the Docker CURRENT write; preserve its evidence."],
+  ["current-write-outcome", "Keep the evidence and inspect the exact reservation, predecessor and replacement. Run destroy for this target only after exact ownership can be proved."],
+  ["current-readback", "The sandbox CURRENT promotion could not be read back; the fenced candidate was preserved unchanged."],
+  ["current-durability", "The sandbox CURRENT write is visible but its durability is not proved; the fenced candidate was preserved and no admission was attempted."],
+  ["candidate-uncontained", "The unpromoted sandbox candidate could not be proved contained."],
+  ["reservation-unreleased", "The exact sandbox reservation could not be proved released. The fenced candidate was preserved; CURRENT is unreadable or its durability is unproved."],
+  ["promotion-cleanup-unverified", "The sandbox was promoted, but admission, restart or predecessor cleanup is unverified."],
 ];
 
 export function failureCategory(message) {
   return failureCategories.find(([, fixed]) => fixed === message)?.[0] ?? "unknown";
+}
+
+const TRACE_EVENTS = 24;
+const TRACE_FIELDS = [
+  ["when", /^(?:before|after|invoke-before|invoke-after)$/u], ["key", /^(?:engine|file):[A-Za-z0-9.:/_-]{1,96}$/u], ["kind", /^[a-z]+$/u],
+  ["action", /^[a-z-]{1,24}$/u], ["site", /^transaction-proxy\.mjs:\d+:\d+$/u], ["category", /^[a-z-]{1,48}$/u], ["name", /^[A-Za-z]{1,40}$/u],
+  ["message", /^[A-Za-z0-9 .,;:'()/=-]{1,160}$/u], ["command", /^[a-z]{1,16}$/u], ["verb", /^[a-z]{1,16}$/u], ["ref", /^(?:image-id|id|name|other)$/u],
+];
+export function traceTail(events) {
+  return events.slice(-TRACE_EVENTS).map((event) => ({
+    event: typeof event.event === "string" && /^[a-z-]{1,40}$/u.test(event.event) ? event.event : "other",
+    ...Object.fromEntries(TRACE_FIELDS.filter(([name]) => event[name] != null).map(([name, pattern]) => [name, pattern.test(event[name]) ? event[name] : "other"])),
+    ...(Number.isInteger(event.exit) ? { exit: event.exit } : {}),
+    ...(event.dispatched === undefined ? {} : { dispatched: event.dispatched === true }),
+  }));
 }
 
 export function driverSummary(value) {
