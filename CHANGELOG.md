@@ -16,6 +16,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - Use the packed relay for broker-created workers in HTTPS modes. Workers
   retry relay startup refusals and keep their workspace if the proxy stays
   unavailable. The `none` mode still has no relay or network route.
+- Add a dispatch-only AWS Emulator check for the internal AWS provider. It
+  runs the identity pin, network reads, names-free inspection, deploy and
+  destroy against a pinned AWS Emulator in Docker, without an AWS account.
 
 ### Changed
 
