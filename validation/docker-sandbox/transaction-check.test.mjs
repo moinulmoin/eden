@@ -48,11 +48,11 @@ if(op==='container'&&a[3]==='ls'){
 const filters=a.flatMap((v,i)=>a[i-1]==='--filter'&&v.startsWith('label=')?[v.slice(6).split('=')]:[]);
 const items=new Map([c.item,...Object.values(c.containers)].map(item=>[item.Id,item]));
 process.stdout.write([...items.values()].filter(item=>filters.every(([k,v])=>item.Config?.Labels?.[k]===v)).map(item=>item.Id).join('\\n'));
-}else if(a[3]==='inspect'&&(c.missing??[]).includes(ref)){process.stderr.write('Error: No such container: '+ref+'\\n');process.exitCode=1}
+}else if(a[3]==='inspect'&&(c.missing??[]).includes(ref)){if(!a.includes('--format'))process.stdout.write('[]\\n');process.stderr.write('Error: No such container: '+ref+'\\n');process.exitCode=1}
 else if(a[3]==='inspect'&&c.inspectInconclusive===ref){process.stderr.write('error during connect: dial unix /var/run/docker.sock: connect: no such file or directory');process.exitCode=1}
 else if(a[3]==='inspect'){
 const item=c.containers[ref]??c.item,f=a.indexOf('--format');
-if(f<0)console.log(JSON.stringify([item]));else{
+if(f<0)console.log(JSON.stringify([item]));else if(a[f+1]==='{{json .}}')console.log(JSON.stringify(item));else{
 const fields=[...a[f+1].matchAll(/{{json \\.([^}]+)}}/g)].map(x=>x[1]);
 console.log(JSON.stringify(fields.map(p=>p.split('.').reduce((v,k)=>v?.[k],item))))}
 }else if(op==='build'){const b=fs.readFileSync(0);fs.writeFileSync(${JSON.stringify(buildReceived)},JSON.stringify({args:raw,host:process.env.DOCKER_HOST??null}));fs.writeFileSync(${JSON.stringify(received)},createHash('sha256').update(b).digest('hex'));if(c.buildExit){process.stderr.write(c.buildStderr??"");process.exitCode=c.buildExit}else console.log(c.imageId)}
@@ -987,7 +987,7 @@ test("an engine error is an absence proof only for the exact production not-foun
   assert.match(absentContainer.stderr, /^Error: No such container: b{64}$/mu);
 });
 
-test("the proxy never dispatches a writer mutation it could not classify, and the proof refuses an inconclusive inspection", async (t) => {
+test("the proxy never dispatches a writer mutation it could not classify, proves absence only through a formatted inspect like the real CLI, and the proof refuses an inconclusive inspection", async (t) => {
   for (const role of ["service", "broker"]) {
       const fixture = await fixtureEngine(t), old = "b".repeat(64), candidate = "c".repeat(64);
       const item = (id, running) => ({ Id: id, Config: { Labels: { "dev.eden.role": role, "dev.eden.name": "example" } },
@@ -1000,13 +1000,15 @@ test("the proxy never dispatches a writer mutation it could not classify, and th
       assert.match(result.stderr, /inconclusive; the command was not dispatched/u);
       assert.ok(!(await readFile(fixture.calls, "utf8")).includes('"start"'), "An unclassified writer mutation reached the engine.");
       const events = await readEvents(fixture.config.journal);
-      assert.deepEqual(events.filter((event) => event.event === "inspect-inconclusive").map((event) => event.kind), ["container"]);
+      assert.deepEqual(events.filter((event) => event.event === "inspect-inconclusive").map(({ kind, command, verb, ref, exit, stdout, stderr }) =>
+        ({ kind, command, verb, ref, exit, stdout, stderr })), [{ kind: "container", command: "start", verb: null, ref: "id", exit: 1, stdout: "empty", stderr: "other" }]);
       assert.throws(() => proveSingleWriter(events), /inconclusive pinned inspection/u);
   }
   const fixture = await fixtureEngine(t), missing = "e".repeat(64);
   fixture.state.item = { Id: fixture.id, Name: "/eden-fixture-probe", Config: { Labels: { "dev.eden.role": "probe", "dev.eden.probe-job": "sandbox-disk" } }, State: { Running: false } };
   fixture.state.missing = [missing];
   await writeFile(fixture.statePath, JSON.stringify(fixture.state));
+  assert.equal((await fixture.invoke(["container", "inspect", missing])).stdout.trim(), "[]", "The fixture engine answers an unformatted absent inspect like the real CLI.");
   const removed = await fixture.invoke(["rm", missing]);
   assert.equal(removed.exit, 1, "An exactly absent object keeps the cleanup path and the engine answers.");
   assert.match(removed.stderr, /No such container/u);
@@ -1015,7 +1017,8 @@ test("the proxy never dispatches a writer mutation it could not classify, and th
   const exact = await readEvents(fixture.config.journal);
   assert.ok(!exact.some((event) => event.event === "inspect-inconclusive"));
   assert.deepEqual(exact.filter((event) => event.event === "checkpoint").map((event) => [event.key, event.when]),
-    [["engine:rm:other", "before"], ["engine:rm:other", "after"], ["engine:start:other", "before"], ["engine:start:other", "after"]]);
+    [["engine:container:inspect:other", "before"], ["engine:container:inspect:other", "after"],
+      ["engine:rm:other", "before"], ["engine:rm:other", "after"], ["engine:start:other", "before"], ["engine:start:other", "after"]]);
   assert.equal((await readFile(fixture.calls, "utf8")).trim().split("\n").map(JSON.parse).filter(([operation]) => ["rm", "start"].includes(operation)).length, 2);
 });
 
@@ -1376,7 +1379,7 @@ test("the proxy and the crash preload load their scripts from a checkout path wi
   }
   assert.ok(spaced.includes(" "));
   const fixture = await fixtureEngine(t, {}, { proxy: join(spaced, "transaction-proxy.mjs") });
-  await writeFile(fixture.config.executable, `#!${process.execPath}\nimport fs from 'node:fs';if(process.argv.includes('inspect'))console.log(JSON.stringify([{Id:${JSON.stringify(fixture.id)},Config:{Labels:{'dev.eden.role':'broker'}}}]));else process.stdout.write(fs.readFileSync(0));\n`);
+  await writeFile(fixture.config.executable, `#!${process.execPath}\nimport fs from 'node:fs';const item={Id:${JSON.stringify(fixture.id)},Config:{Labels:{'dev.eden.role':'broker'}}};if(process.argv.includes('inspect'))console.log(JSON.stringify(process.argv.includes('--format')?item:[item]));else process.stdout.write(fs.readFileSync(0));\n`);
   const result = await fixture.invoke(["exec", fixture.id, "node", "/opt/eden-sandbox/admin.mjs", "status"], "bounded-public-admin-input\n");
   assert.equal(result.exit, 0, result.stderr); assert.equal(result.stdout, "bounded-public-admin-input\n"); assert.equal(result.stderr, "");
   assert.deepEqual((await readEvents(fixture.config.journal)).filter((event) => event.event === "checkpoint").map((event) => [event.key, event.when]),

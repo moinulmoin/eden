@@ -175,6 +175,9 @@ async function prove(staged, selectedSuite, output) {
     scenario.lastDriverFailure = driverFailure ? { category: driverFailure.category, sites: driverFailure.sites } : null;
     const helperVerdict = events.findLast((event) => event.event === "helper-verdict");
     scenario.lastHelperVerdict = helperVerdict ? { helper: helperVerdict.helper, ok: helperVerdict.ok, ...(helperVerdict.code ? { code: helperVerdict.code } : {}) } : null;
+    const inconclusive = events.findLast((event) => event.event === "inspect-inconclusive");
+    scenario.lastInspectInconclusive = inconclusive ? { kind: inconclusive.kind, command: inconclusive.command, verb: inconclusive.verb, ref: inconclusive.ref,
+      exit: inconclusive.exit, stdout: inconclusive.stdout, stderr: inconclusive.stderr } : null;
     if (!expectCrash && result.exit !== 137) scenario.lastOutcome = driverSummary(oneResult(result, command, scenario.name));
     const writers = proveSingleWriter(events);
     assert.ok(events.every((event) => event.event !== "secret-in-argv"), "A secret reached Docker argv.");
@@ -1050,6 +1053,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       helper: scenarios.at(-1)?.lastHelperVerdict ?? null,
       driver: scenarios.at(-1)?.lastOutcome ?? null,
       driverFailure: scenarios.at(-1)?.lastDriverFailure ?? null,
+      inspect: scenarios.at(-1)?.lastInspectInconclusive ?? null,
       remediation: "Inspect the fixed assertion at the named proof phase. Resolve exact lock/reservation evidence before using node validation/docker-sandbox/transaction-driver.mjs destroy --project <path> --environment preview --name <name>." };
   } finally {
     let clean = true;
