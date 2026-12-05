@@ -650,16 +650,23 @@ describe("integrated Docker sandbox provider transaction", () => {
     expect(sortedFirst.destroyed).toBe(true);
     seams.clearRefused = true;
     await expect(destroy(fixture)).rejects.toMatchObject({ code: "EVE_DESTROY_POINTER_UNCLEARED" });
-    const [root] = await sandboxJournalEntries(fixture.layout, "destroys");
-    const sealed = JSON.parse(await readFile(join(root!, "inventory.json"), "utf8"));
+    const matchingRoots: string[] = [];
+    for (const root of await sandboxJournalEntries(fixture.layout, "destroys")) {
+      const intent = JSON.parse(await readFile(join(root, "intent.json"), "utf8"));
+      if (intent.identity?.instance === second.intent.instance) matchingRoots.push(root);
+    }
+    expect(matchingRoots).toHaveLength(1);
+    const root = matchingRoots[0]!;
+    const sealed = JSON.parse(await readFile(join(root, "inventory.json"), "utf8"));
+    expect(sealed.identity.instance).toBe(second.intent.instance);
     expect(sealed.sessions).toHaveLength(1);
     expect(sealed.sessions[0].phase).toBe("ready");
     expect(sealed.sessions[0].volume).toBe("created");
     expect(sealed.sessions[0].worker.proxyBirth).toMatch(/^[a-f0-9]{32}$/u);
-    expect(await readFile(join(root!, "sessions", `${sealed.sessions[0].hash}.json`), "utf8")).toContain('"volume":"created"');
+    expect(await readFile(join(root, "sessions", `${sealed.sessions[0].hash}.json`), "utf8")).toContain('"volume":"created"');
     seams.clearRefused = false;
     expect(await destroy(fixture)).toMatchObject({ ok: true, status: "destroyed" });
-    expect(await readdir(root!)).toEqual(expect.arrayContaining(["current-clear-verified.json", "finished.json"]));
+    expect(await readdir(root)).toEqual(expect.arrayContaining(["current-clear-verified.json", "finished.json"]));
     expect(await evidence(first.root)).toBe(priorEvidence);
     expect([...fixture.objects.container.values(), ...fixture.objects.network.values(), ...fixture.objects.volume.values()]).toEqual([]);
     expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
