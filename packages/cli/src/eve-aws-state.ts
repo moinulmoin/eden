@@ -1,10 +1,12 @@
-import { mkdir, lstat, readlink, realpath } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { link, mkdir, lstat, readdir, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 
+import { AWS_ERROR_CODE, type AwsWriteResponse, isAwsStackRefusal } from "./eve-aws-api.js";
 import { awsPartition, isAwsHostname, parseAwsConfig, type AwsConfig } from "./eve-aws-config.js";
 import {
-  AWS_DIGEST, AWS_GENERATION_ID, AWS_PROJECT_ID, AWS_UUID, assertAwsSelector, awsFailure, awsIdentityTags,
-  awsProjectId, awsResourceNames, type AwsDeployment, type AwsSelector, type AwsTargetIdentity,
+  AWS_DIGEST, AWS_GENERATION_ID, AWS_PROJECT_ID, AWS_ROLE_ID, AWS_UUID, assertAwsSelector, awsFailure, awsIdentityTags,
+  awsProjectId, awsResourceNames, awsStackName, type AwsDeployment, type AwsSelector, type AwsTargetIdentity,
 } from "./eve-aws-contract.js";
 import { validateAwsSecretKeys } from "./eve-aws-template.js";
 import { EveCliError } from "./eve.js";
@@ -21,6 +23,7 @@ interface AwsStackScope {
   readonly account: string;
   readonly region: string;
   readonly cfnRoleArn: string | null;
+  readonly cfnRoleId?: string;
 }
 
 type AwsNetwork = Pick<AwsConfig, "vpc" | "subnets" | "hostname" | "certificateArn" | "dbSecurityGroup">;
@@ -55,6 +58,7 @@ export interface AwsNativeIdentity {
   readonly id: string;
   readonly parentId?: string;
   readonly birth?: { readonly roleId: string } | { readonly createdAt: string };
+  readonly configuration?: string;
 }
 
 const MUTATIONS = {
@@ -70,7 +74,7 @@ const MUTATIONS = {
   delete: ["DeleteStack"],
 } as const;
 
-type AwsReceiptFields = {
+export type AwsReceiptFields = {
   readonly stackId?: string;
   readonly templateDigest?: string;
   readonly desiredCount?: 0 | 1;
@@ -79,6 +83,7 @@ type AwsReceiptFields = {
   readonly imageDigest?: string;
   readonly imageConfigDigest?: string;
   readonly layerDigest?: string;
+  readonly layerSize?: number;
   readonly uploadId?: string;
   readonly firstByte?: number;
   readonly lastByte?: number;
@@ -89,6 +94,7 @@ type AwsReceiptFields = {
   readonly startedBy?: string;
   readonly eniId?: string;
   readonly exitCode?: number;
+  readonly predecessorTaskArns?: readonly string[];
   readonly resources?: readonly AwsNativeIdentity[];
 };
 
@@ -184,7 +190,7 @@ export async function acquireAwsTargetLock(
       () => json({ schemaVersion: 1, target: "aws", operation, operationNonce, pid: process.pid }),
       () => new EveCliError({
         code: "EVE_DEPLOY_BUSY", message: "This project already has an AWS mutation lock.", source: "aws",
-        remediation: "Inspect the exact AWS target lock, stack and receipts before retrying. Do not steal the reservation.",
+        remediation: "Inspect the exact local lock and AWS receipts; do not steal a running or stale reservation.",
       }));
   } catch (error: unknown) {
     if (error instanceof EveCliError) throw error;
@@ -224,6 +230,65 @@ function json(value: object): string {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
+function birthRecord(layout: AwsStateLayout, priorDestroy: string | null, instance: string) {
+  if (!matches(instance, AWS_UUID)) unproven("The AWS birth is missing its exact instance ID.");
+  const { projectRoot, name, environment } = layout.selector;
+  return { schemaVersion: 1, target: "aws", priorDestroy, identity: { projectId: awsProjectId(projectRoot), environment, name, instance } };
+}
+
+async function readAwsBirth(layout: AwsStateLayout, priorDestroy: string | null) {
+  const path = join(layout.targetRoot, `birth-${priorDestroy ?? "initial"}.json`);
+  const text = await readEvidenceFile(path);
+  if (text === undefined && await fileInfo(path) === undefined) return { path };
+  try {
+    const record = birthRecord(layout, priorDestroy, (JSON.parse(text ?? "null") as { identity: AwsTargetIdentity }).identity.instance);
+    if (json(record) === text) return { path, record };
+  } catch {
+    return unproven("The AWS birth record cannot be read safely.");
+  }
+  return unproven("The AWS birth record does not match this project and selector.");
+}
+
+export async function pinAwsBirth(
+  layout: AwsStateLayout, { current, generations }: Awaited<ReturnType<typeof readAwsHistory>>,
+): Promise<AwsTargetIdentity> {
+  const tip = generations[0];
+  const active = tip !== undefined && (tip.tombstone === undefined || current !== undefined);
+  const founder = active && generations.find(({ intent }) => intent.stackId === null && intent.instance === tip.intent.instance);
+  if (active && !founder) unproven("The exact AWS birth has no founding intent.");
+  const priorDestroy = founder ? founder.intent.priorGenerationId : tip?.intent.generationId ?? null;
+  const requireInstance = (identity: AwsTargetIdentity) => {
+    if (founder ? founder.intent.instance !== identity.instance : generations.some(({ intent }) => intent.instance === identity.instance)) {
+      unproven("The pinned AWS instance does not match the selected birth.");
+    }
+    return identity;
+  };
+  await verifyAwsLayout(layout);
+  const { path, record } = await readAwsBirth(layout, priorDestroy);
+  if (record !== undefined) return requireInstance(record.identity);
+  if (active) unproven("The existing AWS birth lost its pinned instance.");
+  const reserved = birthRecord(layout, priorDestroy, randomUUID());
+  requireInstance(reserved.identity);
+  const staged = join(layout.targetRoot, `.birth-${randomUUID()}.tmp`);
+  await mkdir(layout.targetRoot, { recursive: true, mode: 0o700 })
+    .catch(() => unproven("The AWS birth record directory could not be created."));
+  await verifyAwsLayout(layout);
+  let stagedWritten = false;
+  try {
+    await writeFile(staged, json(reserved), { mode: 0o600, flag: "wx" });
+    stagedWritten = true;
+    await link(staged, path);
+    return reserved.identity;
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") unproven("The AWS birth record could not be pinned exclusively.");
+    const winner = (await readAwsBirth(layout, priorDestroy)).record?.identity;
+    if (winner === undefined) unproven("The concurrent AWS birth did not leave a pinned instance.");
+    return requireInstance(winner);
+  } finally {
+    if (stagedWritten) await rm(staged, { force: true }).catch(() => undefined);
+  }
+}
+
 function intentEvidence(layout: AwsStateLayout, value: AwsIntent): AwsIntent {
   const { generationId, priorGenerationId, operationNonce, scope, network, stackName, stackId, templateDigest } = value;
   const { environment, name, projectRoot } = layout.selector;
@@ -232,7 +297,7 @@ function intentEvidence(layout: AwsStateLayout, value: AwsIntent): AwsIntent {
       value.environment !== environment || value.name !== name || !matches(generationId, AWS_GENERATION_ID) ||
       (priorGenerationId !== null && (!matches(priorGenerationId, AWS_GENERATION_ID) || priorGenerationId === generationId)) ||
       !matches(operationNonce, AWS_UUID) || !matches(templateDigest, AWS_PROJECT_ID) ||
-      stackName !== awsResourceNames(layout.selector).stack ||
+      stackName !== awsStackName(layout.selector) ||
       (stackId !== null && !stackIdMatches(scope, stackName, stackId))) {
     unproven("The AWS intent does not match this project, selector and exact stack generation.");
   }
@@ -241,11 +306,15 @@ function intentEvidence(layout: AwsStateLayout, value: AwsIntent): AwsIntent {
     vpc: network.vpc, subnets: network.subnets, hostname: network.hostname,
     certificateArn: network.certificateArn, dbSecurityGroup: network.dbSecurityGroup,
   }));
+  if (config.cfnRoleArn === undefined ? scope.cfnRoleId !== undefined : !matches(scope.cfnRoleId, AWS_ROLE_ID)) {
+    unproven("The AWS intent does not prove the configured CloudFormation role's birth identity.");
+  }
   const evidence = {
     schemaVersion: 1 as const, target: "aws" as const,
     generationId, priorGenerationId, operationNonce, stackName, stackId, templateDigest,
     projectId: value.projectId, environment, name, instance: value.instance,
-    scope: { account: config.account, region: config.region, cfnRoleArn: config.cfnRoleArn ?? null },
+    scope: { account: config.account, region: config.region, cfnRoleArn: config.cfnRoleArn ?? null,
+      ...(scope.cfnRoleId === undefined ? {} : { cfnRoleId: scope.cfnRoleId }) },
     network: {
       vpc: config.vpc, subnets: config.subnets, hostname: config.hostname, certificateArn: config.certificateArn,
       ...(config.dbSecurityGroup === undefined ? {} : { dbSecurityGroup: config.dbSecurityGroup }),
@@ -256,7 +325,7 @@ function intentEvidence(layout: AwsStateLayout, value: AwsIntent): AwsIntent {
     return { ...evidence, operation: "destroy", stackId };
   }
   const { candidate, databaseFingerprint, secretVersion, secretKeys } = value;
-  if (value.operation !== "deploy" || (stackId === null && priorGenerationId !== null) ||
+  if (value.operation !== "deploy" ||
       !matches(candidate.sourceDigest, AWS_PROJECT_ID) || !matches(candidate.outputDigest, AWS_PROJECT_ID) ||
       !matches(candidate.imageId, AWS_DIGEST) || !matches(databaseFingerprint, AWS_PROJECT_ID) ||
       !matches(secretVersion, AWS_UUID)) unproven("The AWS deploy intent needs verified candidate, database and secret identities.");
@@ -268,14 +337,15 @@ function intentEvidence(layout: AwsStateLayout, value: AwsIntent): AwsIntent {
 }
 
 function nativeEvidence(resources: readonly AwsNativeIdentity[]): AwsNativeIdentity[] {
-  return resources.map(({ logicalId, kind, id, parentId, birth }) => {
+  return resources.map(({ logicalId, kind, id, parentId, birth, configuration }) => {
     if (!matches(logicalId, /^[A-Za-z][A-Za-z0-9]{0,254}$/u) || !matches(kind, /^AWS::[A-Za-z0-9]+::[A-Za-z0-9]+$/u) ||
         (!matches(id, ARN) && !matches(id, NATIVE_ID) && !(kind === "AWS::IAM::RolePolicy" && ROLE_POLICY_ID.test(id))) ||
-        (parentId !== undefined && !matches(parentId, ARN) && !matches(parentId, NATIVE_ID))) {
+        (parentId !== undefined && !matches(parentId, ARN) && !matches(parentId, NATIVE_ID)) ||
+        (configuration !== undefined && !matches(configuration, AWS_PROJECT_ID))) {
       unproven("An AWS inventory entry does not identify an exact native resource and parent.");
     }
     if (birth !== undefined && ("roleId" in birth
-        ? !matches(birth.roleId, /^AROA[A-Z0-9]{12,32}$/u)
+        ? !matches(birth.roleId, AWS_ROLE_ID)
         : !matches(birth.createdAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u))) {
       unproven("An AWS inventory entry has an invalid birth identity.");
     }
@@ -283,6 +353,7 @@ function nativeEvidence(resources: readonly AwsNativeIdentity[]): AwsNativeIdent
       logicalId, kind, id,
       ...(parentId === undefined ? {} : { parentId }),
       ...(birth === undefined ? {} : { birth: "roleId" in birth ? { roleId: birth.roleId } : { createdAt: birth.createdAt } }),
+      ...(configuration === undefined ? {} : { configuration }),
     };
   });
 }
@@ -313,10 +384,11 @@ function receiptFields(intent: AwsIntent, fields: AwsReceiptFields): Record<stri
         .some((name) => fields.taskDefinitionArn!.startsWith(scoped("ecs", `task-definition/${name}:`))))) {
     unproven("An AWS phase receipt names a resource outside this target.");
   }
-  for (const key of ["firstByte", "lastByte", "exitCode", "desiredCount"] as const) {
+  for (const key of ["firstByte", "lastByte", "exitCode", "desiredCount", "layerSize"] as const) {
     const value = fields[key];
     if (value === undefined) continue;
-    if (!Number.isSafeInteger(value) || value < 0 || (key === "desiredCount" && value !== 0 && value !== 1)) {
+    if (!Number.isSafeInteger(value) || value < 0 || (key === "desiredCount" && value !== 0 && value !== 1) ||
+        (key === "layerSize" && value === 0)) {
       unproven("An AWS phase receipt has an invalid count, offset or exit code.");
     }
     exact[key] = value;
@@ -325,6 +397,14 @@ function receiptFields(intent: AwsIntent, fields: AwsReceiptFields): Record<stri
     if (!stackIdMatches(intent.scope, intent.stackName, fields.stackId) ||
         (intent.stackId !== null && fields.stackId !== intent.stackId)) unproven("An AWS phase receipt names another stack.");
     exact.stackId = fields.stackId;
+  }
+  if (fields.predecessorTaskArns !== undefined) {
+    const arns = fields.predecessorTaskArns;
+    if (!Array.isArray(arns) || arns.length > 1_000 || new Set(arns).size !== arns.length ||
+        arns.some((id) => !matches(id, SERVICE_TASK) || !id.startsWith(scoped("ecs", `task/${names.cluster}/`)))) {
+      unproven("An AWS stack request has an invalid or out-of-scope predecessor task.");
+    }
+    exact.predecessorTaskArns = arns;
   }
   if (fields.resources !== undefined) exact.resources = nativeEvidence(fields.resources);
   if (Object.keys(exact).length === 0) unproven("The AWS phase receipt contains no expected or observed identity.");
@@ -338,10 +418,25 @@ function receiptEvidence(intent: AwsIntent, receipt: AwsPhaseReceipt) {
       !matches(requestToken, AWS_UUID) || requestToken === intent.operationNonce) {
     unproven("The AWS phase receipt needs a known mutation, sequence and exact request token.");
   }
+  return { ...requestIdentity(intent, receipt), fields: receiptFields(intent, fields) };
+}
+
+function requestIdentity(intent: AwsIntent, request: AwsPhaseReceipt) {
   return {
     schemaVersion: 1, target: "aws", generationId: intent.generationId, operationNonce: intent.operationNonce,
-    phase, action, sequence, requestToken, fields: receiptFields(intent, fields),
+    phase: request.phase, action: request.action, sequence: request.sequence, requestToken: request.requestToken,
   };
+}
+
+function responseEvidence(intent: AwsIntent, request: AwsPhaseReceipt, response: AwsWriteResponse) {
+  const { kind } = response;
+  const exact = requestIdentity(intent, request);
+  if (kind === "acknowledged" || kind === "unknown") return { ...exact, response: { kind } };
+  if (kind !== "service-error" || !matches(response.code, AWS_ERROR_CODE) || !Number.isInteger(response.httpStatus) ||
+      response.httpStatus < 400 || response.httpStatus > 599 || (response.fault !== "client" && response.fault !== "server") ||
+      (response.retryable !== undefined && response.retryable !== true)) unproven("The AWS response does not have an exact safe outcome.");
+  return { ...exact, response: { kind, code: response.code, httpStatus: response.httpStatus, fault: response.fault,
+    ...(response.retryable === undefined ? {} : { retryable: true }) } };
 }
 
 function promotionEvidence(intent: AwsIntent, promotion: AwsPromotion): AwsPromotion {
@@ -361,6 +456,223 @@ function promotionEvidence(intent: AwsIntent, promotion: AwsPromotion): AwsPromo
       dns: { status: dns.status, record: { name: dns.record.name, type: "CNAME", value: dns.record.value } },
     },
   };
+}
+
+function tombstoneEvidence(intent: AwsIntent, tombstone: AwsTombstone) {
+  if (intent.operation !== "destroy") unproven("Only an AWS destroy generation can write a tombstone.");
+  return {
+    stackId: intent.stackId, deleted: nativeEvidence(tombstone.deleted), retained: nativeEvidence(tombstone.retained),
+  };
+}
+
+export interface AwsGenerationEvidence {
+  readonly intent: AwsIntent;
+  readonly receipts: readonly AwsPhaseReceipt[];
+  readonly pending?: AwsPhaseReceipt;
+  readonly response?: AwsWriteResponse;
+  readonly notLanded?: AwsPhaseReceipt;
+  readonly promotion?: AwsPromotion;
+  readonly tombstone?: AwsTombstone;
+}
+
+function followsAwsReceipt(intent: AwsIntent, previous: AwsPhaseReceipt | undefined, next: AwsPhaseReceipt): boolean {
+  if (previous === undefined) {
+    return next.phase === (intent.stackId === null ? "foundation" : "quiesce") &&
+      next.fields.stackId === (intent.stackId ?? undefined) &&
+      next.fields.templateDigest === intent.templateDigest && next.fields.desiredCount === 0;
+  }
+  if (intent.operation === "destroy") {
+    return (previous.phase === "quiesce" || previous.phase === "untag") && (next.phase === "untag" || next.phase === "delete");
+  }
+  switch (previous.phase) {
+    case "foundation":
+    case "quiesce": return next.phase === "image";
+    case "image": return next.phase === (previous.action === "PutImage" ? "secret" : "image");
+    case "secret": return next.phase === "candidate";
+    case "candidate": return next.phase === "connectivity";
+    case "connectivity": return previous.fields.exitCode === 0 && next.phase === "migration";
+    case "migration": return previous.fields.exitCode === 0 && next.phase === "activate";
+    default: return false;
+  }
+}
+
+async function readAwsReceipts(root: string, intent: AwsIntent) {
+  const directory = join(root, "receipts");
+  await verifyDirectory(directory, true);
+  const files = await readdir(directory, { withFileTypes: true });
+  if (files.length > 29_997) unproven("The AWS mutation journal exceeds its bounded sequence.");
+  let request: AwsPhaseReceipt | undefined;
+  let response: AwsWriteResponse | undefined;
+  const results: AwsPhaseReceipt[] = [];
+  const tokens = new Set<string>();
+  for (const item of files.sort((a, b) => a.name.localeCompare(b.name))) {
+    const match = /^(\d{4})-([a-z]+)-(request|response|result)\.json$/u.exec(item.name);
+    if (!match || !item.isFile()) unproven("The AWS mutation journal contains an unexpected evidence path.");
+    const text = await readEvidenceFile(join(directory, item.name));
+    if (match[3] === "response") {
+      if (request === undefined || response !== undefined || request.sequence !== Number(match[1]) || request.phase !== match[2]) {
+        unproven("An AWS response has no matching contained mutation request.");
+      }
+      const stored = (JSON.parse(text ?? "null") as { response: AwsWriteResponse }).response;
+      if (text !== json(responseEvidence(intent, request, stored))) unproven("The AWS response does not match its recorded request.");
+      response = stored;
+      continue;
+    }
+    const receipt = JSON.parse(text ?? "null") as AwsPhaseReceipt;
+    const normalized = receiptEvidence(intent, receipt);
+    if (text !== json(normalized) || normalized.sequence !== Number(match[1]) || normalized.phase !== match[2] ||
+        normalized.sequence !== results.length + 1) unproven("The AWS mutation journal has invalid or unordered evidence.");
+    if (match[3] === "request") {
+      if (request !== undefined || tokens.has(normalized.requestToken) || !followsAwsReceipt(intent, results.at(-1), receipt)) {
+        unproven("The AWS mutation journal repeats a request or changes the allowed phase order.");
+      }
+      tokens.add(normalized.requestToken);
+      request = receipt;
+    } else {
+      if (request?.requestToken !== normalized.requestToken || request.phase !== normalized.phase ||
+          request.action !== normalized.action || isAwsStackRefusal(request.action, response) ||
+          Object.entries(request.fields).some(([key, value]) => JSON.stringify(normalized.fields[key]) !== JSON.stringify(value))) {
+        unproven("An AWS mutation result does not prove its exact recorded request.");
+      }
+      results.push(receipt);
+      request = undefined;
+      response = undefined;
+    }
+  }
+  return { receipts: results, pending: request, response };
+}
+
+function notLandedEvidence(intent: AwsIntent, { pending, response }: Awaited<ReturnType<typeof readAwsReceipts>>) {
+  if (pending === undefined || !isAwsStackRefusal(pending.action, response)) {
+    unproven("The AWS not-landed record has no matching CloudFormation refusal.");
+  }
+  return requestIdentity(intent, pending);
+}
+
+function abortEvidence(intent: AwsIntent, { receipts, pending }: Awaited<ReturnType<typeof readAwsReceipts>>) {
+  if (receipts.length !== 0 || pending !== undefined) {
+    unproven("AWS can only abort a generation with no request.");
+  }
+  return {
+    generationId: intent.generationId, operationNonce: intent.operationNonce, stackName: intent.stackName,
+    reason: "no-request",
+  };
+}
+
+export async function readAwsHistory(layout: AwsStateLayout): Promise<{
+  readonly current: Awaited<ReturnType<typeof readAwsCurrent>>;
+  readonly generations: readonly AwsGenerationEvidence[];
+  readonly refusedFoundations: readonly { readonly intent: AwsIntent; readonly notLanded: AwsPhaseReceipt }[];
+}> {
+  const current = await readAwsCurrent(layout);
+  const generations: AwsGenerationEvidence[] = [];
+  const abandoned: AwsGenerationEvidence[] = [];
+  const entries = await readdir(layout.generationsRoot, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    return unproven("The AWS generation history could not be listed.");
+  });
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!AWS_GENERATION_ID.test(entry.name) || !entry.isDirectory()) {
+      unproven("The AWS history contains an unknown generation path.");
+    }
+    const root = join(layout.generationsRoot, entry.name);
+    await verifyDirectory(root, true);
+    const read = async (name: string) => {
+      const path = join(root, name);
+      const text = await readEvidenceFile(path);
+      if (text === undefined && await fileInfo(path) !== undefined) unproven("An AWS history record cannot be read safely.");
+      return text;
+    };
+    const intentText = await read("intent.json");
+    const promotionText = await read("promotion.json");
+    const tombstoneText = await read("tombstone.json");
+    const abortText = await read("abort.json");
+    const notLandedText = await read("not-landed.json");
+    if (intentText === undefined && promotionText === undefined && tombstoneText === undefined && abortText === undefined && notLandedText === undefined) {
+      const receipts = join(root, "receipts");
+      if (await fileInfo(receipts) !== undefined) {
+        await verifyDirectory(receipts, true);
+        if ((await readdir(receipts)).length !== 0) unproven("An AWS receipt directory has no intent.");
+      }
+      continue;
+    }
+    try {
+      const intent = intentEvidence(layout, JSON.parse(intentText ?? "null") as AwsIntent);
+      if (intent.generationId !== entry.name || json(intent) !== intentText) throw new Error();
+      const promotion = promotionText === undefined ? undefined : promotionEvidence(intent, JSON.parse(promotionText) as AwsPromotion);
+      const tombstone = tombstoneText === undefined ? undefined : tombstoneEvidence(intent, JSON.parse(tombstoneText) as AwsTombstone);
+      if ((promotion !== undefined && json(promotion) !== promotionText) || (tombstone !== undefined && json(tombstone) !== tombstoneText)) {
+        throw new Error();
+      }
+      const evidence = await readAwsReceipts(root, intent);
+      const { pending, receipts, response } = evidence;
+      if (notLandedText !== undefined && notLandedText !== json(notLandedEvidence(intent, evidence))) throw new Error();
+      const last = evidence.receipts.at(-1);
+      if ((promotion !== undefined && (evidence.pending !== undefined || last?.phase !== "activate" ||
+              last.fields.stackId !== promotion.deployment.stackId || last.fields.templateDigest !== promotion.templateDigest)) ||
+          (tombstone !== undefined && (evidence.pending !== undefined || last?.phase !== "delete" || last.fields.stackId !== intent.stackId))) throw new Error();
+      if (abortText !== undefined) {
+        if (promotion !== undefined || tombstone !== undefined || notLandedText !== undefined ||
+            abortText !== json(abortEvidence(intent, evidence))) throw new Error();
+        abandoned.push({ intent, receipts });
+        continue;
+      }
+      if (notLandedText !== undefined && pending !== undefined) {
+        (receipts.length === 0 ? abandoned : generations).push({ intent, receipts, notLanded: pending });
+        continue;
+      }
+      generations.push({ intent, receipts, ...(pending === undefined ? {} : { pending, ...(response === undefined ? {} : { response }) }),
+        ...(promotion === undefined ? {} : { promotion }), ...(tombstone === undefined ? {} : { tombstone }) });
+    } catch {
+      unproven("An AWS history generation does not match its contained intent and evidence.");
+    }
+  }
+  const byPredecessor = new Map(generations.map((item) => [item.intent.priorGenerationId, item]));
+  const ordered: AwsGenerationEvidence[] = [];
+  const instances = new Set<string>();
+  const stacks = new Set<string>();
+  let previous: AwsGenerationEvidence | undefined;
+  for (let next = byPredecessor.get(null); next !== undefined; next = byPredecessor.get(next.intent.generationId)) {
+    const { intent } = next;
+    if (ordered.length >= generations.length || (previous !== undefined && (previous.pending !== undefined || previous.receipts.length === 0))) {
+      unproven("AWS has a cycle or an unproved ancestor in its generation history.");
+    }
+    if (intent.stackId === null) {
+      const id = next.receipts[0]?.fields.stackId;
+      if ((previous !== undefined && previous.tombstone === undefined) ||
+          instances.has(intent.instance) || (id !== undefined && stacks.has(id))) {
+        unproven("A new AWS birth must follow the recorded destroy and use a new instance.");
+      }
+      instances.add(intent.instance);
+      if (id !== undefined) stacks.add(id);
+    } else if (previous === undefined || previous.tombstone !== undefined || previous.intent.instance !== intent.instance ||
+        intent.stackId !== (previous.intent.stackId ?? previous.receipts.find(({ phase }) => phase === "foundation")?.fields.stackId)) {
+      unproven("An AWS generation does not continue its exact recorded stack.");
+    }
+    ordered.push(next);
+    previous = next;
+  }
+  if (ordered.length !== generations.length || byPredecessor.size !== generations.length) {
+    unproven("AWS generation history does not form a single line of recorded attempts.");
+  }
+  const byId = new Map(ordered.map((item) => [item.intent.generationId, item]));
+  for (const { intent } of [...ordered, ...abandoned]) {
+    if (intent.stackId !== null) continue;
+    const prior = intent.priorGenerationId;
+    if ((prior !== null && byId.get(prior)?.tombstone === undefined) ||
+        (await readAwsBirth(layout, prior)).record?.identity.instance !== intent.instance) {
+      unproven("An AWS founding intent does not match its pinned instance and prior destroy.");
+    }
+  }
+  const pointed = ordered.find(({ intent }) => intent.generationId === current?.generationId);
+  if ((await readAwsCurrent(layout))?.pointer !== current?.pointer ||
+      (current !== undefined && (pointed?.promotion === undefined || pointed.intent.instance !== previous?.intent.instance))) {
+    unproven("AWS CURRENT does not name a proved promotion in this project history.");
+  }
+  const refusedFoundations = abandoned.flatMap(({ intent, notLanded }) =>
+    notLanded?.phase === "foundation" && (previous === undefined || previous.tombstone !== undefined) &&
+    intent.priorGenerationId === (previous?.intent.generationId ?? null) ? [{ intent, notLanded }] : []);
+  return { current, generations: ordered.reverse(), refusedFoundations };
 }
 
 export async function openAwsJournal(layout: AwsStateLayout, input: AwsIntent, mode: "start" | "recover") {
@@ -398,7 +710,7 @@ export async function openAwsJournal(layout: AwsStateLayout, input: AwsIntent, m
 
   const requirePointer = async (expectedPointer: string | undefined) => {
     const current = await readAwsCurrent(layout);
-    if (current?.pointer !== expectedPointer || (current?.generationId ?? null) !== intent.priorGenerationId) {
+    if (current?.pointer !== expectedPointer) {
       unproven("AWS CURRENT no longer names the expected prior generation.");
     }
   };
@@ -409,6 +721,23 @@ export async function openAwsJournal(layout: AwsStateLayout, input: AwsIntent, m
   };
   return {
     root,
+    async writeResponse(receipt: AwsPhaseReceipt, response: AwsWriteResponse): Promise<void> {
+      const content = receiptEvidence(intent, receipt);
+      const stem = `${String(content.sequence).padStart(4, "0")}-${content.phase}`;
+      await verify();
+      if (await readEvidenceFile(join(receipts, `${stem}-request.json`)) !== json(content)) {
+        unproven("The AWS response has no matching contained mutation request.");
+      }
+      await write(journal, `${stem}-response.json`, responseEvidence(intent, receipt, response));
+    },
+    async markNotLanded(expectedPointer: string | undefined): Promise<void> {
+      await requirePointer(expectedPointer);
+      await writeTerminal("not-landed.json", notLandedEvidence(intent, await readAwsReceipts(root, intent)));
+    },
+    async abort(expectedPointer: string | undefined): Promise<void> {
+      await requirePointer(expectedPointer);
+      await writeTerminal("abort.json", abortEvidence(intent, await readAwsReceipts(root, intent)));
+    },
     async writeReceipt(stage: "request" | "result", receipt: AwsPhaseReceipt): Promise<void> {
       if (stage !== "request" && stage !== "result") unproven("The AWS receipt stage is invalid.");
       const content = receiptEvidence(intent, receipt);
@@ -420,7 +749,8 @@ export async function openAwsJournal(layout: AwsStateLayout, input: AwsIntent, m
           const request = JSON.parse(raw ?? "null") as typeof content | null;
           if (request?.target !== "aws" || request.generationId !== content.generationId ||
               request.operationNonce !== content.operationNonce || request.requestToken !== content.requestToken ||
-              request.action !== content.action || request.sequence !== content.sequence || request.phase !== content.phase) throw new Error();
+              request.action !== content.action || request.sequence !== content.sequence || request.phase !== content.phase ||
+              Object.entries(request.fields).some(([key, value]) => JSON.stringify(content.fields[key]) !== JSON.stringify(value))) throw new Error();
         } catch {
           unproven("The AWS result has no matching contained mutation request.");
         }
@@ -434,11 +764,8 @@ export async function openAwsJournal(layout: AwsStateLayout, input: AwsIntent, m
       return generation.promote();
     },
     async tombstone(tombstone: AwsTombstone, expectedPointer: string | undefined): Promise<void> {
-      if (intent.operation !== "destroy") unproven("Only an AWS destroy generation can write a tombstone.");
       await requirePointer(expectedPointer);
-      await writeTerminal("tombstone.json", {
-        stackId: intent.stackId, deleted: nativeEvidence(tombstone.deleted), retained: nativeEvidence(tombstone.retained),
-      });
+      await writeTerminal("tombstone.json", tombstoneEvidence(intent, tombstone));
       await requirePointer(expectedPointer);
       if (await eveTargetStateWriter(layout).clear(expectedPointer, expectedPointer !== undefined) !== "ok") {
         throw new EveCliError({

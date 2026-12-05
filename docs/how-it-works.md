@@ -605,6 +605,118 @@ settle. It exits with status 1 if shutdown takes longer than 7.5 seconds.
 A replacement starts fenced from validated committed receipts. It does not
 apply or delete staged writes left behind by an interrupted broker.
 
+## AWS transaction (internal)
+
+The AWS target is in development and is not available in a released Eden yet.
+
+Eden pins a local instance ID before it renders grants or checks the target's
+AWS names. An attempt that sends nothing keeps that ID. Eden records each
+request before sending it once. It records the AWS reply separately from
+the result: an acknowledgement or an error code is not proof of the effect.
+`CURRENT` points to the last proved serving release; it is not a claim that
+the service is still up after an interrupted update.
+
+Before a new deploy or destroy can write to AWS, the provider checks the
+interrupted attempt under the target lock. It uses the exact stack ID,
+nonce, request events and native resource evidence. Eden closes a no-send
+attempt locally. It closes a refused stack write as not landed only when
+native reads also prove the new birth absent or the prior stack unchanged.
+Query-protocol errors can carry the request ID only in XML, which the
+pinned SDK does not copy into response metadata. Eden accepts a structured
+error with matching HTTP status, service code and fault as a refusal without
+requiring the request-ID header. It does not use raw error text as proof.
+Earlier proved writes stay in the journal, including any quiesce or jobs
+that finished at count zero. Before quiescing an existing service, deploy
+rechecks the exact ACM certificate's status, validity, hostname match and
+accepted public-server trust metadata. If that check fails, Eden leaves
+the current pointer in place and does not
+quiesce the service. A fresh deploy quiesces under a new nonce, verifies that
+the tasks and network drained, then runs and activates the new candidate. It
+never starts an old revision to recover. If an outcome is unknown, Eden
+keeps the journal and stops; preflight reports the
+interruption instead of taking the lock. If a read finishes after the
+observation deadline, Eden leaves that request pending for the next
+command to reconcile.
+
+Eden sends each stack phase as an inline CloudFormation template and
+refuses one over CloudFormation's 51,200-byte limit before any write. The
+template carries the task entry once, in a mapping that the serving and
+migration entry points reference. After an update, Eden resolves the
+mapping from the live template and compares the result with each
+registered task definition.
+
+Native ownership reads use each service's tag shape. ECR returns its
+`tags` list with `Key` and `Value` members. ECS uses `key` and `value`;
+CloudWatch Logs uses a string map.
+Eden treats ECS's `resourceManagementType: CUSTOMER` and circuit-breaker
+threshold `{type: BOUNDED_PERCENT, value: 50}` as the defaults for its
+ordinary rolling service. Other values still fail the configuration proof.
+
+For a positive CloudFormation commit, Eden reads back to the exact root
+in-progress event for the request. For a recorded refusal on an existing
+stack, it checks for conflicting events back to the last proved stack
+operation's terminal event. The refused request was sent after that event
+was proved. Neither check scans older operations.
+
+During deploy and recovery, Eden polls for the exact ECS job to stop with
+an exit code. It refreshes the task lists if a task found only in the
+stopped list reads as exactly missing. This does not replace proof for a
+task returned by RunTask or listed for its request token. Eden does not
+resend the job.
+
+AWS preflight requires a direct Postgres URL with a DNS hostname, nonempty
+credentials and `sslmode=verify-full`. It rejects raw non-ASCII characters
+and SSL negotiation or keepalive URL overrides. It also rejects the fence wrapper's Postgres,
+Node.js, trust store and loader environment overrides. If a proved migration
+or current serving task stops with a wrapper fence exit, Eden names the task
+and exit.
+It directs the operator to the wrapper's startup markers for exit 75 without
+reading the task log.
+
+A failed network read names the AWS action and asks the operator to retry.
+It is not reported as evidence of invalid network configuration.
+
+AWS v1 accepts only classic public ACM server certificates issued by Amazon
+on the Amazon Trust Services chain. This is an accepted v1 limit. Imported
+certificates, including publicly trusted imports, private-CA certificates,
+Amazon N2 certificates and unproved metadata are refused in preflight and
+again before quiescing. Eden uses the existing DescribeCertificate read:
+`Type` must be `AMAZON_ISSUED`; `CertificateAuthorityArn`,
+`RootHierarchyType` and `CertificateUsage` must be absent. Extended key usage
+must include `TLS_WEB_SERVER_AUTHENTICATION` with OID
+`1.3.6.1.5.5.7.3.1`. N2 also uses
+`AMAZON_ISSUED`, so type alone is not enough.
+Eden adds no custom roots, trust settings or IAM grants for this check.
+Explicit destroy does not require an accepted certificate.
+
+For a settled release, Eden inspects the service's current tasks. An old
+serving task can disappear from ECS after the service replaces it. This
+does not waive proof of the exact predecessors in a pending quiesce.
+A corroborated eligible quiesce refusal uses the unchanged committed
+phase's current service tasks. Its recorded predecessor may have expired;
+Eden still requires the refused-token event check before closing it.
+Before promotion the candidate's image digest identifies the local image.
+After promotion the candidate and deployment both report the ECR manifest
+digest.
+
+If Eden cannot prove ownership of a local image staging directory, it
+names the path and leaves it in place. If staging and its cleanup both
+fail, Eden reports the staging failure and includes a cleanup diagnostic.
+If probe cleanup and image cleanup both fail, it keeps the probe recovery
+instructions and adds the image cleanup diagnostic.
+If boot failed first, its error and remediation stay primary. Probe and
+image cleanup failures are appended in text and JSON. A cleanup-only failure
+after successful boot remains the primary error.
+After a proved destroy, a local lock cleanup failure keeps the terminal
+`destroyed` or `absent` status, but reports `ok: false` and exits 1.
+
+Destroy clears `CURRENT` only after it proves the exact deletion and
+records what remains. The same environment and name can then be deployed
+again with a newly pinned instance. The new instance has a distinct log
+group, ECS cluster, service and task families. The former log group and
+file system are retained, not adopted by the new stack. Destroy checks
+the retained log group's identity, not its current log retention setting.
+
 ## Limits
 
 - **Sandbox:** `just-bash`, a simulated shell. Files, `grep`/`sed`/`jq`/

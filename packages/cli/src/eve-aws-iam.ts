@@ -1,5 +1,6 @@
-import { awsPartition } from "./eve-aws-config.js";
-import { awsFailure, awsIdentityTags, awsResourceNames } from "./eve-aws-contract.js";
+import { type AwsConfig, awsPartition } from "./eve-aws-config.js";
+import { type AwsSelector, awsFailure, awsIdentityTags, awsResourceNames } from "./eve-aws-contract.js";
+import { awsLayout, pinAwsBirth, readAwsHistory } from "./eve-aws-state.js";
 import { awsBoundaryArns, type AwsCfnTemplate, type AwsStackInput } from "./eve-aws-template.js";
 
 type Condition = Readonly<Record<string, Readonly<Record<string, string | readonly string[]>>>>;
@@ -62,7 +63,7 @@ function iam(input: AwsStackInput) {
     allow("ecs", "DescribeTasks", tasks, { ArnEquals: { "ecs:cluster": cluster } }),
     allow("ecs", "DescribeServiceDeployments", [service, deployments], { ArnEquals: { "ecs:cluster": cluster } }),
     allow("ecs", "ListTasks ListServices", "*", { StringEquals: inRegion, ArnEquals: { "ecs:cluster": cluster } }),
-    allow("ecs", "DescribeTaskDefinition", "*", { StringEquals: inRegion }),
+    allow("ecs", "DescribeTaskDefinition ListTaskDefinitions", "*", { StringEquals: inRegion }),
     allow("ecs", "ListTagsForResource", [cluster, service, tasks, ...definitions]),
     allow("ecr", "DescribeRepositories ListTagsForResource ListImages DescribeImages BatchGetImage BatchCheckLayerAvailability GetRepositoryPolicy GetLifecyclePolicy", repo),
     allow("secretsmanager", "DescribeSecret ListSecretVersionIds GetResourcePolicy", secret),
@@ -70,7 +71,7 @@ function iam(input: AwsStackInput) {
     allow("logs", "ListTagsForResource", logGroup),
     allow("logs", "ListTagsLogGroup", `${logGroup}:*`),
     allow("ec2", "DescribeVpcAttribute", vpc),
-    allow("ec2", "DescribeVpcs DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeNetworkInterfaces", "*", { StringEquals: inRegion }),
+    allow("ec2", "DescribeVpcs DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeSecurityGroupReferences DescribeNetworkInterfaces", "*", { StringEquals: inRegion }),
     allow("elasticfilesystem", "DescribeFileSystems DescribeFileSystemPolicy DescribeMountTargets DescribeMountTargetSecurityGroups", fileSystems),
     allow("elasticfilesystem", "DescribeAccessPoints ListTagsForResource", [fileSystems, accessPoints]),
     allow("elasticloadbalancing", "DescribeLoadBalancers DescribeLoadBalancerAttributes DescribeTargetGroups DescribeTargetGroupAttributes DescribeListeners DescribeListenerCertificates DescribeRules DescribeTags DescribeTargetHealth", "*", { StringEquals: inRegion }),
@@ -86,7 +87,8 @@ function iam(input: AwsStackInput) {
       StringEquals: resourceTags,
       ...(config.cfnRoleArn === undefined ? { Null: { "cloudformation:RoleArn": "true" } } : { ArnEquals: { "cloudformation:RoleArn": config.cfnRoleArn } }),
     }),
-    allow("cloudformation", "DescribeStacks DescribeStackEvents ListStackResources GetTemplate", stack),
+    allow("cloudformation", "DescribeStacks DescribeStackEvents ListStackResources GetTemplate GetStackPolicy", stack),
+    allow("secretsmanager", "ListSecrets", "*", { StringEquals: inRegion }),
     ecsPassRole,
     ...(config.cfnRoleArn === undefined ? [] : [
       allow("iam", "PassRole", config.cfnRoleArn, { StringEquals: { "iam:PassedToService": "cloudformation.amazonaws.com" } }),
@@ -207,6 +209,16 @@ export function renderAwsDeployerPolicies(input: AwsStackInput): readonly AwsIam
   return partitionPolicies([...direct, ...membership, ...(input.config.cfnRoleArn === undefined ? provision : [])]);
 }
 
+export async function renderAwsTargetGrants(config: AwsConfig, selector: AwsSelector) {
+  const layout = awsLayout(selector);
+  const identity = await pinAwsBirth(layout, await readAwsHistory(layout));
+  const input = { config, identity };
+  return {
+    identity, caller: renderAwsDeployerPolicies(input),
+    ...(config.cfnRoleArn === undefined ? {} : { bootstrap: renderAwsServiceRoleBootstrap(input) }),
+  };
+}
+
 export function renderAwsServiceRoleBootstrap(input: AwsStackInput): AwsCfnTemplate {
   const { config, identity } = input;
   const role = config.cfnRoleArn?.split(":role/")[1];
@@ -219,7 +231,7 @@ export function renderAwsServiceRoleBootstrap(input: AwsStackInput): AwsCfnTempl
     throw awsFailure("EVE_AWS_CONFIG_INVALID", "The optional CloudFormation role cannot use an ECS role name or service-linked role path.");
   }
   const { provision, membership, ecsPassRole, stack, boundaries } = iam(input);
-  const callerOnly = /^(?:(?:acm|application-autoscaling):|ecs:(?:ListServices|ListTasks|DescribeServiceDeployments|ListServiceDeployments)$|ecr:(?:ListImages|DescribeImages|BatchGetImage|BatchCheckLayerAvailability)$|secretsmanager:ListSecretVersionIds$)/u;
+  const callerOnly = /^(?:(?:acm|application-autoscaling):|ec2:DescribeSecurityGroupReferences$|ecs:(?:ListServices|ListTasks|ListTaskDefinitions|DescribeServiceDeployments|ListServiceDeployments)$|ecr:(?:ListImages|DescribeImages|BatchGetImage|BatchCheckLayerAvailability)$|secretsmanager:ListSecretVersionIds$)/u;
   const reads = membership.map(({ Action, ...statement }) => ({
     ...statement, Action: Action.filter((action) => !callerOnly.test(action)),
   })).filter((statement) => statement.Action.length > 0);

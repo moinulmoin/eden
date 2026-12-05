@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 
 import { awsPartition, type AwsConfig } from "./eve-aws-config.js";
 import {
-  AWS_DIGEST, AWS_ENV_NAME, AWS_GENERATION_ID, AWS_SESSIONS_PATH, AWS_UUID, awsFailure,
-  awsResourceNames, awsTags, validateAwsHarnessOptions, type AwsHarnessOptions, type AwsTargetIdentity,
+  AWS_DIGEST, AWS_ENV_NAME, AWS_FENCE_REFUSED_ENV_KEYS, AWS_GENERATION_ID, AWS_SESSIONS_PATH, AWS_UUID, awsFailure,
+  awsResourceNames, awsStackName, awsTags, validateAwsHarnessOptions, type AwsHarnessOptions, type AwsTargetIdentity,
 } from "./eve-aws-contract.js";
 import { EVE_RESERVED_HOST_VARIABLES } from "./eve-runtime-config.js";
 import { EveCliError } from "./eve.js";
@@ -15,6 +15,7 @@ export interface AwsCfnTemplate {
   readonly AWSTemplateFormatVersion: "2010-09-09";
   readonly Description: string;
   readonly Parameters?: Readonly<Record<string, CfnObject>>;
+  readonly Mappings?: Readonly<Record<string, Readonly<Record<string, CfnObject>>>>;
   readonly Resources: Readonly<Record<string, CfnObject>>;
   readonly Outputs?: Readonly<Record<string, CfnObject>>;
 }
@@ -58,23 +59,26 @@ const parameters = {
 } as const;
 const retained = { DeletionPolicy: "Retain", UpdateReplacePolicy: "Retain" } as const;
 const DB_URL = "WORKFLOW_POSTGRES_URL";
+const ENTRY = { "Fn::FindInMap": ["EdenEntry", "Source", "Value"] } as const;
 
 export function awsBoundaryArns(config: AwsConfig, selector: AwsTargetIdentity) {
-  const stem = awsResourceNames(selector).stack;
+  const stem = awsStackName(selector);
   const prefix = `arn:${awsPartition(config.region)}:iam::${config.account}:policy/eden/${stem}`;
   return { provisioner: `${prefix}-cfn-boundary`, execution: `${prefix}-execution-boundary`, task: `${prefix}-task-boundary` };
 }
 
 export function validateAwsSecretKeys(keys: readonly string[]): void {
   if (!keys.includes(DB_URL)) throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The explicit runtime environment must contain WORKFLOW_POSTGRES_URL.");
-  const host = new Set<string>([...EVE_RESERVED_HOST_VARIABLES, "PATH", "HOME", "PWD", "TMPDIR", "CBOR_NATIVE_ACCELERATION_DISABLED"]);
+  const host = new Set<string>([
+    ...EVE_RESERVED_HOST_VARIABLES, ...AWS_FENCE_REFUSED_ENV_KEYS, "PATH", "HOME", "PWD", "TMPDIR", "CBOR_NATIVE_ACCELERATION_DISABLED",
+  ]);
   if (new Set(keys).size !== keys.length ||
       keys.some((key) => !AWS_ENV_NAME.test(key) || host.has(key) || /^(?:AWS|ECS|DOCKER|EDEN_AWS|NODE|LD|DYLD)_/u.test(key))) {
     throw new EveCliError({
       code: "EVE_ENV_RESERVED_VARIABLE",
       message: "The AWS runtime environment contains an invalid, repeated or reserved variable name.",
       source: "aws",
-      remediation: "Remove invalid, repeated and host, AWS or ECS control variables from the explicit env file and retry.",
+      remediation: "Remove invalid, repeated or reserved names, including AWS, ECS and fence controls, from the explicit env file (--env-file), then rerun preflight.",
     });
   }
 }
@@ -335,7 +339,7 @@ function candidateResources(input: AwsStackInput, candidate: AwsCandidateInput) 
         Image: concatenate(attribute("Repository", "RepositoryUri"), "@", candidate.imageDigest),
         Essential: true,
         WorkingDirectory: "/workspace",
-        EntryPoint: ["node", "--input-type=commonjs", "-e", mode === "probe" ? candidate.connectivitySource : candidate.entrySource, "--"],
+        EntryPoint: ["node", "--input-type=commonjs", "-e", mode === "probe" ? candidate.connectivitySource : ENTRY, "--"],
         Command: [mode],
         StopTimeout: 30,
         ...(mode === "probe" ? {} : { LinuxParameters: { InitProcessEnabled: true } }),
@@ -420,39 +424,43 @@ export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase):
           },
         ],
       },
-      template: {
+      template: inline({
         AWSTemplateFormatVersion: "2010-09-09",
         Description: "Eden AWS target foundation",
         Parameters: parameters,
         Resources: base.resources,
         Outputs: base.outputs,
-      },
+      }),
     };
   }
   if (phase.phase !== "candidate") throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", "The AWS stack phase is not recognized.");
-  const template: AwsCfnTemplate = {
-    AWSTemplateFormatVersion: "2010-09-09",
-    Description: "Eden AWS target and digest-pinned task definitions",
-    Parameters: parameters,
-    Resources: { ...base.resources, ...candidateResources(input, phase.candidate) },
-    Outputs: {
-      ...base.outputs,
-      ServiceArn: { Value: attribute("Service", "ServiceArn") },
-      ServiceTaskDefinitionArn: { Value: ref("ServiceDefinition") },
-      ConnectivityTaskDefinitionArn: { Value: ref("ConnectivityDefinition") },
-      MigrationTaskDefinitionArn: { Value: ref("MigrationDefinition") },
-    },
+  return {
+    phase: "candidate",
+    parameters: changeParameters,
+    disableRollback: true,
+    template: inline({
+      AWSTemplateFormatVersion: "2010-09-09",
+      Description: "Eden AWS target and digest-pinned task definitions",
+      Parameters: parameters,
+      Mappings: { EdenEntry: { Source: { Value: phase.candidate.entrySource } } },
+      Resources: { ...base.resources, ...candidateResources(input, phase.candidate) },
+      Outputs: {
+        ...base.outputs,
+        ServiceArn: { Value: attribute("Service", "ServiceArn") },
+        ServiceTaskDefinitionArn: { Value: ref("ServiceDefinition") },
+        ConnectivityTaskDefinitionArn: { Value: ref("ConnectivityDefinition") },
+        MigrationTaskDefinitionArn: { Value: ref("MigrationDefinition") },
+      },
+    }),
   };
+}
+
+function inline(template: AwsCfnTemplate): AwsCfnTemplate {
   if (Buffer.byteLength(JSON.stringify(template), "utf8") > 51_200) {
     throw new EveCliError({
       code: "EVE_RUNTIME_INJECTION_INVALID", message: "The AWS task configuration exceeds the CloudFormation inline template limit.", source: "aws",
       remediation: "Remove unused variables from the explicit env file or use an Eden build with a smaller AWS entry, then retry.",
     });
   }
-  return {
-    phase: "candidate",
-    parameters: changeParameters,
-    disableRollback: true,
-    template,
-  };
+  return template;
 }

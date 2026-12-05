@@ -345,6 +345,22 @@ the app beyond the host, see the [Docker security boundary](./security.md#docker
 See [Docker results](#docker-results) for the JSON shape and
 [Docker troubleshooting](./troubleshooting.md#docker-target) for refusals.
 
+## AWS certificate (internal)
+
+The AWS target is in development and is not available in a released Eden yet.
+
+AWS v1 accepts only a classic public Amazon-issued ACM server certificate
+on the Amazon Trust Services chain. The internal config's `certificateArn`
+must name that certificate in the selected account and region. It must be
+issued, valid now and cover the configured hostname.
+
+Imported certificates, even publicly trusted ones, private-CA certificates,
+Amazon N2 certificates and unproved trust metadata are unsupported. This is
+an accepted v1 limit, checked in preflight and again before quiescing.
+`EVE_AWS_CERTIFICATE_UNSUPPORTED` asks for a public ACM certificate for the
+hostname. Eden does not add custom roots, trust settings or IAM grants.
+Explicit destroy remains available without a supported certificate.
+
 ## Environment file
 
 `--env-file` points at a plain text file of runtime values. Eden parses the
@@ -432,6 +448,22 @@ them before starting Eve.
 On Docker, client, shell, and runtime settings such as `HTTP_PROXY`, `PATH`,
 and `NODE_OPTIONS` are also reserved. Remove them from `--env-file` if Eden
 reports `EVE_ENV_RESERVED_VARIABLE`.
+
+The internal AWS target also refuses the fence wrapper's Postgres overrides in
+`--env-file`: `PGHOST`, `PGHOSTADDR`, `PGPORT`, `PGDATABASE`, `PGUSER`,
+`PGPASSWORD`, `PGPASSFILE`, `PGSERVICE`, `PGSERVICEFILE`, names starting
+with `PGSSL` (including `PGSSLNEGOTIATION`), `PGOPTIONS`, `PGREPLICATION`,
+`PGBINARY`, `PGCLIENT_ENCODING`, `PGAPPNAME`, `PGCONNECT_TIMEOUT`, and
+`NODE_PG_FORCE_NATIVE`. Use `WORKFLOW_POSTGRES_URL` instead.
+
+The internal AWS preflight also rejects the URL query options `keepAlive`
+and `keepAliveInitialDelayMillis` before provider access. The fence wrapper
+sets its own keepalives. Use `sslmode=verify-full` without those overrides.
+
+AWS also reserves `NODE_OPTIONS`, `NODE_PATH`, `NODE_EXTRA_CA_CERTS`,
+`NODE_TLS_REJECT_UNAUTHORIZED`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, and names
+starting with `LD_` or `DYLD_`. These can change how the fence wrapper loads
+or trusts code and certificates. Remove them from `--env-file`.
 
 On Cloudflare, `EDEN_EVE_RUNTIME_REVISION` passes the environment file parser
 but is reserved on the Worker side. A file that defines it fails the
@@ -911,6 +943,14 @@ resolution, unresolved `environment` and `name` are `null`.
   even if cleanup failed. Otherwise there is no `deployment`.
 - Destroy includes `status` of `"failed"` or `"indeterminate"`, and
   `retainedImages`, empty if no retained images are known.
+
+## Internal AWS results
+
+The AWS target is in development and is not available in a released Eden yet.
+Its destroy result keeps `status: "destroyed"` or `"absent"` when native
+deletion or absence was proved but local cleanup failed. It still returns
+`ok: false`, exit 1 and `CLEANUP_UNVERIFIED`. Check all three; do not repeat
+an AWS write to recover a local operation lock.
 
 Docker output contains no raw Docker inspection or Cloudflare fields.
 

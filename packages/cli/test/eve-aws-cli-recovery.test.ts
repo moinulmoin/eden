@@ -1,0 +1,982 @@
+import { mkdir, readFile, readlink, symlink, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { CloudFormationClient, CreateStackCommand, DeleteStackCommand, UpdateStackCommand } from "@aws-sdk/client-cloudformation";
+import { expect, test, vi } from "vitest";
+
+import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
+import { type AwsDeployment, awsResourceNames } from "../src/eve-aws-contract.js";
+import { renderAwsTargetGrants } from "../src/eve-aws-iam.js";
+import { createAwsApi } from "../src/eve-aws-sdk.js";
+import { canary, dbUrl, fakeProvider, fixture, jsonOutcome, phases, transaction, transactionConfig, type Transaction, unexpected } from "./fixtures/aws-cli.js";
+
+async function cloudFormationFailure(action: string, code: string, statusCode: number, header = true): Promise<never> {
+  const requestId = "44663311-abcd-4d3a-90a9-aaaaaaaaaaaa";
+  const client = new CloudFormationClient({
+    region: "us-east-1", maxAttempts: 1, credentials: { accessKeyId: "fixture", secretAccessKey: "fixture" },
+    requestHandler: { async handle() {
+      const body = `<ErrorResponse><Error><Type>${statusCode < 500 ? "Sender" : "Receiver"}</Type><Code>${code}</Code>` +
+        `<Message>${canary}</Message></Error><RequestId>${requestId}</RequestId></ErrorResponse>`;
+      return { response: { statusCode, headers: header ? { "x-amzn-requestid": requestId } : {}, body: Buffer.from(body) } };
+    } },
+  });
+  const Command = action === "CreateStack" ? CreateStackCommand : action === "UpdateStack" ? UpdateStackCommand : DeleteStackCommand;
+  try {
+    await client.send(new Command({ StackName: "fixture" }));
+  } catch (error: unknown) {
+    throw new AwsRequestFailure(error);
+  } finally {
+    client.destroy();
+  }
+  throw new Error("The offline AWS error response was not rejected.");
+}
+
+async function deployed(txn: Transaction) {
+  const outcome = await txn.invoke("deploy");
+  expect(outcome.result.ok, outcome.serialized).toBe(true);
+  return (outcome.result as { deployment: AwsDeployment }).deployment;
+}
+
+async function destroyed(txn: Transaction, status: "destroyed" | "absent" = "destroyed") {
+  const outcome = await txn.invoke("destroy");
+  expect(outcome.result, outcome.serialized).toMatchObject({ ok: true, status });
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  return (outcome.result as { retained: readonly { id: string }[] }).retained.map(({ id }) => id);
+}
+
+test("proves recent commits and a refused update without scanning 101 older event pages", async () => {
+  const txn = await transaction();
+  const { aws } = txn;
+  await deployed(txn);
+  let olderReads = 0;
+  aws.control.readback = async (action, request, original) => {
+    if (action !== "DescribeStackEvents") return original();
+    if (typeof request.NextToken === "string" && request.NextToken.startsWith("older-")) {
+      olderReads++;
+      const index = Number(request.NextToken.slice("older-".length));
+      const stack = { StackId: aws.stackId, ResourceType: "AWS::CloudFormation::Stack", PhysicalResourceId: aws.stackId,
+        ClientRequestToken: `prior-update-${index}` };
+      return { StackEvents: [{ ...stack, ResourceStatus: "UPDATE_COMPLETE" }, { ...stack, ResourceStatus: "UPDATE_IN_PROGRESS" }],
+        ...(index < 100 ? { NextToken: `older-${index + 1}` } : {}) };
+    }
+    const page = await original();
+    return page.NextToken === undefined ? { ...page, NextToken: "older-0" } : page;
+  };
+  aws.control.mutation = async (phase, action) => {
+    if (phase === "quiesce") await cloudFormationFailure(action, "AccessDenied", 403);
+  };
+  const refused = await txn.invoke("deploy");
+  expect(refused.result, refused.serialized).toMatchObject({ ok: false, error: {
+    code: "DEPLOY_INDETERMINATE", message: expect.stringContaining("AWS refused UpdateStack (AccessDenied)"),
+  } });
+  expect(phases(txn).at(-1)).toBe("quiesce");
+  const refusedToken = aws.writes.at(-1)!.request.ClientRequestToken;
+  const start = aws.reads.length;
+  const before = aws.writes.length;
+  let eventPages: AwsData[] | undefined;
+  aws.control.mutation = async () => {
+    eventPages ??= aws.reads.slice(start).filter(({ action }) => action === "DescribeStackEvents").map(({ request }) => request);
+  };
+  await deployed(txn);
+  expect(eventPages).toEqual([{ StackName: aws.stackId }]);
+  expect(olderReads).toBe(0);
+  expect(aws.writes[before]?.request.ClientRequestToken).not.toBe(refusedToken);
+  const [terminal] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"));
+  expect(JSON.parse(terminal!)).toMatchObject({ requestToken: refusedToken });
+});
+
+function dieAfter(txn: Transaction, stopped: string) {
+  txn.aws.control.afterWrite = (phase) => {
+    if (phase !== stopped) return;
+    txn.aws.control.readback = async () => { throw new AwsRequestFailure({ name: "TimeoutError", message: "private interrupted reply" }); };
+  };
+  return () => {
+    txn.aws.control.readback = undefined;
+    txn.aws.control.afterWrite = undefined;
+  };
+}
+
+test("refreshes a stale stopped-task listing when destroy reconciles a lost job reply", async () => {
+  const txn = await transaction();
+  const { aws } = txn;
+  aws.control.lose.add("connectivity");
+  const restore = dieAfter(txn, "connectivity");
+  const first = await txn.invoke("deploy");
+  expect(first.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  restore();
+  const startedBy = aws.writes.at(-1)?.request.startedBy;
+  expect(typeof startedBy).toBe("string");
+  let inventories = 0;
+  let stale: string | undefined;
+  aws.control.readback = async (action, request, original) => {
+    if (action === "ListTasks" && request.startedBy === startedBy) inventories++;
+    const reply = await original();
+    if (action !== "ListTasks" || request.desiredStatus !== "STOPPED" || request.nextToken !== undefined ||
+        inventories !== 1 || stale !== undefined) return reply;
+    const taskArns = reply.taskArns as string[];
+    const [job] = taskArns;
+    if (job === undefined) throw new Error("The lost job must be in the stopped-task fixture.");
+    stale = job.replace(/[^/]+$/u, "f".repeat(32));
+    return { ...reply, taskArns: [...taskArns, stale] };
+  };
+  await destroyed(txn);
+  expect(inventories).toBe(2);
+  expect(aws.reads.some(({ action, request }) => action === "DescribeTasks" && (request.tasks as string[]).includes(stale!))).toBe(true);
+  expect(aws.writes.filter(({ action }) => action === "RunTask")).toHaveLength(1);
+  const results = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-connectivity-result.json")))
+    .map((text) => JSON.parse(text) as AwsData);
+  expect(results).toMatchObject([{ requestToken: startedBy, fields: { startedBy, exitCode: 0 } }]);
+});
+
+test.each(["finishes", "stays pending"] as const)("reconciles without replay when the exact interrupted job %s", async (outcome) => {
+  const txn = await transaction();
+  const { aws } = txn;
+  aws.control.lose.add("connectivity");
+  const restore = dieAfter(txn, "connectivity");
+  const interrupt = aws.control.afterWrite!;
+  let job: AwsData | undefined;
+  aws.control.afterWrite = (...args) => {
+    if (args[0] === "connectivity") [job] = args[3].tasks as AwsData[];
+    return interrupt(...args);
+  };
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  restore();
+  const { taskArn, startedBy } = job!;
+  const start = aws.writes.length;
+  const startTime = aws.clock.now();
+  const stopAfter = outcome === "finishes" ? 1_000 : Infinity;
+  const observations = new Set<string>();
+  aws.control.readback = async (action, request, original) => {
+    const reply = await original();
+    const elapsed = aws.clock.now() - startTime;
+    if (action === "ListTasks" && elapsed < stopAfter) {
+      if (request.startedBy === startedBy && elapsed >= 500) return { taskArns: [taskArn] };
+      if (request.desiredStatus === "STOPPED") {
+        return { ...reply, taskArns: (reply.taskArns as string[]).filter((arn) => arn !== taskArn) };
+      }
+    }
+    if (action !== "DescribeTasks" || elapsed >= stopAfter + 500) return reply;
+    return { ...reply, tasks: (reply.tasks as AwsData[]).map((task) => {
+      if (task.taskArn !== taskArn) return task;
+      if (elapsed < stopAfter) {
+        observations.add("PENDING");
+        return { ...task, desiredStatus: "RUNNING", lastStatus: "PENDING", containers: [] };
+      }
+      observations.add("STOPPED without exit");
+      return { ...task, containers: (task.containers as AwsData[]).map((container) => ({ ...container, exitCode: undefined })) };
+    }) };
+  };
+  const result = await txn.invoke("destroy");
+  const receipts = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-connectivity-result.json")))
+    .map((text) => JSON.parse(text) as AwsData);
+  if (outcome === "finishes") {
+    expect(result.result, result.serialized).toMatchObject({ ok: true, status: "destroyed" });
+    expect(observations).toEqual(new Set(["PENDING", "STOPPED without exit"]));
+    expect(receipts).toMatchObject([{ requestToken: startedBy, fields: { taskArn, startedBy, exitCode: 0 } }]);
+  } else {
+    expect(result.result).toMatchObject({ ok: false, status: "indeterminate", error: {
+      code: "DEPLOY_INDETERMINATE", message: expect.stringContaining(String(startedBy)),
+    } });
+    expect(observations).toEqual(new Set(["PENDING"]));
+    expect(aws.clock.now() - startTime).toBe(6 * 60_000);
+    expect(receipts).toEqual([]);
+    expect(aws.writes).toHaveLength(start);
+  }
+  expect(aws.writes.filter(({ action }) => action === "RunTask")).toHaveLength(1);
+});
+
+function expireProofWindow(txn: Transaction, phase: string) {
+  const { aws } = txn;
+  aws.control.mutation = async (sent) => {
+    if (sent !== phase) return;
+    aws.control.mutation = undefined;
+    aws.control.readback = async (_action, _request, read) => {
+      aws.control.readback = undefined;
+      await aws.clock.sleep(15 * 60_000);
+      return read();
+    };
+  };
+}
+
+async function expectPending(txn: Transaction) {
+  const before = txn.aws.writes.length;
+  const result = await txn.invoke("preflight");
+  expect(result.result).toMatchObject({
+    ok: false,
+    checks: expect.arrayContaining([{ id: "AWS-OWNERSHIP", status: "failed", message: expect.any(String),
+      remediation: expect.stringMatching(/run deploy to reconcile, or destroy/iu) }]),
+    error: { code: "DEPLOY_INDETERMINATE" },
+  });
+  expect(txn.aws.writes).toHaveLength(before);
+}
+
+async function expectNoReplay(txn: Transaction) {
+  const tokens = txn.aws.writes.flatMap(({ request }) => {
+    const token = request.ClientRequestToken ?? request.clientToken;
+    return token === undefined ? [] : [token];
+  });
+  expect(new Set(tokens).size).toBe(tokens.length);
+  const publish = txn.aws.writes.filter(({ phase }) => phase === "PutImage").map(({ request }) => request.imageTag);
+  expect(new Set(publish).size).toBe(publish.length);
+  const untag = txn.aws.writes.filter(({ phase }) => phase === "BatchDeleteImage").map(({ request }) => JSON.stringify(request.imageIds));
+  expect(new Set(untag).size).toBe(untag.length);
+  const requests = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-request.json")))
+    .map((text) => String((JSON.parse(text) as { requestToken: string }).requestToken));
+  expect(requests).toHaveLength(txn.aws.writes.length);
+  expect(new Set(requests).size).toBe(requests.length);
+  const responses = await txn.evidenceFiles("receipts", (path) => path.endsWith("-response.json"));
+  expect(responses).toHaveLength(requests.length);
+  expect(new Set(responses.map((text) => (JSON.parse(text) as AwsData).requestToken))).toEqual(new Set(requests));
+  expect(responses.join("\n")).not.toContain(canary);
+}
+
+test("pins the granted instance across two no-send deploys and rotates only after delete proof", async () => {
+  const config = { ...transactionConfig, cfnRoleArn: "arn:aws:iam::123456789012:role/eden-test-provisioner" };
+  const txn = await transaction(config);
+  const selector = { projectRoot: txn.root, environment: "preview", name: "fixture" } as const;
+  const render = () => renderAwsTargetGrants(config, selector);
+  const [initial, concurrent] = await Promise.all([render(), render()]);
+  expect(concurrent).toEqual(initial);
+  const cluster = `arn:aws:ecs:${config.region}:${config.account}:cluster/${awsResourceNames(initial.identity).cluster}`;
+  expect(JSON.stringify(initial.caller)).toContain(cluster);
+  expect(JSON.stringify(initial.bootstrap)).toContain(cluster);
+  expect(JSON.parse(await readFile(join(txn.state, "birth-initial.json"), "utf8"))).toMatchObject({ identity: initial.identity });
+  const { assertScope } = txn.aws.api;
+  const intents = async () => (await txn.evidenceFiles("terminal", (path) => path.endsWith("/intent.json")))
+    .map((text) => JSON.parse(text) as AwsData);
+  txn.aws.control.readback = async (action, request, original) => {
+    if (action === "DescribeClusters") expect(request.clusters).toEqual([cluster]);
+    return original();
+  };
+  for (const number of [1, 2]) {
+    const readsBefore = txn.aws.reads.length;
+    txn.aws.api.assertScope = async () => {
+      txn.aws.control.wrongScope = (await intents()).length >= number;
+      await assertScope();
+    };
+    const stopped = await txn.invoke("deploy");
+    expect(stopped.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_SCOPE_MISMATCH" } });
+    expect(txn.aws.writes).toHaveLength(0);
+    expect(txn.aws.reads.slice(readsBefore).some(({ action }) => action === "DescribeClusters")).toBe(true);
+    expect(await intents()).toHaveLength(number);
+    expect(await render()).toEqual(initial);
+  }
+  expect((await intents()).map(({ instance }) => instance)).toEqual([initial.identity.instance, initial.identity.instance]);
+  txn.aws.api.assertScope = assertScope;
+  txn.aws.control.wrongScope = false;
+  txn.aws.control.readback = undefined;
+  await deployed(txn);
+  expect(txn.aws.births[0]?.instance).toBe(initial.identity.instance);
+  expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/abort.json"))).toHaveLength(2);
+  const revive = dieAfter(txn, "DeleteStack");
+  expect((await txn.invoke("destroy")).result.ok).toBe(false);
+  expect(txn.aws.status).toBe("DELETE_COMPLETE");
+  expect(await render()).toEqual(initial);
+  revive();
+  await destroyed(txn, "absent");
+  const next = await render();
+  const destroyIntent = (await intents()).find(({ operation }) => operation === "destroy")!;
+  const nextPin = join(txn.state, `birth-${String(destroyIntent.generationId)}.json`);
+  const savedPin = await readFile(nextPin, "utf8");
+  await writeFile(nextPin, `${JSON.stringify({ ...JSON.parse(savedPin) as AwsData, identity: initial.identity }, null, 2)}\n`);
+  const before = txn.aws.writes.length;
+  await expect(render()).rejects.toMatchObject({ code: "EVE_AWS_OWNERSHIP_UNPROVEN" });
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(txn.aws.writes).toHaveLength(before);
+  await writeFile(nextPin, savedPin);
+  const nextCluster = `arn:aws:ecs:${config.region}:${config.account}:cluster/${awsResourceNames(next.identity).cluster}`;
+  expect(nextCluster).not.toBe(cluster);
+  for (const doc of [next.caller, next.bootstrap]) {
+    expect(JSON.stringify(doc)).toContain(nextCluster);
+    expect(JSON.stringify(doc)).not.toContain(initial.identity.instance);
+  }
+  await deployed(txn);
+  expect(txn.aws.births.at(-1)?.instance).toBe(next.identity.instance);
+  await expectNoReplay(txn);
+});
+
+test("a linked AWS birth record cannot authorize reads or a create", async () => {
+  const txn = await transaction();
+  await renderAwsTargetGrants(transactionConfig, { projectRoot: txn.root, environment: "preview", name: "fixture" });
+  const pin = join(txn.state, "birth-initial.json");
+  const foreign = join(txn.root, "other-birth.json");
+  await writeFile(foreign, await readFile(pin, "utf8"));
+  await unlink(pin);
+  await symlink(foreign, pin);
+  const stopped = await txn.invoke("deploy");
+  expect(stopped.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(txn.aws.writes).toHaveLength(0);
+  expect(txn.aws.reads.some(({ action }) => action === "DescribeClusters")).toBe(false);
+});
+
+test("aborts a no-send intent after the AWS identity changed, then advances the original birth", async () => {
+  const txn = await transaction();
+  const prior = await deployed(txn);
+  const current = await readlink(txn.current);
+  const start = txn.aws.writes.length;
+  const assertScope = txn.aws.api.assertScope;
+  txn.aws.api.assertScope = async () => {
+    if ((await txn.evidenceFiles("terminal", (path) => path.endsWith("/intent.json"))).length > 1) txn.aws.control.wrongScope = true;
+    await assertScope();
+  };
+  const failed = await txn.invoke("deploy");
+  expect(failed.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_SCOPE_MISMATCH" } });
+  expect(txn.aws.writes).toHaveLength(start);
+  expect(await readlink(txn.current)).toBe(current);
+  txn.aws.api.assertScope = assertScope;
+  txn.aws.control.wrongScope = false;
+  await expectPending(txn);
+  expect(await deployed(txn)).toMatchObject({ stackId: prior.stackId });
+  expect(phases(txn).slice(start)[0]).toBe("quiesce");
+  const [abort] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/abort.json"));
+  expect(JSON.parse(abort!)).toMatchObject({ reason: "no-request" });
+  await expectNoReplay(txn);
+});
+
+test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretValue", "migration"] as const)(
+  "proves a landed %s from reads before sending a fresh quiesce",
+  async (phase) => {
+    const txn = await transaction();
+    const previous = phase === "quiesce" ? await deployed(txn) : undefined;
+    const oldPointer = await readlink(txn.current).catch(() => null);
+    const revive = dieAfter(txn, phase);
+    const stopped = await txn.invoke("deploy");
+    expect(stopped.result.ok, stopped.serialized).toBe(false);
+    expect(phases(txn).at(-1)).toBe(phase);
+    const { stackId, nonce } = txn.aws;
+    const interrupted = txn.aws.writes.at(-1)!;
+    expect(txn.aws.desired).toBe(0);
+    expect(await readlink(txn.current).catch(() => null)).toBe(oldPointer);
+    revive();
+    const start = txn.aws.writes.length;
+    const pending = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-request.json")))
+      .map((text) => JSON.parse(text) as { requestToken: string; phase: string; fields: { predecessorTaskArns?: string[] } })
+      .find((receipt) => receipt.requestToken === txn.aws.writes.at(-1)?.request.ClientRequestToken ||
+        receipt.requestToken === txn.aws.writes.at(-1)?.request.clientToken ||
+        (["CompleteLayerUpload", "PutImage"].includes(phase) && receipt.phase === "image" &&
+          (receipt as { action?: string }).action === phase))!;
+    if (previous !== undefined) expect(pending.fields.predecessorTaskArns).toContain(previous.taskArn);
+    txn.aws.control.mutation = async () => {
+      const proved = await txn.evidenceFiles("receipts", (path) => path.endsWith("-result.json"));
+      expect(proved.some((text) => (JSON.parse(text) as { requestToken: string }).requestToken === pending.requestToken)).toBe(true);
+      txn.aws.control.mutation = undefined;
+    };
+    const next = await deployed(txn);
+    expect(next.stackId).toBe(stackId);
+    expect(txn.aws.nonce).not.toBe(nonce);
+    expect(phases(txn).slice(start)[0]).toBe("quiesce");
+    expect(phases(txn).slice(start, -4)).not.toContain("create");
+    expect(phases(txn).slice(start).slice(-4)).toEqual(["candidate", "connectivity", "migration", "activate"]);
+    if (phase === "CompleteLayerUpload") {
+      const { registryId, repositoryName, uploadId, layerDigests } = interrupted.request;
+      expect(txn.aws.writes.slice(start).filter(({ action }) => action === phase).map(({ request }) => request))
+        .not.toContainEqual(expect.objectContaining({ registryId, repositoryName, uploadId, layerDigests }));
+    }
+    expect(await readlink(txn.current)).not.toBe(oldPointer);
+    await expectNoReplay(txn);
+  },
+);
+
+test.each([
+  ["connectivity", "EVE_AWS_POSTGRES_UNAVAILABLE", "deploy"],
+  ["migration", "EVE_AWS_FENCE_REFUSED", "deploy"],
+  ["migration", "EVE_AWS_FENCE_REFUSED", "destroy"],
+] as const)("a first %s failure at zero can be followed by %s and %s", async (job, code, next) => {
+  const txn = await transaction();
+  if (job === "connectivity") txn.aws.control.failConnectivity = 1;
+  else txn.aws.control.failMigration = 75;
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code } });
+  expect(phases(txn).at(-1)).toBe(job);
+  expect(txn.aws.desired).toBe(0);
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  txn.aws.control.failConnectivity = 0;
+  txn.aws.control.failMigration = 0;
+  const start = txn.aws.writes.length;
+  if (next === "deploy") expect(await deployed(txn)).toMatchObject({ stackId: txn.aws.stackId });
+  else await destroyed(txn);
+  expect(phases(txn).slice(start)[0]).toBe("quiesce");
+  expect(phases(txn).slice(start).includes("activate")).toBe(next === "deploy");
+  await expectNoReplay(txn);
+});
+
+test.each(["migration", "quiesce", "DeleteStack"] as const)(
+  "keeps CURRENT and sends nothing while %s still lacks exact proof",
+  async (phase) => {
+    const txn = await transaction();
+    const previous = await deployed(txn);
+    const current = await readlink(txn.current);
+    if (phase === "quiesce") txn.aws.control.drainDelay = 1e12;
+    else txn.aws.control.drop.add(phase);
+    expireProofWindow(txn, phase);
+    const stopped = await txn.invoke(phase === "DeleteStack" ? "destroy" : "deploy");
+    expect(stopped.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+    expect(phases(txn).at(-1)).toBe(phase);
+    const { request } = txn.aws.writes.at(-1)!;
+    const before = txn.aws.writes.length;
+    const receipts = await txn.evidenceFiles("receipts");
+    await expectPending(txn);
+    for (const command of ["deploy", "destroy"] as const) {
+      const declined = await txn.invoke(command);
+      expect(declined.result, declined.serialized).toMatchObject({
+        ok: false, error: { code: "DEPLOY_INDETERMINATE", remediation: expect.stringContaining("docs/troubleshooting.md") },
+      });
+      expect(declined.serialized).toContain(phase === "DeleteStack" ? "DescribeStacks" : "DescribeTasks");
+      expect(declined.serialized).toContain(phase === "migration" ? String(request.clientToken)
+        : phase === "quiesce" ? previous.taskArn : previous.stackId);
+      expect(await readlink(txn.current)).toBe(current);
+      expect(await txn.evidenceFiles("receipts")).toEqual(receipts);
+    }
+    expect(txn.aws.writes).toHaveLength(before);
+    expect(txn.aws.desired).toBe(0);
+    if (phase === "quiesce") {
+      await txn.aws.clock.sleep(1e12);
+      await destroyed(txn);
+      expect(phases(txn).slice(before)[0]).toBe("quiesce");
+    }
+    await expectNoReplay(txn);
+    if (phase === "DeleteStack") {
+      txn.aws.control.drop.clear();
+      await txn.aws.api.write("DeleteStack", request);
+      const afterManualDelete = txn.aws.writes.length;
+      await destroyed(txn, "absent");
+      expect(txn.aws.writes).toHaveLength(afterManualDelete);
+      const recorded = await txn.evidenceFiles("receipts", (path) => path.endsWith("-delete-request.json"));
+      expect(recorded).toHaveLength(1);
+      expect(JSON.parse(recorded[0]!)).toMatchObject({ requestToken: request.ClientRequestToken, fields: { stackId: previous.stackId } });
+    }
+  },
+);
+
+test.each(["rejected", "timeout"] as const)("distinguishes a %s first CreateStack from proof of absence", async (outcome) => {
+  const txn = await transaction();
+  if (outcome === "rejected") {
+    txn.aws.control.mutation = async (phase, action) => {
+      if (phase === "create") await cloudFormationFailure(action, "InsufficientCapabilitiesException", 400);
+    };
+  } else {
+    txn.aws.control.drop.add("create");
+    expireProofWindow(txn, "create");
+  }
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  const create = txn.aws.writes[0]!;
+  txn.aws.control.mutation = undefined;
+  txn.aws.control.drop.clear();
+  if (outcome === "rejected") await deployed(txn);
+  else {
+    const refused = await txn.invoke("deploy");
+    expect(refused.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE", message: expect.stringContaining("no definitive CreateStack rejection") } });
+    expect(refused.serialized).toContain(create.request.ClientRequestToken);
+  }
+  const [closed] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"));
+  if (outcome === "rejected") {
+    expect(JSON.parse(closed!)).toMatchObject({ action: "CreateStack", requestToken: create.request.ClientRequestToken });
+    expect(phases(txn).filter((phase) => phase === "create")).toHaveLength(2);
+  } else {
+    expect(closed).toBeUndefined();
+    expect(phases(txn)).toEqual(["create"]);
+  }
+  await expectNoReplay(txn);
+});
+
+test.each(["create", "quiesce", "candidate", "activate", "DeleteStack"].flatMap((phase) =>
+  (["deploy", "destroy"] as const).map((follow) => [phase, follow] as const)))(
+  "proves AccessDenied on %s not landed before a fresh %s", async (phase, follow) => {
+    const txn = await transaction();
+    const { aws } = txn;
+    const prior = phase === "create" ? undefined : await deployed(txn);
+    const current = await readlink(txn.current).catch(() => undefined);
+    const priorNonce = aws.nonce;
+    aws.control.mutation = async (sent, action) => {
+      if (sent === phase) await cloudFormationFailure(action, "AccessDenied", 403);
+    };
+    const denied = await txn.invoke(phase === "DeleteStack" ? "destroy" : "deploy");
+    const { action, request } = aws.writes.at(-1)!;
+    const token = request.ClientRequestToken;
+    expect(denied.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+      message: expect.stringContaining(`AWS refused ${action} (AccessDenied)`) } });
+    expect(phases(txn).at(-1)).toBe(phase);
+    expect(aws.desired).toBe(phase === "quiesce" ? 1 : 0);
+    const before = aws.writes.length;
+    const receipt = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-response.json"))).map((text) => JSON.parse(text) as AwsData)
+      .find(({ requestToken }) => requestToken === token);
+    expect(receipt).toMatchObject({ action, response: { kind: "service-error", code: "AccessDenied", httpStatus: 403, fault: "client" } });
+    const refusedNonce = receipt?.operationNonce;
+    expect(refusedNonce).not.toBe(priorNonce);
+    await expectPending(txn);
+    const startReads = aws.reads.length;
+    aws.control.mutation = async () => {
+      const [terminal] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"));
+      expect(JSON.parse(terminal!)).toMatchObject({ requestToken: token, operationNonce: refusedNonce });
+      expect(await readlink(txn.current).catch(() => undefined)).toBe(current);
+      aws.control.mutation = undefined;
+    };
+    if (follow === "deploy") {
+      const next = await deployed(txn);
+      if (prior !== undefined) expect(next.stackId).toBe(prior.stackId);
+    } else await destroyed(txn, prior === undefined ? "absent" : "destroyed");
+    const sent = phases(txn).slice(before);
+    expect(sent[0]).toBe(prior === undefined ? follow === "deploy" ? "create" : undefined : "quiesce");
+    if (sent.length !== 0) {
+      const start = aws.writes[before]!.request;
+      expect(start.ClientRequestToken).not.toBe(token);
+      expect((start.Parameters as AwsData[]).find(({ ParameterKey }) => ParameterKey === "OperationNonce")?.ParameterValue)
+        .not.toBe(refusedNonce);
+    }
+    const [terminal] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"));
+    expect(JSON.parse(terminal!)).toMatchObject({ action, requestToken: token, operationNonce: refusedNonce });
+    const results = await txn.evidenceFiles("receipts", (path) => path.endsWith("-result.json"));
+    expect(results.some((text) => (JSON.parse(text) as AwsData).requestToken === token)).toBe(false);
+    const proofReads = aws.reads.slice(startReads).map(({ action }) => action);
+    expect(proofReads).toContain("DescribeStacks");
+    expect(proofReads).toContain("DescribeFileSystems");
+    if (prior !== undefined) expect(proofReads).toEqual(expect.arrayContaining(["DescribeStackEvents", "GetTemplate", "ListStackResources", "DescribeTasks"]));
+    expect(aws.fixtureErrors).toEqual([]);
+    await expectNoReplay(txn);
+  },
+);
+
+test.each([
+  ["AccessDenied", undefined], ["TimeoutError", undefined], ["ECONNRESET", undefined],
+  ["RequestTimeout", 400], ["InternalFailure", 500], ["ThrottlingException", 400], ["TooManyRequestsException", 429], ["TokenAlreadyExists", 400],
+] as const)("does not use an ambiguous %s response (%s) as absence proof", async (code, status) => {
+  const txn = await transaction();
+  expireProofWindow(txn, "create");
+  const advance = txn.aws.control.mutation!;
+  txn.aws.control.mutation = async (phase, action, input) => {
+    await advance(phase, action, input);
+    if (status === undefined) throw new AwsRequestFailure({ name: code, message: canary });
+    await cloudFormationFailure(action, code, status);
+  };
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  const [raw] = await txn.evidenceFiles("receipts", (path) => path.endsWith("-response.json"));
+  expect(JSON.parse(raw!)).toMatchObject({ response: status === undefined ? { kind: "unknown" } :
+    { kind: "service-error", code, httpStatus: status } });
+  const trace = await txn.evidenceFiles("receipts");
+  for (const command of ["deploy", "destroy"] as const) {
+    expect((await txn.invoke(command)).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  }
+  expect(phases(txn)).toEqual(["create"]);
+  expect(await txn.evidenceFiles("receipts")).toEqual(trace);
+  expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"))).toEqual([]);
+  await expectNoReplay(txn);
+});
+
+test.each(["create", "quiesce", "candidate", "activate", "DeleteStack"] as const)(
+  "records a body-only AWSQuery AccessDenied on %s without polling or treating it as outcome proof", async (phase) => {
+    const txn = await transaction();
+    const { aws } = txn;
+    if (phase !== "create") await deployed(txn);
+    const current = await readlink(txn.current).catch(() => undefined);
+    let refusedAt = 0;
+    aws.control.mutation = async (sent, action) => {
+      if (sent !== phase) return;
+      refusedAt = aws.clock.now();
+      await cloudFormationFailure(action, "AccessDenied", 403, false);
+    };
+    const denied = await txn.invoke(phase === "DeleteStack" ? "destroy" : "deploy");
+    const { action, request } = aws.writes.at(-1)!;
+    const token = request.ClientRequestToken;
+    expect(denied.code).toBe(1);
+    expect(denied.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+      message: expect.stringContaining(`AWS refused ${action} (AccessDenied)`) } });
+    expect(aws.clock.now()).toBe(refusedAt);
+    expect(await readlink(txn.current).catch(() => undefined)).toBe(current);
+    const receipts = (await txn.evidenceFiles("receipts")).map((text) => JSON.parse(text) as AwsData);
+    expect(receipts.find((item) => item.requestToken === token && item.response !== undefined))
+      .toMatchObject({ action, response: { kind: "service-error", code: "AccessDenied", httpStatus: 403, fault: "client" } });
+    const before = aws.writes.length;
+    aws.control.mutation = undefined;
+    aws.control.readback = async () => { throw new AwsRequestFailure({ name: "TimeoutError", message: canary }); };
+    expect((await txn.invoke("destroy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+    expect(aws.writes).toHaveLength(before);
+    expect(await readlink(txn.current).catch(() => undefined)).toBe(current);
+    expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"))).toEqual([]);
+    aws.control.readback = undefined;
+    await destroyed(txn, phase === "create" ? "absent" : "destroyed");
+    const deletes = phase === "create" || phase === "DeleteStack" ? []
+      : phase === "quiesce" ? ["BatchDeleteImage"] : ["BatchDeleteImage", "BatchDeleteImage"];
+    expect(phases(txn).slice(before)).toEqual(phase === "create" ? [] : ["quiesce", ...deletes, "DeleteStack"]);
+    const [closed] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"));
+    expect(JSON.parse(closed!)).toMatchObject({ action, requestToken: token });
+    await expectNoReplay(txn);
+  },
+);
+
+test.each([
+  { $metadata: { httpStatusCode: 403 }, $response: { statusCode: 403 } },
+  { Code: "AccessDenied", Error: { Code: "ValidationError" }, $metadata: { httpStatusCode: 403 }, $response: { statusCode: 403 } },
+  { Code: "AccessDenied", Error: { Code: "AccessDenied" }, $metadata: { httpStatusCode: 403 } },
+  { Code: "AccessDenied", Error: { Code: "AccessDenied" }, $metadata: { httpStatusCode: 403 }, $response: { statusCode: 500 } },
+  { Code: "AccessDenied", Error: { Code: "AccessDenied" }, Type: "Receiver", $metadata: { httpStatusCode: 403 }, $response: { statusCode: 403 } },
+] as const)("keeps incomplete or conflicting AWSQuery error evidence unknown", async (patch) => {
+  const txn = await transaction();
+  expireProofWindow(txn, "create");
+  const advance = txn.aws.control.mutation!;
+  txn.aws.control.mutation = async (phase, action, input) => {
+    await advance(phase, action, input);
+    throw new AwsRequestFailure({ name: "AccessDenied", message: canary, $fault: "client", ...patch });
+  };
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  const [response] = await txn.evidenceFiles("receipts", (path) => path.endsWith("-response.json"));
+  expect(JSON.parse(response!)).toMatchObject({ response: { kind: "unknown" } });
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(phases(txn)).toEqual(["create"]);
+  expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"))).toEqual([]);
+  await expectNoReplay(txn);
+});
+
+test("a proved activation refusal survives a second no-send interruption with the service at zero", async () => {
+  const txn = await transaction();
+  const prior = await deployed(txn);
+  const pointer = await readlink(txn.current);
+  const { aws } = txn;
+  aws.control.mutation = async (phase, action) => {
+    if (phase === "activate") await cloudFormationFailure(action, "AccessDenied", 403);
+  };
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  aws.control.mutation = undefined;
+  const { assertScope } = aws.api;
+  const closure = () => txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"));
+  aws.api.assertScope = async () => {
+    aws.control.wrongScope = (await closure()).length !== 0;
+    await assertScope();
+  };
+  const before = aws.writes.length;
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_SCOPE_MISMATCH" } });
+  expect(await readlink(txn.current)).toBe(pointer);
+  expect(await closure()).toHaveLength(1);
+  expect(aws.desired).toBe(0);
+  expect(aws.writes).toHaveLength(before);
+  aws.api.assertScope = assertScope;
+  aws.control.wrongScope = false;
+  expect(await deployed(txn)).toMatchObject({ stackId: prior.stackId });
+  expect(phases(txn).slice(before)[0]).toBe("quiesce");
+  expect(await closure()).toHaveLength(1);
+  await expectNoReplay(txn);
+});
+
+test.each(["retained EFS", "unreadable template", "contradictory event", "contradictory nonce"] as const)(
+  "does not close an AccessDenied request with %s", async (problem) => {
+    const txn = await transaction();
+    const first = problem === "retained EFS";
+    if (!first) await deployed(txn);
+    const current = await readlink(txn.current).catch(() => undefined);
+    const phase = first ? "create" : "activate";
+    txn.aws.control.mutation = async (sent, action) => {
+      if (sent === phase) await cloudFormationFailure(action, "AccessDenied", 403);
+    };
+    expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+    const { request } = txn.aws.writes.at(-1)!;
+    const instance = (request.Tags as AwsData[] | undefined)?.find(({ Key }) => Key === "dev.eden.instance")?.Value;
+    txn.aws.control.readback = async (action, input, original) => {
+      if (problem === "retained EFS" && action === "DescribeFileSystems") {
+        return { FileSystems: [{ OwnerId: transactionConfig.account, FileSystemId: "fs-bbbbbbbb",
+          FileSystemArn: "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/fs-bbbbbbbb",
+          Tags: [{ Key: "dev.eden.instance", Value: instance }] }] };
+      }
+      if (problem === "unreadable template" && action === "GetTemplate") throw new AwsRequestFailure({ name: "AccessDenied", message: canary });
+      const output = await original();
+      if (problem === "contradictory event" && action === "DescribeStackEvents") {
+        return { ...output, StackEvents: [{
+          StackId: txn.aws.stackId, ClientRequestToken: request.ClientRequestToken, ResourceStatus: "UPDATE_IN_PROGRESS",
+          ResourceType: "AWS::CloudFormation::Stack", PhysicalResourceId: txn.aws.stackId,
+        }, ...output.StackEvents as AwsData[]] };
+      }
+      if (problem === "contradictory nonce" && action === "DescribeStacks" && input.StackName === txn.aws.names.stack) {
+        const [stack] = output.Stacks as AwsData[];
+        return { Stacks: [{ ...stack, Parameters: [{ ParameterKey: "OperationNonce", ParameterValue: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+          { ParameterKey: "DesiredCount", ParameterValue: "0" }] }] };
+      }
+      return output;
+    };
+    const before = txn.aws.writes.length;
+    const read = problem === "retained EFS" ? "DescribeFileSystems" : problem === "unreadable template" ? "GetTemplate" :
+      problem === "contradictory event" ? "DescribeStackEvents" : "DescribeStacks";
+    for (const next of ["deploy", "destroy"] as const) {
+      expect((await txn.invoke(next)).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+        message: expect.stringContaining(read) } });
+    }
+    expect(await readlink(txn.current).catch(() => undefined)).toBe(current);
+    expect(txn.aws.writes).toHaveLength(before);
+    expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"))).toEqual([]);
+    await expectNoReplay(txn);
+  },
+);
+
+test.each(["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "NODE_USE_ENV_PROXY", "NODE_USE_PROXY"])(
+  "AWS CLI refuses %s without printing its value", async (name) => {
+    const { settings } = await fixture();
+    const provider = fakeProvider({ async checkAccess() {
+      createAwsApi(transactionConfig);
+      return unexpected();
+    } });
+    vi.stubEnv(name, canary);
+    try {
+      const outcome = await jsonOutcome(["preflight", ...Object.values(settings)], provider);
+      expect(outcome.code).toBe(1);
+      expect(outcome.result).toMatchObject({ ok: false, error: {
+        code: "EVE_AWS_ACCESS_FAILED", message: expect.stringContaining(name),
+        remediation: expect.stringContaining("Unset the listed proxy variables"),
+      } });
+      expect(outcome.serialized).not.toContain(canary);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+test("refuses to switch between database paths that node-postgres interprets differently", async () => {
+  const txn = await transaction();
+  const env = join(txn.root, "runtime.input");
+  await writeFile(env, `WORKFLOW_POSTGRES_URL=${dbUrl.replace("/eden?", "/tenant%2Fblue?")}\n`);
+  await deployed(txn);
+  const before = txn.aws.writes.length;
+  const pointer = await readlink(txn.current);
+  await writeFile(env, `WORKFLOW_POSTGRES_URL=${dbUrl.replace("/eden?", "/tenant/blue?")}\n`);
+  const { result } = await txn.invoke("deploy");
+  expect(result).toMatchObject({ ok: false, error: { code: "EVE_AWS_POSTGRES_UNAVAILABLE" } });
+  expect(txn.aws.writes).toHaveLength(before);
+  expect(await readlink(txn.current)).toBe(pointer);
+});
+
+test("refuses a certificate that expires during the AWS read", async () => {
+  const txn = await transaction();
+  txn.aws.control.readback = async (action, _input, original) => {
+    const response = await original();
+    if (action !== "DescribeCertificate") return response;
+    const NotAfter = new Date(txn.aws.clock.now() + 1);
+    await txn.aws.clock.sleep(2);
+    return { ...response, Certificate: { ...response.Certificate as AwsData, NotAfter } };
+  };
+  const { result } = await txn.invoke("preflight");
+  expect(result).toMatchObject({ ok: false, error: { code: "EVE_AWS_NETWORK_INVALID" } });
+  expect(txn.aws.writes).toEqual([]);
+});
+
+test("leaves a late stack observation pending for the next command without a resend", async () => {
+  const txn = await transaction();
+  txn.aws.control.afterWrite = (phase) => {
+    if (phase !== "create") return;
+    txn.aws.control.readback = async (action, _request, original) => {
+      const reply = await original();
+      if (action === "DescribeStacks") await txn.aws.clock.sleep(15 * 60_000 + 1);
+      return reply;
+    };
+  };
+  const { result } = await txn.invoke("deploy");
+  expect(result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(phases(txn)).toEqual(["create"]);
+  expect(await txn.evidenceFiles("receipts", (path) => path.endsWith("-foundation-result.json"))).toEqual([]);
+  txn.aws.control.afterWrite = undefined;
+  txn.aws.control.readback = undefined;
+  await destroyed(txn);
+  expect(phases(txn).filter((phase) => phase === "create")).toHaveLength(1);
+});
+
+test("reports an unverified lock cleanup alongside the refused write", async () => {
+  const txn = await transaction();
+  const lock = join(txn.state, "../../locks/preview-fixture.lock");
+  txn.aws.control.mutation = async (phase, action) => {
+    if (phase !== "create") return;
+    await writeFile(lock, "changed reservation");
+    await cloudFormationFailure(action, "AccessDenied", 403);
+  };
+  const { result } = await txn.invoke("deploy");
+  expect(result).toMatchObject({ ok: false, error: {
+    code: "DEPLOY_INDETERMINATE", message: expect.stringContaining("AccessDenied"),
+    diagnostics: [expect.objectContaining({ code: "CLEANUP_UNVERIFIED", message: expect.stringContaining("operation lock") })],
+  } });
+  expect(await readFile(lock, "utf8")).toBe("changed reservation");
+  txn.aws.control.mutation = undefined;
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: false, error: { code: "EVE_DEPLOY_BUSY" } });
+  expect(phases(txn)).toEqual(["create"]);
+});
+
+test("an acknowledged job without the request's release tag cannot advance to activation", async () => {
+  const txn = await transaction();
+  txn.aws.control.mutation = async (phase, _action, request) => {
+    if (phase === "migration") request.tags = (request.tags as AwsData[]).filter(({ key }) => key !== "dev.eden.release");
+  };
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(txn.aws.desired).toBe(0);
+  expect(phases(txn)).not.toContain("activate");
+});
+
+test.each(["deploy", "destroy"] as const)("uses live predecessors for %s after a settled release's tasks age out", async (next) => {
+  const txn = await transaction();
+  const previous = await deployed(txn);
+  const replacement = txn.aws.replaceServingTask();
+  expect(replacement).not.toBe(previous.taskArn);
+  txn.aws.expireStoppedTasks();
+  const failedQuiesce = vi.fn(async (phase: string, action: string) => {
+    if (phase === "quiesce") await cloudFormationFailure(action, "AccessDenied", 403);
+  });
+  txn.aws.control.mutation = failedQuiesce;
+  const refused = await txn.invoke(next);
+  expect(refused.result).toMatchObject({ ok: false, error: {
+    code: "DEPLOY_INDETERMINATE", message: expect.stringContaining("AccessDenied"),
+  } });
+  txn.aws.control.mutation = undefined;
+  const completed = await txn.invoke(next);
+  expect(completed.result.ok, completed.serialized).toBe(true);
+  const predecessorLists = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-quiesce-request.json")))
+    .map((contents) => (JSON.parse(contents) as { fields: { predecessorTaskArns: string[] } }).fields.predecessorTaskArns);
+  expect(predecessorLists).toEqual([[replacement], [replacement]]);
+  await expectNoReplay(txn);
+});
+
+test.each((["deploy", "destroy"] as const).flatMap((next) => (["refused", "unknown"] as const).map((outcome) => [next, outcome] as const)))(
+  "keeps predecessor proof for %s after a quiesce outcome is %s", async (next, outcome) => {
+    const txn = await transaction();
+    const previous = await deployed(txn);
+    const pointer = await readlink(txn.current);
+    txn.aws.control.mutation = async (phase, action) => {
+      if (phase === "quiesce") await cloudFormationFailure(action,
+        outcome === "refused" ? "AccessDenied" : "ServiceUnavailable", outcome === "refused" ? 403 : 503);
+    };
+    expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+    const token = txn.aws.writes.at(-1)!.request.ClientRequestToken;
+    txn.aws.control.mutation = undefined;
+    const replacement = txn.aws.replaceServingTask();
+    expect(replacement).not.toBe(previous.taskArn);
+    txn.aws.expireStoppedTasks();
+    const writes = txn.aws.writes.length;
+    const recovered = await txn.invoke(next);
+    if (outcome === "refused") {
+      expect(recovered.result.ok, recovered.serialized).toBe(true);
+      const [closed] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"));
+      expect(JSON.parse(closed!)).toMatchObject({ action: "UpdateStack", requestToken: token });
+      const predecessors = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-quiesce-request.json")))
+        .map((text) => JSON.parse(text) as { requestToken: string; fields: { predecessorTaskArns: string[] } });
+      expect(predecessors).toHaveLength(2);
+      expect(predecessors.find((request) => request.requestToken === token)?.fields.predecessorTaskArns).toEqual([previous.taskArn]);
+      expect(predecessors.find((request) => request.requestToken !== token)?.fields.predecessorTaskArns).toEqual([replacement]);
+      expect(txn.aws.writes[writes]!.request.ClientRequestToken).not.toBe(token);
+      await expectNoReplay(txn);
+    } else {
+      expect(recovered.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+      expect(txn.aws.writes).toHaveLength(writes);
+      expect(await readlink(txn.current)).toBe(pointer);
+      expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"))).toEqual([]);
+    }
+  },
+);
+
+test("names the failed stack policy read without echoing AWS diagnostics", async () => {
+  const txn = await transaction();
+  const { stackId } = await deployed(txn);
+  const pointer = await readlink(txn.current);
+  const revive = dieAfter(txn, "quiesce");
+  expect((await txn.invoke("deploy")).result.ok).toBe(false);
+  revive();
+  const before = txn.aws.writes.length;
+  const canary = "private policy read diagnostic";
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action === "GetStackPolicy") throw new AwsRequestFailure({ name: "AccessDenied", message: canary });
+    return original();
+  };
+  const refused = await txn.invoke("destroy");
+  expect(refused.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: `AWS reconciliation could not prove GetStackPolicy for ${stackId}.` } });
+  expect(refused.serialized).not.toContain(canary);
+  expect(await readlink(txn.current)).toBe(pointer);
+  expect(txn.aws.writes).toHaveLength(before);
+});
+
+test.each(["BatchDeleteImage", "DeleteStack"] as const)("reconciles a landed %s without sending it again", async (phase) => {
+  const txn = await transaction();
+  const previous = await deployed(txn);
+  const oldPointer = await readlink(txn.current);
+  const revive = dieAfter(txn, phase);
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: false, status: phase === "DeleteStack" ? "indeterminate" : "failed" });
+  expect(await readlink(txn.current)).toBe(oldPointer);
+  revive();
+  const start = txn.aws.writes.length;
+  await destroyed(txn, phase === "DeleteStack" ? "absent" : "destroyed");
+  expect(phases(txn).slice(start)).toEqual(phase === "DeleteStack" ? [] : ["quiesce", "DeleteStack"]);
+  const [tombstone] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/tombstone.json"));
+  expect(JSON.parse(tombstone!)).toMatchObject({ stackId: previous.stackId });
+  if (phase === "DeleteStack") {
+    await symlink(oldPointer, txn.current);
+    await destroyed(txn, "absent");
+  }
+  await expectNoReplay(txn);
+});
+
+test("does not accept a tombstone missing a recorded deleted resource", async () => {
+  const txn = await transaction();
+  await deployed(txn);
+  await destroyed(txn);
+  const [raw] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/tombstone.json"));
+  const tombstone = JSON.parse(raw!) as { deleted: { kind: string }[] };
+  const destroy = (await txn.evidenceFiles("terminal", (path) => path.endsWith("/intent.json")))
+    .map((text) => JSON.parse(text) as { operation: string; generationId: string })
+    .find(({ operation }) => operation === "destroy")!;
+  const pointer = join(txn.state, "generations", destroy.generationId, "tombstone.json");
+  await writeFile(pointer, `${JSON.stringify({ ...tombstone, deleted: tombstone.deleted.filter(({ kind }) => kind !== "AWS::SecretsManager::Secret") }, null, 2)}\n`);
+  const before = txn.aws.writes.length;
+  const refused = await txn.invoke("destroy");
+  expect(refused.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN",
+    message: expect.stringContaining("does not agree with the proved delete inventory") } });
+  expect(txn.aws.writes).toHaveLength(before);
+});
+
+test("never re-points CURRENT to an unlinked promotion", async () => {
+  const txn = await transaction();
+  const first = await deployed(txn);
+  const before = await readlink(txn.current);
+  await unlink(txn.current);
+  await expectPending(txn);
+  const start = txn.aws.writes.length;
+  txn.aws.control.mutation = async () => {
+    await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+    txn.aws.control.mutation = undefined;
+  };
+  expect(await deployed(txn)).toMatchObject({ stackId: first.stackId, taskDefinitionArn: expect.not.stringContaining(first.taskDefinitionArn) });
+  expect(phases(txn).slice(start)[0]).toBe("quiesce");
+  expect(await readlink(txn.current)).not.toBe(before);
+  await expectNoReplay(txn);
+});
+
+test("leaves a dead process's reservation intact", async () => {
+  const txn = await transaction();
+  const lock = join(txn.state, "../../locks/preview-fixture.lock");
+  const reservation = '{"schemaVersion":1,"target":"aws","operation":"deploy","operationNonce":"11111111-1111-4111-8111-111111111111","pid":2147483647}\n';
+  await mkdir(dirname(lock), { recursive: true });
+  await writeFile(lock, reservation, { flag: "wx" });
+  for (const command of ["deploy", "destroy"] as const) {
+    expect((await txn.invoke(command)).result).toMatchObject({
+      ok: false, error: { code: "EVE_DEPLOY_BUSY", remediation: expect.stringContaining("do not steal") },
+    });
+  }
+  expect(await readFile(lock, "utf8")).toBe(reservation);
+  expect(txn.aws.writes).toEqual([]);
+});
+
+test("deploys and destroys two independent births under one selector", async () => {
+  const txn = await transaction();
+  const first = await deployed(txn);
+  const firstRetained = await destroyed(txn);
+  const second = await deployed(txn);
+  const secondRetained = await destroyed(txn);
+  const [a, b] = txn.aws.births;
+  expect(a!.instance).not.toBe(b!.instance);
+  expect(second.stackId).not.toBe(first.stackId);
+  expect(first.taskArn).toContain(a!.instance);
+  expect(second.taskArn).toContain(b!.instance);
+  expect(second.taskDefinitionArn).toContain(b!.instance);
+  expect(firstRetained).toEqual(expect.arrayContaining([a!.fileSystemId, a!.logGroupName]));
+  expect(secondRetained).toEqual(expect.arrayContaining([b!.fileSystemId, b!.logGroupName]));
+  expect(secondRetained).not.toContain(a!.fileSystemId);
+  expect(secondRetained).not.toContain(a!.logGroupName);
+  expect(a!.logGroupName).toContain(a!.instance);
+  expect(b!.logGroupName).toContain(b!.instance);
+  const { FileSystems } = await txn.aws.api.read("DescribeFileSystems", {});
+  expect(FileSystems).toEqual(expect.arrayContaining([a, b].map((birth) => expect.objectContaining({ FileSystemId: birth!.fileSystemId }))));
+  for (const birth of [a, b]) {
+    expect(await txn.aws.api.read("DescribeLogGroups", { logGroupNamePrefix: birth!.logGroupName }))
+      .toMatchObject({ logGroups: [{ logGroupName: birth!.logGroupName }] });
+  }
+  expect(txn.aws.writes.filter(({ phase }) => phase === "DeleteStack").map(({ request }) => request.StackName)).toEqual([first.stackId, second.stackId]);
+  expect(await destroyed(txn, "absent")).toEqual(secondRetained);
+  await expectNoReplay(txn);
+});
