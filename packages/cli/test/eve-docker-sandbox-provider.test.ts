@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -21,7 +21,6 @@ import { readSandboxHistory } from "../src/eve-docker-sandbox-state.js";
 import { dockerLayout, dockerProjectId } from "../src/eve-docker-state.js";
 import type { EveProjectBuildCandidate } from "../src/eve-packaging.js";
 import { readEveRuntimeConfig } from "../src/eve-runtime-config.js";
-import { eveTargetStateWriter } from "../src/eve-target-state.js";
 import type { EveCliExecutionRequest } from "../src/eve.js";
 
 const seams = vi.hoisted(() => ({
@@ -30,6 +29,11 @@ const seams = vi.hoisted(() => ({
   clearRefused: false,
   retirementUnavailable: false,
   syncDeniedPath: "",
+  syncDeniedWhen: null as (() => boolean) | null,
+  appCreateRefused: false,
+  unreceiptedApp: false,
+  helperCreateRefused: false,
+  helperVolumeRemoveRefused: false,
   ledgerCreateRefused: false,
   unreceiptedLedger: false,
   reservationReleaseRefused: false,
@@ -49,7 +53,7 @@ vi.mock("node:fs/promises", async (original) => {
       const handle = await actual.open(...args);
       const sync = handle.sync.bind(handle);
       handle.sync = async () => {
-        if (args[0] === seams.syncDeniedPath) throw new Error("The fixture parent directory cannot be synchronized.");
+        if (args[0] === seams.syncDeniedPath && (seams.syncDeniedWhen?.() ?? true)) throw new Error("The fixture parent directory cannot be synchronized.");
         return sync();
       };
       return handle;
@@ -132,6 +136,11 @@ afterEach(async () => {
   seams.clearRefused = false;
   seams.retirementUnavailable = false;
   seams.syncDeniedPath = "";
+  seams.syncDeniedWhen = null;
+  seams.appCreateRefused = false;
+  seams.unreceiptedApp = false;
+  seams.helperCreateRefused = false;
+  seams.helperVolumeRemoveRefused = false;
   seams.ledgerCreateRefused = false;
   seams.unreceiptedLedger = false;
   seams.reservationReleaseRefused = false;
@@ -181,8 +190,11 @@ function fakeEngine(socket: string, brokerPath: string) {
       const labels = Object.fromEntries(valuesFor(args, "--label").map((entry) => { const split = entry.indexOf("="); return [entry.slice(0, split), entry.slice(split + 1)]; }));
       if (args[0] === "network" && args[1] === "create") {
         const id = (serial++).toString(16).padStart(64, "0");
-        objects.network.set(id, { Id: id, Name: args.at(-1), Driver: "bridge", Scope: "local", Internal: args.includes("--internal"), Attachable: false,
-          Ingress: false, EnableIPv6: false, Options: {}, Labels: labels, IPAM: { Config: [{ Gateway: "172.28.0.1" }] } });
+        if (!seams.appCreateRefused || labels["dev.eden.role"] !== "network" || seams.unreceiptedApp) {
+          objects.network.set(id, { Id: id, Name: args.at(-1), Driver: "bridge", Scope: "local", Internal: args.includes("--internal"), Attachable: false,
+            Ingress: false, EnableIPv6: false, Options: {}, Labels: labels, IPAM: { Config: [{ Gateway: "172.28.0.1" }] } });
+        }
+        if (seams.appCreateRefused && labels["dev.eden.role"] === "network") throw new Error("The fixture lost the app network create reply.");
         return id;
       }
       if (args[0] === "volume" && args[1] === "create") {
@@ -195,6 +207,7 @@ function fakeEngine(socket: string, brokerPath: string) {
         return name;
       }
       if (args[0] === "create") {
+        if (seams.helperCreateRefused && labels["dev.eden.probe-job"] === "sandbox-disk") throw new Error("The fixture refused the capacity helper create.");
         const id = (serial++).toString(16).padStart(64, "0");
         const name = valueFor(args, "--name")!;
         const imageIndex = args.findIndex((arg) => arg.startsWith("sha256:"));
@@ -242,6 +255,7 @@ function fakeEngine(socket: string, brokerPath: string) {
       else if (args[1] === "rm") {
         const kind = args[0] as "network" | "volume" | "image";
         const item = find(kind, args.at(-1)!.replace(/:latest$/u, ""));
+        if (seams.helperVolumeRemoveRefused && item?.Labels?.["dev.eden.probe-job"] === "sandbox-disk-volume") throw new Error("The fixture refused the scratch volume removal.");
         if (item !== undefined) objects[kind].delete(kind === "volume" ? item.Name : item.Id);
       } else throw new Error("Unsupported fixture mutation");
       return "";
@@ -356,6 +370,20 @@ async function nextGeneration(fixture: Fixture, generationId: string, image = st
   fixture.runtimeImageId = `sha256:${hash(generationId)}`;
   fixture.objects.image.set(fixture.runtimeImageId, { ...image, Id: fixture.runtimeImageId,
     Config: { ...image.Config, Labels: { "eden.eve.generation": generationId } } });
+}
+
+async function delayBrokerAdmin(fixture: Fixture, failures: number) {
+  const path = join(fixture.bin, "docker");
+  const source = await readFile(path, "utf8");
+  const marker = '  const state = JSON.parse(readFileSync(statePath, "utf8"));';
+  expect(source).toContain(marker);
+  writeFileSync(path, source.replace(marker, `${marker}
+  if (operation === "status" && state.epoch === 1 && (state.readyAttempts ?? 0) < ${failures}) {
+    state.readyAttempts = (state.readyAttempts ?? 0) + 1;
+    writeFileSync(statePath, JSON.stringify(state));
+    emit({ error: { code: "EVE_DOCKER_SANDBOX_INDETERMINATE", message: "The fixture admin socket is not ready.", remediation: "Wait for the fixture listener." } });
+    process.exit(1);
+  }`));
 }
 
 async function preparation(fixture: Fixture) {
@@ -530,20 +558,20 @@ describe("integrated Docker sandbox provider transaction", () => {
 
   test("keeps the fenced candidate indeterminate when CURRENT is visible but its directory sync failed", async () => {
     const fixture = await setup();
-    const promote = fixture.writer.promote.bind(fixture.writer);
-    let denied = false;
-    fixture.writer.promote = async () => {
-      await promote();
-      seams.syncDeniedPath = fixture.layout.targetRoot;
-      denied = true;
-      throw Object.assign(new Error("The fixture directory could not be synchronized after the rename."), { code: "EIO" });
+    let denied = 0;
+    seams.syncDeniedPath = fixture.layout.targetRoot;
+    seams.syncDeniedWhen = () => {
+      if (!existsSync(join(fixture.layout.targetRoot, "CURRENT"))) return false;
+      denied += 1;
+      return true;
     };
     await expect(apply(fixture)).rejects.toMatchObject({
       code: "DEPLOY_INDETERMINATE",
       remediation: expect.stringContaining("transaction-driver.mjs destroy"),
     });
     seams.syncDeniedPath = "";
-    expect(denied).toBe(true);
+    seams.syncDeniedWhen = null;
+    expect(denied).toBe(1);
     const current = await readSandboxHistory(fixture.layout, fixture.request, ENGINE);
     expect(current.current?.intent.generationId).toBe(GENERATION);
     expect(JSON.parse(readFileSync(fixture.brokerPath, "utf8"))).toMatchObject({ epoch: 4, admission: "fenced", reconciled: true });
@@ -589,6 +617,41 @@ describe("integrated Docker sandbox provider transaction", () => {
     expect(JSON.parse(readFileSync(fixture.brokerPath, "utf8"))).toMatchObject({ admission: "open" });
     expect(await destroy(fixture)).toMatchObject({ ok: true, status: "destroyed" });
   });
+
+  test("waits for a started replacement broker's admin socket without restarting the quiesced predecessor", async () => {
+    const fixture = await setup();
+    expect((await apply(fixture)).failure).toBeUndefined();
+    const predecessor = (await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current!;
+    const generation = `docker-${"b".repeat(32)}`;
+    await nextGeneration(fixture, generation);
+    await delayBrokerAdmin(fixture, 3);
+    const outcome = await apply(fixture);
+    expect(outcome.failure).toBeUndefined();
+    expect(JSON.parse(readFileSync(fixture.brokerPath, "utf8"))).toMatchObject({ readyAttempts: 3, epoch: 5, admission: "open", reconciled: true });
+    expect(fixture.find("container", predecessor.service!.id)).toBeUndefined();
+    expect([...fixture.objects.container.values()].map((container) => ({
+      role: container.Config.Labels["dev.eden.role"], running: container.State.Running, restart: container.HostConfig.RestartPolicy.Name,
+    })).sort((a, b) => a.role.localeCompare(b.role))).toEqual([
+      { role: "broker", running: true, restart: "unless-stopped" }, { role: "service", running: true, restart: "unless-stopped" },
+    ]);
+    expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current?.intent.generationId).toBe(generation);
+  });
+
+  test("ends the broker readiness wait at its bound and leaves the quiesced predecessor stopped, never restarted", async () => {
+    const fixture = await setup();
+    expect((await apply(fixture)).failure).toBeUndefined();
+    const predecessor = (await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current!;
+    await nextGeneration(fixture, `docker-${"b".repeat(32)}`);
+    await delayBrokerAdmin(fixture, Infinity);
+    await expect(apply(fixture)).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE", remediation: expect.stringContaining("transaction-driver.mjs destroy") });
+    expect(JSON.parse(readFileSync(fixture.brokerPath, "utf8")).readyAttempts).toBeGreaterThanOrEqual(2);
+    expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current?.intent.generationId).toBe(GENERATION);
+    expect(fixture.find("container", predecessor.service!.id)).toMatchObject({ State: { Running: false }, HostConfig: { RestartPolicy: { Name: "no" } } });
+    expect(fixture.find("container", predecessor.resources.broker!.id)).toBeUndefined();
+    expect([...fixture.objects.container.values()].map((container) => container.Config.Labels["dev.eden.role"]).sort()).toEqual(["broker", "service"]);
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "destroyed" });
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
+  }, 30_000);
 
   test.each([300, 500])("refuses the %i-variable update that would outgrow the destroy budget before anything changes, keeping the last accepted deployment destroyable", async (count) => {
     const environment = Array.from({ length: count }, (_, index) => `MODEL_${index}_${"A".repeat(240)}=x\n`).join("");
@@ -698,6 +761,80 @@ describe("integrated Docker sandbox provider transaction", () => {
     expect(outcome.serialized.includes(APP_SECRET) || (await evidence(fixture.layout.targetRoot)).includes(APP_SECRET)).toBe(false);
   });
 
+  test.each([false, true])("destroys a first deploy that stopped at its first fixed-object create without adopting an unreceipted object (unreceipted: %s)", async (unreceipted) => {
+    const fixture = await setup();
+    const runtime = structuredClone(fixture.find("image", IMAGE));
+    seams.appCreateRefused = true;
+    seams.unreceiptedApp = unreceipted;
+    await expect(apply(fixture)).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE" });
+    seams.appCreateRefused = false;
+    seams.unreceiptedApp = false;
+    const partial = (await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).records[0]!;
+    expect([partial.destroyed, partial.service, Object.keys(partial.resources)]).toEqual([false, undefined, []]);
+    expect(partial.images.map((image) => image.spec.role)).toEqual(["worker-image", "broker-image"]);
+    const files = await readdir(partial.root);
+    expect(files).toContain("app-intent.json");
+    expect(files).not.toContain("app-created.json");
+    expect([...fixture.objects.container.values(), ...fixture.objects.volume.values()]).toEqual([]);
+    expect([...fixture.objects.network.values()]).toHaveLength(unreceipted ? 1 : 0);
+    const checks: Parameters<typeof destroySandboxTarget>[0]["checks"] = [];
+    const destroy = async () => destroySandboxTarget({ request: { ...fixture.request, command: "destroy" }, engine: fixture.engine,
+      history: await readSandboxHistory(fixture.layout, fixture.request, ENGINE), checks, warnings: [] });
+    if (unreceipted) {
+      const before = resources(fixture);
+      const commands = structuredClone(fixture.argv);
+      await expect(destroy()).rejects.toMatchObject({ code: "EVE_DOCKER_OWNERSHIP_UNPROVEN", message: "A planned sandbox object exists without a full local creation receipt." });
+      expect(resources(fixture)).toEqual(before);
+      expect(fixture.argv).toEqual(commands);
+      expect(await sandboxJournalEntries(fixture.layout, "destroys")).toEqual([]);
+      fixture.objects.network.clear();
+    }
+    expect(await destroy()).toMatchObject({ command: "eden destroy", ok: true, status: "destroyed", retainedImages: [] });
+    expect(checks).toEqual([expect.objectContaining({ id: "DOCKER-OWNERSHIP", status: "passed", message: expect.stringContaining("no ledger was ever created") })]);
+    expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).records.map((record) => record.destroyed)).toEqual([true]);
+    expect([IMAGE, ...partial.images.map((image) => image.id)].some((id) => fixture.find("image", id) !== undefined)).toBe(false);
+    expect(await destroy()).toMatchObject({ ok: true, status: "absent", retainedImages: [] });
+    await nextGeneration(fixture, `docker-${"b".repeat(32)}`, runtime);
+    expect((await apply(fixture)).failure).toBeUndefined();
+  });
+
+  test.each([false, true])("destroys a first deploy that stopped after its capacity-volume receipt without adopting an unreceipted volume (unreceipted: %s)", async (unreceipted) => {
+    const fixture = await setup();
+    const runtime = structuredClone(fixture.find("image", IMAGE));
+    seams.helperCreateRefused = true;
+    seams.helperVolumeRemoveRefused = true;
+    await expect(apply(fixture)).rejects.toMatchObject({ code: "CLEANUP_UNVERIFIED", message: "The exact sandbox resource was not verified absent after removal." });
+    seams.helperCreateRefused = false;
+    seams.helperVolumeRemoveRefused = false;
+    const partial = (await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).records[0]!;
+    const [volume] = [...fixture.objects.volume.values()];
+    expect([volume.Labels["dev.eden.probe-job"], Object.keys(partial.resources), partial.service]).toEqual(["sandbox-disk-volume", [], undefined]);
+    expect([...fixture.objects.container.values(), ...fixture.objects.network.values()]).toEqual([]);
+    const files = await readdir(partial.root);
+    expect(files).toEqual(expect.arrayContaining(["capacity-volume-intent.json", "capacity-volume-created.json", "capacity-volume-remove-intent.json", "capacity-helper-intent.json"]));
+    expect(files).not.toContain("capacity-volume-remove-verified.json");
+    expect(files).not.toContain("capacity-helper-created.json");
+    if (unreceipted) await unlink(join(partial.root, "capacity-volume-created.json"));
+    const checks: Parameters<typeof destroySandboxTarget>[0]["checks"] = [];
+    const destroy = async () => destroySandboxTarget({ request: { ...fixture.request, command: "destroy" }, engine: fixture.engine,
+      history: await readSandboxHistory(fixture.layout, fixture.request, ENGINE), checks, warnings: [] });
+    if (unreceipted) {
+      const before = resources(fixture);
+      const commands = structuredClone(fixture.argv);
+      await expect(destroy()).rejects.toMatchObject({ code: "EVE_DOCKER_OWNERSHIP_UNPROVEN", message: "An auxiliary sandbox object has no full creation receipt." });
+      expect(resources(fixture)).toEqual(before);
+      expect(fixture.argv).toEqual(commands);
+      expect(await sandboxJournalEntries(fixture.layout, "destroys")).toEqual([]);
+      fixture.objects.volume.delete(volume.Name);
+    }
+    expect(await destroy()).toMatchObject({ command: "eden destroy", ok: true, status: "destroyed", retainedImages: [] });
+    expect([...fixture.objects.volume.values()]).toEqual([]);
+    expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).records.map((record) => record.destroyed)).toEqual([true]);
+    expect(await destroy()).toMatchObject({ ok: true, status: "absent", retainedImages: [] });
+    await nextGeneration(fixture, `docker-${"b".repeat(32)}`, runtime);
+    expect((await apply(fixture)).failure).toBeUndefined();
+  });
+
   test("refuses an existing reservation without opening a destroy journal and succeeds once it is resolved", async () => {
     const fixture = await setup();
     expect((await apply(fixture)).failure).toBeUndefined();
@@ -734,6 +871,36 @@ describe("integrated Docker sandbox provider transaction", () => {
     expect(await readdir(root!)).toEqual(expect.arrayContaining(["current-clear-verified.json", "finished.json"]));
     expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).pointer).toBeUndefined();
     expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
+  });
+
+  test("completes the CURRENT clear protocol and its directory sync before finishing a destroy retry", async () => {
+    const fixture = await setup();
+    expect((await apply(fixture)).failure).toBeUndefined();
+    seams.syncDeniedPath = fixture.layout.targetRoot;
+    seams.syncDeniedWhen = () => !existsSync(join(fixture.layout.targetRoot, "CURRENT"));
+    await expect(destroy(fixture)).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE", remediation: expect.stringContaining("transaction-driver.mjs destroy") });
+    const [root] = await sandboxJournalEntries(fixture.layout, "destroys");
+    expect(root).toBeDefined();
+    expect(await readdir(root!)).toContain("current-clear-intent.json");
+    expect(await readdir(root!)).not.toContain("current-clear-verified.json");
+    expect(await readdir(root!)).not.toContain("finished.json");
+    let history = await readSandboxHistory(fixture.layout, fixture.request, ENGINE);
+    expect([history.pointer, history.records.map((record) => record.destroyed)]).toEqual([undefined, [true]]);
+    const images = history.records.flatMap((record) => [record.intent.imageId, ...record.images.map((image) => image.id)]);
+    const before = resources(fixture);
+    await expect(destroy(fixture)).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE", remediation: expect.stringContaining("transaction-driver.mjs destroy") });
+    expect(await readdir(root!)).not.toContain("finished.json");
+    expect(await readdir(root!)).not.toContain("current-clear-verified.json");
+    expect(resources(fixture)).toEqual(before);
+    expect(images.some((id) => fixture.find("image", id) === undefined)).toBe(false);
+    seams.syncDeniedPath = "";
+    seams.syncDeniedWhen = null;
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent", retainedImages: [] });
+    expect(await readdir(root!)).toEqual(expect.arrayContaining(["current-clear-verified.json", "finished.json"]));
+    history = await readSandboxHistory(fixture.layout, fixture.request, ENGINE);
+    expect([history.pointer, history.records.map((record) => record.destroyed)]).toEqual([undefined, [true]]);
+    expect(images.some((id) => fixture.find("image", id) !== undefined)).toBe(false);
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent", retainedImages: [] });
   });
 
   test.each([false, true])("scopes partial fresh-instance destroy to its own ledger evidence (unreceipted birth: %s)", async (unreceipted) => {
@@ -816,50 +983,40 @@ describe("integrated Docker sandbox provider transaction", () => {
       Config: { ...structuredClone(fixture.find("image", IMAGE).Config), Labels: { "eden.eve.generation": "unrelated" } } };
     fixture.objects.image.set(unrelatedId, unrelated);
     const identity = { projectId: record.intent.projectId, environment: record.intent.environment, name: record.intent.name, instance: record.intent.instance };
-    const mutation = "9".repeat(32);
-    const generations = [record.intent.generationId];
-    const fixed = [record.service, ...Object.values(record.resources)].filter((receipt): receipt is SandboxResourceReceipt => receipt !== undefined);
-    const { writer } = await createSandboxJournal(fixture.layout, "destroys", mutation, {
-      schemaVersion: 2, operation: "destroy", status: "intent", engineId: ENGINE, identity, mutation, pointer: deployed.pointer, generations,
-    });
-    const inventory = { version: 1, engineId: ENGINE, identity, mutation, pointer: deployed.pointer, generations, snapshotDigest: null, fixed, sessions: [] };
-    await sandboxEvidence(writer, "inventory", inventory);
     const ops = sandboxResourceOperations(fixture.engine);
-    for (const kind of ["container", "network", "volume"] as const) {
-      for (const receipt of fixed.filter((value) => value.spec.kind === kind)) {
-        if (kind === "container") {
-          await ops.setRestart(receipt, "no");
-          await ops.stop(receipt);
-        }
-        const intent = { version: 1, status: "intent", engineId: ENGINE, subject: receipt };
-        await sandboxEvidence(writer, `object-${receipt.specDigest}-remove-intent`, intent);
-        await ops.remove(receipt);
-        expect(await ops.inspect(receipt)).toBeUndefined();
-        await sandboxEvidence(writer, `object-${receipt.specDigest}-remove-verified`, {
-          version: 1, status: "verified", engineId: ENGINE, intentDigest: hash(JSON.stringify(intent)),
-          value: { absent: true, id: receipt.id, specDigest: receipt.specDigest },
-        });
-      }
-    }
-    await sandboxEvidence(fixture.writer, "destroyed", { status: "destroyed", instance: identity.instance, mutation, inventoryDigest: hash(JSON.stringify(inventory)) });
-    expect(await eveTargetStateWriter(fixture.layout).clear(deployed.pointer, true)).toBe("ok");
-    await sandboxEvidence(writer, "finished", { status: "destroyed", mutation });
+    seams.retirementUnavailable = true;
+    await expect(destroy(fixture)).rejects.toThrow("The fixture image read is unavailable.");
+    seams.retirementUnavailable = false;
+    const [root] = await sandboxJournalEntries(fixture.layout, "destroys");
+    expect(root).toBeDefined();
+    expect(await readdir(root!)).not.toContain("finished.json");
+    const sealed = JSON.parse(await readFile(join(root!, "inventory.json"), "utf8"));
+    const fixed = [record.service, ...Object.values(record.resources)].filter((receipt): receipt is SandboxResourceReceipt => receipt !== undefined);
+    expect(sealed).toMatchObject({ identity, mutation: sealed.mutation, pointer: deployed.pointer, generations: [record.intent.generationId], sessions: [] });
+    expect(sealed.snapshotDigest).toMatch(/^[a-f0-9]{64}$/u);
+    expect(sealed.fixed.map((receipt: SandboxResourceReceipt) => `${receipt.spec.kind}:${receipt.spec.name}`).sort())
+      .toEqual(fixed.map((receipt) => `${receipt.spec.kind}:${receipt.spec.name}`).sort());
+    const snapshot = await readFile(join(root!, "ledger-snapshot.ndjson"));
+    const rows = snapshot.toString("utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(rows.at(-1)).toEqual({ type: "complete", records: 2 });
+    expect(rows.filter((row) => row.type === "session").map((row) => [row.row.phase, row.row.volume, row.row.worker.stage]))
+      .toEqual([["ended", "removed", "removed"], ["ended", "removed", "removed"]]);
+    expect(createHash("sha256").update(snapshot).digest("hex")).toBe(sealed.snapshotDigest);
     const history = await readSandboxHistory(fixture.layout, fixture.request, ENGINE);
     expect(history.pointer).toBeUndefined();
     expect(history.records.map((value) => value.destroyed)).toEqual([true]);
     expect(await ops.inventory(identity)).toEqual({ containers: [], networks: [], volumes: [] });
     expect([record.intent.imageId, ...record.images.map((image) => image.id)].every((id) => fixture.find("image", id) !== undefined)).toBe(true);
+    expect(await destroy(fixture)).toMatchObject({ command: "eden destroy", ok: true, status: "absent", retainedImages: [{ id: shared.id, reason: "shared" }] });
+    expect(JSON.parse(await readFile(join(root!, "finished.json"), "utf8"))).toMatchObject({ status: "destroyed", mutation: sealed.mutation });
     const files = await evidence(fixture.layout.targetRoot);
-    const destroy = async () => destroySandboxTarget({ request: { ...fixture.request, command: "destroy" }, engine: fixture.engine,
-      history: await readSandboxHistory(fixture.layout, fixture.request, ENGINE), checks: [], warnings: [] });
-    expect(await destroy()).toMatchObject({ command: "eden destroy", ok: true, status: "absent", retainedImages: [{ id: shared.id, reason: "shared" }] });
     expect(fixture.find("image", record.intent.imageId)).toBeUndefined();
     expect(fixture.find("image", retired.id)).toBeUndefined();
     expect(fixture.find("image", shared.id)).toEqual(retained);
     expect(fixture.find("image", unrelatedId)).toEqual(unrelated);
     expect([...fixture.objects.image.keys()].sort()).toEqual([shared.id, unrelatedId].sort());
     expect(await evidence(fixture.layout.targetRoot)).toBe(files);
-    expect(await destroy()).toMatchObject({ ok: true, status: "absent", retainedImages: [{ id: shared.id, reason: "shared" }] });
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent", retainedImages: [{ id: shared.id, reason: "shared" }] });
     expect(await ops.inventory(identity)).toEqual({ containers: [], networks: [], volumes: [] });
   });
 });
