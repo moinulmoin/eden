@@ -580,7 +580,8 @@ describe("integrated Docker sandbox provider transaction", () => {
     const fixture = await setup();
     expect((await apply(fixture)).failure).toBeUndefined();
     seams.pointerReadErrorCode = join(fixture.layout.targetRoot, "CURRENT");
-    await expect(destroy(fixture)).rejects.toThrow("The fixture pointer cannot be read.");
+    await expect(destroy(fixture)).rejects.toMatchObject({ code: "EVE_DOCKER_OWNERSHIP_UNPROVEN",
+      message: "The Docker sandbox CURRENT pointer could not be read; absence is unproved." });
     seams.pointerReadErrorCode = "";
     expect(await sandboxJournalEntries(fixture.layout, "destroys")).toEqual([]);
     const history = await readSandboxHistory(fixture.layout, fixture.request, ENGINE);
