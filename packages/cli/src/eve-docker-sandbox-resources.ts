@@ -453,12 +453,12 @@ export function sandboxReservationSpec(input: SandboxContainerInput & { readonly
 }
 
 const CONTAINER_FIELDS = [
-  "Id", "Name", "Image", "Config.Labels", "State.Running", "State.ExitCode", "HostConfig.RestartPolicy.Name",
+  "ID", "Name", "Image", "Config.Labels", "State.Running", "State.ExitCode", "HostConfig.RestartPolicy.Name",
   "Mounts", "HostConfig.Mounts", "HostConfig.NetworkMode", "NetworkSettings.Networks", "HostConfig.PortBindings", "NetworkSettings.Ports",
   "HostConfig.Privileged", "HostConfig.Devices", "HostConfig.DeviceRequests", "HostConfig.PidMode", "Config.Entrypoint", "Config.Cmd",
   "Config.User", "Config.WorkingDir", "HostConfig.ReadonlyRootfs", "HostConfig.CapAdd", "HostConfig.CapDrop", "HostConfig.SecurityOpt",
   "HostConfig.Binds", "HostConfig.VolumesFrom", "HostConfig.Tmpfs", "HostConfig.ExtraHosts", "HostConfig.PublishAllPorts",
-  "HostConfig.IpcMode", "HostConfig.CgroupnsMode", "HostConfig.NanoCpus", "HostConfig.Memory", "HostConfig.MemorySwap", "HostConfig.PidsLimit", "HostConfig.Init",
+  "HostConfig.IpcMode", "HostConfig.CgroupnsMode", "HostConfig.NanoCPUs", "HostConfig.Memory", "HostConfig.MemorySwap", "HostConfig.PidsLimit", "HostConfig.Init",
 ] as const;
 type ContainerView = Record<typeof CONTAINER_FIELDS[number], unknown>;
 const empty = (value: unknown) => value === null || value === undefined || (Array.isArray(value) ? value.length === 0 : typeof value === "object" && Object.keys(value).length === 0);
@@ -516,7 +516,7 @@ async function verifyContainer(engine: DockerEngine, spec: SandboxContainerSpec,
   const entry = containerEntry(spec, image);
   const running = actual["State.Running"];
   const restart = actual["HostConfig.RestartPolicy.Name"];
-  check(actual.Id === id && actual.Name === `/${spec.name}` && actual.Image === spec.imageId && sameLabels(spec.labels, actual["Config.Labels"]) &&
+  check(actual.ID === id && actual.Name === `/${spec.name}` && actual.Image === spec.imageId && sameLabels(spec.labels, actual["Config.Labels"]) &&
     typeof running === "boolean" && ["no", "unless-stopped"].includes(String(restart)) &&
     (restart === "no" || ["broker", "service"].includes(spec.role)) &&
     (spec.role !== "reservation" || running === false) &&
@@ -528,7 +528,7 @@ async function verifyContainer(engine: DockerEngine, spec: SandboxContainerSpec,
     empty(actual["HostConfig.Binds"]) && empty(actual["HostConfig.VolumesFrom"]) && empty(actual["HostConfig.Tmpfs"]) &&
     actual["HostConfig.PublishAllPorts"] === false && actual["HostConfig.ReadonlyRootfs"] === ["proxy", "helper", "reservation"].includes(spec.role) &&
     actual["HostConfig.IpcMode"] === "private" && actual["HostConfig.CgroupnsMode"] === "private" &&
-    actual["HostConfig.NanoCpus"] === 0 && actual["HostConfig.Memory"] === 0 && actual["HostConfig.MemorySwap"] === 0 &&
+    actual["HostConfig.NanoCPUs"] === 0 && actual["HostConfig.Memory"] === 0 && actual["HostConfig.MemorySwap"] === 0 &&
     (actual["HostConfig.PidsLimit"] === null || actual["HostConfig.PidsLimit"] === 0) &&
     (actual["HostConfig.Init"] === null || actual["HostConfig.Init"] === false));
   const requested = spec.role === "service" ? { "8080/tcp": [{ HostIp: "127.0.0.1", HostPort: String(spec.port) }] } : {};
@@ -605,7 +605,7 @@ async function inspectResource(engine: DockerEngine, receipt: SandboxResourceRec
     const named = await containerView(engine, spec.name);
     const exact = await containerView(engine, id);
     if (named === undefined && exact === undefined) { await engine.assertPinned(); return undefined; }
-    check(named?.Id === id && exact !== undefined);
+    check(named?.ID === id && exact !== undefined);
     state = await verifyContainer(engine, spec, id, exact);
   } else if (spec.kind === "network") {
     const fields = ["Id", "Name", "Driver", "Scope", "Internal", "Attachable", "Ingress", "EnableIPv6", "Options", "Labels"];

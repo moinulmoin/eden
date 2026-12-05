@@ -127,6 +127,20 @@ const SERVICE_ENTRY = ["./node_modules/.bin/eve", "start", "--host", "0.0.0.0", 
 const cleanups: (() => Promise<unknown>)[] = [];
 const valuesFor = (args: readonly string[], flag: string) => args.flatMap((value, index) => value === flag ? [args[index + 1]!] : []);
 const valueFor = (args: readonly string[], flag: string) => valuesFor(args, flag)[0];
+// Docker evaluates an inspect template against its typed document; one segment that is not a Go
+// field name sends the whole template to the raw JSON, where an omitted key is an error.
+const JSON_ONLY: Readonly<Record<string, string>> = { Id: "ID", NanoCpus: "NanoCPUs" };
+function templateValue(item: any, fields: readonly string[], field: string): unknown {
+  const segments = field.split(".");
+  const raw = fields.some((entry) => entry.split(".").some((segment) => JSON_ONLY[segment] !== undefined));
+  let value: any = item;
+  for (const segment of segments) {
+    const key = segment === "ID" ? "Id" : segment === "NanoCPUs" ? "NanoCpus" : segment;
+    if (raw && (value === null || typeof value !== "object" || !Object.hasOwn(value, key))) throw new Error("template parsing error: map has no entry for key");
+    value = raw ? value[key] : value?.[key] ?? null;
+  }
+  return value;
+}
 
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -153,7 +167,7 @@ function fakeEngine(socket: string, brokerPath: string) {
   const objects = { container: new Map<string, any>(), network: new Map<string, any>(), volume: new Map<string, any>(), image: new Map<string, any>() };
   const argv: string[][] = [];
   const find = (kind: keyof typeof objects, reference: string) => [...objects[kind].values()].find((item) => item.Id === reference || item.Name?.replace(/^\//u, "") === reference || item.tag === reference);
-  objects.image.set(IMAGE, { Id: IMAGE, Os: "linux", Architecture: "amd64", Config: {
+  objects.image.set(IMAGE, { Id: IMAGE, RepoTags: null, RepoDigests: null, Os: "linux", Architecture: "amd64", Config: {
     Env: Object.entries(BASE_ENV).map(([key, value]) => `${key}=${value}`), Labels: { "eden.eve.generation": GENERATION },
     Entrypoint: SERVICE_ENTRY, Cmd: null, User: "", WorkingDir: "/app", Volumes: {}, ExposedPorts: {},
   } });
@@ -161,7 +175,7 @@ function fakeEngine(socket: string, brokerPath: string) {
     id: ENGINE, socket, async assertPinned() {},
     async inspect<T>(kind: keyof typeof objects, reference: string, fields: readonly string[]): Promise<T | undefined> {
       const item = find(kind, reference);
-      return item === undefined ? undefined : fields.map((field) => field.split(".").reduce((value, key) => value?.[key], item) ?? null) as T;
+      return item === undefined ? undefined : fields.map((field) => templateValue(item, fields, field)) as T;
     },
     async read(args) {
       if (args[0] === "info") return args.at(-1) === "{{json .Architecture}}" ? '"amd64"' : '[true,true,true,true,["name=seccomp,profile=builtin"]]';
@@ -225,11 +239,11 @@ function fakeEngine(socket: string, brokerPath: string) {
             Entrypoint: valueFor(args, "--entrypoint") === undefined ? image.Config.Entrypoint : [valueFor(args, "--entrypoint")],
             Cmd: imageIndex === args.length - 1 ? image.Config.Cmd : args.slice(imageIndex + 1), User: valueFor(args, "--user") ?? image.Config.User, WorkingDir: image.Config.WorkingDir },
           Mounts: mounts.map((mount) => mount.type === "volume" ? { Type: "volume", Name: mount.src, Driver: "local", Destination: mount.dst, RW: !mount.readonly } : { Type: "bind", Source: mount.src, Destination: mount.dst, RW: true }),
-          HostConfig: { RestartPolicy: { Name: "no" }, Mounts: mounts.map((mount) => ({ Type: mount.type, Source: mount.src, Target: mount.dst,
-            ...(mount.readonly ? { ReadOnly: true } : {}), ...(mount["volume-nocopy"] ? { VolumeOptions: { NoCopy: true } } : {}) })),
+          HostConfig: { RestartPolicy: { Name: "no" }, ...(mounts.length === 0 ? {} : { Mounts: mounts.map((mount) => ({ Type: mount.type, Source: mount.src, Target: mount.dst,
+            ...(mount.readonly ? { ReadOnly: true } : {}), ...(mount["volume-nocopy"] ? { VolumeOptions: { NoCopy: true } } : {}) })) }),
             NetworkMode: mode, PortBindings: ports, Privileged: false, Devices: [], DeviceRequests: [], PidMode: "", ReadonlyRootfs: args.includes("--read-only"),
-            CapAdd: [], CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges"], Binds: [], VolumesFrom: [], Tmpfs: {}, ExtraHosts: valuesFor(args, "--add-host"),
-            PublishAllPorts: false, IpcMode: "private", CgroupnsMode: "private", NanoCpus: 0, Memory: 0, MemorySwap: 0, PidsLimit: null, Init: false },
+            CapAdd: [], CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges"], Binds: [], VolumesFrom: [], ExtraHosts: valuesFor(args, "--add-host"),
+            PublishAllPorts: false, IpcMode: "private", CgroupnsMode: "private", NanoCpus: 0, Memory: 0, MemorySwap: 0, PidsLimit: null },
           NetworkSettings: { Networks: { [network?.Name ?? mode]: { NetworkID: network?.Id ?? "", IPAddress: network ? "172.28.0.2" : "", GlobalIPv6Address: "",
             Aliases: network === undefined ? [] : [name, id.slice(0, 12), ...valuesFor(args, "--network-alias")] } }, Ports: ports },
         });
