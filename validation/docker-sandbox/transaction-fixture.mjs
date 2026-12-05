@@ -56,8 +56,8 @@ export function childFailure(file, args, result) {
   const name = file.split("/").at(-1);
   const command = ["docker", "node", "git", "sh", "sudo", "npm", "corepack", "python3", "df"].includes(name) ? name : "child";
   const argv = args[0] === "--host" ? args.slice(2) : args;
-  const verbs = ["info", "inspect", "network", "volume", "image", "container", "context", "start", "update", "rm", "pull", "stop", "create", "exec", "ls", "save", "build", "history", "restart", "kill"];
-  const operation = command === "docker" ? [argv[0], ...(["network", "volume", "image", "container", "context"].includes(argv[0]) ? [argv[1]] : [])]
+  const verbs = ["info", "inspect", "network", "volume", "image", "container", "context", "buildx", "imagetools", "start", "update", "rm", "pull", "stop", "create", "exec", "ls", "save", "build", "history", "restart", "kill"];
+  const operation = command === "docker" ? [argv[0], ...(["network", "volume", "image", "container", "context", "buildx"].includes(argv[0]) ? [argv[1]] : [])]
     .filter((value) => verbs.includes(value)).join(":") || "unknown" : command;
   const reason = [
     ["offline-cache-miss", /ENOTCACHED|cache mode is ['"]?only-if-cached/iu],
@@ -69,7 +69,55 @@ export function childFailure(file, args, result) {
     ["platform-mismatch", /does not (?:match|provide).*platform|no matching manifest|requested image.*platform/iu],
     ["invalid-argument", /unknown flag|invalid (?:argument|reference|mount|name)|requires (?:at least|exactly)|accepts (?:at most|no)/iu],
   ].find(([, pattern]) => pattern.test(result.stderr))?.[0] ?? (result.signal ? "interrupted" : "child-failed");
-  return { command, operation, exit: result.exit, signal: result.signal, reason: result.spawnFailed ? "spawn-failed" : reason };
+  const build = argv[0] === "build" || argv[0] === "buildx" && argv[1] === "build";
+  return { command, operation, exit: result.exit, signal: result.signal, reason: result.spawnFailed ? "spawn-failed" : reason,
+    ...(build ? { build: buildFailure(result.stderr ?? "") } : {}) };
+}
+
+function buildFailure(stderr) {
+  const failed = [...stderr.matchAll(/^#(\d+) ERROR:/gmu)].at(-1)?.[1];
+  const lines = stderr.split("\n");
+  const step = failed === undefined ? stderr : lines.filter((line) => line.startsWith(`#${failed} `)).join("\n");
+  const phase = [
+    ["canary-materialize", /EDEN_DOCKER_CANARY_BUILD|"stage":"materialize"/u],
+    ["eve-build", /node_modules\/\.bin\/eve build/u],
+    ["production-install", /npm ci[^\n]*--omit=dev/u],
+    ["bootstrap-and-install", /npm install --global/u],
+    ["frozen-install", /npm ci/u],
+    ["provider-pin", /node -e[^\n]*providerName|RUN node -e/u],
+    ["runtime-copy", /COPY --from=/u],
+    ["base-image", /load metadata|failed to resolve source metadata/u],
+    ["dockerfile", /dockerfile parse error|failed to parse/u],
+  ].find(([, pattern]) => pattern.test(step))?.[0] ?? "unknown";
+  const reason = [
+    ["native-binding", /Cannot find native binding|Failed to load native binding/u],
+    ["missing-module", /Cannot find (?:module|package)|ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND/u],
+    ["missing-export", /does not provide an export|No matching export/u],
+    ["unsupported-require", /Dynamic require of|require is not defined/u],
+    ["unresolved-import", /Could not resolve|Cannot resolve/u],
+    ["syntax", /SyntaxError|Unexpected token/u],
+    ["assertion", /AssertionError|ERR_ASSERTION/u],
+    ["offline-cache-miss", /ENOTCACHED|only-if-cached/u],
+    ["space", /ENOSPC|no space left on device/iu],
+    ["permission", /EACCES|EPERM|permission denied/iu],
+    ["network", /EAI_AGAIN|ENETUNREACH|ENOTFOUND|ECONNREFUSED|fetch failed/u],
+    ["integrity", /EINTEGRITY|integrity checksum failed/u],
+    ["missing-file", /ENOENT|no such file or directory/iu],
+    ["invalid-input", /EUSAGE|EBADENGINE/u],
+  ].find(([, pattern]) => pattern.test(step))?.[0] ?? "unknown";
+  let canary = null;
+  for (const line of lines) {
+    const start = line.indexOf('{"version":1,"ok":');
+    if (start < 0) continue;
+    try {
+      const value = JSON.parse(line.slice(start));
+      if (value.ok === false && ["EVE_DOCKER_SANDBOX_PROBE", "EVE_DOCKER_SANDBOX_ISOLATION", "CLEANUP_UNVERIFIED"].includes(value.code) &&
+          ["input", "materialize", "load", "open", "files", "ownership", "raw-network", "egress", "cleanup", "complete"].includes(value.stage)) {
+        canary = { code: value.code, stage: value.stage };
+      }
+    } catch { continue; }
+  }
+  return { phase, reason, canary };
 }
 
 export function failureSummary(error) {

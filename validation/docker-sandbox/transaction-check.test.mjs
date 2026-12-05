@@ -192,9 +192,30 @@ test("a failed production build retains only allowlisted child diagnostics in th
   const text = await readFile(fixture.config.journal, "utf8");
   const events = text.trim().split("\n").map(JSON.parse);
   const failure = events.find((event) => event.event === "child-failure");
-  assert.deepEqual(failure, { call: "fixture", event: "child-failure", command: "child", operation: "child", exit: 17, signal: null, reason: "offline-cache-miss" });
+  assert.deepEqual(failure, { call: "fixture", event: "child-failure", command: "child", operation: "child", exit: 17, signal: null, reason: "offline-cache-miss",
+    build: { phase: "unknown", reason: "offline-cache-miss", canary: null } });
   assert.ok(!text.includes(secret));
   assert.equal(JSON.parse(publicSummary(failure, [secret])).reason, "offline-cache-miss");
+});
+
+test("failed Buildx output retains only fixed failing-step diagnostics and canary verdicts", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-transaction-build-diagnostic-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const executable = join(root, "docker"), secret = "private-build-step-package-path";
+  for (const [stderr, expected] of [
+    [`#4 [builder 3/8] RUN npm install --global npm@11.19.1\n#4 CACHED\n#7 [builder 6/8] RUN test -x ./node_modules/.bin/eve && ./node_modules/.bin/eve build\n#7 0.1 Error: Cannot find native binding ${secret}\n#7 ERROR: process failed\n`,
+      { phase: "eve-build", reason: "native-binding", canary: null }],
+    [`#8 [builder 7/8] RUN <<'EDEN_DOCKER_CANARY_BUILD'\n#8 0.1 {"version":1,"ok":false,"code":"EVE_DOCKER_SANDBOX_PROBE","stage":"materialize","private":"${secret}"}\n#8 ERROR: process failed\n`,
+      { phase: "canary-materialize", reason: "unknown", canary: { code: "EVE_DOCKER_SANDBOX_PROBE", stage: "materialize" } }],
+  ]) {
+    await writeFile(executable, `#!${process.execPath}\nprocess.stderr.write(${JSON.stringify(stderr)});process.exitCode=1;\n`, { mode: 0o700 });
+    await assert.rejects(checked(executable, ["--host", "unix:///" + secret, "buildx", "build", "--file", secret, "."]), (error) => {
+      const summary = JSON.parse(publicSummary(failureSummary(error), [secret, root]));
+      assert.equal(summary.child.operation, "buildx:build");
+      assert.deepEqual(summary.child.build, expected);
+      return true;
+    });
+  }
 });
 
 test("absence checks return only engine identity, not a Postgres fixture's private environment", async (t) => {
