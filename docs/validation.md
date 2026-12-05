@@ -156,6 +156,9 @@ verifies the separate native helper manifest on arm64.
 Only a sanitized summary is retained. Failures retain stable CLI codes,
 failed check IDs and fixed child-operation diagnostics, not raw child
 arguments or output.
+Build failures also retain fixed failing-step and cause categories, plus
+a fixed canary verdict when one was emitted. Earlier cached steps do not
+decide the failing-step category.
 Postgres readiness uses an authenticated TCP query against the final
 server. Writer observations surround each invocation, rerun and lifecycle
 mutation. Successful destroy reruns independently prove `CURRENT` and
