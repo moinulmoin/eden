@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { transform } from "esbuild";
-import { afterAll, afterEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import {
   DOCKER_SANDBOX_CANARY_BINDING, DOCKER_SANDBOX_CANARY_HELPER, DOCKER_SANDBOX_CANARY_METADATA,
   dockerSandboxCanaryBuildStep, dockerSandboxCanaryExec, parseDockerSandboxCanaryVerdict,
@@ -18,6 +18,7 @@ import {
 import { verifyDockerSandboxBuild } from "../src/eve-docker-sandbox-build.js";
 
 const cleanup: Array<() => Promise<unknown>> = [];
+const running = new Set<ChildProcess>();
 let fixtureRoot: string | undefined;
 const COMPILE = ".output/.eve/compile";
 const KEY = "a".repeat(64);
@@ -29,8 +30,14 @@ export default defineSandbox(() => environment.open());
 `;
 const digest = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 
+beforeAll(async () => {
+  fixtureRoot = await createFixtureRoot();
+});
+
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
+  for (const child of running) child.kill("SIGKILL");
+  await Promise.all([...running].map((child) => once(child, "close")));
 });
 
 afterAll(async () => {
@@ -42,32 +49,33 @@ async function put(root: string, path: string, value: string | object) {
   await writeFile(join(root, path), typeof value === "string" ? value : JSON.stringify(value));
 }
 
-async function fixture(source = SOURCE, seedPaths: readonly string[] = ["seed.txt"]) {
-  const fresh = fixtureRoot === undefined;
-  const root = fixtureRoot ??= await realpath(await mkdtemp(join(tmpdir(), "eden-compiled-canary-")));
-  if (fresh) {
-    const eve = await realpath(fileURLToPath(new URL("../../sandbox-docker/node_modules/eve", import.meta.url)));
-    await cp(eve, join(root, "node_modules/eve"), { recursive: true });
-    const manifest = JSON.parse(await readFile(join(eve, "package.json"), "utf8"));
-    for (const name of Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies })) {
-      const dependency = await realpath(join(eve, "..", name)).catch(() => undefined);
-      if (dependency === undefined) continue;
-      const path = join(root, "node_modules", name);
-      await mkdir(dirname(path), { recursive: true });
-      await symlink(dependency, path);
-    }
-    const provider = "node_modules/@moinulmoin/eden-sandbox-docker";
-    await put(root, `${provider}/package.json`, {
-      name: "@moinulmoin/eden-sandbox-docker", version: "0.17.1", type: "module", exports: "./dist/index.js",
-    });
-    for (const name of ["index", "rpc", "errors", "record-seeds"]) {
-      const input = await readFile(new URL(`../../sandbox-docker/src/${name}.ts`, import.meta.url), "utf8");
-      await put(root, `${provider}/dist/${name}.js`, (await transform(input, { loader: "ts", format: "esm" })).code);
-    }
-    await put(root, "node_modules/@workflow/world-postgres/package.json", { name: "@workflow/world-postgres", version: "5.5.2" });
-  } else {
-    for (const path of [".output", ".eve", "agent"]) await rm(join(root, path), { recursive: true, force: true });
+async function createFixtureRoot() {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-compiled-canary-")));
+  const eve = await realpath(fileURLToPath(new URL("../../sandbox-docker/node_modules/eve", import.meta.url)));
+  await cp(eve, join(root, "node_modules/eve"), { recursive: true });
+  const manifest = JSON.parse(await readFile(join(eve, "package.json"), "utf8"));
+  for (const name of Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies })) {
+    const dependency = await realpath(join(eve, "..", name)).catch(() => undefined);
+    if (dependency === undefined) continue;
+    const path = join(root, "node_modules", name);
+    await mkdir(dirname(path), { recursive: true });
+    await symlink(dependency, path);
   }
+  const provider = "node_modules/@moinulmoin/eden-sandbox-docker";
+  await put(root, `${provider}/package.json`, {
+    name: "@moinulmoin/eden-sandbox-docker", version: "0.17.1", type: "module", exports: "./dist/index.js",
+  });
+  for (const name of ["index", "rpc", "errors", "record-seeds"]) {
+    const input = await readFile(new URL(`../../sandbox-docker/src/${name}.ts`, import.meta.url), "utf8");
+    await put(root, `${provider}/dist/${name}.js`, (await transform(input, { loader: "ts", format: "esm" })).code);
+  }
+  await put(root, "node_modules/@workflow/world-postgres/package.json", { name: "@workflow/world-postgres", version: "5.5.2" });
+  return root;
+}
+
+async function fixture(source = SOURCE, seedPaths: readonly string[] = ["seed.txt"]) {
+  const root = fixtureRoot!;
+  for (const path of [".output", ".eve", "agent"]) await rm(join(root, path), { recursive: true, force: true });
   await put(root, "package.json", { name: "compiled-canary-fixture", type: "module" });
   await put(root, "agent/compiler-selected.ts", source);
   await put(root, `${COMPILE}/compiled-agent-manifest.json`, {
@@ -99,6 +107,8 @@ async function helper(root: string, input: unknown, env: NodeJS.ProcessEnv = {})
   const child = spawn(process.execPath, [join(root, DOCKER_SANDBOX_CANARY_HELPER)], {
     cwd: root, env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env }, stdio: ["pipe", "pipe", "pipe"],
   });
+  running.add(child);
+  child.once("close", () => running.delete(child));
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (bytes) => { stdout += bytes; if (stdout.length > 8192) child.kill(); });
