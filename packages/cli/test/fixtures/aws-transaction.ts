@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { CertificateDetail } from "@aws-sdk/client-acm";
 import type { ListTagsForResourceResponse as EcrTags, InitiateLayerUploadResponse } from "@aws-sdk/client-ecr";
+import type { DeploymentCircuitBreaker, Service } from "@aws-sdk/client-ecs";
 
 import { AwsRequestFailure, type AwsApi, type AwsClock, type AwsData, type AwsRead } from "../../src/eve-aws-api.js";
 import type { AwsConfig } from "../../src/eve-aws-config.js";
@@ -309,8 +310,15 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         if (!selected() || revision === 0 || !inCluster(request.cluster, clusterArn) || (id !== serviceArn && id !== names.service)) return undefined;
         const props = as(resolve(as(template!.Resources.Service!.Properties), bindings(), true));
         const { cluster, ...workload } = props;
+        const deploymentConfiguration = as(workload.deploymentConfiguration);
+        const deploymentCircuitBreaker = {
+          enable: true, rollback: false, ...as(deploymentConfiguration.deploymentCircuitBreaker),
+          resetOnHealthyTask: true, thresholdConfiguration: { type: "BOUNDED_PERCENT", value: 50 },
+        } satisfies DeploymentCircuitBreaker;
         return {
           ...workload, serviceArn, clusterArn: cluster, status: "ACTIVE", createdAt: created, runningCount: desired, pendingCount: 0, tags: tagList("service"),
+          deploymentConfiguration: { ...deploymentConfiguration, deploymentCircuitBreaker },
+          resourceManagementType: "CUSTOMER" satisfies Service["resourceManagementType"],
           currentServiceDeployment: deploymentArn(), currentServiceRevisions: [{ arn: revisionArn(), requestedTaskCount: desired, runningTaskCount: desired, pendingTaskCount: 0 }],
           deployments: [{ id: "ecs-svc/1234", status: "PRIMARY", rolloutState: "COMPLETED", taskDefinition: currentDefs.ServiceDefinition,
             runningCount: desired, pendingCount: 0, desiredCount: desired }],

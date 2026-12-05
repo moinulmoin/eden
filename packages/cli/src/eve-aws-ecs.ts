@@ -330,11 +330,13 @@ function normalizedService(properties: AwsData): AwsData {
   const service = stripDefaults(properties, {
     capacityProviderStrategy: [], enableECSManagedTags: false, enableExecuteCommand: false, healthCheckGracePeriodSeconds: 0,
     placementConstraints: [], placementStrategy: [], serviceRegistries: [], vpcLatticeConfigurations: [], volumeConfigurations: [],
-    serviceConnectConfiguration: { enabled: false },
+    serviceConnectConfiguration: { enabled: false }, resourceManagementType: "CUSTOMER",
   });
   service.networkConfiguration = normalizedNetwork(service.networkConfiguration);
   const deployment = stripDefaults(record(service.deploymentConfiguration), { strategy: "ROLLING", bakeTimeInMinutes: 0, lifecycleHooks: [] });
-  deployment.deploymentCircuitBreaker = stripDefaults(record(deployment.deploymentCircuitBreaker), { resetOnHealthyTask: true });
+  deployment.deploymentCircuitBreaker = stripDefaults(record(deployment.deploymentCircuitBreaker), {
+    resetOnHealthyTask: true, thresholdConfiguration: { type: "BOUNDED_PERCENT", value: 50 },
+  });
   if (deployment.alarms !== undefined) {
     const alarms = stripDefaults(record(deployment.alarms), { alarmNames: [], enable: false, rollback: false });
     if (Object.keys(alarms).length === 0) delete deployment.alarms;

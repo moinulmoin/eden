@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import type { DeploymentCircuitBreaker, Service } from "@aws-sdk/client-ecs";
 
 import { AwsRequestFailure, type AwsData, type AwsRead } from "../src/eve-aws-api.js";
 import { parseAwsConfig } from "../src/eve-aws-config.js";
@@ -161,8 +162,11 @@ function candidate() {
     deploymentController: { type: "ECS" },
     deploymentConfiguration: {
       minimumHealthyPercent: 0, maximumPercent: 100, strategy: "ROLLING",
-      deploymentCircuitBreaker: { enable: true, rollback: false, resetOnHealthyTask: true },
+      deploymentCircuitBreaker: {
+        enable: true, rollback: false, resetOnHealthyTask: true, thresholdConfiguration: { type: "BOUNDED_PERCENT", value: 50 },
+      } satisfies DeploymentCircuitBreaker,
     },
+    resourceManagementType: "CUSTOMER" satisfies Service["resourceManagementType"],
     enableECSManagedTags: false, enableExecuteCommand: false, propagateTags: "TASK_DEFINITION",
     networkConfiguration: { awsvpcConfiguration: {
       assignPublicIp: "ENABLED", subnets: [...input.config.subnets].reverse(), securityGroups: ["sg-11223344", outputs.TaskSecurityGroupId],
@@ -313,6 +317,25 @@ test("does not infer stability from matching task counts when ECS reports an act
   expect(result.service).toMatchObject({
     desiredCount: 0, runningCount: 0, pendingCount: 0, stable: false, serviceDeployments: [{ status: "IN_PROGRESS" }],
   });
+});
+
+test.each([
+  { resourceManagementType: "ECS" },
+  { resourceManagementType: "fixture-do-not-print" },
+  { deploymentConfiguration: { deploymentCircuitBreaker: { thresholdConfiguration: { type: "COUNT", value: 50 } } } },
+  { deploymentConfiguration: { deploymentCircuitBreaker: { thresholdConfiguration: { type: "BOUNDED_PERCENT", value: 51 } } } },
+  { deploymentConfiguration: { deploymentCircuitBreaker: { thresholdConfiguration: { type: "BOUNDED_PERCENT" } } } },
+  { deploymentConfiguration: { deploymentCircuitBreaker: { thresholdConfiguration: { type: "BOUNDED_PERCENT", value: 50, unknown: true } } } },
+])("refuses a nondefault ECS management or failure threshold configuration", async (patch) => {
+  const { stack, template, members, read, service } = candidate();
+  const changed = patch.deploymentConfiguration === undefined ? { ...service, ...patch } : {
+    ...service, deploymentConfiguration: { ...service.deploymentConfiguration,
+      deploymentCircuitBreaker: { ...service.deploymentConfiguration.deploymentCircuitBreaker,
+        ...patch.deploymentConfiguration.deploymentCircuitBreaker } },
+  };
+  await expect(verifyAwsEcs(input, stack, template, members, (action, request) =>
+    action === "DescribeServices" ? Promise.resolve({ services: [changed] }) : read(action, request)))
+    .rejects.toMatchObject({ ...driftError, message: expect.not.stringContaining("fixture-do-not-print") });
 });
 
 test("records an in-progress drain rather than treating the service's running count as configuration drift", async () => {
