@@ -26,9 +26,26 @@ const ID = (value: string) => createHash("sha256").update(value).digest("hex");
 const RELEASE = "1".repeat(32);
 const GENERATION = `docker-${RELEASE}`;
 const cleanups: (() => Promise<unknown>)[] = [];
+const pointerFailures = vi.hoisted(() => ({ path: "", operation: "lstat" }));
+
+vi.mock("node:fs/promises", async (original) => {
+  const actual = await original<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    async lstat(...args: Parameters<typeof actual.lstat>) {
+      if (pointerFailures.operation === "lstat" && args[0] === pointerFailures.path) throw Object.assign(new Error("private-pointer-fixture-read-error"), { code: "EIO" });
+      return actual.lstat(...args);
+    },
+    async readlink(...args: Parameters<typeof actual.readlink>) {
+      if (pointerFailures.operation === "readlink" && args[0] === pointerFailures.path) throw Object.assign(new Error("private-pointer-fixture-link-error"), { code: "EACCES" });
+      return actual.readlink(...args);
+    },
+  };
+});
 
 afterEach(async () => {
   vi.unstubAllEnvs();
+  pointerFailures.path = "";
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
@@ -392,6 +409,26 @@ describe("internal Docker sandbox command boundary", () => {
     const before = await tree(project.layout.targetRoot);
     const { output } = await run(project, "destroy");
     expect(output).toMatchObject({ error: { code: "EVE_DOCKER_OWNERSHIP_UNPROVEN" } });
+    expect(await tree(project.layout.targetRoot)).toEqual(before);
+    await readOnlyDaemon(project);
+  });
+
+  test.each(["lstat", "readlink"])("names an unreadable CURRENT after %s fails without changing target evidence", async (operation) => {
+    const project = await setup();
+    await history(project);
+    const before = await tree(project.layout.targetRoot);
+    pointerFailures.path = join(project.layout.targetRoot, "CURRENT");
+    pointerFailures.operation = operation;
+    let result;
+    try { result = await run(project, "destroy"); }
+    finally { pointerFailures.path = ""; }
+    expect(result.output).toMatchObject({ error: {
+      code: "EVE_DOCKER_OWNERSHIP_UNPROVEN",
+      message: expect.stringContaining("CURRENT pointer could not be read"),
+      remediation: expect.stringContaining("inspect or repair its CURRENT"),
+    } });
+    expect((result.output.error as Record<string, unknown>).remediation).toContain("transaction-driver.mjs destroy --project . --environment preview --name command-fixture");
+    expect(JSON.stringify(result.output)).not.toContain("private-pointer-fixture");
     expect(await tree(project.layout.targetRoot)).toEqual(before);
     await readOnlyDaemon(project);
   });

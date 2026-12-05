@@ -721,17 +721,25 @@ stopped; do not restart it or infer a database rollback.
 | `EVE_DOCKER_SANDBOX_PROBE` | Restore the exact supported production build and inspect the compiled-root canary failure. Keep an unpromoted candidate fenced. Use exact destroy before a fresh deployment if quiescence began. |
 | `EVE_DOCKER_SANDBOX_ISOLATION` | Keep the candidate fenced and stopped. Inspect the exact engine, network, mounts and proxy; do not promote by bypassing the canary. |
 | `EVE_DOCKER_SANDBOX_DISK` | Free engine storage, then rerun the internal preflight. On the Mac keep at least 8 GiB free on `/System/Volumes/Data` before builds. Never prune or restart the shared engine. |
-| `EVE_DOCKER_SANDBOX_LIMIT` | End unused sessions or reduce work and transfer size, then rerun the internal preflight. An update refuses before it writes anything when its history would leave no bounded destroy inventory; destroy refuses before quiescence on such a history. In both cases preserve the running target and ask the maintainer to resolve journal capacity before retrying. Do not delete history or ledger entries. |
+| `EVE_DOCKER_SANDBOX_LIMIT` | End unused sessions or reduce work and transfer size, then rerun the internal preflight. An update or destroy refuses before predecessor quiescence when its history would leave no bounded destroy inventory; preparation evidence or built images may already exist. Preserve the running target and ask the maintainer to resolve journal capacity before retrying. Do not delete history or ledger entries. |
 | `EVE_DOCKER_SANDBOX_NO_QUOTA` | This warning means low-water checks do not enforce a disk quota. Use a dedicated capacity-limited Docker disk if exhaustion must be bounded. |
 
-For `DEPLOY_INDETERMINATE`, `EVE_DOCKER_OWNERSHIP_UNPROVEN` or
-`CLEANUP_UNVERIFIED`, resolve the exact recorded ownership, local lock and
+For `DEPLOY_INDETERMINATE`, `EVE_DOCKER_OWNERSHIP_UNPROVEN`,
+`EVE_DESTROY_POINTER_UNCLEARED` or `CLEANUP_UNVERIFIED`, resolve the exact recorded ownership, local lock and
 daemon reservation first. Do not reclaim them by age or PID. From the
-Eden checkout, set `--project` to the selected project and run:
+Eden checkout, build the CLI, then use the interrupted target's original
+project, environment and name:
 
 ```sh
-node validation/docker-sandbox/transaction-driver.mjs destroy --project . --environment preview --name <name>
+pnpm run build
+node validation/docker-sandbox/transaction-driver.mjs destroy --project <original-project> --environment <original-environment> --name <original-name>
 ```
+
+If the refusal names an unreadable `CURRENT`, inspect or repair that entry
+and its parent-directory read permissions first. For
+`EVE_DESTROY_POINTER_UNCLEARED`, correct the target-directory write failure,
+then retry the internal command above with the same selectors. The public
+Docker destroy command does not select this internal schema-v2 path.
 
 Destroy reads exact receipts and a complete offline ledger snapshot. It
 needs no env file or database. An unknown object, unresolved create or
@@ -2185,6 +2193,9 @@ Free the recorded loopback port and retry. Eden won't change the target's origin
 Preserve the local evidence and inspect the exact Docker resources before
 retrying. Matching labels alone do not prove ownership. Never delete or steal a
 reservation just because it looks stale.
+For the internal Docker sandbox, a refusal naming an unreadable `CURRENT`
+requires inspecting or repairing that entry and its parent-directory read
+permissions before the internal retry. Do not remove the pointer to bypass it.
 
 After an interrupted Docker probe, look for `probe-*-intent.json` and
 `probe-*-created.json` under the target's `preparations/` or `generations/`

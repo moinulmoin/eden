@@ -51,10 +51,12 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   requiring the ledger of an already destroyed instance.
 - Keep a promotion indeterminate when the directory sync after the rename
   fails, even if `CURRENT` is visible, and when the reservation cannot be
-  released afterwards. Refuse an update before it writes anything when its
-  history would leave no bounded destroy inventory. Read `CURRENT` strictly:
+  released afterwards. Refuse an update before predecessor quiescence when
+  its history would leave no bounded destroy inventory. Read `CURRENT` strictly:
   only a missing entry is absence. Validate sealed destroy rows by the egress
   of the ledger's own generation across mixed-mode histories.
+- Name an unreadable internal sandbox `CURRENT` pointer in its refusal and
+  require pointer repair before the exact internal destroy retry.
 - Pin one immutable transaction proof head. Check writer transitions across
   retries and target absence before cleanup. Wait for authenticated TCP
   Postgres, not its temporary initialization server.

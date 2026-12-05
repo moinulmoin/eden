@@ -681,13 +681,15 @@ A partial fresh instance that never created a ledger can remove its
 receipted fixed resources after proving its planned ledger absent. A
 historical instance's ledger receipt is not authority for that cleanup.
 
-Only the repository validation driver supplies the internal policy:
+Only the repository validation driver supplies the internal policy. From
+the Eden checkout, build it first, then use the interrupted target's
+original project, environment and name:
 
 ```sh
-node validation/docker-sandbox/transaction-driver.mjs destroy --project . --environment preview --name <name>
+pnpm run build
+node validation/docker-sandbox/transaction-driver.mjs destroy --project <original-project> --environment <original-environment> --name <original-name>
 ```
 
-Run it from the Eden checkout and set `--project` to the selected project.
 Resolve any exact lock, reservation or ownership dispute first. This is
 not a public sandbox flag or a released provider selection path.
 
