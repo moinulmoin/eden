@@ -186,6 +186,7 @@ const failureCategories = [
   ["docker-inventory", "Docker did not return a complete resource inventory."],
   ["sandbox-cli", "The sandbox command did not return complete, verified evidence."],
   ["docker-mutation", "Docker did not confirm the exact requested mutation."],
+  ["broker-wire-refusal", "The sandbox broker refused a safe transaction proof; the exact resources and receipts are retained."],
 ];
 
 export function failureCategory(message) {

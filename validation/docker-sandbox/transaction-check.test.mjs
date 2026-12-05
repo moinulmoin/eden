@@ -926,6 +926,26 @@ test("helper disk, corrupt export, and incomplete export faults alter only the p
   }
 });
 
+test("a failed attached offline-helper start retains only its fixed wire code, never its message", async (t) => {
+  const fixture = await fixtureEngine(t), secret = "private-helper-refusal-detail";
+  fixture.state.item.Config.Labels["dev.eden.probe-job"] = "sandbox-disk";
+  fixture.state.containers[fixture.id] = fixture.state.item;
+  fixture.state.output = JSON.stringify({ error: { code: "EVE_DOCKER_SANDBOX_IO", message: secret, remediation: secret } }) + "\n";
+  fixture.state.failStart = "start";
+  fixture.state.failStartExit = 1;
+  await writeFile(fixture.statePath, JSON.stringify(fixture.state));
+  const result = await fixture.invoke(["start", "--attach", "--interactive", fixture.id], "{}");
+  assert.equal(result.exit, 1);
+  const events = (await readEvents(fixture.config.journal));
+  const verdict = events.find((event) => event.event === "helper-verdict");
+  assert.deepEqual({ ...verdict, call: undefined }, { call: undefined, event: "helper-verdict", helper: "disk", ok: false, code: "EVE_DOCKER_SANDBOX_IO" });
+  const failure = events.find((event) => event.event === "child-failure");
+  assert.deepEqual(Object.fromEntries(Object.entries(failure).filter(([key]) => key !== "call")),
+    { event: "child-failure", command: "child", operation: "child", exit: 1, signal: null, reason: "child-failed" });
+  const text = await readFile(fixture.config.journal, "utf8");
+  assert.ok(!text.includes(secret));
+});
+
 test("an engine error is an absence proof only for the exact production not-found predicate, never a connection failure", async (t) => {
   const source = await readFile(join(productionRoot, "packages/cli/src/eve-docker-inspect.ts"), "utf8");
   const production = { dockerInspectAbsent: new Script(stripTypeScriptTypes(source).replace("export function", "function") + "\ndockerInspectAbsent;").runInNewContext({}) };

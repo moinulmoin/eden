@@ -173,6 +173,9 @@ async function prove(staged, selectedSuite, output) {
       ...(child.build ? { build: child.build } : {}) } : null;
     const driverFailure = events.find((event) => event.event === "driver-failure");
     scenario.lastDriverFailure = driverFailure ? { category: driverFailure.category, sites: driverFailure.sites } : null;
+    const helperVerdict = events.findLast((event) => event.event === "helper-verdict");
+    scenario.lastHelperVerdict = helperVerdict ? { helper: helperVerdict.helper, ok: helperVerdict.ok, ...(helperVerdict.code ? { code: helperVerdict.code } : {}) } : null;
+    if (!expectCrash && result.exit !== 137) scenario.lastOutcome = driverSummary(oneResult(result, command, scenario.name));
     const writers = proveSingleWriter(events);
     assert.ok(events.every((event) => event.event !== "secret-in-argv"), "A secret reached Docker argv.");
     await cleanRecords(scenario);
@@ -182,7 +185,6 @@ async function prove(staged, selectedSuite, output) {
       return { interrupted: true, events, call, writers };
     }
     const value = oneResult(result, command, scenario.name);
-    scenario.lastOutcome = driverSummary(value);
     return { value, events, call, writers };
   }
   async function cleanRecords(scenario) {
@@ -1045,6 +1047,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       site: /transaction[-\w]*\.mjs:\d+:\d+/u.exec(error.stack ?? "")?.[0] ?? null,
       ...failureSummary(error),
       child: failureSummary(error).child ?? scenarios.at(-1)?.lastChildFailure ?? null,
+      helper: scenarios.at(-1)?.lastHelperVerdict ?? null,
       driver: scenarios.at(-1)?.lastOutcome ?? null,
       driverFailure: scenarios.at(-1)?.lastDriverFailure ?? null,
       remediation: "Inspect the fixed assertion at the named proof phase. Resolve exact lock/reservation evidence before using node validation/docker-sandbox/transaction-driver.mjs destroy --project <path> --environment preview --name <name>." };
