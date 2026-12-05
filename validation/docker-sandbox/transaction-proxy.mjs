@@ -11,6 +11,10 @@ import { assertWriterTransition, observeWriters } from "./transaction-observatio
 const [configPath, ...originalArgs] = process.argv.slice(2);
 const state = control(configPath);
 const { config } = state;
+const COMMANDS = ["build", "buildx", "container", "context", "cp", "create", "exec", "image", "info", "inspect", "kill", "network", "pause", "pull", "restart", "rm", "run",
+  "save", "start", "stop", "system", "unpause", "update", "version", "volume", "wait"];
+const VERBS = ["build", "connect", "create", "disconnect", "exec", "export", "history", "import", "inspect", "imagetools", "ls", "load", "pause", "prune", "pull", "push",
+  "rename", "restart", "rm", "run", "save", "start", "stats", "stop", "tag", "top", "unpause", "update", "wait"];
 const args = [...originalArgs];
 const offset = args[0] === "--host" ? 2 : 0;
 const command = args[offset], verb = args[offset + 1];
@@ -24,10 +28,15 @@ const real = (values, options = {}) => spawnSync(config.executable, values, {
   timeout: 1_200_000, ...options,
 });
 const inspect = (kind, ref) => {
-  const result = real(["--host", config.socket, kind, "inspect", ref], { timeout: 10_000 });
-  if (result.status === 0 && !result.signal) return { item: JSON.parse(result.stdout)[0] };
+  const result = real(["--host", config.socket, kind, "inspect", "--format", "{{json .}}", ref], { timeout: 10_000 });
+  if (result.status === 0 && !result.signal) return { item: JSON.parse(result.stdout) };
   if (absentResult(result, kind, ref)) return { absent: true };
-  state.record({ event: "inspect-inconclusive", kind });
+  const stdout = (result.stdout ?? "").trim(), stderr = (result.stderr ?? "").trim();
+  state.record({ event: "inspect-inconclusive", kind, command: COMMANDS.includes(command) ? command : "other", verb: VERBS.includes(verb) ? verb : null,
+    ref: /^sha256:[a-f0-9]{64}$/u.test(ref) ? "image-id" : /^[a-f0-9]{64}$/u.test(ref) ? "id" : /^eden-/u.test(ref) ? "name" : "other",
+    exit: Number.isInteger(result.status) ? result.status : null, stdout: stdout === "" ? "empty" : stdout === "[]" ? "array" : "other",
+    stderr: /^Error(?: response from daemon)?: No such /u.test(stderr) ? "absent-shape" : /^Error response from daemon/u.test(stderr) ? "daemon" :
+      /^Error: /u.test(stderr) ? "cli" : stderr === "" ? "empty" : "other" });
   return { inconclusive: true };
 };
 const classified = (kind, ref) => {
@@ -74,7 +83,8 @@ let inspectedContainer;
 const containerAction = command === "container" ? verb : command;
 if (!role && ["start", "restart", "stop", "kill", "rm", "update", "pause", "unpause", "exec", "cp", "wait"].includes(containerAction)) {
   const start = offset + (command === "container" ? 2 : 1);
-  const ref = containerAction === "exec" ? args.slice(start).find((value) => /^[a-f0-9]{64}$/u.test(value)) : subject;
+  const ref = containerAction === "exec" ? args.slice(start).find((value) => /^[a-f0-9]{64}$/u.test(value)) :
+    containerAction === "cp" ? args.slice(start).find((value) => /^(?:[a-f0-9]{64}|eden-[^:]+):/u.test(value))?.split(":")[0] : subject;
   const item = classified("container", ref).item;
   inspectedContainer = item;
   role = item?.Config?.Labels?.["dev.eden.role"];
