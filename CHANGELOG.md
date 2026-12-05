@@ -23,14 +23,54 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - Use the packed relay for broker-created workers in HTTPS modes. Workers
   retry relay startup refusals and keep their workspace if the proxy stays
   unavailable. The `none` mode still has no relay or network route.
+- Add an internal sandbox deployment transaction and a canary loaded from
+  Eve's compiled root binding. Updates retain workspaces, the database and
+  origin. Exact receipts fence interrupted work; offline destroy removes
+  the ledger last. Public CLI selection is still disabled.
 
 ### Fixed
 
+- Resolve the internal compiled-root canary's omitted default export name
+  using Eve's compiler rule.
 - Keep other sessions and broker admin calls responsive while an HTTPS
   worker waits for its relay. Drain, reconcile, and session cleanup cancel
   the wait before it can hand out a stale worker.
 - Keep quiet commands connected in the internal Docker Linux sandbox until
   they exit or reach the deadline.
+- Keep internal transaction proof failures diagnosable without child
+  output or fixture credentials. Verify the requested image architecture
+  before the arm64 emulation control.
+- Prime and verify the proof's global npm bootstrap offline. Pull separate
+  platform manifests from the pinned Node index for native and emulated images.
+- Validate compiled-root canaries after copying authored source. Count
+  artifact paths once, reject changed rereads and avoid seeded marker paths.
+- Preserve a fenced candidate when promotion readback is unavailable.
+  Recover the exact local destroy pointer clear and completed destroy tails.
+  Check reservation and inventory capacity before opening a destroy journal.
+- Destroy partial fresh-instance resources from their own receipts, without
+  requiring the ledger of an already destroyed instance.
+- Keep a promotion indeterminate when the directory sync after the rename
+  fails, even if `CURRENT` is visible, and when the reservation cannot be
+  released afterwards. Refuse an update before predecessor quiescence when
+  its history would leave no bounded destroy inventory. Read `CURRENT` strictly:
+  only a missing entry is absence. Validate sealed destroy rows by the egress
+  of the ledger's own generation across mixed-mode histories.
+- Name an unreadable internal sandbox `CURRENT` pointer in its refusal and
+  require pointer repair before the exact internal destroy retry.
+- Evaluate the internal sandbox container verification and engine capability
+  check against Docker's typed inspect documents. Both templates named JSON
+  keys that are not Go fields (`Id`, `NanoCpus`, `CpuCfsQuota`), so the
+  verification fell back to the raw document, where the daemon's omitted
+  zero-valued keys are errors, and the capability check failed outright.
+  Every internal Docker deploy and preflight therefore refused.
+- Read a reservation's forwarded proxy entries as the Docker CLI writes them.
+  `--env NAME` for an unset variable stays a bare `NAME`, which the internal
+  verification took for a forwarded value. Prove an absent image by the
+  daemon's wording: a missing image named without a tag is reported with its
+  default `:latest` tag.
+- Pin one immutable transaction proof head. Check writer transitions across
+  retries and target absence before cleanup. Wait for authenticated TCP
+  Postgres, not its temporary initialization server.
 - On file systems with stable device and inode numbers, Eden refuses to copy
   the explicit `--env-file` from another included source path on any target.
 - A project file that disappears during a read now reports `SOURCE_RACE`

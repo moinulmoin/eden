@@ -901,6 +901,14 @@ Docker content ID, not a tag. The sole volume mount is
 `/workspace/.eve/sandbox-cache/just-bash/sessions`. An update replaces the
 container ID, not the origin, volume, or network.
 
+The unreleased internal sandbox validation driver adds
+`candidate.sandbox: {provider:"eden-docker",protocol:1,egress}`. Its deployed
+object omits `volume` and adds
+`sandbox: {provider:"eden-docker",protocol:1,egress,workerImageId}`.
+`egress` is `"none"`, `"registries"` or `"public"`; `workerImageId` is a full
+Docker content ID. Destroy keeps the shape above. There is no public CLI
+flag for this path. See the [internal transaction](./how-it-works.md#docker-linux-sandbox-transaction-internal).
+
 A refusal or failure keeps the common fields and adds
 `error: {code,message,remediation,source,diagnostics}`. Each diagnostic is
 `{code,message,source?}`. If argument parsing fails before selector
