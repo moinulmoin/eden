@@ -24,7 +24,7 @@ import { dockerLayout, dockerProjectId, nonce, verifyDockerLayout } from "./eve-
 import { createDockerEveProjectBuilder, revalidateEveProjectCandidateInputs } from "./eve-packaging.js";
 import { prepareEveRuntimeInjection, readEveRuntimeConfig, type EveRuntimeConfig } from "./eve-runtime-config.js";
 import { buildEveRuntimeImage, discardEveRuntimeImage, revalidateEveRuntimeCandidate } from "./eve-runtime-image.js";
-import { acquireEveTargetLock, releaseEveTargetLock, type EveTargetLock } from "./eve-target-state.js";
+import { acquireEveTargetLock, EveTargetPointerReadError, releaseEveTargetLock, type EveTargetLock } from "./eve-target-state.js";
 import type { EveCliError, EveCliExecutionRequest, EveCliInvocation } from "./eve.js";
 
 const OPTIONS = { runtimeConfigLoader: (path: string, cwd: string) => readEveRuntimeConfig(path, { cwd }) };
@@ -171,6 +171,10 @@ export async function runEveDockerSandboxCommand(
     }
   } catch (failure: unknown) {
     error = dockerRunFailure(failure);
+    if (failure instanceof EveTargetPointerReadError && request !== undefined) {
+      error = dockerFailure(error.code, error.message,
+        `Preserve the target evidence and inspect or repair its CURRENT entry and parent-directory read permissions, then run ${sandboxDestroyCommand(request)} from the built checkout with --project set to the original project.`);
+    }
   } finally {
     try { await cleanup?.(); } catch (failure: unknown) { error ??= dockerRunFailure(failure); }
     if (lock !== undefined && request !== undefined) {

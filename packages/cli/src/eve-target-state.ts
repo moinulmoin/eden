@@ -27,6 +27,17 @@ export interface EveTargetStateWriter {
   clear(pointer: string | undefined, namedByPointer: boolean): Promise<"changed" | "uncleared" | "ok">;
 }
 
+export class EveTargetPointerReadError extends EveCliError {
+  constructor() {
+    super({
+      code: "EVE_DOCKER_OWNERSHIP_UNPROVEN",
+      message: "The Docker sandbox CURRENT pointer could not be read; absence is unproved.",
+      source: "docker",
+      remediation: "Preserve the target evidence and inspect or repair its CURRENT entry and parent-directory read permissions before retrying the internal command.",
+    });
+  }
+}
+
 export function eveGenerationStateWriter(
   layout: EveTargetStateLayout,
   generationRoot: string,
@@ -185,10 +196,10 @@ export async function readEveTargetPointerStrict(targetRoot: string): Promise<st
   const path = join(targetRoot, "CURRENT");
   const details = await lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
-    throw error;
+    throw new EveTargetPointerReadError();
   });
   if (details === undefined) return undefined;
-  const link = details.isSymbolicLink() ? await readlink(path) : "";
+  const link = details.isSymbolicLink() ? await readlink(path).catch(() => { throw new EveTargetPointerReadError(); }) : "";
   return `${details.dev}:${details.ino}:${details.ctimeNs}:${link}`;
 }
 
