@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
 import { assertLedgerLast, control, recoveryResult } from "./transaction-control.mjs";
-import { absentResult, absenceArgs, assertCleanBinaryRecords, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, markerBytes, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture } from "./transaction-fixture.mjs";
+import { absentResult, absenceArgs, assertCleanBinaryRecords, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, markerBytes, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, traceTail } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveDestroyed, provedCurrentClear, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
 
@@ -178,6 +178,7 @@ async function prove(staged, selectedSuite, output) {
     const inconclusive = events.findLast((event) => event.event === "inspect-inconclusive");
     scenario.lastInspectInconclusive = inconclusive ? { kind: inconclusive.kind, command: inconclusive.command, verb: inconclusive.verb, ref: inconclusive.ref,
       exit: inconclusive.exit, stdout: inconclusive.stdout, stderr: inconclusive.stderr } : null;
+    scenario.lastTrace = traceTail(events);
     if (!expectCrash && result.exit !== 137) scenario.lastOutcome = driverSummary(oneResult(result, command, scenario.name));
     const writers = proveSingleWriter(events);
     assert.ok(events.every((event) => event.event !== "secret-in-argv"), "A secret reached Docker argv.");
@@ -1054,6 +1055,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       driver: scenarios.at(-1)?.lastOutcome ?? null,
       driverFailure: scenarios.at(-1)?.lastDriverFailure ?? null,
       inspect: scenarios.at(-1)?.lastInspectInconclusive ?? null,
+      trace: scenarios.at(-1)?.lastTrace ?? null,
       remediation: "Inspect the fixed assertion at the named proof phase. Resolve exact lock/reservation evidence before using node validation/docker-sandbox/transaction-driver.mjs destroy --project <path> --environment preview --name <name>." };
   } finally {
     let clean = true;

@@ -13,7 +13,7 @@ import { Script } from "node:vm";
 import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transaction-control.mjs";
 import { driverArguments, driverSites } from "./transaction-driver.mjs";
 import { assertCleanRecords } from "../live-docker/secrets.mjs";
-import { absenceArgs, assertCleanBinaryRecords, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, installedContext, integrity, markerBytes, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain } from "./transaction-fixture.mjs";
+import { absenceArgs, assertCleanBinaryRecords, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, installedContext, integrity, markerBytes, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, traceTail } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveSingleWriter, provedCurrentClear, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
 
@@ -304,8 +304,10 @@ test("legacy env-selected builds are explicit, while missing, alternate, and env
   ]) {
     await rm(fixture.buildReceived);
     const refused = await fixture.invoke(args, undefined, undefined, options);
-    assert.equal(refused.exit, 1);
-    assert.match(refused.stderr, /explicit pinned Unix engine/u);
+    assert.equal(refused.exit, 70); assert.equal(refused.stderr, "The validation proxy failed; the command was not completed.\n");
+    const failure = (await readEvents(fixture.config.journal)).findLast((event) => event.event === "proxy-failure");
+    assert.equal(failure?.dispatched, false);
+    assert.equal(failure?.message, "Every real mutation must use the explicit pinned Unix engine; only an explicit legacy plan may use its exact env-selected engine.");
     await assert.rejects(readFile(fixture.buildReceived));
     await writeFile(fixture.buildReceived, "not-executed");
   }
@@ -418,8 +420,9 @@ test("overlap during a rerun fails even when a started writer exits before the f
       fixture.state.transientStart = transientStart;
       await writeFile(fixture.statePath, JSON.stringify(fixture.state));
       const result = await fixture.invoke(["start", candidate], undefined, undefined, { call: "rerun" });
-      assert.equal(result.exit, 1);
-      assert.match(result.stderr, transientStart ? /successful start overlapped/u : /Overlapping eligible target writers/u);
+      assert.equal(result.exit, 70); assert.equal(result.stderr, "The validation proxy failed; the command was not completed.\n");
+      const failure = (await readEvents(fixture.config.journal)).findLast((event) => event.event === "proxy-failure");
+      assert.match(failure?.message ?? "", transientStart ? /successful start overlapped/u : /Overlapping eligible target writers/u);
       const after = JSON.parse(await readFile(fixture.statePath, "utf8"));
       assert.equal(after.containers[candidate].State.Running, !transientStart);
       const trace = await readEvents(fixture.config.journal);
@@ -439,7 +442,9 @@ test("enabling a replacement restart policy cannot hide eligibility overlap when
     fixture.state.updateRestart = "unless-stopped"; fixture.state.retireOnUpdate = previous;
     await writeFile(fixture.statePath, JSON.stringify(fixture.state));
     const result = await fixture.invoke(["update", "--restart", "unless-stopped", candidate]);
-    assert.equal(result.exit, 1); assert.match(result.stderr, /became eligible while another target writer/u);
+    assert.equal(result.exit, 70); assert.equal(result.stderr, "The validation proxy failed; the command was not completed.\n");
+    const failure = (await readEvents(fixture.config.journal)).findLast((event) => event.event === "proxy-failure");
+    assert.match(failure?.message ?? "", /became eligible while another target writer/u);
     const after = JSON.parse(await readFile(fixture.statePath, "utf8"));
     assert.equal(after.containers[previous].State.Running, false);
     assert.equal(after.containers[candidate].HostConfig.RestartPolicy.Name, "unless-stopped");
@@ -536,10 +541,39 @@ test("driver refusal diagnostics preserve stable codes and failed checks without
   assert.deepEqual(driverSummary({ command: "eden deploy", ok: true, checks: [] }), { command: "eden deploy", ok: true, code: null, failedChecks: [], passedChecks: [] });
   for (const [message, category] of [["Docker did not return a complete resource inventory.", "docker-inventory"],
     ["The sandbox command did not return complete, verified evidence.", "sandbox-cli"],
-    ["Docker did not confirm the exact requested mutation.", "docker-mutation"]]) {
+    ["Docker did not confirm the exact requested mutation.", "docker-mutation"],
+    ["An interrupted sandbox transaction is retained; no predecessor will be restarted.", "interrupted-transaction"],
+    ["Docker did not prove the identity or absence of an exact resource.", "docker-identity"],
+    ["Docker returned an unreadable resource identity.", "docker-identity"],
+    ["Docker did not return a full sandbox creation receipt. Preserve the create intent without adopting the object.", "creation-receipt"],
+    ["The exact sandbox mutation did not have a verified final state.", "mutation-final-state"],
+    ["The unpromoted sandbox candidate could not be proved contained.", "candidate-uncontained"],
+    ["The exact sandbox reservation could not be proved released. The fenced candidate was preserved; CURRENT is unreadable or its durability is unproved.", "reservation-unreleased"],
+    ["The sandbox was promoted, but admission, restart or predecessor cleanup is unverified.", "promotion-cleanup-unverified"]]) {
     const outcome = driverSummary({ ...value, error: { ...value.error, message } });
     assert.equal(outcome.category, category); assert.ok(!JSON.stringify(outcome).includes("Docker did not"));
   }
+  assert.equal(driverSummary({ ...value, error: { ...value.error, message: secret } }).category, "unknown");
+  const nonce = "Private_Trace!Nonce-0123456789abcdef";
+  const boundedTrace = JSON.parse(publicSummary(traceTail([
+    { event: "checkpoint", when: "before", key: "engine:create:reservation", role: "reservation" },
+    { event: "checkpoint", when: "after", key: "file:writeFile:generation/broker-image-intent.json", exit: 0, nonce },
+    { event: "inspect-inconclusive", kind: "container", command: "container", verb: "inspect", ref: "name", exit: 1, stdout: "array", stderr: "absent-shape" },
+    { event: "proxy-failure", name: "AssertionError", site: "transaction-proxy.mjs:123:5", message: "The helper source tar differs from its exact installed assets.", command: "build", dispatched: false },
+    { event: nonce, when: nonce, key: "engine:" + nonce, kind: nonce, message: nonce, site: nonce, command: nonce, exit: 1.5, dispatched: "yes" },
+    ...Array.from({ length: 40 }, () => ({ event: "checkpoint", key: "engine:rm:other", when: "before" })),
+  ]), [nonce, secret]));
+  assert.equal(boundedTrace.length, 24); assert.ok(boundedTrace.every((event) => event.event === "checkpoint" && event.key === "engine:rm:other"));
+  const reduced = traceTail([
+    { event: "checkpoint", when: "before", key: "engine:create:reservation", role: "reservation" },
+    { event: "inspect-inconclusive", kind: "container", command: "container", verb: "inspect", ref: "name", exit: 1, stdout: "array", stderr: "absent-shape" },
+    { event: "proxy-failure", name: "AssertionError", site: "transaction-proxy.mjs:123:5", message: "The helper source tar differs from its exact installed assets.", command: "build", dispatched: false, verb: null },
+    { event: nonce, when: nonce, key: "engine:" + nonce, kind: nonce, message: nonce, site: nonce, command: nonce, exit: 1.5, dispatched: "yes" },
+  ]);
+  assert.deepEqual(reduced[0], { event: "checkpoint", when: "before", key: "engine:create:reservation" });
+  assert.deepEqual(reduced[1], { event: "inspect-inconclusive", kind: "container", command: "container", verb: "inspect", ref: "name", exit: 1 });
+  assert.deepEqual(reduced[2], { event: "proxy-failure", name: "AssertionError", site: "transaction-proxy.mjs:123:5", message: "The helper source tar differs from its exact installed assets.", command: "build", dispatched: false });
+  assert.deepEqual(reduced[3], { event: "other", when: "other", key: "other", kind: "other", message: "other", site: "other", command: "other", dispatched: false });
   const bounded = driverSummary({ ...value, checks: Array.from({ length: 40 }, (_, index) => ({ id: "VAL-PASSED-" + index, status: "passed" })) });
   assert.equal(bounded.passedChecks.length, 24); assert.ok(bounded.passedChecks.every((item, index) => item.id === "VAL-PASSED-" + index));
 });
@@ -887,7 +921,12 @@ test("canonical tar stdin is verified, forwarded unchanged, and quiet helper ima
     await rm(fixture.received);
     const changed = Buffer.from(expected.tar); changed[512] ^= 1;
     const refused = await fixture.invoke(args, changed);
-    assert.notEqual(refused.exit, 0); assert.match(refused.stderr, /differs from its exact installed assets/u);
+    assert.equal(refused.exit, 70); assert.equal(refused.stdout, ""); assert.equal(refused.stderr, "The validation proxy failed; the command was not completed.\n");
+    const failure = (await readEvents(fixture.config.journal)).findLast((event) => event.event === "proxy-failure");
+    assert.deepEqual(failure && (({ event, command, verb, dispatched, name, site, message }) => ({ event, command, verb, dispatched, name, site, message }))(failure),
+      { event: "proxy-failure", command: "build", verb: null, dispatched: false, name: "AssertionError", site: failure?.site,
+        message: "The helper source tar differs from its exact installed assets." });
+    assert.match(failure?.site ?? "", /^transaction-proxy\.mjs:\d+:\d+$/u);
     await assert.rejects(readFile(fixture.received));
   }
   const privateRoot = await mkdtemp("/tmp/eden-private-"), historical = randomBytes(32).toString("hex");
@@ -899,7 +938,9 @@ test("canonical tar stdin is verified, forwarded unchanged, and quiet helper ima
     await writeFile(fixture.statePath, JSON.stringify(fixture.state));
     const expected = await installedContext(dist, "broker.Dockerfile");
     const refused = await fixture.invoke(["build", "--quiet", "--file", "broker.Dockerfile", "--label", "dev.eden.role=broker-image", "-"], expected.tar);
-    assert.equal(refused.exit, 1); assert.equal(refused.stdout, ""); assert.match(refused.stderr, /runtime secret appeared/u);
+    assert.equal(refused.exit, 70); assert.equal(refused.stdout, ""); assert.equal(refused.stderr, "The validation proxy failed; the command was not completed.\n");
+    const failure = (await readEvents(fixture.config.journal)).findLast((event) => event.event === "proxy-failure");
+    assert.equal(failure?.dispatched, true); assert.match(failure?.message ?? "", /^A runtime secret appeared in /u);
     assert.ok(!(await readFile(fixture.configPath, "utf8")).includes(historical));
   } finally {
     await new Promise((resolvePromise) => collector.close(resolvePromise)); await rm(privateRoot, { recursive: true, force: true });
@@ -1043,8 +1084,10 @@ test("a dispatched start, restart, or run that ended nonzero or by signal cannot
           : [action, candidate];
         const result = await fixture.invoke(mutation, undefined, undefined, { call: "failed-" + action });
         await observeWriters(docker, "example", record, { when: "invoke-after" });
-        assert.equal(result.exit, 1, action + " must fail the proof, not pass it");
-        assert.match(result.stderr, /dispatched writer start that ended nonzero or by signal overlapped/u);
+        assert.equal(result.exit, 70, action + " must fail the proof, not pass it");
+        assert.equal(result.stderr, "The validation proxy failed; the command was not completed.\n");
+        const failure = (await readEvents(fixture.config.journal)).findLast((event) => event.event === "proxy-failure");
+        assert.match(failure?.message ?? "", /dispatched writer start that ended nonzero or by signal overlapped/u);
         const after = JSON.parse(await readFile(fixture.statePath, "utf8"));
         const started = action === "run" ? after.item : after.containers[candidate];
         assert.equal(started.State.Running, false, "The candidate must be gone before the after sample.");
@@ -1155,7 +1198,7 @@ test("the wrapper injects the exact-root loader only into a receipted disposable
   assert.ok(events.some((event) => event.event === "canary-verdict" && event.inputStage === "dry-load" && event.stage === "load"));
   await writeFile(fixture.config.journal, "");
   const unreceipted = await fixture.invoke(["exec", "--interactive", fixture.id, "node", canaryHelper], input, fault);
-  assert.equal(unreceipted.exit, 1); assert.equal(unreceipted.stdout, "");
+  assert.equal(unreceipted.exit, 70); assert.equal(unreceipted.stdout, "");
 });
 
 test("the unchanged production helper reports a real Node loader refusal only for its exact bound root", async (t) => {

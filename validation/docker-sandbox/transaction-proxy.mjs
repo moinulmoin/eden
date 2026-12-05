@@ -19,6 +19,19 @@ const args = [...originalArgs];
 const offset = args[0] === "--host" ? 2 : 0;
 const command = args[offset], verb = args[offset + 1];
 assert.ok(command && !command.startsWith("-"), "Use the explicit pinned host selector before the engine command.");
+let dispatched = false;
+process.on("uncaughtException", (error) => {
+  const failed = () => process.stderr.write("The validation proxy failed; the command was not completed.\n");
+  try {
+    state.record({ event: "proxy-failure", command: COMMANDS.includes(command) ? command : "other", verb: VERBS.includes(verb) ? verb : null, dispatched,
+      name: typeof error?.name === "string" && /^[A-Za-z]{1,40}$/u.test(error.name) ? error.name : "other",
+      site: /transaction-proxy\.mjs:\d+:\d+/u.exec(error.stack ?? "")?.[0] ?? null,
+      message: error?.code === "ERR_ASSERTION" && error.generatedMessage === false && typeof error.message === "string" &&
+        /^[A-Za-z0-9 .,;:'()/=-]{1,160}$/u.test(error.message) ? error.message : null });
+    failed();
+  } catch { failed(); }
+  process.exit(70);
+});
 const build = command === "build" || command === "buildx" && verb === "build";
 const subject = args.at(-1);
 const argument = (flag) => args[args.indexOf(flag) + 1];
@@ -213,6 +226,7 @@ function inject(when) {
   return fault.action;
 }
 inject("before");
+dispatched = true;
 const result = real(args, input ? { input, stdio: ["pipe", "pipe", "pipe"] } : {});
 let output = result.stdout ?? "";
 let status = result.status ?? 1;
