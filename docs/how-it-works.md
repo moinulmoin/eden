@@ -501,6 +501,9 @@ production pin and frozen lockfile. Every independent local agent must
 select the same literal provider and egress policy. An inheriting agent
 shares its parent's template; it does not prepare another one.
 
+The socket-free build proof stages that reviewed pair explicitly. It does
+not use the newest Eve and World from the public-target compatibility fixture.
+
 The provider records Eve's workspace and skill files during `eve build`.
 It does not run a shell or need a broker or Docker socket to prepare them.
 Eden matches the compiled selections and prepared artifacts to the

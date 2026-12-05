@@ -607,6 +607,9 @@ Postgres-World sessions; read
 [session_stranded](#old-sessions-return-session_stranded-after-an-eve-upgrade)
 before upgrading.
 
+The latest tested pair is Eve `1.9.0` with Postgres World `5.5.3`.
+Eve `1.8.0` is also accepted; the CI gate tests only the floor and latest.
+
 Existing older deployments keep running, and `eden destroy` still works.
 To redeploy the older project unchanged, use
 `npx @moinulmoin/eden@0.11.5 deploy` with the same `--project`, `--env`, `--name`,
@@ -1522,9 +1525,9 @@ transaction-mode pooled URL breaks live session streaming.
 This check runs after the packaging build and before the runtime boot check.
 It checks the two known durable Worlds. Match the World's `@workflow/core`
 or `@workflow/world` dependency to Eve's `@workflow/core` major and, if both
-declare one, prerelease family. The tested pairs are: for Eve `1.7.0`, which
-bundles `@workflow/world` `5.4.0`, the tested pair is
-`@workflow/world-postgres@5.5.2`; for Eve `0.91.0`, which bundles
+declare one, prerelease family. For Eve `1.9.0` (and `1.8.0`), which bundles
+`@workflow/core` `5.9.0` and `@workflow/world` `5.4.2`, use
+`@workflow/world-postgres@5.5.3`; for Eve `0.91.0`, which bundles
 `@workflow/world` `5.0.5`, it is `@workflow/world-postgres@5.0.5`.
 
 The Cloudflare World must also declare `eden.capabilities.worldRpcAuth`.
