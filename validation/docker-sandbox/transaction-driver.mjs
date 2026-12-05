@@ -3,6 +3,8 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
+import { control } from "./transaction-control.mjs";
+import { failureCategory } from "./transaction-fixture.mjs";
 
 export function driverArguments(args) {
   const [command, ...options] = args;
@@ -38,7 +40,15 @@ export async function runDriver(args) {
     ? await runEveDockerCommand(invocation, selected.project, stdout, stderr)
     : await runEveDockerCommand(invocation, selected.project, stdout, stderr,
       { sandboxPolicy: { target: "docker", dockerProviderVersion: metadata.version } });
+  if (error !== undefined && process.env.EDEN_TRANSACTION_CONTROL) {
+    control(process.env.EDEN_TRANSACTION_CONTROL).record({ event: "driver-failure", category: failureCategory(error.message),
+      sites: driverSites(error.stack) });
+  }
   process.exitCode = error === undefined ? 0 : 1;
+}
+
+export function driverSites(stack) {
+  return [...new Set(typeof stack === "string" ? stack.match(/\beve-[a-z-]+\.js:\d+:\d+/gu) ?? [] : [])].slice(0, 5);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await runDriver(process.argv.slice(2));

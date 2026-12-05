@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import process from "node:process";
-import { cachedDockerfile, canaryHelper, childFailure, cleanImage, dryLoadImportFault, installedContext, sha256 } from "./transaction-fixture.mjs";
+import { absentResult, cachedDockerfile, canaryHelper, childFailure, cleanImage, dryLoadImportFault, installedContext, sha256 } from "./transaction-fixture.mjs";
 import { control } from "./transaction-control.mjs";
 import { assertWriterTransition, observeWriters } from "./transaction-observation.mjs";
 
@@ -25,8 +25,18 @@ const real = (values, options = {}) => spawnSync(config.executable, values, {
 });
 const inspect = (kind, ref) => {
   const result = real(["--host", config.socket, kind, "inspect", ref], { timeout: 10_000 });
-  if (result.status !== 0) return undefined;
-  return JSON.parse(result.stdout)[0];
+  if (result.status === 0 && !result.signal) return { item: JSON.parse(result.stdout)[0] };
+  if (absentResult(result, kind, ref)) return { absent: true };
+  state.record({ event: "inspect-inconclusive", kind });
+  return { inconclusive: true };
+};
+const classified = (kind, ref) => {
+  const result = ref ? inspect(kind, ref) : { absent: true };
+  if (result.inconclusive) {
+    process.stderr.write("The pinned engine inspection was inconclusive; the command was not dispatched.\n");
+    process.exit(93);
+  }
+  return result;
 };
 const secrets = [
   ...Object.entries(process.env).filter(([name]) => /(?:TOKEN|PASSWORD|API_KEY|POSTGRES_URL)$/u.test(name)).map(([, value]) => value),
@@ -65,17 +75,17 @@ const containerAction = command === "container" ? verb : command;
 if (!role && ["start", "restart", "stop", "kill", "rm", "update", "pause", "unpause", "exec", "cp", "wait"].includes(containerAction)) {
   const start = offset + (command === "container" ? 2 : 1);
   const ref = containerAction === "exec" ? args.slice(start).find((value) => /^[a-f0-9]{64}$/u.test(value)) : subject;
-  const item = ref && inspect("container", ref);
+  const item = classified("container", ref).item;
   inspectedContainer = item;
   role = item?.Config?.Labels?.["dev.eden.role"];
 }
 if (!role && ["network", "volume", "image", "container"].includes(command) && verb === "rm") {
-  const item = inspect(command, subject);
+  const item = classified(command, subject).item;
   role = (item?.Config?.Labels ?? item?.Labels)?.["dev.eden.role"];
 }
 if (!role && ["network", "volume", "image", "container"].includes(command) && verb === "inspect") {
   const ref = args.findLast((value) => /^(?:sha256:)?[a-f0-9]{64}$/u.test(value) || /^eden-/u.test(value));
-  const item = ref && inspect(command, ref);
+  const item = ref ? classified(command, ref).item : undefined;
   if (command === "container") inspectedContainer = item;
   role = (item?.Config?.Labels ?? item?.Labels)?.["dev.eden.role"];
 }
@@ -179,12 +189,12 @@ function inject(when) {
     assert.equal(operation, "exec:canary"); assert.equal(role, "service");
     const receipt = state.events().findLast((event) => event.call === state.plan().call && event.event === "resource" && event.role === "broker");
     assert.ok(receipt && /^[a-f0-9]{64}$/u.test(receipt.id));
-    const broker = inspect("container", receipt.id);
+    const broker = classified("container", receipt.id).item;
     assert.equal(broker.Config.Labels["dev.eden.role"], "broker");
     assert.equal(broker.Config.Labels["dev.eden.name"], state.plan().name);
     assert.equal(real(["--host", config.socket, "update", "--restart=no", receipt.id]).status, 0);
     assert.equal(real(["--host", config.socket, "kill", "--signal", "KILL", receipt.id]).status, 0);
-    assert.equal(inspect("container", receipt.id).State.Running, false);
+    assert.equal(classified("container", receipt.id).item.State.Running, false);
     const health = "fetch('http://127.0.0.1:8080/eve/v1/health').then(async r=>{if(r.status!==200||(await r.json()).ok!==true)process.exit(1)}).catch(()=>process.exit(1))";
     assert.equal(real(["--host", config.socket, "exec", inspectedContainer.Id, "node", "-e", health]).status, 0);
     state.record({ event: "broker-down-health-green", ok: true });
@@ -202,7 +212,7 @@ if (result.status !== 0 && mutating) state.record({ event: "child-failure",
 const kind = command === "create" || command === "run" ? "container" : ["volume", "network"].includes(command) && verb === "create" ? command : undefined;
 if (result.status === 0 && kind) {
   const ref = output.trim();
-  const item = inspect(kind, ref);
+  const item = inspect(kind, ref).item;
   if (item) state.record({ event: "resource", kind, id: item.Id ?? item.Name, name: (item.Name ?? ref).replace(/^\//u, ""), role,
     labels: Object.fromEntries(Object.entries(item.Config?.Labels ?? item.Labels ?? {}).filter(([name]) =>
       name.startsWith("dev.eden.") || name.startsWith("eden.eve.") || name === "io.eden.validation.transaction")) });

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmod, cp, lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import { createServer } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
@@ -52,13 +53,20 @@ export async function checked(file, args, options) {
   return result.stdout.trim();
 }
 
+const execNames = { admin: ["status", "fence", "drain", "reconcile", "admit", "canaries", "promotion", "disk"], offline: ["inventory", "empty", "disk"] };
+
 export function childFailure(file, args, result) {
   const name = file.split("/").at(-1);
   const command = ["docker", "node", "git", "sh", "sudo", "npm", "corepack", "python3", "df"].includes(name) ? name : "child";
   const argv = args[0] === "--host" ? args.slice(2) : args;
   const verbs = ["info", "inspect", "network", "volume", "image", "container", "context", "buildx", "imagetools", "start", "update", "rm", "pull", "stop", "create", "exec", "ls", "save", "build", "history", "restart", "kill"];
-  const operation = command === "docker" ? [argv[0], ...(["network", "volume", "image", "container", "context", "buildx"].includes(argv[0]) ? [argv[1]] : [])]
-    .filter((value) => verbs.includes(value)).join(":") || "unknown" : command;
+  const execVerb = argv[0] !== "exec" ? [] : argv.flatMap((value, index) => [
+    ...(/\/admin\.mjs$/u.test(value) && execNames.admin.includes(argv[index + 1]) ? ["admin-" + argv[index + 1]] : []),
+    ...(/\/offline\.mjs$/u.test(value) && execNames.offline.includes(argv[index + 1]) ? ["offline-" + argv[index + 1]] : []),
+    ...(/\/eden-docker-sandbox-canary\.mjs$/u.test(value) ? ["canary"] : []),
+  ]);
+  const operation = command === "docker" ? [argv[0], ...(["network", "volume", "image", "container", "context", "buildx"].includes(argv[0]) ? [argv[1]] : []), ...execVerb]
+    .filter((value) => verbs.includes(value) || execVerb.includes(value)).join(":") || "unknown" : command;
   const reason = [
     ["offline-cache-miss", /ENOTCACHED|cache mode is ['"]?only-if-cached/iu],
     ["rate-limited", /too many requests|rate.?limit|toomanyrequests/iu],
@@ -147,6 +155,19 @@ export function absenceArgs(kind, ref) {
   return [kind, "inspect", "--format", kind === "volume" ? "{{json .Name}}" : "{{json .Id}}", ref];
 }
 
+export function inspectAbsent(result, kind, reference) {
+  if (result.code !== 1 || result.signal != null || result.killed === true ||
+      typeof result.stdout !== "string" || result.stdout.trim() !== "") return false;
+  const message = result.stderr.trim().replace(/^Error(?: response from daemon)?: /u, "");
+  return message === `No such ${kind}: ${reference}` ||
+    (kind === "network" && message === `network ${reference} not found`) ||
+    (kind === "volume" && message === `get ${reference}: no such volume`);
+}
+
+export function absentResult(result, kind, reference) {
+  return inspectAbsent({ ...result, code: result.code ?? result.status ?? result.exit }, kind, reference);
+}
+
 export async function canonicalSocket(host) {
   try {
     assert.ok(typeof host === "string" && host.startsWith("unix://") && isAbsolute(host.slice(7)) && !/[\r\n?#\0]/u.test(host));
@@ -161,16 +182,29 @@ export function queryPostgres(docker, postgres, database, sql, password, env) {
     "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", database], { input: sql + "\n", env: { ...env, PGPASSWORD: password } });
 }
 
+const failureCategories = [
+  ["docker-inventory", "Docker did not return a complete resource inventory."],
+  ["sandbox-cli", "The sandbox command did not return complete, verified evidence."],
+  ["docker-mutation", "Docker did not confirm the exact requested mutation."],
+];
+
+export function failureCategory(message) {
+  return failureCategories.find(([, fixed]) => fixed === message)?.[0] ?? "unknown";
+}
+
 export function driverSummary(value) {
   const identifier = (input) => typeof input === "string" && /^[A-Z][A-Z0-9_-]{0,95}$/u.test(input) ? input : null;
+  const checks = (status) => (value.checks ?? []).filter((item) => item.status === status && identifier(item.id))
+    .slice(0, 24).map((item) => ({ id: identifier(item.id), status }));
   return { command: ["eden preflight", "eden deploy", "eden destroy"].includes(value.command) ? value.command : "unknown",
     ok: value.ok === true, code: identifier(value.error?.code),
-    failedChecks: (value.checks ?? []).filter((item) => ["failed", "blocked"].includes(item.status) && identifier(item.id))
-      .slice(0, 24).map((item) => ({ id: identifier(item.id), status: item.status })) };
+    ...(value.ok ? {} : { category: failureCategory(value.error?.message) }),
+    failedChecks: checks("failed").concat(checks("blocked")), passedChecks: checks("passed") };
 }
 
 export async function cleanImage(executable, socket, image, needles, env) {
-  assert.ok(needles.length > 0 && needles.every((needle) => typeof needle === "string" && needle.length > 0), "Image scanning requires nonempty private secret needles.");
+  const lines = needles.map((needle) => Buffer.isBuffer(needle) ? needle : Buffer.from(needle, "utf8"));
+  assert.ok(lines.length > 0 && lines.every((line) => line.length > 0 && !line.includes(10)), "Image scanning requires nonempty single-line private secret needles.");
   const scanner = fileURLToPath(new URL("../live-docker/scan-image.py", import.meta.url));
   const options = { env, timeout: 300_000, killSignal: "SIGKILL" };
   const saver = spawn(executable, ["--host", socket, "image", "save", image], { ...options, stdio: ["ignore", "pipe", "ignore"] });
@@ -182,7 +216,7 @@ export async function cleanImage(executable, socket, image, needles, env) {
   scan.stdin.on("error", () => {}); scan.stdio[3].on("error", () => {});
   scan.once("error", () => saver.kill("SIGKILL"));
   scan.once("exit", (code) => { if (code !== 0 && code !== 3) saver.kill("SIGKILL"); });
-  scan.stdio[3].end(needles.join("\n") + "\n");
+  scan.stdio[3].end(Buffer.concat(lines.flatMap((line) => [line, Buffer.from("\n")])));
   saver.stdout.pipe(scan.stdin);
   const [saved, scanned] = await Promise.all([status(saver), status(scan)]);
   assert.notEqual(scanned, 3, "A runtime secret appeared in an image layer or metadata.");
@@ -455,6 +489,36 @@ export function publicSummary(summary, privateValues) {
   const text = JSON.stringify(summary);
   assert.ok(privateValues.filter(Boolean).every((value) => !text.includes(value)), "The public summary contained private transaction evidence.");
   return text;
+}
+
+export function markerBytes() {
+  for (;;) { const marker = randomBytes(24); if (!marker.includes(10)) return marker; }
+}
+
+export function evidenceNeedles({ session, databaseMarker, marker }) {
+  return [session, databaseMarker].filter((value) => typeof value === "string" && value.length > 0)
+    .flatMap((value) => [value, Buffer.from(value, "utf8").toString("base64"), Buffer.from(value, "utf8").toString("hex")])
+    .concat([marker.toString("base64"), marker.toString("hex")]);
+}
+
+export async function assertCleanBinaryRecords(root, needles, surface) {
+  const overlap = Math.max(...needles.map((needle) => needle.length)) - 1;
+  const walk = async (directory) => {
+    for (const entry of await readdir(directory)) {
+      const path = join(directory, entry);
+      const stat = await lstat(path);
+      if (stat.isDirectory()) await walk(path);
+      else if (stat.isFile()) {
+        let tail = Buffer.alloc(0);
+        for await (const chunk of createReadStream(path)) {
+          const block = Buffer.concat([tail, chunk]);
+          assert.ok(!needles.some((needle) => block.includes(needle)), `A runtime secret appeared in ${surface}.`);
+          tail = overlap > 0 ? block.subarray(-overlap) : Buffer.alloc(0);
+        }
+      }
+    }
+  };
+  await walk(root);
 }
 
 export function canaryCheckpoint(events) {

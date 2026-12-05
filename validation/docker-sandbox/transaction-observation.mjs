@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { failureSummary } from "./transaction-fixture.mjs";
 
@@ -57,10 +58,12 @@ export async function observeWriters(docker, name, record, details) {
 
 export function assertWriterTransition(before, after, action, role, ref, exit) {
   assertWriters(before.writers); assertWriters(after.writers);
-  if (exit === 0 && ["start", "restart", "run"].includes(action)) {
-    assert.ok(/^[a-f0-9]{64}$/u.test(ref), "A successful writer start requires its full identity.");
-    assert.ok(!before.writers.some((writer) => writer.role === role && writer.id !== ref && eligible(writer)),
-      "A successful start overlapped another eligible target writer, even if either writer exited before inspection.");
+  if (["start", "restart", "run"].includes(action)) {
+    const overlap = before.writers.some((writer) => writer.role === role && writer.id !== ref && eligible(writer));
+    if (exit === 0) {
+      assert.ok(/^[a-f0-9]{64}$/u.test(ref), "A successful writer start requires its full identity.");
+      assert.ok(!overlap, "A successful start overlapped another eligible target writer, even if either writer exited before inspection.");
+    } else assert.ok(!overlap, "A dispatched writer start that ended nonzero or by signal overlapped another eligible target writer; the after sample cannot prove the overlap never happened.");
   }
   for (const writer of after.writers.filter((writer) => eligible(writer) && !before.writers.some((prior) => prior.id === writer.id && eligible(prior)))) {
     assert.ok(!before.writers.some((prior) => prior.role === writer.role && prior.id !== writer.id && eligible(prior)),
@@ -71,6 +74,7 @@ export function assertWriterTransition(before, after, action, role, ref, exit) {
 export function proveSingleWriter(events) {
   const observations = events.filter((event) => event.event === "writers");
   for (const event of observations) assertWriters(event.writers);
+  assert.ok(!events.some((event) => event.event === "inspect-inconclusive"), "An inconclusive pinned inspection cannot support the single-writer proof.");
   const calls = new Set(events.map((event) => event.call));
   assert.ok(calls.size > 0, "A single-writer proof needs an observed invocation.");
   let transitions = 0;
@@ -97,6 +101,22 @@ export function proveSingleWriter(events) {
     transitions++;
   }
   return { singleWriter: true, samples: observations.length, transitions };
+}
+
+export async function provedCurrentClear({ events, call, pointer, readEvidence }) {
+  const order = ["current-clear-intent", "current-clear-verified"];
+  const bound = events.filter((event) => event.call === call);
+  let last = -1;
+  for (const name of order) {
+    const key = "file:writeFile:destroys/" + name + ".json";
+    const before = bound.findIndex((event, index) => index > last && event.event === "checkpoint" && event.when === "before" && event.key === key);
+    const after = bound.findIndex((event, index) => index > before && event.event === "checkpoint" && event.when === "after" && event.key === key && event.exit === 0);
+    if (before < 0 || after < 0) return false;
+    last = after;
+  }
+  const intent = await readEvidence("current-clear-intent"), verified = await readEvidence("current-clear-verified");
+  return intent?.status === "intent" && intent.subject?.pointer === pointer && verified?.status === "verified" &&
+    verified.value?.absent === true && verified.intentDigest === createHash("sha256").update(JSON.stringify(intent)).digest("hex");
 }
 
 export async function proveDestroyed({ readCurrent, inventory }) {

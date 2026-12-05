@@ -10,8 +10,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
 import { assertLedgerLast, control, recoveryResult } from "./transaction-control.mjs";
-import { absenceArgs, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, failureSummary, fixturePath, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture } from "./transaction-fixture.mjs";
-import { auditTraces, observeWriters, proveDestroyed, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
+import { absentResult, absenceArgs, assertCleanBinaryRecords, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, markerBytes, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture } from "./transaction-fixture.mjs";
+import { auditTraces, observeWriters, proveDestroyed, provedCurrentClear, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -37,6 +37,12 @@ async function filesBelow(root) {
     else if (entry.isFile() && /\.(?:json|ndjson)$/u.test(entry.name)) found.push(path);
   }
   return found;
+}
+
+async function readNewEvidence(targetRoot, name, priorEvidence) {
+  const paths = (await filesBelow(join(targetRoot, "destroys"))).filter((path) => basename(path) === name && !priorEvidence.includes(path));
+  assert.ok(paths.length <= 1, "A refused rerun wrote more than one " + name + ".");
+  return paths.length === 1 ? JSON.parse(await readFile(paths[0], "utf8")) : undefined;
 }
 
 async function prove(staged, selectedSuite, output) {
@@ -70,8 +76,8 @@ async function prove(staged, selectedSuite, output) {
   async function absent(kind, ref) {
     const result = await run(executable, ["--host", socket, ...absenceArgs(kind, ref)], { env: baseEnv, timeout: 10_000 });
     assertNoSecrets(result.stdout + result.stderr, values, "absence response");
-    if (result.exit === 0) return false;
-    assert.match(result.stderr, /no such|not found|does not exist/iu, "An engine error is not an absence proof.");
+    if (result.exit === 0 && result.signal === null) return false;
+    assert.ok(absentResult(result, kind, ref), "An engine error is not an absence proof.");
     return true;
   }
   async function list(kind, name) {
@@ -126,6 +132,7 @@ async function prove(staged, selectedSuite, output) {
     await query("postgres", `CREATE DATABASE ${database};`);
     const databaseMarker = randomBytes(24).toString("hex");
     await query(database, `CREATE TABLE eden_transaction_witness (value text NOT NULL); INSERT INTO eden_transaction_witness VALUES ('${databaseMarker}');`);
+    values.push(databaseMarker);
     const postgresUrl = `postgres://postgres:${password}@${bridgeGateway}:55458/${database}`;
     values.push(postgresUrl);
     const envFile = join(directory, "runtime.env");
@@ -141,7 +148,8 @@ async function prove(staged, selectedSuite, output) {
     await writeFile(join(bin, "docker"), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(join(here, "transaction-proxy.mjs"))} ${quote(configPath)} "$@"\n`, { mode: 0o700 });
     await chmod(join(bin, "docker"), 0o700);
     const scenario = { label, name, directory, project, database, databaseMarker, envFile, configPath, config, plan, journal, fired, egress,
-      call: 0, session: undefined, marker: randomBytes(24), workspace: undefined, worker: undefined, destroyed: false, extras: [] };
+      call: 0, session: undefined, marker: markerBytes(), workspace: undefined, worker: undefined, destroyed: false, extras: [] };
+    values.push(...evidenceNeedles(scenario));
     scenario.targetRoot = join(project, ".eden/eve-deploy/providers/docker/targets", "preview-" + name);
     scenario.env = { ...baseEnv, PATH: bin + delimiter + baseEnv.PATH, EDEN_TRANSACTION_CONTROL: configPath };
     scenarios.push(scenario);
@@ -163,9 +171,11 @@ async function prove(staged, selectedSuite, output) {
     const child = events.findLast((event) => event.event === "child-failure");
     scenario.lastChildFailure = child ? { command: child.command, operation: child.operation, exit: child.exit, signal: child.signal, reason: child.reason,
       ...(child.build ? { build: child.build } : {}) } : null;
+    const driverFailure = events.find((event) => event.event === "driver-failure");
+    scenario.lastDriverFailure = driverFailure ? { category: driverFailure.category, sites: driverFailure.sites } : null;
     const writers = proveSingleWriter(events);
     assert.ok(events.every((event) => event.event !== "secret-in-argv"), "A secret reached Docker argv.");
-    await assertCleanRecords(join(scenario.project, ".eden"), values);
+    await cleanRecords(scenario);
     if (expectCrash) {
       assert.equal(result.signal, "SIGKILL", "The selected transaction checkpoint must actually terminate the CLI.");
       assert.ok(await lstat(scenario.fired).then(() => true, () => false), "The crash point was not reached.");
@@ -175,6 +185,12 @@ async function prove(staged, selectedSuite, output) {
     scenario.lastOutcome = driverSummary(value);
     return { value, events, call, writers };
   }
+  async function cleanRecords(scenario) {
+    const directory = join(scenario.project, ".eden");
+    await assertCleanRecords(directory, values);
+    await assertCleanBinaryRecords(directory, scenarios.map((item) => item.marker), "Docker deployment records");
+  }
+  const imageNeedles = () => values.concat(scenarios.map((item) => item.marker));
   async function current(scenario) {
     const pointer = await readlink(join(scenario.targetRoot, "CURRENT")).catch((error) => { if (error.code === "ENOENT") return null; throw error; });
     if (pointer === null) return null;
@@ -295,6 +311,7 @@ async function prove(staged, selectedSuite, output) {
     const admitted = await response.json();
     assert.equal(typeof admitted.sessionId, "string");
     if (scenario.session) assert.equal(admitted.sessionId, scenario.session, "The same production session must survive update.");
+    if (!scenario.session) values.push(...evidenceNeedles({ session: admitted.sessionId }));
     scenario.session = admitted.sessionId;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
@@ -600,10 +617,13 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
           if (before.quiescence && previous && !previous.running) assert.equal(previous.restart, "no");
         }
         if (rerun.value.ok && command !== "destroy") await deployment(scenario, rerun);
-        if (!rerun.value.ok) assert.equal(after.current, before.current, "A refused rerun changed CURRENT.");
+        const cleared = !rerun.value.ok && command === "destroy" && before.current !== null && after.current === null &&
+          await provedCurrentClear({ events: rerun.events, call: rerun.call, pointer: before.current,
+            readEvidence: (name) => readNewEvidence(scenario.targetRoot, name + ".json", priorEvidence) });
+        assert.ok(rerun.value.ok || before.current === after.current || cleared, "A refused rerun changed CURRENT without its bound verified clear.");
         summary.crashes.push({ key: point.key, ordinal: point.ordinal, when, recovery, code: rerun.value.error?.code ?? null,
           observations: { quiescence: before.quiescence, currentUnchangedOnRefusal: rerun.value.ok || before.current === after.current,
-            singleWriter: writers.singleWriter, writerSamples: writers.samples, writerTransitions: writers.transitions,
+            currentClearedWithProof: cleared, singleWriter: writers.singleWriter, writerSamples: writers.samples, writerTransitions: writers.transitions,
             ...(destruction ? { destroy: destruction } : {}), databasePreserved: true, workspace: after.workspace, predecessorNotResurrected: true } });
         summary.coverage[when + "Crashes"]++;
         await cleanupScenario(scenario); await survives();
@@ -620,6 +640,9 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     const old = await inspect("container", before.service.Id);
     assert.equal(old.State.Running, true, "A refusal before quiescence must leave the predecessor running.");
     await health(before.d.origin);
+    assert.equal((await inspect("container", before.broker.Id)).State.Running, true, "A refusal before quiescence must leave the predecessor broker running.");
+    assert.equal(JSON.parse(await docker(["exec", before.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "status"])).admission, "open",
+      "A refusal before quiescence must leave the predecessor broker admitting sessions.");
     await snapshot(scenario);
     return response;
   }
@@ -1005,10 +1028,10 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
           scenario.workspace = undefined;
         });
         await step("secrets-and-build-layers-" + egress, async () => {
-          await assertCleanRecords(join(scenario.project, ".eden"), values);
+          await cleanRecords(scenario);
           for (const id of new Set([scenario.active.d.imageId, scenario.active.d.sandbox.workerImageId, scenario.active.broker.Image, ...(scenario.active.proxy ? [scenario.active.proxy.Image] : [])])) {
             assertNoSecrets(await docker(["history", "--no-trunc", id]), values, "image history");
-            await cleanImage(executable, socket, id, values, baseEnv);
+            await cleanImage(executable, socket, id, imageNeedles(), baseEnv);
           }
         });
         await step("destroy-twice-ledger-last-" + egress, () => destroy(scenario));
@@ -1023,6 +1046,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       ...failureSummary(error),
       child: failureSummary(error).child ?? scenarios.at(-1)?.lastChildFailure ?? null,
       driver: scenarios.at(-1)?.lastOutcome ?? null,
+      driverFailure: scenarios.at(-1)?.lastDriverFailure ?? null,
       remediation: "Inspect the fixed assertion at the named proof phase. Resolve exact lock/reservation evidence before using node validation/docker-sandbox/transaction-driver.mjs destroy --project <path> --environment preview --name <name>." };
   } finally {
     let clean = true;
@@ -1041,7 +1065,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       try {
         if (!await absent("image", id)) {
           assertNoSecrets(JSON.stringify(await inspect("image", id)) + await docker(["history", "--no-trunc", id]), values, "final image metadata");
-          await cleanImage(executable, socket, id, values, baseEnv);
+          await cleanImage(executable, socket, id, imageNeedles(), baseEnv);
           await docker(["image", "rm", id]);
         }
         assert.ok(await absent("image", id));
