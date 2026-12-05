@@ -45,6 +45,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- AWS records structured Query-protocol refusals even when the SDK omits
+  a request-ID header. A proved refusal no longer waits out the stack
+  window; native reads still must prove it had no effect before recovery.
 - AWS accepts ECS's documented customer-management and circuit-breaker
   defaults while still refusing other values as configuration drift.
 - AWS reads ECR's capitalized resource tags, so the first ownership check

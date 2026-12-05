@@ -9,14 +9,14 @@ import { renderAwsTargetGrants } from "../src/eve-aws-iam.js";
 import { createAwsApi } from "../src/eve-aws-sdk.js";
 import { canary, dbUrl, fakeProvider, fixture, jsonOutcome, phases, transaction, transactionConfig, type Transaction, unexpected } from "./fixtures/aws-cli.js";
 
-async function cloudFormationFailure(action: string, code: string, statusCode: number): Promise<never> {
+async function cloudFormationFailure(action: string, code: string, statusCode: number, header = true): Promise<never> {
   const requestId = "44663311-abcd-4d3a-90a9-aaaaaaaaaaaa";
   const client = new CloudFormationClient({
     region: "us-east-1", maxAttempts: 1, credentials: { accessKeyId: "fixture", secretAccessKey: "fixture" },
     requestHandler: { async handle() {
       const body = `<ErrorResponse><Error><Type>${statusCode < 500 ? "Sender" : "Receiver"}</Type><Code>${code}</Code>` +
         `<Message>${canary}</Message></Error><RequestId>${requestId}</RequestId></ErrorResponse>`;
-      return { response: { statusCode, headers: { "x-amzn-requestid": requestId }, body: Buffer.from(body) } };
+      return { response: { statusCode, headers: header ? { "x-amzn-requestid": requestId } : {}, body: Buffer.from(body) } };
     } },
   });
   const Command = action === "CreateStack" ? CreateStackCommand : action === "UpdateStack" ? UpdateStackCommand : DeleteStackCommand;
@@ -556,6 +556,70 @@ test.each([
   }
   expect(phases(txn)).toEqual(["create"]);
   expect(await txn.evidenceFiles("receipts")).toEqual(trace);
+  expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"))).toEqual([]);
+  await expectNoReplay(txn);
+});
+
+test.each(["create", "quiesce", "candidate", "activate", "DeleteStack"] as const)(
+  "records a body-only AWSQuery AccessDenied on %s without polling or treating it as outcome proof", async (phase) => {
+    const txn = await transaction();
+    const { aws } = txn;
+    if (phase !== "create") await deployed(txn);
+    const current = await readlink(txn.current).catch(() => undefined);
+    let refusedAt = 0;
+    aws.control.mutation = async (sent, action) => {
+      if (sent !== phase) return;
+      refusedAt = aws.clock.now();
+      await cloudFormationFailure(action, "AccessDenied", 403, false);
+    };
+    const denied = await txn.invoke(phase === "DeleteStack" ? "destroy" : "deploy");
+    const { action, request } = aws.writes.at(-1)!;
+    const token = request.ClientRequestToken;
+    expect(denied.code).toBe(1);
+    expect(denied.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+      message: expect.stringContaining(`AWS refused ${action} (AccessDenied)`) } });
+    expect(aws.clock.now()).toBe(refusedAt);
+    expect(await readlink(txn.current).catch(() => undefined)).toBe(current);
+    const receipts = (await txn.evidenceFiles("receipts")).map((text) => JSON.parse(text) as AwsData);
+    expect(receipts.find((item) => item.requestToken === token && item.response !== undefined))
+      .toMatchObject({ action, response: { kind: "service-error", code: "AccessDenied", httpStatus: 403, fault: "client" } });
+    const before = aws.writes.length;
+    aws.control.mutation = undefined;
+    aws.control.readback = async () => { throw new AwsRequestFailure({ name: "TimeoutError", message: canary }); };
+    expect((await txn.invoke("destroy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+    expect(aws.writes).toHaveLength(before);
+    expect(await readlink(txn.current).catch(() => undefined)).toBe(current);
+    expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"))).toEqual([]);
+    aws.control.readback = undefined;
+    await destroyed(txn, phase === "create" ? "absent" : "destroyed");
+    const deletes = phase === "create" || phase === "DeleteStack" ? []
+      : phase === "quiesce" ? ["BatchDeleteImage"] : ["BatchDeleteImage", "BatchDeleteImage"];
+    expect(phases(txn).slice(before)).toEqual(phase === "create" ? [] : ["quiesce", ...deletes, "DeleteStack"]);
+    const [closed] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"));
+    expect(JSON.parse(closed!)).toMatchObject({ action, requestToken: token });
+    await expectNoReplay(txn);
+  },
+);
+
+test.each([
+  { $metadata: { httpStatusCode: 403 }, $response: { statusCode: 403 } },
+  { Code: "AccessDenied", Error: { Code: "ValidationError" }, $metadata: { httpStatusCode: 403 }, $response: { statusCode: 403 } },
+  { Code: "AccessDenied", Error: { Code: "AccessDenied" }, $metadata: { httpStatusCode: 403 } },
+  { Code: "AccessDenied", Error: { Code: "AccessDenied" }, $metadata: { httpStatusCode: 403 }, $response: { statusCode: 500 } },
+  { Code: "AccessDenied", Error: { Code: "AccessDenied" }, Type: "Receiver", $metadata: { httpStatusCode: 403 }, $response: { statusCode: 403 } },
+] as const)("keeps incomplete or conflicting AWSQuery error evidence unknown", async (patch) => {
+  const txn = await transaction();
+  expireProofWindow(txn, "create");
+  const advance = txn.aws.control.mutation!;
+  txn.aws.control.mutation = async (phase, action, input) => {
+    await advance(phase, action, input);
+    throw new AwsRequestFailure({ name: "AccessDenied", message: canary, $fault: "client", ...patch });
+  };
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  const [response] = await txn.evidenceFiles("receipts", (path) => path.endsWith("-response.json"));
+  expect(JSON.parse(response!)).toMatchObject({ response: { kind: "unknown" } });
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(phases(txn)).toEqual(["create"]);
   expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"))).toEqual([]);
   await expectNoReplay(txn);
 });

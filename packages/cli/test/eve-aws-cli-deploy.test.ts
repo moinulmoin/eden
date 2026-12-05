@@ -1,5 +1,6 @@
 import { readFile, readlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DescribeSubnetsCommand, EC2Client } from "@aws-sdk/client-ec2";
 import { expect, test } from "vitest";
 
 import { EVE_AWS_ENTRY_SOURCE } from "../dist/eve-aws-entry.js";
@@ -138,6 +139,36 @@ test.each([
   } });
   expect(txn.aws.writes).toHaveLength(0);
   expect(outcome.serialized).not.toContain(canary);
+});
+
+test("reports an EC2 AWSQuery denial without a request-ID header as an access failure", async () => {
+  const txn = await transaction();
+  const client = new EC2Client({
+    region: transactionConfig.region, maxAttempts: 1, credentials: { accessKeyId: "fixture", secretAccessKey: "fixture" },
+    requestHandler: { async handle() {
+      const body = `<Response><Errors><Error><Code>UnauthorizedOperation</Code><Message>${canary}</Message></Error></Errors>` +
+        "<RequestID>44663311-abcd-4d3a-90a9-aaaaaaaaaaaa</RequestID></Response>";
+      return { response: { statusCode: 403, headers: { "content-type": "text/xml" }, body: Buffer.from(body) } };
+    } },
+  });
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action !== "DescribeSubnets") return original();
+    try {
+      await client.send(new DescribeSubnetsCommand({ SubnetIds: [...transactionConfig.subnets] }));
+    } catch (error: unknown) {
+      throw new AwsRequestFailure(error);
+    }
+    throw new Error("The offline EC2 denial was not rejected.");
+  };
+  try {
+    const outcome = await txn.invoke("preflight");
+    expect(outcome.code).toBe(1);
+    expect(outcome.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_ACCESS_FAILED",
+      message: "AWS denied the required DescribeSubnets read.", remediation: expect.stringContaining("Restore permission") } });
+    expect(txn.aws.writes).toEqual([]);
+  } finally {
+    client.destroy();
+  }
 });
 
 test.each([

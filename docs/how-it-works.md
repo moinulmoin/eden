@@ -621,6 +621,10 @@ interrupted attempt under the target lock. It uses the exact stack ID,
 nonce, request events and native resource evidence. Eden closes a no-send
 attempt locally. It closes a refused stack write as not landed only when
 native reads also prove the new birth absent or the prior stack unchanged.
+Query-protocol errors can carry the request ID only in XML, which the
+pinned SDK does not copy into response metadata. Eden accepts a structured
+error with matching HTTP status, service code and fault as a refusal without
+requiring the request-ID header. It does not use raw error text as proof.
 Earlier proved writes stay in the journal, including any quiesce or jobs
 that finished at count zero. Before quiescing an existing service, deploy
 rechecks the exact ACM certificate's status, validity, hostname match and

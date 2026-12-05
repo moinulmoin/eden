@@ -70,10 +70,13 @@ export class AwsRequestFailure extends Error {
     const httpStatus = metadata?.httpStatusCode;
     const fault = data?.$fault;
     const wireCode = data?.Code ?? this.code;
+    const query = object(data?.Error);
+    const queryError = typeof data?.Code === "string" && data.Code === this.code && query?.Code === data.Code &&
+      (data.Type === undefined || data.Type === (fault === "client" ? "Sender" : "Receiver"));
     this.response = typeof wireCode === "string" && AWS_ERROR_CODE.test(wireCode) &&
       typeof httpStatus === "number" && Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599 &&
       object(data?.$response)?.statusCode === httpStatus &&
-      typeof metadata?.requestId === "string" && metadata.requestId.length > 0 && (fault === "client" || fault === "server")
+      (typeof metadata?.requestId === "string" && metadata.requestId.length > 0 || queryError) && (fault === "client" || fault === "server")
       ? { kind: "service-error", code: wireCode, httpStatus, fault,
         ...(data?.$retryable === undefined ? {} : { retryable: true }) }
       : { kind: "unknown" };

@@ -686,6 +686,12 @@ the target secret to inject it. The serving task role can mount and write
 only its conversation file system through its access point. One-shot jobs
 have no task role or file system mount.
 
+A synchronous CloudFormation refusal is not proof that nothing changed.
+Eden records the structured SDK code, fault and matching HTTP status even
+when a Query-protocol reply has no request-ID header. Native reads must
+still prove the new birth absent or the previous stack unchanged before
+Eden closes that request. Timeouts and incomplete errors stay unknown.
+
 The default deployer uses scoped grants, but it needs an identity that can
 create the two ECS roles and author their inline policies. Treat that identity
 as an administrator of the AWS account. The role names do not limit the
