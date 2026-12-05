@@ -161,7 +161,8 @@ async function prove(staged, selectedSuite, output) {
     assertNoSecrets(result.stdout + result.stderr, values, "driver output");
     const events = (await readEvents(scenario.journal)).filter((event) => event.call === call);
     const child = events.findLast((event) => event.event === "child-failure");
-    scenario.lastChildFailure = child ? { command: child.command, operation: child.operation, exit: child.exit, signal: child.signal, reason: child.reason } : null;
+    scenario.lastChildFailure = child ? { command: child.command, operation: child.operation, exit: child.exit, signal: child.signal, reason: child.reason,
+      ...(child.build ? { build: child.build } : {}) } : null;
     const writers = proveSingleWriter(events);
     assert.ok(events.every((event) => event.event !== "secret-in-argv"), "A secret reached Docker argv.");
     await assertCleanRecords(join(scenario.project, ".eden"), values);
