@@ -116,7 +116,7 @@ async function startResource(ctx: JournalContext, key: string, receipt: SandboxR
 }
 
 async function requireCapabilities(engine: DockerEngine): Promise<void> {
-  const text = await engine.read(["info", "--format", "[{{json .MemoryLimit}},{{json .SwapLimit}},{{json .PidsLimit}},{{json .CpuCfsQuota}},{{json .SecurityOptions}}]"]);
+  const text = await engine.read(["info", "--format", "[{{json .MemoryLimit}},{{json .SwapLimit}},{{json .PidsLimit}},{{json .CPUCfsQuota}},{{json .SecurityOptions}}]"]);
   let values: unknown;
   try { values = JSON.parse(text); } catch { values = undefined; }
   if (!Array.isArray(values) || values.length !== 5 || values.slice(0, 4).some((value) => value !== true) ||

@@ -141,6 +141,15 @@ function templateValue(item: any, fields: readonly string[], field: string): unk
   }
   return value;
 }
+// `docker info --format` evaluates against the typed document, where only Go field names resolve.
+const SYSTEM_INFO: Readonly<Record<string, unknown>> = { MemoryLimit: true, SwapLimit: true, PidsLimit: true, CPUCfsQuota: true,
+  SecurityOptions: ["name=seccomp,profile=builtin"], Architecture: "amd64" };
+function infoTemplate(format: string): string {
+  return format.replace(/\{\{json \.([A-Za-z]+)\}\}/gu, (_, name: string) => {
+    if (!Object.hasOwn(SYSTEM_INFO, name)) throw new Error("template: can't evaluate field " + name);
+    return JSON.stringify(SYSTEM_INFO[name]);
+  });
+}
 
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -178,7 +187,7 @@ function fakeEngine(socket: string, brokerPath: string) {
       return item === undefined ? undefined : fields.map((field) => templateValue(item, fields, field)) as T;
     },
     async read(args) {
-      if (args[0] === "info") return args.at(-1) === "{{json .Architecture}}" ? '"amd64"' : '[true,true,true,true,["name=seccomp,profile=builtin"]]';
+      if (args[0] === "info") return infoTemplate(args.at(-1)!);
       if (args[1] === "inspect") {
         const item = find(args[0] as keyof typeof objects, args.at(-1)!);
         if (item === undefined) throw new Error("Missing fixture object");
