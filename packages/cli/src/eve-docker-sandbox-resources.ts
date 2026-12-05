@@ -484,6 +484,18 @@ async function environmentEquals(engine: DockerEngine, identifier: string, name:
   check(actual === `${name}=${value}`);
 }
 
+const FORWARDED_PROXY_TEMPLATE = `{{range .Config.Env}}${SANDBOX_PROXY_ENV_NAMES.map((name) =>
+  `{{if eq (index (split . "=") 0) ${JSON.stringify(name)}}}{{println (json .)}}{{end}}`).join("")}{{end}}`;
+
+async function forwardedProxyEnvironment(engine: DockerEngine, identifier: string): Promise<void> {
+  const text = await engine.read(["container", "inspect", "--format", FORWARDED_PROXY_TEMPLATE, identifier]);
+  check(text.split("\n").filter(Boolean).every((line) => {
+    let entry: unknown;
+    try { entry = JSON.parse(line); } catch { return false; }
+    return typeof entry === "string" && SANDBOX_PROXY_ENV_NAMES.some((name) => entry === name || entry === `${name}=`);
+  }));
+}
+
 async function safeImageConfig(engine: DockerEngine, spec: SandboxContainerSpec) {
   const image = await engine.inspect<[string, string, string, unknown, unknown, unknown, unknown, unknown, unknown]>("image", spec.imageId,
     ["Id", "Os", "Architecture", "Config.Entrypoint", "Config.Cmd", "Config.User", "Config.WorkingDir", "Config.Volumes", "Config.Labels"]);
@@ -587,7 +599,9 @@ async function verifyContainer(engine: DockerEngine, spec: SandboxContainerSpec,
   check(spec.networks.length === 0 ? attached.length === 0 : attached.includes(spec.networks[0]!.id));
   if (running) check(attached.length === spec.networks.length);
   const expectedEnv = sorted([...spec.imageEnvNames.filter((name) => !SANDBOX_PROXY_ENV_NAMES.includes(name as typeof SANDBOX_PROXY_ENV_NAMES[number])), ...spec.envNames]);
-  check(same(await environmentNames(engine, "container", id), expectedEnv));
+  const names = await environmentNames(engine, "container", id);
+  check(same(names.filter((name) => !SANDBOX_PROXY_ENV_NAMES.includes(name as typeof SANDBOX_PROXY_ENV_NAMES[number])), expectedEnv));
+  await forwardedProxyEnvironment(engine, id);
   if (spec.role === "broker") await environmentEquals(engine, id, "EDEN_SANDBOX_BROKER_CONFIG", JSON.stringify(spec.brokerConfig));
   if (spec.role === "service") await environmentEquals(engine, id, "EDEN_SANDBOX_BROKER_URL", `http://${SANDBOX_BROKER_ALIAS}:17800`);
   return { running, restart: restart as SandboxRestart, networkIds: sorted(attached) };

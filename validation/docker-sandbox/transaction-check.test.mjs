@@ -992,7 +992,7 @@ test("an engine error is an absence proof only for the exact production not-foun
   const production = { dockerInspectAbsent: new Script(stripTypeScriptTypes(source).replace("export function", "function") + "\ndockerInspectAbsent;").runInNewContext({}) };
   const ref = "sha256:" + "a".repeat(64), name = "eden-fixture-volume";
   const cases = [
-    ...[["container", "a".repeat(64)], ["volume", name], ["network", "eden-fixture-net"], ["image", ref]].flatMap(([kind, reference]) => [
+    ...[["container", "a".repeat(64)], ["volume", name], ["network", "eden-fixture-net"], ["image", ref], ["image", "eden-fixture-image"]].flatMap(([kind, reference]) => [
       { stderr: "Error response from daemon: No such " + kind + ": " + reference + "\n", absent: true },
       { stderr: "Error: No such " + kind + ": " + reference, absent: true },
       { stderr: "Error: No such " + kind + ": " + reference + "\nError: something else", absent: false },
@@ -1007,16 +1007,34 @@ test("an engine error is an absence proof only for the exact production not-foun
     ].map((entry) => ({ kind, reference, ...entry }))),
     { kind: "network", reference: "eden-fixture-net", stderr: "Error: network eden-fixture-net not found", absent: true },
     { kind: "volume", reference: name, stderr: "Error response from daemon: get eden-fixture-volume: no such volume", absent: true },
+    ...[
+      { reference: "eden-fixture-image", stderr: "No such image: eden-fixture-image:latest", absent: true },
+      { reference: "localhost:5000/eden-fixture-image", stderr: "No such image: localhost:5000/eden-fixture-image:latest", absent: true },
+      { reference: "eden-fixture-image:v1", stderr: "No such image: eden-fixture-image:latest", absent: false },
+      { reference: "eden-fixture-image@" + ref, stderr: "No such image: eden-fixture-image@" + ref + ":latest", absent: false },
+      { reference: "b".repeat(64), stderr: "No such image: " + "b".repeat(64) + ":latest", absent: false },
+      { reference: "eden-fixture-image", stderr: "No such image: eden-fixture-image:v1", absent: false },
+      { reference: "eden-fixture-imagf", stderr: "No such image: eden-fixture-image:latest", absent: false },
+      { reference: "docker.io/library/eden-fixture-image", stderr: "No such image: eden-fixture-image:latest", absent: false },
+      { reference: "eden-fixture-image", stderr: "No such image: eden-fixture-image:latest", stdout: "[]\n", absent: false },
+      { reference: "eden-fixture-image", stderr: "No such image: eden-fixture-image:latest", signal: "SIGKILL", absent: false },
+      { reference: "eden-fixture-image", stderr: "No such image: eden-fixture-image:latest", killed: true, absent: false },
+      { reference: "eden-fixture-image", stderr: "No such image: eden-fixture-image:latest", code: 125, absent: false },
+      { reference: "eden-fixture-image", stderr: "No such image: eden-fixture-image:latest\nError: something else", absent: false },
+    ].map((entry) => ({ ...entry, kind: "image", stderr: "Error response from daemon: " + entry.stderr })),
+    { kind: "container", reference: "eden-fixture-image", stderr: "Error response from daemon: No such container: eden-fixture-image:latest", absent: false },
   ];
   for (const { kind, reference, absent, ...entry } of cases) {
     const candidate = { code: 1, signal: null, killed: false, stdout: "", stderr: "", ...entry };
     assert.equal(inspectAbsent(candidate, kind, reference), absent, JSON.stringify(candidate));
     assert.equal(inspectAbsent(candidate, kind, reference), production.dockerInspectAbsent(candidate, kind, reference));
   }
-  assert.equal(cases.filter((entry) => entry.absent === false).length, 36);
-  assert.equal(cases.filter((entry) => entry.absent === true).length, 10);
+  assert.equal(cases.filter((entry) => entry.absent === false).length, 57);
+  assert.equal(cases.filter((entry) => entry.absent === true).length, 14);
   const viaExit = { exit: 1, signal: null, stdout: "", stderr: "Error response from daemon: No such image: " + ref + "\n" };
   assert.equal(absentResult(viaExit, "image", ref), true);
+  assert.equal(absentResult({ ...viaExit, stdout: "\n", stderr: "Error response from daemon: No such image: eden-fixture-image:latest\n" }, "image", "eden-fixture-image"), true);
+  assert.equal(absentResult({ ...viaExit, stdout: "\n", stderr: "Error response from daemon: No such image: eden-fixture-image:latest\n" }, "image", "eden-fixture-image:v1"), false);
   assert.equal(absentResult({ ...viaExit, stderr: "dial unix /var/run/docker.sock: connect: no such file or directory" }, "image", ref), false);
   const fixture = await fixtureEngine(t);
   fixture.state.item = { Id: fixture.id, Name: name, Config: { Labels: {} }, State: { Running: false } };

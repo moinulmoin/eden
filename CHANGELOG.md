@@ -120,6 +120,11 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   verification fell back to the raw document, where the daemon's omitted
   zero-valued keys are errors, and the capability check failed outright.
   Every internal Docker deploy and preflight therefore refused.
+- Read a reservation's forwarded proxy entries as the Docker CLI writes them.
+  `--env NAME` for an unset variable stays a bare `NAME`, which the internal
+  verification took for a forwarded value. Prove an absent image by the
+  daemon's wording: a missing image named without a tag is reported with its
+  default `:latest` tag.
 - Pin one immutable transaction proof head. Check writer transitions across
   retries and target absence before cleanup. Wait for authenticated TCP
   Postgres, not its temporary initialization server.
