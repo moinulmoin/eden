@@ -4,6 +4,38 @@ Dated records of live runs and notes about older Eve versions. Each one
 describes what was true when it was recorded. For what Eden supports today,
 see [Eve compatibility](./eve-compatibility.md).
 
+## Eve 1.9.0 and Postgres World 5.5.3 checks (2026-12-05)
+
+`pnpm run check:live -- --env-file <file>` passed all 18 steps on
+[`9db1a953`](https://github.com/moinulmoin/eden/commit/9db1a95329dcea65af26449cee1e58097c193c58).
+The Mac had 15 GiB free before launch. The run used Node `24.22.3`,
+`cf` `1.0.0-rc.6`, the required maintainer OAuth account, workspace
+Cloudflare World `0.17.1`, and `just-bash` `3.6.2`. No API token was set.
+It ran `13:43:36Z`–`13:58:06Z` on `eden-live-20261205-46bbcd79`, upgrading
+Eve `0.91.0` to `1.9.0`.
+
+- Preflight passed 14 checks without warnings. Fresh deploy recovered from
+  the harness's interrupted upload. Same-Eve update passed `VAL-LIFE-007`
+  and deleted the superseded image by its tag.
+- The original session kept its earlier turns and file through both
+  updates. A fresh session ran bash on Eve `1.9.0`. Eve logged no
+  `queueAuthMode` warning.
+- After 165 seconds idle, health returned in 3.2 seconds and server uptime
+  was five seconds. The original session still answered with its file intact.
+- Destroy and independent readback found HTTP 404, no Worker, no secrets,
+  and no Container application. The registry held exactly the 12 reported
+  refused objects: nine snapshots and three singleton artifacts; none were
+  `accepted-still-listed`.
+
+The PR's CI passed the Postgres gate, floor and latest Eden legs, and the
+separate socket-free sandbox build. The sandbox proof retains its reviewed
+Eve `1.7.0` / World `5.5.2` pair rather than following the latest fixture.
+Disposable Eve `1.8.0` and `1.9.0` projects with Postgres World `5.5.3` and
+`just-bash` `3.6.2` passed install, typecheck, production build and server
+syntax checks. Eve `1.8.0` has preflight version/pairing coverage but no
+separate CI or live fixture. No upgrade from a pre-5.0 Postgres database
+was tested.
+
 ## Cloudflare check for release 0.17.1 (2026-12-03)
 
 `pnpm run check:live` passed all 18 steps on

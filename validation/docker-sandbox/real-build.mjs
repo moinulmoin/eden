@@ -17,11 +17,21 @@ export default defineSandbox(() => environment.open());
 `;
 
 if (mode === "stage") {
-  const fixture = fileURLToPath(new URL("../eve-compat/latest/", import.meta.url));
+  const fixture = fileURLToPath(new URL("../eve-compat/floor/", import.meta.url));
   await cp(fixture, root, {
     recursive: true,
     filter: (path) => !/(?:^|\/)(?:node_modules|\.output|\.eve)(?:\/|$)/u.test(path),
   });
+  const manifestPath = join(root, "package.json");
+  const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  manifest.name = "eden-docker-sandbox-build-fixture";
+  Object.assign(manifest.dependencies, {
+    ai: "7.0.173",
+    eve: "1.7.0",
+    "just-bash": "3.6.1",
+    "@workflow/world-postgres": "5.5.2",
+  });
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
   await rm(join(root, "agent/sandbox.ts"));
   await mkdir(join(root, "agent/sandbox/workspace"), { recursive: true });
   await mkdir(join(root, "agent/skills/fixture"), { recursive: true });
