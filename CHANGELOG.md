@@ -45,6 +45,8 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- AWS reads ECR's capitalized resource tags, so the first ownership check
+  after stack creation no longer refuses a correctly tagged repository.
 - AWS deploy carries the task entry once in the stack template. The shipped
   fencing entry no longer exceeds CloudFormation's inline template limit, so
   a deploy no longer refuses with `EVE_RUNTIME_INJECTION_INVALID`.

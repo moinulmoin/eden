@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { CertificateDetail } from "@aws-sdk/client-acm";
+import type { ListTagsForResourceResponse as EcrTags, InitiateLayerUploadResponse } from "@aws-sdk/client-ecr";
 
 import { AwsRequestFailure, type AwsApi, type AwsClock, type AwsData, type AwsRead } from "../../src/eve-aws-api.js";
 import type { AwsConfig } from "../../src/eve-aws-config.js";
@@ -232,7 +233,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
             imageTagMutability: "IMMUTABLE", encryptionConfiguration: { encryptionType: "AES256" } }] } : noRepository(name, account);
       }
       case "ECR:ListTagsForResource": return selected() && request.resourceArn === repositoryArn
-        ? { tags: tagList("repository") } : noRepository(request.resourceArn);
+        ? { tags: tagList("repository").map(({ key, value }) => ({ Key: key, Value: value })) } satisfies EcrTags : noRepository(request.resourceArn);
       case "GetLifecyclePolicy":
       case "GetRepositoryPolicy": {
         const kind = action === "GetLifecyclePolicy" ? "Lifecycle" : "Repository";
@@ -453,7 +454,9 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         enter(phase === "create" ? "CREATE_COMPLETE" : "UPDATE_COMPLETE", input);
         return { StackId: infra.stack.id };
       }
-      case "InitiateLayerUpload": return { ...registry, uploadId: `00000000-0000-4000-8000-${String(++uploadId).padStart(12, "0")}`, partSize: 5 * 1024 * 1024 };
+      case "InitiateLayerUpload": return {
+        uploadId: `00000000-0000-4000-8000-${String(++uploadId).padStart(12, "0")}`, partSize: 5 * 1024 * 1024,
+      } satisfies InitiateLayerUploadResponse;
       case "UploadLayerPart": {
         const id = String(input.uploadId);
         parts.set(id, (parts.get(id) ?? 0) + (input.layerPartBlob as Buffer).byteLength);

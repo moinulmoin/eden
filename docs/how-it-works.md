@@ -641,6 +641,10 @@ migration entry points reference. After an update, Eden resolves the
 mapping from the live template and compares the result with each
 registered task definition.
 
+Native ownership reads use each service's tag shape. ECR returns its
+`tags` list with `Key` and `Value` members. ECS uses `key` and `value`;
+CloudWatch Logs uses a string map.
+
 For a positive CloudFormation commit, Eden reads back to the exact root
 in-progress event for the request. For a recorded refusal on an existing
 stack, it checks for conflicting events back to the last proved stack

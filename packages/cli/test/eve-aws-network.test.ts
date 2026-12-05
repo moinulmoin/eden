@@ -80,7 +80,7 @@ test("matches SDK inputs and proves explicit public routing after reading all pa
   const read = fakeRead({
     DescribeSubnets: ({ NextToken }) => NextToken === undefined
       ? { Subnets: [second], NextToken: "subnets-next" }
-      : { Subnets: [first], NextToken: null },
+      : { Subnets: [first] },
     DescribeRouteTables: ({ NextToken }) => NextToken === undefined
       ? { RouteTables: [{ ...main, Routes: [privateRoute] }], NextToken: "tables-next" }
       : { RouteTables: [explicit] },

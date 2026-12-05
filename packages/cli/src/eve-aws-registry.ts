@@ -133,7 +133,7 @@ export async function readAwsRepository(
   const tagsReply = await registryRead(read, "ECR:ListTagsForResource", { resourceArn: expectedArn });
   requireUnpaged(tagsReply);
   return {
-    id: name, uri, createdAt, tags: tagMap(rows(tagsReply.tags), true),
+    id: name, uri, createdAt, tags: tagMap(rows(tagsReply.tags)),
     configuration: awsConfiguration({ uri, imageTagMutability: "IMMUTABLE", encryptionType: "AES256", policy: null, lifecycle: null }),
   };
 }
