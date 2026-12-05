@@ -57,11 +57,12 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   of the ledger's own generation across mixed-mode histories.
 - Name an unreadable internal sandbox `CURRENT` pointer in its refusal and
   require pointer repair before the exact internal destroy retry.
-- Read the internal sandbox container verification from Docker's typed
-  inspect document. The template named two JSON keys that are not Go fields,
-  which sent it to the raw document where the daemon's omitted zero-valued
-  keys are errors, so every internal Docker deploy refused at its first
-  reservation.
+- Evaluate the internal sandbox container verification and engine capability
+  check against Docker's typed inspect documents. Both templates named JSON
+  keys that are not Go fields (`Id`, `NanoCpus`, `CpuCfsQuota`), so the
+  verification fell back to the raw document, where the daemon's omitted
+  zero-valued keys are errors, and the capability check failed outright.
+  Every internal Docker deploy and preflight therefore refused.
 - Pin one immutable transaction proof head. Check writer transitions across
   retries and target absence before cleanup. Wait for authenticated TCP
   Postgres, not its temporary initialization server.
