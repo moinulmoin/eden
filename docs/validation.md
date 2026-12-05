@@ -108,19 +108,31 @@ emulator. The shell holds the emulator's run keys and no other credential.
 The check creates a VPC, two subnets, a routed internet gateway, a public
 hosted zone, and an issued ACM certificate in the emulator. It then runs the
 identity pin, the network and certificate reads, the names-free inspection,
-deploy, and destroy. If deploy stops before its first write, the check
-repeats it with a stub entry so the emulator sees the rest of the
-transaction.
+deploy with the shipped entry, and destroy. Deploy must reach the candidate
+stack update and start the connectivity job. The emulator does not execute
+the job, so Eden must wait its observation window and report
+`DEPLOY_INDETERMINATE` after observing the task RUNNING.
 
 The emulator answers a few requests with loopback substitutes where AWS
 answers with public names. The check translates three of them before the
 provider sees the reply and logs every translation: the ECR repository URI,
 the load balancer DNS name, and the physical ID of the task mount policy.
-Nothing else in a reply is changed.
+To reach the job, it also supplies the emulator's missing EFS network
+interfaces and ALB attachment metadata, separates their reused IPs, and
+restores the EFS IAM authorization field dropped from task-definition
+replies. The emulator omits the entry point's `Fn::FindInMap` value, so the
+check restores that argument from the shipped entry source too. These are
+fabricated observations, not proof of AWS behavior.
+Immediately before RunTask, it temporarily removes the execution role's
+`aws:RequestedRegion` condition on ECR authorization in the emulator. Its
+Fargate image-pull simulation omits that request context. The original
+policy is restored when job observation ends. No provider source, template,
+or other IAM statement changes.
 
 The script prints one table row per step with the verdict and the failure
-code, then one JSON summary. It exits 0 when every refusal was an expected
-absence, 1 when the emulator refused a request for any other reason, 2 when
+code, then one JSON summary. It exits 0 when the transaction reaches the
+non-executing connectivity job and every refusal was an expected absence,
+1 when the emulator refused a request for any other reason, 2 when
 the harness failed, and 70 when a request tried to leave loopback. On a
 failure the per-call log stays in the temporary directory and the script
 prints its path.

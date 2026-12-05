@@ -76,6 +76,9 @@ const log = [];
 const hidden = new Set(["layerPartBlob", "TemplateBody", "SecretString", "SecretBinary"]);
 const translated = [];
 const refused = [];
+const mounts = new Map();
+const mountGroups = new Map();
+const taskStates = new Set();
 let phase = "setup";
 let names = {};
 const describe = (error) => {
@@ -89,8 +92,7 @@ const describe = (error) => {
 
 // The emulator answers with loopback substitutes where AWS answers with a public hostname, and mints
 // a generic physical ID for AWS::IAM::RolePolicy where CloudFormation uses <PolicyName>|<RoleName>.
-// Eden pins the AWS forms. Only those fields are translated, every translation is logged, and nothing
-// else is changed in a reply.
+// Eden pins the AWS forms. The remaining explicit fidelity adaptations live in call below.
 function translate(value, path = "") {
   if (typeof value === "string") {
     let next = value.replace(/(\d{12}\.dkr\.ecr\.[a-z0-9-]+)\.localhost\//gu, "$1.amazonaws.com/");
@@ -127,6 +129,46 @@ async function call(kind, action, input, run, translateReply = false) {
     throw error;
   }
   log.push({ phase, kind, action, at, ms: Date.now() - at, ok: true, request: input });
+  if (action === "DescribeMountTargets") {
+    for (const mount of reply.MountTargets ?? []) mounts.set(mount.MountTargetId, mount);
+  }
+  if (action === "DescribeMountTargetSecurityGroups") mountGroups.set(input.MountTargetId, reply.SecurityGroups);
+  if (action === "DescribeTasks") {
+    for (const task of reply.tasks ?? []) taskStates.add(`${task.lastStatus}/${task.desiredStatus}`);
+  }
+  if (action === "DescribeNetworkInterfaces") {
+    const before = JSON.parse(JSON.stringify(reply.NetworkInterfaces));
+    reply = { ...reply, NetworkInterfaces: reply.NetworkInterfaces.map((eni, index) => {
+      if (eni.RequesterId !== "amazon-elb") throw new Error("Unexpected emulator network interface owner");
+      return { ...eni, Attachment: { InstanceOwnerId: "amazon-elb" }, PrivateIpAddress: `10.66.${index + 1}.250` };
+    }) };
+    for (const mount of mounts.values()) {
+      const groups = mountGroups.get(mount.MountTargetId);
+      if (!groups) throw new Error("Missing emulator mount target security groups");
+      reply.NetworkInterfaces.push({
+        NetworkInterfaceId: mount.NetworkInterfaceId, OwnerId: account, VpcId: mount.VpcId,
+        SubnetId: mount.SubnetId, PrivateIpAddress: mount.IpAddress, Status: "in-use",
+        Groups: groups.map((GroupId) => ({ GroupId })),
+      });
+    }
+    translated.push({ phase, path: "NetworkInterfaces", from: before, to: reply.NetworkInterfaces });
+  }
+  if (action === "DescribeTaskDefinition") {
+    for (const container of reply.taskDefinition?.containerDefinitions ?? []) {
+      if (JSON.stringify(container.entryPoint) === JSON.stringify(["node", "--input-type=commonjs", "-e", "--"])) {
+        const entry = (await dist("eve-aws-entry.js")).EVE_AWS_ENTRY_SOURCE;
+        container.entryPoint = ["node", "--input-type=commonjs", "-e", entry, "--"];
+        translated.push({ phase, path: "taskDefinition.containerDefinitions.entryPoint[3]", from: "unresolved Fn::FindInMap omitted by emulator", to: `shipped entry (${Buffer.byteLength(entry)} bytes)` });
+      }
+    }
+    for (const volume of reply.taskDefinition?.volumes ?? []) {
+      const auth = volume.efsVolumeConfiguration?.authorizationConfig;
+      if (auth && auth.iam === undefined) {
+        auth.iam = "ENABLED";
+        translated.push({ phase, path: "taskDefinition.volumes.efsVolumeConfiguration.authorizationConfig.iam", from: "absent", to: "ENABLED" });
+      }
+    }
+  }
   return translateReply ? translate(reply) : reply;
 }
 
@@ -146,8 +188,26 @@ async function raw(service, command, input) {
 async function providerApi(config) {
   const { createAwsApi } = await dist("eve-aws-sdk.js");
   const api = await createAwsApi(config);
-  const timed = (kind, action, input) => call(kind, action, input, () => api[kind](action, input), true);
+  const timed = async (kind, action, input) => {
+    if (action === "RunTask") await permitEmulatorPull();
+    return call(kind, action, input, () => api[kind](action, input), true);
+  };
   return { ...api, read: (action, input) => timed("read", action, input), write: (action, input) => timed("write", action, input) };
+}
+
+let restorePull;
+async function permitEmulatorPull() {
+  const input = { RoleName: `${names.stack}-execution`, PolicyName: "eden-execution" };
+  const original = await raw("client-iam", "GetRolePolicy", input);
+  const policy = JSON.parse(decodeURIComponent(original.PolicyDocument));
+  const statements = policy.Statement.filter((statement) => statement.Action?.includes("ecr:GetAuthorizationToken"));
+  if (statements.length !== 1 || statements[0].Condition?.StringEquals?.["aws:RequestedRegion"] !== region) {
+    throw new Error("Unexpected emulator execution role authorization policy");
+  }
+  delete statements[0].Condition;
+  await raw("client-iam", "PutRolePolicy", { ...input, PolicyDocument: JSON.stringify(policy) });
+  translated.push({ phase, path: "emulator IAM execution role ecr:GetAuthorizationToken Condition", from: { StringEquals: { "aws:RequestedRegion": region } }, to: "absent until job observation ends" });
+  restorePull = () => raw("client-iam", "PutRolePolicy", { ...input, PolicyDocument: decodeURIComponent(original.PolicyDocument) });
 }
 
 async function until(label, observe, ready, seconds = 30) {
@@ -236,6 +296,10 @@ async function deploy(config, selector, entrySource) {
     if (!edenError(error)) throw error;
     return { outcome: "stopped", error: { code: error.code, message: error.message } };
   } finally {
+    if (restorePull) {
+      await restorePull();
+      restorePull = undefined;
+    }
     await ready.dispose();
   }
 }
@@ -274,20 +338,22 @@ try {
   const { readAwsTarget, inspectAwsTarget } = await dist("eve-aws-inspect.js");
   await inspectAwsTarget(api.read, await readAwsTarget(api, config, selectorFor("eden"), {}));
   report("Names-free inspection", "accepted", `${log.filter((entry) => entry.phase === "names").length} reads, all expected absences`);
-  let from = log.length;
+  const from = log.length;
   const shipped = await deploy(config, selectorFor("eden"), (await dist("eve-aws-entry.js")).EVE_AWS_ENTRY_SOURCE);
   const shippedWrites = between(from, "write");
   report(`Deploy with the shipped entry (${log.length - from} calls, writes: ${shippedWrites.join(", ") || "none"})`, shipped.outcome, outcome(shipped));
-  let deployed = selectorFor("eden");
-  if (shipped.outcome === "stopped" && shippedWrites.length === 0) {
-    // The shipped entry did not reach AWS. A stub entry shows what the emulator does with the rest.
-    from = log.length;
-    const stubbed = await deploy(config, selectorFor("stub"), "process.exit(0)");
-    report(`Deploy with a stub entry (${log.length - from} calls, writes: ${between(from, "write").join(", ") || "none"})`, stubbed.outcome, outcome(stubbed));
-    deployed = selectorFor("stub");
+  if (JSON.stringify(shippedWrites.filter((action) => ["CreateStack", "PutSecretValue", "UpdateStack", "RunTask"].includes(action))) !==
+      JSON.stringify(["CreateStack", "PutSecretValue", "UpdateStack", "RunTask"]) ||
+      shipped.error?.code !== "DEPLOY_INDETERMINATE" || !taskStates.has("RUNNING/RUNNING")) {
+    throw new Error(`The shipped transaction did not reach the emulator's non-executing job: ${outcome(shipped)}`);
   }
-  const destroyed = await destroy(config, deployed);
+  report("Connectivity job observation", "emulated", [...taskStates].join(" → "));
+  const beforeDestroy = log.length;
+  const destroyed = await destroy(config, selectorFor("eden"));
   report("Destroy of the deployed target", destroyed.outcome, outcome(destroyed));
+  if (destroyed.error?.code !== "DEPLOY_INDETERMINATE" || between(beforeDestroy, "write").length !== 0) {
+    throw new Error("Destroy did not retain the unproved running connectivity job without writing");
+  }
   process.exitCode = refused.length === 0 ? 0 : 1;
 } catch (error) {
   summary.harnessError = describe(error);
@@ -295,7 +361,7 @@ try {
 } finally {
   Object.assign(summary, { steps, translated, refused, seconds: Math.round((Date.now() - startedAt) / 1_000) });
   const faked = [...new Set(translated.map((entry) => entry.phase))];
-  process.stdout.write(`\nTranslated emulator loopback substitutes: ${translated.length} field(s) in ${faked.length === 0 ? "no" : faked.join(", ")} phase(s).\n`);
+  process.stdout.write(`\nEmulator fidelity adaptations: ${translated.length} field(s) in ${faked.length === 0 ? "no" : faked.join(", ")} phase(s).\n`);
   process.stdout.write(`Refused for reasons other than absence: ${refused.length}.\nEgress violations: ${violations.length}.\n`);
   for (const entry of refused) process.stdout.write(`REFUSED ${entry.phase} ${entry.action}: ${entry.error.name} ${entry.error.message ?? ""}\n`);
   for (const violation of violations) process.stdout.write(`EGRESS ${violation.where} ${violation.target}\n`);

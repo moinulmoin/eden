@@ -18,6 +18,7 @@ cleanup() {
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker image rm "$candidate" >/dev/null 2>&1 || true
   if [ "$keep" = 1 ]; then
+    [ ! -f "$work/state/calls.json" ] || cp "$work/state/calls.json" "$work/calls.json"
     rm -rf "$work/home" "$work/image.tar" "$work/payload.bin" "$work/Dockerfile" "$work/state"
     echo "Per-call log kept at $work/calls.json" >&2
   else
