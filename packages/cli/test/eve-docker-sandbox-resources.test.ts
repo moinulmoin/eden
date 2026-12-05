@@ -80,9 +80,9 @@ function fakeEngine() {
         const item = find(args[0] as keyof typeof objects, args.at(-1)!);
         if (item === undefined) throw new Error("missing");
         const format = valueFor(args, "--format")!;
-        const wanted = / 0\) "([A-Z_]+)"/u.exec(format)?.[1];
-        if (wanted !== undefined) return JSON.stringify(item.Config.Env.find((entry: string) => entry.startsWith(`${wanted}=`)));
-        return item.Config.Env.map((value: string) => value.slice(0, value.indexOf("="))).sort().join("\n");
+        const wanted = [...format.matchAll(/0\) "([A-Za-z_][A-Za-z0-9_]*)"/gu)].map((match) => match[1]);
+        if (wanted.length > 0) return item.Config.Env.filter((entry: string) => wanted.includes(entry.split("=")[0])).map((entry: string) => JSON.stringify(entry)).join("\n");
+        return item.Config.Env.map((entry: string) => entry.split("=")[0]).sort().join("\n");
       }
       const kind = args[0] === "ps" ? "container" : args[0] as "network" | "volume";
       let items = [...objects[kind].values()];
@@ -115,13 +115,18 @@ function fakeEngine() {
         const mode = valueFor(args, "--network")!;
         const network = find("network", mode);
         const mounts = valuesFor(args, "--mount").map((entry) => Object.fromEntries(entry.split(",").map((part) => { const split = part.indexOf("="); return split === -1 ? [part, true] : [part.slice(0, split), part.slice(split + 1)]; })));
-        const inherited = Object.fromEntries(image.Config.Env.map((entry: string) => { const split = entry.indexOf("="); return [entry.slice(0, split), entry.slice(split + 1)]; }));
-        for (const name of valuesFor(args, "--env")) { if (Object.hasOwn(values, name)) inherited[name] = values[name]; else delete inherited[name]; }
+        // The CLI keeps a bare `NAME` when its environment lacks the variable; the daemon lets it replace an image entry.
+        const envList = [...image.Config.Env];
+        for (const name of valuesFor(args, "--env")) {
+          const existing = envList.findIndex((entry: string) => entry.split("=")[0] === name);
+          if (existing !== -1) envList.splice(existing, 1);
+          envList.push(Object.hasOwn(values, name) ? `${name}=${values[name]}` : name);
+        }
         const binding = valueFor(args, "--publish");
         const port = binding === undefined ? {} : { "8080/tcp": [{ HostIp: "127.0.0.1", HostPort: binding.split(":")[1] }] };
         objects.container.set(result, {
           Id: result, Name: `/${name}`, Image: image.Id, State: { Running: false, ExitCode: 0 },
-          Config: { Labels: { ...image.Config.Labels, ...labels }, Env: Object.entries(inherited).map(([key, value]) => `${key}=${value}`),
+          Config: { Labels: { ...image.Config.Labels, ...labels }, Env: envList,
             Entrypoint: valueFor(args, "--entrypoint") === undefined ? image.Config.Entrypoint : [valueFor(args, "--entrypoint")],
             Cmd: imageIndex === args.length - 1 ? image.Config.Cmd : args.slice(imageIndex + 1), User: valueFor(args, "--user") ?? image.Config.User, WorkingDir: image.Config.WorkingDir },
           Mounts: mounts.map((mount) => mount.type === "volume" ? { Type: "volume", Name: mount.src, Driver: "local", Destination: mount.dst, RW: !mount.readonly } :

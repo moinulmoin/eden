@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { runEveDockerCommand } from "../src/eve-docker-command.js";
+import { selectDockerEngine } from "../src/eve-docker-engine.js";
 import { type EveSandboxBuildPolicy } from "../src/eve-docker-sandbox-build.js";
 import {
   SANDBOX_NODE_PIN, sandboxBrokerSpec, sandboxNetworkSpec, sandboxServiceSpec, sandboxSpecDigest, sandboxVolumeSpec,
@@ -225,6 +226,26 @@ async function history(project: Project, promoted = true) {
 }
 
 describe("internal Docker sandbox command boundary", () => {
+  test("proves an absent image by its untagged name, its tag and its digest on the pinned engine, and still refuses an unproved error", async () => {
+    const project = await setup();
+    const name = `eden-docker-worker-image-${dockerTargetKey("preview", "command-fixture")}-${"2".repeat(32)}-${RELEASE}`;
+    const refusing = await selectDockerEngine(project.root);
+    await expect(refusing.inspect("image", name, ["Id"])).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE", message: "Docker did not prove the identity or absence of an exact resource." });
+    await expect(refusing.inspect("image", `${name}:latest`, ["Id"])).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE" });
+    await put(project.bin, "config.json", { socket: project.socket, info: `linux ${ENGINE} 28.3.3\n`, absent: true });
+    const engine = await selectDockerEngine(project.root);
+    for (const reference of [name, `${name}:latest`, `sha256:${ID("worker-image")}`]) await expect(engine.inspect("image", reference, ["Id"])).resolves.toBeUndefined();
+    for (const [kind, field] of [["container", "Id"], ["network", "Id"], ["volume", "Name"]] as const) await expect(engine.inspect(kind, name, [field])).resolves.toBeUndefined();
+    const requests = (await readFile(join(project.bin, "requests.ndjson"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { args: string[]; envNames: string[] });
+    expect(requests.every((request) => request.args.slice(0, 2).join(" ") === `--host ${project.socket}` && !request.envNames.includes("MODEL_TOKEN"))).toBe(true);
+    const inspects = requests.filter((request) => request.args[3] === "inspect").map((request) => request.args.slice(2).join(" "));
+    expect(inspects).toEqual([
+      `image inspect --format [{{json .Id}}] ${name}`, `image inspect --format [{{json .Id}}] ${name}:latest`,
+      `image inspect --format [{{json .Id}}] ${name}`, `image inspect --format [{{json .Id}}] ${name}:latest`, `image inspect --format [{{json .Id}}] sha256:${ID("worker-image")}`,
+      `container inspect --format [{{json .Id}}] ${name}`, `network inspect --format [{{json .Id}}] ${name}`, `volume inspect --format [{{json .Name}}] ${name}`,
+    ]);
+  });
+
   test.each([
     { target: "cloudflare", dockerProviderVersion: VERSION },
     { target: "docker" },

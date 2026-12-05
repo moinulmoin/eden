@@ -191,9 +191,9 @@ function fakeEngine(socket: string, brokerPath: string) {
       if (args[1] === "inspect") {
         const item = find(args[0] as keyof typeof objects, args.at(-1)!);
         if (item === undefined) throw new Error("Missing fixture object");
-        const wanted = / 0\) "([A-Z_]+)"/u.exec(valueFor(args, "--format")!)?.[1];
-        return wanted === undefined ? item.Config.Env.map((entry: string) => entry.slice(0, entry.indexOf("="))).sort().join("\n") :
-          JSON.stringify(item.Config.Env.find((entry: string) => entry.startsWith(`${wanted}=`)));
+        const wanted = [...valueFor(args, "--format")!.matchAll(/0\) "([A-Za-z_][A-Za-z0-9_]*)"/gu)].map((match) => match[1]);
+        return wanted.length === 0 ? item.Config.Env.map((entry: string) => entry.split("=")[0]).sort().join("\n") :
+          item.Config.Env.filter((entry: string) => wanted.includes(entry.split("=")[0])).map((entry: string) => JSON.stringify(entry)).join("\n");
       }
       const kind = args[0] === "ps" ? "container" : args[0] as "network" | "volume";
       let items = [...objects[kind].values()];
@@ -238,13 +238,18 @@ function fakeEngine(socket: string, brokerPath: string) {
         const mode = valueFor(args, "--network")!;
         const network = find("network", mode);
         const mounts = valuesFor(args, "--mount").map((entry) => Object.fromEntries(entry.split(",").map((part) => { const split = part.indexOf("="); return split === -1 ? [part, true] : [part.slice(0, split), part.slice(split + 1)]; })));
-        const environment = Object.fromEntries(image.Config.Env.map((entry: string) => { const split = entry.indexOf("="); return [entry.slice(0, split), entry.slice(split + 1)]; }));
-        for (const key of valuesFor(args, "--env")) { if (Object.hasOwn(values, key)) environment[key] = values[key]; else delete environment[key]; }
+        // The CLI keeps a bare `NAME` when its environment lacks the variable; the daemon lets it replace an image entry.
+        const envList = [...image.Config.Env];
+        for (const key of valuesFor(args, "--env")) {
+          const existing = envList.findIndex((entry: string) => entry.split("=")[0] === key);
+          if (existing !== -1) envList.splice(existing, 1);
+          envList.push(Object.hasOwn(values, key) ? `${key}=${String(values[key])}` : key);
+        }
         const binding = valueFor(args, "--publish");
         const ports = binding === undefined ? {} : { "8080/tcp": [{ HostIp: "127.0.0.1", HostPort: binding.split(":")[1] }] };
         objects.container.set(id, {
           Id: id, Name: `/${name}`, Image: image.Id, State: { Running: false, ExitCode: 0 },
-          Config: { Labels: { ...image.Config.Labels, ...labels }, Env: Object.entries(environment).map(([key, value]) => `${key}=${String(value)}`),
+          Config: { Labels: { ...image.Config.Labels, ...labels }, Env: envList,
             Entrypoint: valueFor(args, "--entrypoint") === undefined ? image.Config.Entrypoint : [valueFor(args, "--entrypoint")],
             Cmd: imageIndex === args.length - 1 ? image.Config.Cmd : args.slice(imageIndex + 1), User: valueFor(args, "--user") ?? image.Config.User, WorkingDir: image.Config.WorkingDir },
           Mounts: mounts.map((mount) => mount.type === "volume" ? { Type: "volume", Name: mount.src, Driver: "local", Destination: mount.dst, RW: !mount.readonly } : { Type: "bind", Source: mount.src, Destination: mount.dst, RW: true }),
