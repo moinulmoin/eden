@@ -156,6 +156,22 @@ describe("compiled Docker sandbox canary protocol", () => {
     expect(digest(await readFile(join(root, DOCKER_SANDBOX_CANARY_BINDING)))).toBe(build.metadata.bindingSha256);
   });
 
+  test.each([undefined, null])("materializes and dry-loads the compiler's implicit default export (%s)", async (exportName) => {
+    const root = await fixture();
+    const path = `${COMPILE}/compiled-agent-manifest.json`;
+    const manifest = JSON.parse(await readFile(join(root, path), "utf8"));
+    manifest.sandbox.exportName = exportName;
+    await put(root, path, manifest);
+    const result = await helper(root, { version: 1, stage: "materialize", selection: SELECTION });
+    expect(result.stderr).toBe("");
+    expect(parseDockerSandboxCanaryVerdict(result.stdout, result.exitCode)).toMatchObject({ ok: true, stage: "materialize" });
+    const build = await readDockerSandboxCanaryBuild(root, SELECTION);
+    expect(build.metadata.exportName).toBe("default");
+    const loaded = await helper(root, { version: 1, stage: "dry-load", build });
+    expect(loaded.stderr).toBe("");
+    expect(parseDockerSandboxCanaryVerdict(loaded.stdout, loaded.exitCode)).toMatchObject({ ok: true, stage: "complete" });
+  });
+
   test("puts the versioned helper in the isolated build before production dependencies and output capture", async () => {
     const step = await dockerSandboxCanaryBuildStep(SELECTION);
     expect(step).toContain(`cat > ${DOCKER_SANDBOX_CANARY_HELPER}`);

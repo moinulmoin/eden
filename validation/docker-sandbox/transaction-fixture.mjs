@@ -78,6 +78,8 @@ function buildFailure(stderr) {
   const failed = [...stderr.matchAll(/^#(\d+) ERROR:/gmu)].at(-1)?.[1];
   const lines = stderr.split("\n");
   const step = failed === undefined ? stderr : lines.filter((line) => line.startsWith(`#${failed} `)).join("\n");
+  const output = failed === undefined ? stderr : [...stderr.matchAll(new RegExp(`^#${failed} \\d+\\.\\d+ (.*)$`, "gmu"))]
+    .map((match) => match[1]).join("\n");
   const phase = [
     ["canary-materialize", /EDEN_DOCKER_CANARY_BUILD|"stage":"materialize"/u],
     ["eve-build", /node_modules\/\.bin\/eve build/u],
@@ -104,7 +106,7 @@ function buildFailure(stderr) {
     ["integrity", /EINTEGRITY|integrity checksum failed/u],
     ["missing-file", /ENOENT|no such file or directory/iu],
     ["invalid-input", /EUSAGE|EBADENGINE/u],
-  ].find(([, pattern]) => pattern.test(step))?.[0] ?? "unknown";
+  ].find(([, pattern]) => pattern.test(output))?.[0] ?? "unknown";
   let canary = null;
   for (const line of lines) {
     const start = line.indexOf('{"version":1,"ok":');

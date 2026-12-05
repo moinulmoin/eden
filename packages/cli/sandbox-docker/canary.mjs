@@ -66,10 +66,11 @@ async function capture(root, selection) {
   const manifest = JSON.parse(manifestBytes.toString("utf8"));
   const prepared = JSON.parse(preparedBytes.toString("utf8"));
   const sandbox = manifest.sandbox;
+  const exportName = sandbox?.exportName ?? "default";
   requireThat(manifest.version === 57 && typeof manifest.appRoot === "string" && posix.isAbsolute(manifest.appRoot) &&
     object(sandbox) && sandbox.inheritsParent === undefined && sandbox.providerName === "eden-docker" &&
     typeof sandbox.sourceId === "string" && sandbox.sourceId.length > 0 &&
-    typeof sandbox.exportName === "string" && sandbox.exportName.length > 0 && sandbox.environmentExportName === "environment");
+    typeof exportName === "string" && exportName.length > 0 && sandbox.environmentExportName === "environment");
   const backing = manifest.bindings?.[sandbox.sourceId]?.backing;
   requireThat(backing?.kind === "filesystem" && typeof backing.sourcePath === "string" && posix.isAbsolute(backing.sourcePath));
   const sourcePath = posix.relative(manifest.appRoot, backing.sourcePath);
@@ -91,7 +92,7 @@ async function capture(root, selection) {
     metadata: {
       version: 1, nodeId: "__root__", provider: "eden-docker", protocol: 1,
       providerVersion: selection.providerVersion, egress: selection.egress,
-      sourceId: sandbox.sourceId, sourcePath, exportName: sandbox.exportName,
+      sourceId: sandbox.sourceId, sourcePath, exportName,
       environmentExportName: sandbox.environmentExportName, revisionHash,
       manifestSha256: sha256(manifestBytes), preparedSha256: sha256(preparedBytes),
       artifactSha256: sha256(JSON.stringify(artifact)), descriptorSha256: sha256(descriptorBytes),

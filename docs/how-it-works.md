@@ -496,6 +496,8 @@ does not read an env file or connect to Postgres.
 ### Docker Linux sandbox build contract (internal)
 
 The Docker Linux sandbox is in development and is not available in a released Eden yet.
+Its internal compiled-root canary resolves an omitted sandbox export name
+as `default`, matching Eve's compiler and runtime.
 
 The internal Docker build path checks Eve 1.7.0 and Postgres World 5.5.2
 against their installed packages. It checks the sandbox provider's exact

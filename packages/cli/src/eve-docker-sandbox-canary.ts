@@ -133,6 +133,7 @@ export async function readDockerSandboxCanaryBuild(
     const manifest = JSON.parse(manifestBytes.toString("utf8"));
     const prepared = JSON.parse(preparedBytes.toString("utf8"));
     const sandbox = manifest.sandbox;
+    const exportName: unknown = sandbox?.exportName ?? "default";
     const sourcePath = typeof manifest.appRoot === "string" && typeof manifest.bindings?.[sandbox?.sourceId]?.backing?.sourcePath === "string"
       ? posix.relative(manifest.appRoot, manifest.bindings[sandbox.sourceId].backing.sourcePath) : "";
     if (!sourcePath.startsWith("agent/") || sourcePath.split("/").some((part) => part === ".." || part === "")) throw new Error();
@@ -144,14 +145,14 @@ export async function readDockerSandboxCanaryBuild(
       entries[0].providerName !== "eden-docker") throw new Error();
     const artifact = entries[0].artifact;
     if (!HASH.test(artifact?.templateKey) || artifact.provider !== "eden-docker" || artifact.version !== 1 ||
-      artifact.egress !== selection.egress || typeof sandbox.exportName !== "string" || sandbox.exportName.length === 0 ||
+      artifact.egress !== selection.egress || typeof exportName !== "string" || exportName.length === 0 ||
       sandbox.environmentExportName !== "environment") throw new Error();
     const descriptorBytes = await read(`.eve/sandbox-cache/eden-docker/templates/${artifact.templateKey}/descriptor.json`, 64 * 1024 * 1024);
     if (!isDeepStrictEqual(JSON.parse(descriptorBytes.toString("utf8")), artifact)) throw new Error();
     const expected: DockerSandboxCanaryMetadata = {
       version: 1, nodeId: "__root__", provider: "eden-docker", protocol: 1,
       providerVersion: selection.providerVersion, egress: selection.egress,
-      sourceId: sandbox.sourceId, sourcePath, exportName: sandbox.exportName,
+      sourceId: sandbox.sourceId, sourcePath, exportName,
       environmentExportName: sandbox.environmentExportName,
       revisionHash: createHash("sha256").update("sandbox-source\0").update(source).digest("hex"),
       manifestSha256: digest(manifestBytes), preparedSha256: digest(preparedBytes),

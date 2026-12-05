@@ -54,6 +54,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- Resolve the internal compiled-root canary's omitted default export name
+  using Eve's compiler rule.
+
 - AWS no longer stays unable to quiesce, deploy or destroy after an ECS
   deployment fails. The drain check needs zero tasks and no deployment in
   progress; activation still needs a successful deployment.
