@@ -39,7 +39,7 @@ import { revalidateEveProjectCandidateInputs, type EveProjectBuildCandidate } fr
 import type { EveRuntimeConfig } from "./eve-runtime-config.js";
 import { revalidateEveRuntimeCandidate } from "./eve-runtime-image.js";
 import { eveTargetStateWriter, readEveTargetPointerStrict, type EveGenerationStateWriter } from "./eve-target-state.js";
-import type { EveCliError, EveCliExecutionRequest } from "./eve.js";
+import { EveCliError, type EveCliExecutionRequest } from "./eve.js";
 
 function interrupted(request: Pick<EveCliExecutionRequest, "environment" | "name">): never {
   throw dockerFailure("DEPLOY_INDETERMINATE", "An interrupted sandbox transaction is retained; no predecessor will be restarted.",
@@ -478,6 +478,20 @@ async function captureLedger(ctx: JournalContext, record: SandboxRecord, ledger:
   }
 }
 
+const BROKER_START_MS = 10_000;
+
+async function startedBrokerStatus(ctx: JournalContext, broker: SandboxResourceReceipt): Promise<SandboxAdminStatus> {
+  const deadline = performance.now() + BROKER_START_MS;
+  for (;;) {
+    try { return await sandboxAdmin(ctx.engine, broker, "status"); }
+    catch (failure: unknown) {
+      if ((typeof failure !== "object" || failure === null || !("code" in failure) || failure.code !== "EVE_DOCKER_SANDBOX_INDETERMINATE") ||
+        performance.now() >= deadline || (await sandboxResourceOperations(ctx.engine).inspect(broker))?.state?.running !== true) throw failure;
+      await delay(250);
+    }
+  }
+}
+
 async function adminChange(ctx: JournalContext, broker: SandboxResourceReceipt, key: string, op: "fence" | "reconcile" | "drain" | "admit" | "canaries", sessions?: readonly string[], expectedEpoch?: number): Promise<SandboxAdminStatus> {
   const before = await sandboxAdmin(ctx.engine, broker, "status");
   if (expectedEpoch !== undefined && before.epoch !== expectedEpoch) interrupted(ctx.request);
@@ -531,7 +545,7 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
   const image = await runtimeImageInput(engine, identity, releaseId, input.imageId, intent.generationId);
   const destroyBudget = () => projectedDestroyBytes(ctx, history, resources, identity, engine, intent.sandbox.egress, image, runtimeConfig.seam.variableNames);
   if (await destroyBudget() > MAX_SANDBOX_EVIDENCE_BYTES) {
-    throw dockerFailure("EVE_DOCKER_SANDBOX_LIMIT", "This update would leave the sandbox history without bounded destroy inventory capacity; nothing was changed.",
+    throw dockerFailure("EVE_DOCKER_SANDBOX_LIMIT", "This update would leave the sandbox history without bounded destroy inventory capacity; the predecessor was not quiesced.",
       "Preserve the running target and private evidence. Resolve the journal capacity with the maintainer before retrying; do not delete history or ledger entries.");
   }
   await sandboxEvidence(writer, "intent", intent);
@@ -591,7 +605,7 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
     { EDEN_SANDBOX_BROKER_TOKEN: token });
     record = { ...record, resources: { ...record.resources, broker } };
     await startResource(ctx, "broker", broker);
-    const initial = await sandboxAdmin(engine, broker, "status");
+    const initial = await startedBrokerStatus(ctx, broker);
     if (initial.admission !== "fenced" || initial.active !== 0 || initial.reconciled) unproven("The new broker did not boot fenced and unreconciled.");
     await adminChange(ctx, broker, "broker-reconcile", "reconcile");
     await verifyFixedConsumers(engine, record, [...history.records.flatMap((value) => value.service === undefined ? [] : [value.service]),
@@ -1100,9 +1114,7 @@ async function destroySandboxTransaction(input: {
     await verifyInventory(engine, preparations.identity, [], []);
     return emit(preparations.removed ? "destroyed" : "absent");
   }
-  if (records.length === 0 || records.every((record) => record.service === undefined && Object.keys(record.resources).length === 0 && !record.destroyed)) {
-    unproven("No exact sandbox creation receipt or prior destruction proves ownership of this target.");
-  }
+  if (records.length === 0) unproven("No exact sandbox creation receipt or prior destruction proves ownership of this target.");
   const current = history.current ?? records.find((record) => !record.destroyed) ?? records[0]!;
   const identity = identityOf(current.intent);
   const ops = sandboxResourceOperations(engine);
@@ -1275,7 +1287,9 @@ async function destroySandboxTransaction(input: {
   await finishTails();
   await retireImages();
   await sandboxEvidence(writer, "finished", { status: "destroyed", mutation });
-  checks.push(check("DOCKER-OWNERSHIP", "passed", "The complete private ledger snapshot and exact resource receipts prove the target absent; the ledger was removed last."));
+  checks.push(check("DOCKER-OWNERSHIP", "passed", inventory.fixed.some((receipt) => receipt.spec.role === "ledger")
+    ? "The complete private ledger snapshot and exact resource receipts prove the target absent; the ledger was removed last."
+    : "The exact resource receipts and an empty target inventory prove the target absent; no ledger was ever created."));
   return emit("destroyed");
 }
 
@@ -1301,8 +1315,9 @@ async function finishDestroyedSandboxJournal(ctx: JournalContext, intent: Record
     if (actual.worker !== null || actual.workspace !== null) unproven("An unfinished destroyed session resource reappeared.");
   }
   await verifyInventory(ctx.engine, identity, [], []);
-  const pointer = await readEveTargetPointerStrict(dockerLayout(ctx.request).targetRoot);
-  if (pointer !== undefined && pointer === inventory.pointer) unproven("The unfinished destroy still owns CURRENT.");
+  if (await readSandboxEvidence(dockerLayout(ctx.request), ctx.root, "current-clear-verified.json") === undefined) {
+    await clearDestroyedSandboxPointer(ctx, inventory.pointer, digest);
+  }
   await sandboxEvidence(ctx.writer, "finished", { status: "destroyed", mutation: inventory.mutation });
 }
 
@@ -1330,6 +1345,13 @@ async function sealedLedgerEgress(ctx: JournalContext, inventory: Pick<DestroyIn
 }
 
 async function clearDestroyedSandboxPointer(ctx: JournalContext, pointer: string | null, inventoryDigest: string): Promise<void> {
+  await clearSandboxPointer(ctx, pointer, inventoryDigest).catch((failure: unknown) => {
+    if (!(failure instanceof EveCliError)) return interrupted(ctx.request);
+    throw failure;
+  });
+}
+
+async function clearSandboxPointer(ctx: JournalContext, pointer: string | null, inventoryDigest: string): Promise<void> {
   const layout = dockerLayout(ctx.request);
   const plan = { version: 1, status: "intent", engineId: ctx.engine.id, subject: { pointer, inventoryDigest } };
   const proof = { version: 1, status: "verified", engineId: ctx.engine.id, intentDigest: sandboxDigest(plan), value: { absent: true } };
