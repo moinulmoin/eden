@@ -234,6 +234,14 @@ if (["exec:canary", "exec:dry-load"].includes(operation) && output.length <= 819
     }
   } catch { state.record({ event: "canary-verdict-invalid" }); }
 }
+if (command === "start" && helper && helper !== "gateway" && output.length <= 8192) {
+  try {
+    const verdict = JSON.parse(output.trim().split("\n").at(-1));
+    const code = typeof verdict?.error?.code === "string" ? verdict.error.code : null;
+    if (code !== null && /^EVE_DOCKER_SANDBOX_[A-Z_]{1,40}$/u.test(code)) state.record({ event: "helper-verdict", helper, ok: false, code });
+    else state.record({ event: "helper-verdict", helper, ok: verdict?.version === 1 && result.status === 0 });
+  } catch { state.record({ event: "helper-verdict-invalid", helper }); }
+}
 const writerRef = writerAction === "run" && result.status === 0 ? output.trim() : reference;
 if (point) state.after(point, { exit: result.status ?? 1, ...(reference ? { ref: reference } : {}),
   ...(writerAction ? { writerRef } : {}),
