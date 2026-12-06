@@ -35,9 +35,10 @@ export function normalizedEvidence(path) {
   if (directory) return "directory/" + directory[1];
   if (/^targets\/[^/]+\/(?:\.CURRENT-[^/]+|CURRENT)$/u.test(relative)) return "CURRENT";
   const generation = /^targets\/[^/]+\/generations\/[^/]+\/([^/]+\.(?:json|ndjson))$/u.exec(relative);
-  if (generation) return "generation/" + generation[1];
+  const file = (name) => name.replaceAll(/-(?:[a-f0-9]{64}|[a-f0-9]{32})(?=-|\.)/gu, "-identity");
+  if (generation) return "generation/" + file(generation[1]);
   const journal = /^targets\/[^/]+\/(preparations|destroys)\/[^/]+\/([^/]+\.(?:json|ndjson))$/u.exec(relative);
-  return journal ? journal[1] + "/" + journal[2] : undefined;
+  return journal ? journal[1] + "/" + file(journal[2]) : undefined;
 }
 
 export function recoveryResult(value) {

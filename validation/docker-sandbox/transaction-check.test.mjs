@@ -13,7 +13,7 @@ import { Script } from "node:vm";
 import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transaction-control.mjs";
 import { driverArguments, driverSites } from "./transaction-driver.mjs";
 import { assertCleanRecords } from "../live-docker/secrets.mjs";
-import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, installedContext, integrity, markerBytes, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, traceTail, workerChecks } from "./transaction-fixture.mjs";
+import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, installedContext, integrity, markerBytes, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, traceTail, workerChecks, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveSingleWriter, provedCurrentClear, proveServingPredecessor, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
 
@@ -122,6 +122,19 @@ test("a validation child that cannot spawn retains fixed operation diagnostics w
     assert.deepEqual(failure.child, { command: "docker", operation: "pull", exit: null, signal: null, reason: "spawn-failed" });
     assert.ok(!JSON.stringify(failure).includes(secret));
     assert.ok(!error.message.includes(root));
+    return true;
+  });
+});
+
+test("missing reader images have a fixed diagnostic without retaining their private reference", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-reader-image-diagnostic-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const executable = join(root, "docker"), secret = "private-retired-reader-image";
+  await writeFile(executable, `#!${process.execPath}\nprocess.stderr.write("Error response from daemon: No such image: "+${JSON.stringify(secret)});process.exitCode=1;\n`, { mode: 0o700 });
+  await assert.rejects(checked(executable, ["create", secret]), (error) => {
+    const summary = failureSummary(error);
+    assert.deepEqual(summary.child, { command: "docker", operation: "create", exit: 1, signal: null, reason: "image-not-found" });
+    assert.ok(!publicSummary(summary, [secret]).includes(secret));
     return true;
   });
 });
@@ -774,6 +787,32 @@ test("checkpoints cover evidence only, not source snapshots or copied runtime de
   assert.equal(normalizedEvidence(root + "/generations/docker-abc/snapshot/package.json"), undefined);
 });
 
+test("file crashes discovered under one reservation or session identity also fire under the next identity", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-stable-file-crash-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const target = join(root, ".eden/eve-deploy/providers/docker/targets/preview-example/destroys/mutation");
+  await mkdir(target, { recursive: true });
+  const config = { plan: join(root, "plan.json"), fired: join(root, "fired.json"), journal: join(root, "events.ndjson") };
+  const configPath = join(root, "config.json"), program = join(root, "child.mjs");
+  await writeFile(configPath, JSON.stringify(config));
+  for (const [prefix, suffix, length] of [["destroy-reservation", "intent", 32], ["quiesce", "stop-intent", 64], ["session", "workspace-remove-verified", 64]]) {
+    const key = `file:writeFile:destroys/${prefix}-identity-${suffix}.json`;
+    for (const identity of ["a", "b"]) for (const when of ["before", "after"]) {
+      const path = join(target, `${prefix}-${identity.repeat(length)}-${suffix}.json`);
+      await rm(path, { force: true }); await rm(config.fired, { force: true });
+      await writeFile(config.plan, JSON.stringify({ call: `${prefix}-${identity}-${when}`, fault: { key, ordinal: 1, when, action: "crash" } }));
+      await writeFile(program, `import fs from 'node:fs/promises';await fs.writeFile(${JSON.stringify(path)},'unchanged-marker');`);
+      const result = await run(process.execPath, ["--import", fileURLToPath(new URL("./transaction-crash.mjs", import.meta.url)), program],
+        { env: { ...process.env, EDEN_TRANSACTION_CONTROL: configPath } });
+      assert.equal(result.signal, "SIGKILL"); assert.equal(result.stdout, ""); assert.equal(result.stderr, "");
+      const fired = JSON.parse(await readFile(config.fired, "utf8"));
+      assert.equal(fired.key, key); assert.equal(fired.when, when); assert.equal(fired.ordinal, 1);
+      if (when === "after") assert.equal(await readFile(path, "utf8"), "unchanged-marker");
+      else await assert.rejects(readFile(path), { code: "ENOENT" });
+    }
+  }
+});
+
 test("embedded effective-state, DNS, and raw-network programs parse before a real engine run", () => {
   for (const source of [workerState, dnsWitness, gatewayWitness("172.18.0.1"), positiveControls([{ host: "172.18.0.2", port: 8080 }])]) new Script(source);
   for (const command of [connectPolicy(["private.test:443"], [403]), rawWorkerProbe([{ host: "172.18.0.2", port: 8080, kind: "app" }]), relayAbsent]) {
@@ -795,7 +834,7 @@ net.connect=({host})=>{const socket=new EventEmitter();socket.destroy=()=>{};
 socket.setTimeout=(_ms,timedOut)=>{if(host!=='127.0.0.1'&&${JSON.stringify(result)}==='ambiguous-timeout')queueMicrotask(timedOut)};
 queueMicrotask(()=>{if(host==='127.0.0.1'){
 if(${JSON.stringify(control)}==='connect-fail'){socket.emit('error',{code:'ECONNREFUSED',message:${JSON.stringify(secret)}});return}
-const peer=new EventEmitter();peer.end=()=>queueMicrotask(()=>${JSON.stringify(control)}==='peer-fail'?peer.emit('error',Error(${JSON.stringify(secret)})):peer.emit('close'));
+const peer=new EventEmitter();peer.end=payload=>queueMicrotask(()=>(${JSON.stringify(control)}==='peer-fail'||${JSON.stringify(control)}==='payload-reset'&&payload!==undefined)?peer.emit('error',Error(${JSON.stringify(secret)})):peer.emit('close'));
 witness.accept(peer);socket.emit('connect');
 }else if(${JSON.stringify(result)}==='connected')socket.emit('connect');
 else if(${JSON.stringify(result)}!=='ambiguous-timeout')socket.emit('error',{code:${JSON.stringify(result)},message:${JSON.stringify(secret)}})});
@@ -816,6 +855,15 @@ ${source}`], { timeout: 10_000 });
       });
     });
   }
+  await t.test("a connect-only loopback control does not write a payload before the client closes", async () => {
+    const result = await execute("ENETUNREACH", "payload-reset");
+    assert.equal(result.exit, 0); assert.equal(result.stderr, "");
+    const checks = assertTurnResult({ status: "completed", exitCode: result.exit, stdout: result.stdout }, "completed", { raw: true });
+    assert.deepEqual(checks.find((record) => record.check === "raw-loopback-peer"),
+      { check: "raw-loopback-peer", status: "pass", exitCode: 0 });
+    assert.deepEqual(checks.find((record) => record.check === "raw-app-ipv4-unreachable"),
+      { check: "raw-app-ipv4-unreachable", status: "pass", exitCode: 0 });
+  });
   for (const outcome of ["ENETUNREACH", "EHOSTUNREACH", "connected", "ECONNREFUSED", "EACCES", "EPERM", "EADDRNOTAVAIL", "ECONNRESET", "ETIMEDOUT", "ambiguous-timeout", secret]) {
     await t.test(outcome === secret ? "unknown-error" : outcome, async () => {
       const result = await execute(outcome);
@@ -1343,6 +1391,25 @@ test("the unchanged production helper reports a real Node loader refusal only fo
   assert.equal(failed.exit, 1); assert.equal(failed.stderr, "");
   assert.deepEqual(JSON.parse(failed.stdout), { version: 1, ok: false, stage: "load", code: "EVE_DOCKER_SANDBOX_PROBE", cleanup: "not-opened" });
   assert.equal(sha256(await readFile(helper)), sha256(helperBytes)); assert.equal(await readFile(join(root, sourcePath), "utf8"), source);
+});
+
+test("workspace snapshots use an independent native reader and compare the exact bytes without changing the volume", async (t) => {
+  const fixture = await fixtureEngine(t);
+  const image = "node:24-bookworm@sha256:" + "a".repeat(64);
+  const args = workspaceReaderArgs("eden-fixture-reader", "eden-fixture-workspace", "io.eden.validation.transaction=fixture", image);
+  assert.equal((await fixture.invoke(args)).exit, 0);
+  const create = JSON.parse(await readFile(fixture.createReceived, "utf8"));
+  assert.deepEqual(create.slice(0, -1), ["create", "--interactive", "--name", "eden-fixture-reader", "--label", "io.eden.validation.transaction=fixture",
+    "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
+    "--mount", "type=volume,source=eden-fixture-workspace,target=/workspace,readonly,volume-nocopy", "--entrypoint", "node", image, "-e"]);
+  const marker = join(fixture.root, "workspace-marker"), bytes = Buffer.from([0, 1, 13, 255, 9]);
+  await writeFile(marker, bytes);
+  const source = `(()=>{const fs=require('node:fs'),read=fs.readFileSync;fs.readFileSync=(path,...args)=>read(path==='/workspace/.eden-transaction-marker.bin'?${JSON.stringify(marker)}:path,...args)})();\n${create.at(-1)}`;
+  assert.equal((await run(process.execPath, ["-e", source], { input: bytes })).exit, 0);
+  assert.notEqual((await run(process.execPath, ["-e", source], { input: Buffer.from([0, 1, 13, 255, 8]) })).exit, 0);
+  assert.deepEqual(await readFile(marker), bytes);
+  const calls = (await readFile(fixture.calls, "utf8")).trim().split("\n").map(JSON.parse);
+  assert.equal(calls.some((call) => call.some((value) => /chmod|chown/u.test(value))), false);
 });
 
 test("empty-ledger reader uses UID 0 with a single read-only NoCopy mount and no permission changes", async (t) => {

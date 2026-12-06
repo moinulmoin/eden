@@ -218,6 +218,13 @@ checks retain only a fixed check name, pass/fail and an exit code.
 Loopback controls and each external connection attempt are separate.
 Only `ENETUNREACH` and `EHOSTUNREACH` pass a raw-network negative;
 connection refusal, other errors and timeouts still fail.
+The loopback connect control sends no payload before the client closes.
+Workspace snapshots use the pinned native Node reader, not a candidate
+worker image that may have been retired.
+File-checkpoint IDs replace per-run 32- and 64-character hex identities
+with a fixed name. Before/after faults still select each occurrence by
+its ordinal. Missing reader images have a fixed `image-not-found`
+child-failure reason without retaining the image reference.
 Build failures also retain fixed failing-step and cause categories, plus
 a fixed canary verdict when one was emitted. Earlier cached steps do not
 decide the failing-step category.

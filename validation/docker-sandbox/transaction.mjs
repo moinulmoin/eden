@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
 import { assertLedgerLast, control, recoveryResult } from "./transaction-control.mjs";
-import { absentResult, absenceArgs, assertCleanBinaryRecords, assertTurnResult, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, markerBytes, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, traceTail } from "./transaction-fixture.mjs";
+import { absentResult, absenceArgs, assertCleanBinaryRecords, assertTurnResult, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, markerBytes, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, traceTail, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveDestroyed, provedCurrentClear, proveServingPredecessor, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
 
@@ -389,10 +389,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
           "Workspace absence must follow its exact observed successful delete.");
       } else {
         assert.deepEqual(await inspect("volume", scenario.workspace.Name), scenario.workspace);
-        const reader = await own("container", ["create", "--interactive", "--name", `${prefix}-reader-${++serial}`, "--label", `${proofKey}=${nonce}`,
-          "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
-          "--mount", `type=volume,source=${scenario.workspace.Name},target=/workspace,readonly,volume-nocopy`, "--entrypoint", "node", scenario.active.d.sandbox.workerImageId,
-          "-e", "const fs=require('node:fs'),a=require('node:assert/strict');a.deepEqual(fs.readFileSync('/workspace/.eden-transaction-marker.bin'),fs.readFileSync(0));"]);
+        const reader = await own("container", workspaceReaderArgs(`${prefix}-reader-${++serial}`, scenario.workspace.Name, `${proofKey}=${nonce}`, nativeNodeImage));
         const result = await docker(["start", "--attach", "--interactive", reader], { input: scenario.marker });
         assert.equal(result, "");
         assert.equal((await inspect("container", reader)).State.ExitCode, 0);

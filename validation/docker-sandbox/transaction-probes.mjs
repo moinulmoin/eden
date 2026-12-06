@@ -33,7 +33,7 @@ const connect=(host,port)=>new Promise(resolve=>{const s=net.connect({host,port}
 const end=result=>{if(done)return;done=true;s.destroy();resolve(result)};
 s.once('connect',()=>end('connected'));s.once('error',e=>end(e.code));s.setTimeout(2000,()=>end('ambiguous-timeout'))});
 (async()=>{let check='raw-loopback-listen';try{const witness=net.createServer(s=>{
-s.once('error',()=>fail('raw-loopback-peer'));s.once('close',()=>record('raw-loopback-peer',true));s.end('loopback')});
+s.once('error',()=>fail('raw-loopback-peer'));s.once('close',()=>record('raw-loopback-peer',true));s.end()});
 await new Promise((r,j)=>{witness.once('error',j);witness.listen(17859,'127.0.0.1',r)});
 record(check,true);check='raw-loopback-connect';const loopback=await connect('127.0.0.1',17859);
 record(check,loopback==='connected');assert.equal(loopback,'connected');check='raw-loopback-close';

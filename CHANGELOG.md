@@ -56,6 +56,8 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 - Name failed worker and raw-network checks in the internal transaction
   proof without retaining worker output or private target details.
+- Keep the proof's loopback control payload-free, use an independent
+  workspace reader, and keep crash checkpoint names stable across runs.
 - Bound the replacement broker's first status call and all its Docker
   inspections by the ten-second startup deadline. Retry only an absent
   listener, never an answered broker failure.

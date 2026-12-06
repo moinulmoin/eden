@@ -73,6 +73,7 @@ export function childFailure(file, args, result) {
     ["offline-cache-miss", /ENOTCACHED|cache mode is ['"]?only-if-cached/iu],
     ["rate-limited", /too many requests|rate.?limit|toomanyrequests/iu],
     ["permission", /permission denied|operation not permitted|access denied/iu],
+    ["image-not-found", /no such image:|unable to find image /iu],
     ["not-found", /no such|not found|does not exist|manifest unknown/iu],
     ["in-use", /in use|active endpoints|already in use/iu],
     ["unavailable", /cannot connect|connection refused|daemon is not running/iu],
@@ -402,6 +403,14 @@ export function emptyLedgerReaderArgs(name, volume, label, image = nodeImage) {
     "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "0:0",
     "--mount", `type=volume,source=${volume},target=/var/lib/eden-sandbox,readonly,volume-nocopy`,
     "--entrypoint", "node", image, "-e", emptyLedgerProgram()];
+}
+
+export function workspaceReaderArgs(name, volume, label, image = nodeImage) {
+  return ["create", "--interactive", "--name", name, "--label", label,
+    "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "1000:1000",
+    "--mount", `type=volume,source=${volume},target=/workspace,readonly,volume-nocopy`,
+    "--entrypoint", "node", image, "-e",
+    "const fs=require('node:fs'),a=require('node:assert/strict');a.deepEqual(fs.readFileSync('/workspace/.eden-transaction-marker.bin'),fs.readFileSync(0));"];
 }
 
 export async function proveNeverStartedLedger({ receipt, ledger, receipts, containers, events, readOnly }) {
