@@ -143,7 +143,7 @@ const rawChecks = ["raw-loopback-listen", "raw-loopback-connect", "raw-loopback-
     ["connect", "unreachable"].map((operation) => `raw-${kind}-ipv${family}-${operation}`)))];
 const streamFacts = ["turn.started", "turn.settled", "call.settled", "session.ended", "session.started", "message", "other"];
 const turnChecks = ["turn-outcome", "turn-worker-status", "worker-command", "raw-records",
-  "turn-stream-status", "turn-stream-timeout", "turn-stream-lease-exhausted", "turn-stream-ended", "turn-delivery-unseen",
+  "turn-stream-status", "turn-stream-timeout", "turn-stream-lease-exhausted", "turn-stream-ended", "turn-delivery-unseen", "turn-delivery-started",
   ...streamFacts.flatMap((fact) => [`turn-last-${fact.replaceAll(".", "-")}`, `turn-ended-${fact.replaceAll(".", "-")}`])];
 const checkNames = new Set([...rawChecks, ...turnChecks]);
 
@@ -161,7 +161,7 @@ export function streamTurnWatcher(deliveryId) {
     const error = new Error("The HTTP stream ended without the requested turn's final result.");
     error.validationCheck = how === "lease-ended" ? "turn-stream-lease-exhausted" : how === "ended" ? "turn-stream-ended" :
       seen.started ? (seen.last === "session.ended" ? "turn-ended-session-ended" : `turn-last-${seen.last.replaceAll(".", "-")}`) : "turn-delivery-unseen";
-    error.validationChecks = [];
+    error.validationChecks = [{ check: "turn-delivery-started", status: seen.started ? "pass" : "fail", exitCode: seen.started ? 0 : 1 }];
     throw error;
   };
   return { seen, scoped, ended };
@@ -185,11 +185,11 @@ export async function followSessionStream(url, headers, signal, watch, onTurn) {
         const line = pending.slice(0, end); pending = pending.slice(end + 1);
         const record = JSON.parse(line);
         if (typeof record.$eve === "string") {
-          if (record.$eve === "position" && Number.isSafeInteger(record.next) && record.next > position) position = record.next;
-          else if (record.$eve === "stream.lease-ended") ended = "lease-ended";
+          if (record.$eve === "stream.lease-ended") ended = "lease-ended";
           else if (record.$eve === "stream.ended") ended = "ended";
           continue;
         }
+        position++;
         const facts = Array.isArray(record.facts) ? record.facts : [record.progress];
         for (const fact of facts) {
           if (typeof fact !== "object" || fact === null) continue;
@@ -200,7 +200,7 @@ export async function followSessionStream(url, headers, signal, watch, onTurn) {
         }
       }
     }
-    if (ended === "lease-ended" && position > 0 && reconnects < 12) { reconnects++; continue; }
+    if (ended === "lease-ended" && reconnects < 64) { reconnects++; continue; }
     watch.ended(ended);
   }
 }

@@ -927,7 +927,7 @@ test("a turn follows Eve's stream lease by reconnecting from the last position u
       response.write(record({ $eve: "position", next: 1 }));
       response.write(record({ $eve: "stream.lease-ended" }));
     } else {
-      assert.equal(request.url, "/eve/v1/session/s/stream?startIndex=1");
+      assert.equal(request.url, "/eve/v1/session/s/stream?startIndex=3", "reconnect from the count of stored lines consumed, as Eve's client does");
       response.write(record({ at, facts: [{ type: "call.settled", scope: { turnId: "t1" }, data: { output: { exitCode: 0, status: "completed" } } }] }));
       response.write(record({ at, facts: [{ type: "turn.settled", scope: { turnId: "t1" }, data: { outcome: "completed" } }] }));
       response.write(record({ $eve: "position", next: 3 }));
@@ -990,17 +990,33 @@ test("a turn follows Eve's stream lease by reconnecting from the last position u
   let leases = 0;
   const exhausted = createHttpServer((request, response) => {
     request.resume(); leases++;
+    assert.equal(request.url, "/stream", "a lease with no stored lines reconnects from the start");
     response.writeHead(200, { connection: "close" });
-    response.write(record({ $eve: "position", next: leases }));
-    response.write(record({ $eve: "stream.lease-ended" }));
+    response.write(record({ $eve: "heartbeat" }));
+    response.write(record({ $eve: leases < 3 ? "stream.lease-ended" : "stream.ended" }));
     response.end();
   });
   await new Promise((resolvePromise) => exhausted.listen(0, "127.0.0.1", resolvePromise));
   exhausted.keepAliveTimeout = 0;
   t.after(() => new Promise((resolvePromise) => { exhausted.closeAllConnections(); exhausted.close(resolvePromise); }));
   await assert.rejects(followSessionStream("http://127.0.0.1:" + exhausted.address().port + "/stream", {}, globalThis.AbortSignal.timeout(10_000), streamTurnWatcher("d1"), () => undefined),
-    (error) => failureSummary(error).check === "turn-stream-lease-exhausted");
-  assert.equal(leases, 13);
+    (error) => {
+      const summary = failureSummary(error);
+      assert.equal(summary.check, "turn-stream-ended");
+      assert.deepEqual(summary.checks, [{ check: "turn-delivery-started", status: "fail", exitCode: 1 }]);
+      return true;
+    });
+  assert.equal(leases, 3);
+  const idle = createHttpServer((request, response) => {
+    request.resume(); response.writeHead(200, { connection: "close" });
+    response.write(record({ $eve: "heartbeat" })); response.write(record({ $eve: "stream.lease-ended" })); response.end();
+  });
+  await new Promise((resolvePromise) => idle.listen(0, "127.0.0.1", resolvePromise));
+  idle.keepAliveTimeout = 0;
+  t.after(() => new Promise((resolvePromise) => { idle.closeAllConnections(); idle.close(resolvePromise); }));
+  const idleAbort = new globalThis.AbortController(); idleAbort.abort();
+  await assert.rejects(followSessionStream("http://127.0.0.1:" + idle.address().port + "/stream", {}, idleAbort.signal, streamTurnWatcher("d1"), () => undefined),
+    (error) => error.name === "AbortError" || error.name === "TypeError");
 
   const refused = createHttpServer((request, response) => { request.resume(); response.writeHead(503, { connection: "close" }); response.end(); });
   await new Promise((resolvePromise) => refused.listen(0, "127.0.0.1", resolvePromise));

@@ -332,18 +332,21 @@ async function prove(staged, selectedSuite, output) {
         return { call, outcome, checks };
       });
     } catch (error) {
-      if (error.name === "AbortError") { error.validationCheck = "turn-stream-timeout"; error.message = "The session stream timed out before the requested turn settled."; }
+      if (error.name === "AbortError") {
+        error.validationCheck = "turn-stream-timeout"; error.message = "The session stream timed out before the requested turn settled.";
+        error.validationChecks = [{ check: "turn-delivery-started", status: watch.seen.started ? "pass" : "fail", exitCode: watch.seen.started ? 0 : 1 }];
+      }
       throw error;
     } finally {
       clearTimeout(timer); controller.abort();
     }
   }
-  async function marker(scenario, write = false) {
+  async function marker(scenario, write = false, { timeout } = {}) {
     const path = "/workspace/.eden-transaction-marker.bin";
     const bytes = scenario.marker.toString("base64");
     const script = `const fs=require('node:fs'),assert=require('node:assert/strict');${write ? `fs.writeFileSync(${JSON.stringify(path)},Buffer.from(${JSON.stringify(bytes)},'base64'));` : ""}
 assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.stringify(bytes)});console.log('workspace-bytes-proved');`;
-    await turn(scenario, shellNode(script));
+    await turn(scenario, shellNode(script), { timeout: timeout ?? 180_000 });
     const hash = sha256(JSON.stringify([scenario.active.config.instance, "eden-docker", scenario.session]));
     scenario.hash = hash;
     const item = (await targetInventory(scenario)).volumes.find((item) => item.Labels["dev.eden.role"] === "workspace" && item.Labels["dev.eden.session"] === hash);
@@ -997,7 +1000,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
           await eventually(() => health(scenario.active.d.origin)); await survives();
           await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "reconcile"]);
           await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "admit"]);
-          await marker(scenario);
+          await marker(scenario, false, { timeout: 240_000 });
         });
         await step("end-and-tombstone-retention-" + egress, async () => {
           for (let count = 0; count < 2; count++) {
