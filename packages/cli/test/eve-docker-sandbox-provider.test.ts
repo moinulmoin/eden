@@ -30,6 +30,7 @@ const seams = vi.hoisted(() => ({
   retirementUnavailable: false,
   syncDeniedPath: "",
   syncDeniedWhen: null as (() => boolean) | null,
+  clearProofSyncRefused: false,
   appCreateRefused: false,
   unreceiptedApp: false,
   helperCreateRefused: false,
@@ -53,6 +54,7 @@ vi.mock("node:fs/promises", async (original) => {
       const handle = await actual.open(...args);
       const sync = handle.sync.bind(handle);
       handle.sync = async () => {
+        if (seams.clearProofSyncRefused && String(args[0]).endsWith("/current-clear-verified.json")) throw new Error("The fixture proof file cannot be synchronized.");
         if (args[0] === seams.syncDeniedPath && (seams.syncDeniedWhen?.() ?? true)) throw new Error("The fixture parent directory cannot be synchronized.");
         return sync();
       };
@@ -160,6 +162,7 @@ afterEach(async () => {
   seams.retirementUnavailable = false;
   seams.syncDeniedPath = "";
   seams.syncDeniedWhen = null;
+  seams.clearProofSyncRefused = false;
   seams.appCreateRefused = false;
   seams.unreceiptedApp = false;
   seams.helperCreateRefused = false;
@@ -400,7 +403,7 @@ async function nextGeneration(fixture: Fixture, generationId: string, image = st
     Config: { ...image.Config, Labels: { "eden.eve.generation": generationId } } });
 }
 
-async function delayBrokerAdmin(fixture: Fixture, failures: number) {
+async function delayBrokerAdmin(fixture: Fixture, failures: number, exit = 75) {
   const path = join(fixture.bin, "docker");
   const source = await readFile(path, "utf8");
   const marker = '  const state = JSON.parse(readFileSync(statePath, "utf8"));';
@@ -410,7 +413,7 @@ async function delayBrokerAdmin(fixture: Fixture, failures: number) {
     state.readyAttempts = (state.readyAttempts ?? 0) + 1;
     writeFileSync(statePath, JSON.stringify(state));
     emit({ error: { code: "EVE_DOCKER_SANDBOX_INDETERMINATE", message: "The fixture admin socket is not ready.", remediation: "Wait for the fixture listener." } });
-    process.exit(1);
+    process.exit(${exit});
   }`));
 }
 
@@ -681,6 +684,19 @@ describe("integrated Docker sandbox provider transaction", () => {
     expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
   }, 30_000);
 
+  test("does not retry an answered broker status failure or promote its candidate", async () => {
+    const fixture = await setup();
+    expect((await apply(fixture)).failure).toBeUndefined();
+    const predecessor = (await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current!;
+    await nextGeneration(fixture, `docker-${"b".repeat(32)}`);
+    await delayBrokerAdmin(fixture, 1, 1);
+    await expect(apply(fixture)).rejects.toMatchObject({ code: "EVE_DOCKER_SANDBOX_INDETERMINATE" });
+    expect(JSON.parse(readFileSync(fixture.brokerPath, "utf8")).readyAttempts).toBe(1);
+    expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current?.intent.generationId).toBe(GENERATION);
+    expect(fixture.find("container", predecessor.service!.id)).toMatchObject({ State: { Running: false }, HostConfig: { RestartPolicy: { Name: "no" } } });
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "destroyed" });
+  });
+
   test.each([300, 500])("refuses the %i-variable update that would outgrow the destroy budget before anything changes, keeping the last accepted deployment destroyable", async (count) => {
     const environment = Array.from({ length: count }, (_, index) => `MODEL_${index}_${"A".repeat(240)}=x\n`).join("");
     const fixture = await setup(environment);
@@ -929,6 +945,66 @@ describe("integrated Docker sandbox provider transaction", () => {
     expect([history.pointer, history.records.map((record) => record.destroyed)]).toEqual([undefined, [true]]);
     expect(images.some((id) => fixture.find("image", id) !== undefined)).toBe(false);
     expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent", retainedImages: [] });
+  });
+
+  test("requires an existing CURRENT-clear proof to synchronize before finishing a destroy retry", async () => {
+    const fixture = await setup();
+    expect((await apply(fixture)).failure).toBeUndefined();
+    seams.clearProofSyncRefused = true;
+    await expect(destroy(fixture)).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE" });
+    const [root] = await sandboxJournalEntries(fixture.layout, "destroys");
+    expect(await readdir(root!)).toContain("current-clear-verified.json");
+    expect(await readdir(root!)).not.toContain("finished.json");
+    const before = resources(fixture);
+    await expect(destroy(fixture)).rejects.toMatchObject({ code: "EVE_DOCKER_OWNERSHIP_UNPROVEN" });
+    expect(await readdir(root!)).not.toContain("finished.json");
+    expect(resources(fixture)).toEqual(before);
+    seams.clearProofSyncRefused = false;
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
+    expect(await readdir(root!)).toContain("finished.json");
+  });
+
+  test("refuses a readable but unbound CURRENT-clear proof on a destroy retry", async () => {
+    const fixture = await setup();
+    expect((await apply(fixture)).failure).toBeUndefined();
+    seams.clearProofSyncRefused = true;
+    await expect(destroy(fixture)).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE" });
+    seams.clearProofSyncRefused = false;
+    const [root] = await sandboxJournalEntries(fixture.layout, "destroys");
+    const path = join(root!, "current-clear-verified.json");
+    const proof = await readFile(path, "utf8");
+    writeFileSync(path, JSON.stringify({ ...JSON.parse(proof), intentDigest: "f".repeat(64) }));
+    const before = resources(fixture);
+    await expect(destroy(fixture)).rejects.toMatchObject({ code: "EVE_DOCKER_OWNERSHIP_UNPROVEN" });
+    expect(await readdir(root!)).not.toContain("finished.json");
+    expect(resources(fixture)).toEqual(before);
+    writeFileSync(path, proof);
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
+    expect(await readdir(root!)).toContain("finished.json");
+  });
+
+  test("reports a failed final CURRENT read as indeterminate after a clear and on its absent-pointer retry", async () => {
+    const fixture = await setup();
+    expect((await apply(fixture)).failure).toBeUndefined();
+    const failAfterSync = () => {
+      seams.syncDeniedPath = fixture.layout.targetRoot;
+      seams.syncDeniedWhen = () => {
+        if (!existsSync(join(fixture.layout.targetRoot, "CURRENT"))) seams.pointerReadErrorCode = join(fixture.layout.targetRoot, "CURRENT");
+        return false;
+      };
+    };
+    failAfterSync();
+    await expect(destroy(fixture)).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE", remediation: expect.stringContaining("CURRENT") });
+    seams.pointerReadErrorCode = ""; seams.syncDeniedPath = ""; seams.syncDeniedWhen = null;
+    const [root] = await sandboxJournalEntries(fixture.layout, "destroys");
+    expect(await readdir(root!)).not.toContain("finished.json");
+    expect(await readdir(root!)).not.toContain("current-clear-verified.json");
+    expect(existsSync(join(fixture.layout.targetRoot, "CURRENT"))).toBe(false);
+    failAfterSync();
+    await expect(destroy(fixture)).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE", remediation: expect.stringContaining("CURRENT") });
+    seams.pointerReadErrorCode = ""; seams.syncDeniedPath = ""; seams.syncDeniedWhen = null;
+    expect(await readdir(root!)).not.toContain("finished.json");
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
   });
 
   test.each([false, true])("scopes partial fresh-instance destroy to its own ledger evidence (unreceipted birth: %s)", async (unreceipted) => {

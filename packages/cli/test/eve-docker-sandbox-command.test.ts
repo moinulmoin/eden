@@ -226,6 +226,19 @@ async function history(project: Project, promoted = true) {
 }
 
 describe("internal Docker sandbox command boundary", () => {
+  test.each(["pin", "inventory", "inspect"])("cancels a hung %s read at the caller's deadline", async (operation) => {
+    const project = await setup();
+    const engine = await selectDockerEngine(project.root);
+    const path = join(project.bin, "docker");
+    await writeFile(path, `#!${process.execPath}\nprocess.stdin.resume();setInterval(()=>{},1000);\n`, { mode: 0o700 });
+    const signal = AbortSignal.timeout(100);
+    const start = performance.now();
+    const read = operation === "pin" ? engine.assertPinned(signal) : operation === "inventory" ? engine.read(["info"], signal)
+      : engine.inspect("container", "a".repeat(64), ["ID"], signal);
+    await expect(read).rejects.toMatchObject({ code: operation === "pin" ? "EVE_DOCKER_DAEMON_UNAVAILABLE" : "DEPLOY_INDETERMINATE" });
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+
   test("proves an absent image by its untagged name, its tag and its digest on the pinned engine, and still refuses an unproved error", async () => {
     const project = await setup();
     const name = `eden-docker-worker-image-${dockerTargetKey("preview", "command-fixture")}-${"2".repeat(32)}-${RELEASE}`;

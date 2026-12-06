@@ -54,6 +54,16 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- Bound the replacement broker's first status call and all its Docker
+  inspections by the ten-second startup deadline. Retry only an absent
+  listener, never an answered broker failure.
+- Validate and synchronize a saved destroy pointer-clear proof before
+  accepting it on retry. A failed final pointer read after the clear is
+  indeterminate, not a completed destroy.
+- Let the isolated transaction proof check legacy predecessors without
+  requiring a sandbox broker. Keep session-only evidence collection and
+  binary image scanning valid when the random marker contains CR bytes.
+  Build diagnostics no longer classify echoed source as a child error.
 - Resolve the internal compiled-root canary's omitted default export name
   using Eve's compiler rule.
 

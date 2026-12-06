@@ -687,6 +687,8 @@ Eve has no sandbox data or IPC mount and no daemon socket. Only the
 broker has the daemon socket and the read-write ledger. The proxy is the
 only IPC writer; workers mount that exact birth read-only with NoCopy.
 Updates stop old writers before attaching a new broker or rotating IPC.
+The replacement's startup wait retries only a listener that has not
+accepted a connection. An answered broker failure is not retried.
 The standalone preflight creates only scoped disposable helpers and never
 admits a production broker or migrates the real database.
 It holds the project lock while preparing. An interrupted capacity helper
@@ -717,6 +719,9 @@ evidence, not public output. Pending ledger writes, unknown consumers or
 unproved births block deletion. Tombstones survive until every other
 owned object is absent and the ledger itself can be removed last. No
 automatic rollback follows quiescence or migration.
+Destroy retries validate and synchronize the original pointer-clear
+evidence before accepting it. A saved proof for one instance cannot
+authorize clearing a later instance's pointer.
 
 The isolated validation harness reads only identity fields when checking
 absence. It does not read the Postgres fixture's environment for that

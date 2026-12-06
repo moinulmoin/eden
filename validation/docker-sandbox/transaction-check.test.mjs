@@ -14,7 +14,7 @@ import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transact
 import { driverArguments, driverSites } from "./transaction-driver.mjs";
 import { assertCleanRecords } from "../live-docker/secrets.mjs";
 import { absenceArgs, assertCleanBinaryRecords, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, installedContext, integrity, markerBytes, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, traceTail } from "./transaction-fixture.mjs";
-import { auditTraces, observeWriters, proveSingleWriter, provedCurrentClear, readEvents } from "./transaction-observation.mjs";
+import { auditTraces, observeWriters, proveSingleWriter, provedCurrentClear, proveServingPredecessor, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
 
 const version = "0.17.1", bytes = Buffer.from("exact unpublished provider bytes");
@@ -224,6 +224,7 @@ test("failed Buildx output retains only fixed failing-step diagnostics and canar
       const summary = JSON.parse(publicSummary(failureSummary(error), [secret, root]));
       assert.equal(summary.child.operation, "buildx:build");
       assert.deepEqual(summary.child.build, expected);
+      if (stderr.includes("const guard")) assert.equal(summary.child.reason, "child-failed");
       return true;
     });
   }
@@ -1382,6 +1383,40 @@ test("durable records and images refuse the raw session, its encoded forms, the 
   await assert.rejects(scan(marker, [...needles, marker]), /secret appeared/u);
   await assert.rejects(scan(Buffer.from(marker.toString("hex")), needles), /secret appeared/u);
   await assert.rejects(scan(Buffer.from(session), needles), /secret appeared/u);
+  for (const binary of [Buffer.from("\rmarker"), Buffer.from("marker\r"), Buffer.from("mark\r\rer")]) {
+    await scan(Buffer.from("public-synthetic-image-layer"), [binary]);
+    await assert.rejects(scan(binary, [binary]), /secret appeared/u);
+  }
+});
+
+test("session-only admission evidence retains all session encodings without requiring a probe marker", () => {
+  const session = "ses_" + "k".repeat(26);
+  assert.deepEqual(evidenceNeedles({ session }), [session, Buffer.from(session).toString("base64"), Buffer.from(session).toString("hex")]);
+});
+
+test("pre-downtime refusal verifies the serving legacy predecessor and requires sandbox broker admission only for sandbox predecessors", async () => {
+  const before = { d: { origin: "http://127.0.0.1:8080" }, service: { Id: "a".repeat(64) } };
+  const inspected = [];
+  const states = new Map([[before.service.Id, true], ["b".repeat(64), true]]);
+  let healthy = true, admission = "open", adminCalls = 0, healthCalls = 0;
+  const operations = {
+    async inspect(kind, id) { assert.equal(kind, "container"); inspected.push(id); return { State: { Running: states.get(id) } }; },
+    async health(origin) { assert.equal(origin, before.d.origin); healthCalls++; assert.equal(healthy, true); },
+    async docker(args) { assert.equal(args[1], "b".repeat(64)); adminCalls++; return JSON.stringify({ admission }); },
+  };
+  await proveServingPredecessor(before, operations);
+  assert.deepEqual(inspected, [before.service.Id]); assert.equal(adminCalls, 0); assert.equal(healthCalls, 1);
+  const sandbox = { ...before, d: { ...before.d, sandbox: {} }, broker: { Id: "b".repeat(64) } };
+  await proveServingPredecessor(sandbox, operations); assert.equal(adminCalls, 1);
+  await assert.rejects(proveServingPredecessor({ ...sandbox, broker: undefined }, operations), /proved broker/u);
+  admission = "fenced";
+  await assert.rejects(proveServingPredecessor(sandbox, operations), /admitting sessions/u);
+  admission = "open"; states.set(sandbox.broker.Id, false);
+  await assert.rejects(proveServingPredecessor(sandbox, operations), /broker running/u);
+  states.set(before.service.Id, false);
+  await assert.rejects(proveServingPredecessor(before, operations), /predecessor running/u);
+  states.set(before.service.Id, true); healthy = false;
+  await assert.rejects(proveServingPredecessor(before, operations), /Expected values/u);
 });
 
 test("a refused destroy rerun may leave CURRENT absent only when its own trace and bound verified evidence prove the clear", async (t) => {

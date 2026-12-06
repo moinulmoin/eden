@@ -62,11 +62,13 @@ async function command(
   socket: string | undefined,
   args: readonly string[],
   values?: Readonly<Record<string, string>>,
+  signal?: AbortSignal,
 ): Promise<string> {
   const result = await exec("docker", [...(socket === undefined ? [] : ["--host", socket]), ...args], {
     cwd,
     env: { ...values, ...clientEnv(socket !== undefined) },
     timeout: 60_000,
+    signal,
     maxBuffer: 4 * 1024 * 1024,
   });
   return result.stdout.trim();
@@ -78,8 +80,8 @@ function commandError(error: unknown): string {
     : "";
 }
 
-async function engineInfo(cwd: string, socket: string): Promise<string> {
-  const value = await command(cwd, socket, ["info", "--format", "{{.OSType}} {{.ID}} {{.ServerVersion}}"]).catch(() => "");
+async function engineInfo(cwd: string, socket: string, signal?: AbortSignal): Promise<string> {
+  const value = await command(cwd, socket, ["info", "--format", "{{.OSType}} {{.ID}} {{.ServerVersion}}"], undefined, signal).catch(() => "");
   const details = /^linux ([a-zA-Z0-9:_-]{8,128}) ([^\s]+)$/u.exec(value);
   const id = details?.[1];
   const version = details?.[2];
@@ -97,10 +99,10 @@ async function engineInfo(cwd: string, socket: string): Promise<string> {
 export interface DockerEngine {
   readonly socket: string;
   readonly id: string;
-  assertPinned(): Promise<void>;
-  read(args: readonly string[]): Promise<string>;
+  assertPinned(signal?: AbortSignal): Promise<void>;
+  read(args: readonly string[], signal?: AbortSignal): Promise<string>;
   mutate(args: readonly string[], values?: Readonly<Record<string, string>>): Promise<string>;
-  inspect<T>(kind: "container" | "network" | "volume" | "image", identifier: string, fields: readonly string[]): Promise<T | undefined>;
+  inspect<T>(kind: "container" | "network" | "volume" | "image", identifier: string, fields: readonly string[], signal?: AbortSignal): Promise<T | undefined>;
 }
 
 export async function selectDockerEngine(cwd: string): Promise<DockerEngine> {
@@ -121,8 +123,8 @@ export async function selectDockerEngine(cwd: string): Promise<DockerEngine> {
     throw dockerFailure("EVE_DOCKER_DAEMON_UNAVAILABLE", "The selected Docker context is not an accessible local Unix socket.");
   }
   const id = await engineInfo(cwd, socket);
-  const assertPinned = async () => {
-    if (await engineInfo(cwd, socket) !== id) {
+  const assertPinned = async (signal?: AbortSignal) => {
+    if (await engineInfo(cwd, socket, signal) !== id) {
       throw dockerFailure("EVE_DOCKER_ENGINE_MISMATCH", "The selected socket no longer identifies the pinned Docker engine.");
     }
   };
@@ -130,9 +132,9 @@ export async function selectDockerEngine(cwd: string): Promise<DockerEngine> {
     socket,
     id,
     assertPinned,
-    async read(args) {
+    async read(args, signal) {
       try {
-        return await command(cwd, socket, args);
+        return await command(cwd, socket, args, undefined, signal);
       } catch {
         throw dockerFailure("DEPLOY_INDETERMINATE", "Docker did not return a complete resource inventory.");
       }
@@ -154,14 +156,14 @@ export async function selectDockerEngine(cwd: string): Promise<DockerEngine> {
         throw dockerFailure("DEPLOY_INDETERMINATE", "Docker did not confirm the exact requested mutation.");
       }
     },
-    async inspect<T>(kind: "container" | "network" | "volume" | "image", identifier: string, fields: readonly string[]): Promise<T | undefined> {
+    async inspect<T>(kind: "container" | "network" | "volume" | "image", identifier: string, fields: readonly string[], signal?: AbortSignal): Promise<T | undefined> {
       const format = `[${fields.map((field) => `{{json .${field}}}`).join(",")}]`;
       let text: string;
       try {
-        text = await command(cwd, socket, [kind, "inspect", "--format", format, identifier]);
+        text = await command(cwd, socket, [kind, "inspect", "--format", format, identifier], undefined, signal);
       } catch (error: unknown) {
         if (dockerInspectAbsent(error, kind, identifier)) {
-          await assertPinned();
+          await assertPinned(signal);
           return undefined;
         }
         throw dockerFailure("DEPLOY_INDETERMINATE", "Docker did not prove the identity or absence of an exact resource.");

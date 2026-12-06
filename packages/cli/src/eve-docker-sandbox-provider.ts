@@ -26,7 +26,7 @@ import {
   type SandboxContainerInput, type SandboxContainerSpec, type SandboxImageReceipt, type SandboxResourceReceipt, type SandboxResourceSpec,
 } from "./eve-docker-sandbox-resources.js";
 import {
-  sandboxAdmin, sandboxExec, sandboxInventoryParser, sandboxOfflineDisk, sandboxOfflineInventory, sandboxOfflineEmpty, sandboxProxyReady, validateSandboxSessionRow,
+  SandboxAdminUnavailable, sandboxAdmin, sandboxExec, sandboxInventoryParser, sandboxOfflineDisk, sandboxOfflineInventory, sandboxOfflineEmpty, sandboxProxyReady, validateSandboxSessionRow,
   type SandboxAdminStatus, type SandboxLedgerHeader, type SandboxSessionRow,
 } from "./eve-docker-sandbox-exec.js";
 import { runDockerSandboxCanary, type DockerSandboxCanaryWitness } from "./eve-docker-sandbox-canary.js";
@@ -481,13 +481,16 @@ async function captureLedger(ctx: JournalContext, record: SandboxRecord, ledger:
 const BROKER_START_MS = 10_000;
 
 async function startedBrokerStatus(ctx: JournalContext, broker: SandboxResourceReceipt): Promise<SandboxAdminStatus> {
-  const deadline = performance.now() + BROKER_START_MS;
+  const signal = AbortSignal.timeout(BROKER_START_MS);
   for (;;) {
-    try { return await sandboxAdmin(ctx.engine, broker, "status"); }
+    try {
+      signal.throwIfAborted();
+      return await sandboxAdmin(ctx.engine, broker, "status", undefined, signal);
+    }
     catch (failure: unknown) {
-      if ((typeof failure !== "object" || failure === null || !("code" in failure) || failure.code !== "EVE_DOCKER_SANDBOX_INDETERMINATE") ||
-        performance.now() >= deadline || (await sandboxResourceOperations(ctx.engine).inspect(broker))?.state?.running !== true) throw failure;
-      await delay(250);
+      if (signal.aborted) interrupted(ctx.request);
+      if (!(failure instanceof SandboxAdminUnavailable)) throw failure;
+      await delay(250, undefined, { signal }).catch(() => interrupted(ctx.request));
     }
   }
 }
@@ -1315,9 +1318,7 @@ async function finishDestroyedSandboxJournal(ctx: JournalContext, intent: Record
     if (actual.worker !== null || actual.workspace !== null) unproven("An unfinished destroyed session resource reappeared.");
   }
   await verifyInventory(ctx.engine, identity, [], []);
-  if (await readSandboxEvidence(dockerLayout(ctx.request), ctx.root, "current-clear-verified.json") === undefined) {
-    await clearDestroyedSandboxPointer(ctx, inventory.pointer, digest);
-  }
+  await clearDestroyedSandboxPointer(ctx, inventory.pointer, digest, true);
   await sandboxEvidence(ctx.writer, "finished", { status: "destroyed", mutation: inventory.mutation });
 }
 
@@ -1344,24 +1345,28 @@ async function sealedLedgerEgress(ctx: JournalContext, inventory: Pick<DestroyIn
   return candidates[0]!.intent.sandbox.egress;
 }
 
-async function clearDestroyedSandboxPointer(ctx: JournalContext, pointer: string | null, inventoryDigest: string): Promise<void> {
-  await clearSandboxPointer(ctx, pointer, inventoryDigest).catch((failure: unknown) => {
+async function clearDestroyedSandboxPointer(ctx: JournalContext, pointer: string | null, inventoryDigest: string, allowLaterPointer = false): Promise<void> {
+  await clearSandboxPointer(ctx, pointer, inventoryDigest, allowLaterPointer).catch((failure: unknown) => {
     if (!(failure instanceof EveCliError)) return interrupted(ctx.request);
     throw failure;
   });
 }
 
-async function clearSandboxPointer(ctx: JournalContext, pointer: string | null, inventoryDigest: string): Promise<void> {
+async function clearSandboxPointer(ctx: JournalContext, pointer: string | null, inventoryDigest: string, allowLaterPointer: boolean): Promise<void> {
   const layout = dockerLayout(ctx.request);
   const plan = { version: 1, status: "intent", engineId: ctx.engine.id, subject: { pointer, inventoryDigest } };
   const proof = { version: 1, status: "verified", engineId: ctx.engine.id, intentDigest: sandboxDigest(plan), value: { absent: true } };
   const existing = await readSandboxEvidence(layout, ctx.root, "current-clear-intent.json");
-  const verified = await readSandboxEvidence(layout, ctx.root, "current-clear-verified.json");
+  const verified = await readSandboxEvidence(layout, ctx.root, "current-clear-verified.json", true);
   if (existing !== undefined && !isDeepStrictEqual(existing, plan) ||
     verified !== undefined && (existing === undefined || !isDeepStrictEqual(verified, proof))) {
     unproven("The sandbox CURRENT clear disagrees with its immutable absence evidence.");
   }
   if (existing === undefined) await sandboxEvidence(ctx.writer, "current-clear-intent", plan);
+  if (verified !== undefined && allowLaterPointer) {
+    await syncSandboxDirectory(ctx.root);
+    return;
+  }
   const observed = await readEveTargetPointerStrict(layout.targetRoot);
   if (observed !== undefined && (observed !== pointer || verified !== undefined)) unproven("CURRENT changed or reappeared after the destroy clear.");
   if (observed !== undefined) {
@@ -1371,7 +1376,11 @@ async function clearSandboxPointer(ctx: JournalContext, pointer: string | null, 
     }
   }
   await syncSandboxDirectory(layout.targetRoot);
-  if (await readEveTargetPointerStrict(layout.targetRoot) !== undefined) interrupted(ctx.request);
+  const remaining = await readEveTargetPointerStrict(layout.targetRoot).catch((failure: unknown) => {
+    if (failure instanceof EveCliError) throw dockerFailure("DEPLOY_INDETERMINATE", failure.message, failure.remediation);
+    throw failure;
+  });
+  if (remaining !== undefined) interrupted(ctx.request);
   if (verified === undefined) await sandboxEvidence(ctx.writer, "current-clear-verified", proof);
 }
 

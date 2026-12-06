@@ -124,6 +124,15 @@ describe("strict broker admin evidence", () => {
     await dockerScript(`process.stdin.resume();process.stdout.write(JSON.stringify({epoch:8,admission:'fenced',reconciled:true,active:0})+'\\n');process.exitCode=1;`);
     await expect(sandboxAdmin(engine(), current, "status")).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE" });
   });
+
+  it("bounds even the first unanswered admin status exec by the caller's abort deadline", async () => {
+    const current = broker();
+    vi.spyOn(resources, "sandboxResourceOperations").mockReturnValue({ inspect: async () => current } as any);
+    await dockerScript("process.stdin.resume();setInterval(()=>{},1000);");
+    const start = performance.now();
+    await expect(sandboxAdmin(engine(), current, "status", undefined, AbortSignal.timeout(100))).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE" });
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
 });
 
 describe("bounded complete offline inventory", () => {

@@ -741,7 +741,9 @@ node validation/docker-sandbox/transaction-driver.mjs destroy --project <origina
 ```
 
 If the refusal names an unreadable `CURRENT`, inspect or repair that entry
-and its parent-directory read permissions first. For
+and its parent-directory read permissions first. A failed final read after
+destroy cleared it returns `DEPLOY_INDETERMINATE`; keep the destroy journal
+and retry the same internal command after repairing the read. For
 `EVE_DESTROY_POINTER_UNCLEARED`, correct the target-directory write failure,
 then retry the internal command above with the same selectors. The public
 Docker destroy command does not select this internal schema-v2 path.

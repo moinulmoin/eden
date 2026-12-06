@@ -3,6 +3,19 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { failureSummary } from "./transaction-fixture.mjs";
 
+export async function proveServingPredecessor(before, { inspect, health, docker }) {
+  assert.equal((await inspect("container", before.service.Id)).State.Running, true,
+    "A refusal before quiescence must leave the predecessor running.");
+  await health(before.d.origin);
+  if (before.d.sandbox !== undefined) {
+    assert.ok(before.broker, "A sandbox predecessor must have its proved broker.");
+    assert.equal((await inspect("container", before.broker.Id)).State.Running, true,
+      "A refusal before quiescence must leave the predecessor broker running.");
+    assert.equal(JSON.parse(await docker(["exec", before.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "status"])).admission, "open",
+      "A refusal before quiescence must leave the predecessor broker admitting sessions.");
+  }
+}
+
 export async function readEvents(path) {
   let text;
   try { text = await readFile(path, "utf8"); }

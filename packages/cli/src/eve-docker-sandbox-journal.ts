@@ -41,6 +41,7 @@ export async function readSandboxEvidence(
   layout: EveTargetStateLayout,
   root: string,
   filename: string,
+  durable = false,
 ): Promise<Record<string, unknown> | undefined> {
   if (!ENTRY.test(filename) || !filename.endsWith(".json")) unproven("The sandbox evidence name is invalid.");
   await sandboxJournalDirectory(layout, root);
@@ -56,6 +57,7 @@ export async function readSandboxEvidence(
       unproven("The sandbox evidence is not a bounded private regular file.");
     }
     const value: unknown = JSON.parse(await handle.readFile("utf8"));
+    if (durable) await handle.sync();
     const after = await lstat(path);
     if (!after.isFile() || after.dev !== details.dev || after.ino !== details.ino || after.size !== details.size ||
       after.mtimeMs !== details.mtimeMs || after.ctimeMs !== details.ctimeMs) throw new Error();

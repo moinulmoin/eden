@@ -67,6 +67,8 @@ export function childFailure(file, args, result) {
   ]);
   const operation = command === "docker" ? [argv[0], ...(["network", "volume", "image", "container", "context", "buildx"].includes(argv[0]) ? [argv[1]] : []), ...execVerb]
     .filter((value) => verbs.includes(value) || execVerb.includes(value)).join(":") || "unknown" : command;
+  const build = argv[0] === "build" || argv[0] === "buildx" && argv[1] === "build";
+  const diagnostics = build ? buildDiagnostics(result.stderr ?? "").output : result.stderr;
   const reason = [
     ["offline-cache-miss", /ENOTCACHED|cache mode is ['"]?only-if-cached/iu],
     ["rate-limited", /too many requests|rate.?limit|toomanyrequests/iu],
@@ -76,18 +78,22 @@ export function childFailure(file, args, result) {
     ["unavailable", /cannot connect|connection refused|daemon is not running/iu],
     ["platform-mismatch", /does not (?:match|provide).*platform|no matching manifest|requested image.*platform/iu],
     ["invalid-argument", /unknown flag|invalid (?:argument|reference|mount|name)|requires (?:at least|exactly)|accepts (?:at most|no)/iu],
-  ].find(([, pattern]) => pattern.test(result.stderr))?.[0] ?? (result.signal ? "interrupted" : "child-failed");
-  const build = argv[0] === "build" || argv[0] === "buildx" && argv[1] === "build";
+  ].find(([, pattern]) => pattern.test(diagnostics))?.[0] ?? (result.signal ? "interrupted" : "child-failed");
   return { command, operation, exit: result.exit, signal: result.signal, reason: result.spawnFailed ? "spawn-failed" : reason,
     ...(build ? { build: buildFailure(result.stderr ?? "") } : {}) };
 }
 
-function buildFailure(stderr) {
+function buildDiagnostics(stderr) {
   const failed = [...stderr.matchAll(/^#(\d+) ERROR:/gmu)].at(-1)?.[1];
   const lines = stderr.split("\n");
   const step = failed === undefined ? stderr : lines.filter((line) => line.startsWith(`#${failed} `)).join("\n");
   const output = failed === undefined ? stderr : [...stderr.matchAll(new RegExp(`^#${failed} \\d+\\.\\d+ (.*)$`, "gmu"))]
     .map((match) => match[1]).join("\n");
+  return { lines, step, output };
+}
+
+function buildFailure(stderr) {
+  const { lines, step, output } = buildDiagnostics(stderr);
   const phase = [
     ["canary-materialize", /EDEN_DOCKER_CANARY_BUILD|"stage":"materialize"/u],
     ["eve-build", /node_modules\/\.bin\/eve build/u],
@@ -530,7 +536,7 @@ export function markerBytes() {
 export function evidenceNeedles({ session, databaseMarker, marker }) {
   return [session, databaseMarker].filter((value) => typeof value === "string" && value.length > 0)
     .flatMap((value) => [value, Buffer.from(value, "utf8").toString("base64"), Buffer.from(value, "utf8").toString("hex")])
-    .concat([marker.toString("base64"), marker.toString("hex")]);
+    .concat(marker === undefined ? [] : [marker.toString("base64"), marker.toString("hex")]);
 }
 
 export async function assertCleanBinaryRecords(root, needles, surface) {

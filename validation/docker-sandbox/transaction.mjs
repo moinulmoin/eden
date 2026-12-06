@@ -11,7 +11,7 @@ import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
 import { assertLedgerLast, control, recoveryResult } from "./transaction-control.mjs";
 import { absentResult, absenceArgs, assertCleanBinaryRecords, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, markerBytes, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, traceTail } from "./transaction-fixture.mjs";
-import { auditTraces, observeWriters, proveDestroyed, provedCurrentClear, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
+import { auditTraces, observeWriters, proveDestroyed, provedCurrentClear, proveServingPredecessor, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -643,12 +643,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     assert.equal(response.value.ok, false, "A changed policy or disputed resource must be refused.");
     assert.equal(response.value.deployment, undefined);
     assert.equal(await current(scenario), before.generation);
-    const old = await inspect("container", before.service.Id);
-    assert.equal(old.State.Running, true, "A refusal before quiescence must leave the predecessor running.");
-    await health(before.d.origin);
-    assert.equal((await inspect("container", before.broker.Id)).State.Running, true, "A refusal before quiescence must leave the predecessor broker running.");
-    assert.equal(JSON.parse(await docker(["exec", before.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "status"])).admission, "open",
-      "A refusal before quiescence must leave the predecessor broker admitting sessions.");
+    await proveServingPredecessor(before, { inspect, health, docker });
     await snapshot(scenario);
     return response;
   }

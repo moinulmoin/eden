@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { TextDecoder } from "node:util";
 
 import { DOCKER_OBJECT_ID, dockerFailure, type DockerEngine } from "./eve-docker-engine.js";
+import { EveCliError } from "./eve.js";
 import {
   sandboxResourceOperations,
   validateSandboxLedgerIdentity,
@@ -16,6 +17,7 @@ export interface SandboxCliOptions {
   readonly timeoutMs?: number;
   readonly maxOutputBytes?: number;
   readonly onStdout?: (chunk: Buffer) => Promise<void>;
+  readonly signal?: AbortSignal;
 }
 
 const EXEC_REMEDIATION = "Keep the Docker sandbox evidence and inspect the exact recorded container on the pinned engine before retrying the corresponding command.";
@@ -35,7 +37,8 @@ export async function runSandboxDockerCli(engine: DockerEngine, args: readonly s
   requireThat(Number.isSafeInteger(timeoutMs) && timeoutMs >= 1 && timeoutMs <= 1_800_000 && Number.isSafeInteger(maxOutputBytes) && maxOutputBytes >= 0 &&
     maxOutputBytes <= 64 * 1024 * 1024 && args.every((arg) => typeof arg === "string" && !arg.includes("\0")) &&
     /^unix:\/\/\//u.test(engine.socket) && !/[\r\n?#\0]/u.test(engine.socket) && (options.stdin?.byteLength ?? 0) <= 8 * 1024 * 1024);
-  await engine.assertPinned();
+  options.signal?.throwIfAborted();
+  await engine.assertPinned(options.signal);
   let child: ReturnType<typeof spawn> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let expired = false;
@@ -43,6 +46,7 @@ export async function runSandboxDockerCli(engine: DockerEngine, args: readonly s
     child = spawn("docker", ["--host", engine.socket, ...args], {
       env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, DOCKER_CONFIG: process.env.DOCKER_CONFIG },
       stdio: ["pipe", "pipe", "pipe"],
+      signal: options.signal,
     });
     const client = child;
     const closed = new Promise<number>((resolve, reject) => {
@@ -80,7 +84,7 @@ export async function runSandboxDockerCli(engine: DockerEngine, args: readonly s
       fail();
     }
     requireThat(!expired);
-    await engine.assertPinned();
+    await engine.assertPinned(options.signal);
     return { stdout: Buffer.concat(output), exitCode: result };
   } catch {
     child?.kill("SIGKILL");
@@ -95,12 +99,13 @@ export interface SandboxExecOptions {
   readonly stdin: string;
   readonly timeoutMs: number;
   readonly maxOutputBytes: number;
+  readonly signal?: AbortSignal;
 }
 
 export async function sandboxExec(engine: DockerEngine, containerId: string, options: SandboxExecOptions): Promise<{ stdout: string; exitCode: number }> {
   requireThat(DOCKER_OBJECT_ID.test(containerId) && options.command.length > 0 && options.command.length <= 16);
   const result = await runSandboxDockerCli(engine, ["exec", "--interactive", containerId, ...options.command], {
-    stdin: Buffer.from(options.stdin), timeoutMs: options.timeoutMs, maxOutputBytes: options.maxOutputBytes,
+    stdin: Buffer.from(options.stdin), timeoutMs: options.timeoutMs, maxOutputBytes: options.maxOutputBytes, ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
   try { return { stdout: new TextDecoder("utf-8", { fatal: true }).decode(result.stdout), exitCode: result.exitCode }; } catch { fail(); }
 }
@@ -235,20 +240,42 @@ export function validateSandboxAdminResult<T extends SandboxAdminOperation>(oper
   return parsed as SandboxAdminResult<T>;
 }
 
-export async function sandboxAdmin<T extends SandboxAdminOperation>(engine: DockerEngine, receipt: SandboxResourceReceipt, operation: T, sessions?: readonly string[]): Promise<SandboxAdminResult<T>> {
-  const verified = await sandboxResourceOperations(engine).inspect(receipt);
+export class SandboxAdminUnavailable extends EveCliError {
+  constructor() {
+    super({ code: "EVE_DOCKER_SANDBOX_INDETERMINATE", message: "The sandbox admin listener did not accept a connection.",
+      remediation: EXEC_REMEDIATION, source: "docker" });
+  }
+}
+
+export async function sandboxAdmin<T extends SandboxAdminOperation>(engine: DockerEngine, receipt: SandboxResourceReceipt, operation: T, sessions?: readonly string[], signal?: AbortSignal): Promise<SandboxAdminResult<T>> {
+  const bounded: DockerEngine = signal === undefined ? engine : {
+    ...engine,
+    assertPinned: () => engine.assertPinned(signal),
+    read: (args) => engine.read(args, signal),
+    inspect: (kind, identifier, fields) => engine.inspect(kind, identifier, fields, signal),
+  };
+  signal?.throwIfAborted();
+  const ops = sandboxResourceOperations(bounded);
+  const verified = await ops.inspect(receipt);
   requireThat(verified?.spec.kind === "container" && verified.spec.role === "broker" && verified.state?.running === true &&
     ["status", "fence", "drain", "reconcile", "admit", "canaries", "promotion", "disk"].includes(operation));
   requireThat(operation === "canaries" ? Array.isArray(sessions) && sessions.length >= 1 && sessions.length <= 2 &&
     new Set(sessions).size === sessions.length && sessions.every((id) => typeof id === "string" && id.length > 0 && Buffer.byteLength(id) <= 1024 &&
       [...id].every((character) => character.charCodeAt(0) >= 32 && character.charCodeAt(0) !== 127) && Buffer.from(id).toString("utf8") === id) : sessions === undefined);
-  const result = await sandboxExec(engine, receipt.id, { command: ["node", "/opt/eden-sandbox/admin.mjs", operation],
-    stdin: sessions === undefined ? "" : JSON.stringify({ sessions }), timeoutMs: 190_000, maxOutputBytes: 8192 });
+  const result = await sandboxExec(bounded, receipt.id, { command: ["node", "/opt/eden-sandbox/admin.mjs", operation],
+    stdin: sessions === undefined ? "" : JSON.stringify({ sessions }), timeoutMs: 190_000, maxOutputBytes: 8192, ...(signal === undefined ? {} : { signal }) });
   const value = parseJson(Buffer.from(result.stdout));
-  commandResult(value, result.exitCode);
+  try { commandResult(value, result.exitCode); }
+  catch (failure: unknown) {
+    if (operation !== "status" || result.exitCode !== 75 || !(failure instanceof EveCliError) ||
+      failure.code !== "EVE_DOCKER_SANDBOX_INDETERMINATE") throw failure;
+    requireThat((await ops.inspect(verified))?.state?.running === true);
+    throw new SandboxAdminUnavailable();
+  }
   const parsed = validateSandboxAdminResult(operation, value, verified.spec.brokerConfig.egress);
-  const after = await sandboxResourceOperations(engine).inspect(verified);
+  const after = await ops.inspect(verified);
   requireThat(after?.state?.running === true);
+  signal?.throwIfAborted();
   return parsed;
 }
 

@@ -759,6 +759,9 @@ source, env and database access before fencing the predecessor. It then
 disables restart, stops old writers, captures the ledger and retires the
 old IPC birth. A replacement uses a fresh bearer and, for HTTPS, a fresh
 IPC volume. It reconciles while fenced before migration and canaries.
+Broker startup has one ten-second deadline, including the first status
+call and its Docker inspections. Only an absent listener is retried.
+An answered broker failure ends the wait.
 Admission opens only after the new `CURRENT` is proved. A cleanup failure
 after that point retains the deployed result and reports failure.
 If the pointer mutation may have succeeded but history cannot be read
@@ -802,6 +805,10 @@ After exact target absence, a retry may clear only the original matching
 local pointer. It does not replay Docker execution. A completed destroy
 tail is sealed from its own snapshot, receipts and fresh absence checks;
 it never borrows resources or clears `CURRENT` from a later instance.
+Before accepting an earlier pointer-clear proof, the retry checks its
+original pointer, inventory digest and intent, then synchronizes the proof
+file and its directory. A failed final pointer read after a clear returns
+`DEPLOY_INDETERMINATE`.
 A partial fresh instance that never created a ledger can remove its
 receipted fixed resources after proving its planned ledger absent. A
 historical instance's ledger receipt is not authority for that cleanup.
