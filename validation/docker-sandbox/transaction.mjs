@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
 import { assertLedgerLast, control, recoveryResult } from "./transaction-control.mjs";
-import { absentResult, absenceArgs, assertCleanBinaryRecords, assertTurnResult, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, markerBytes, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, traceTail, workspaceReaderArgs } from "./transaction-fixture.mjs";
+import { absentResult, absenceArgs, assertCleanBinaryRecords, assertTurnResult, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, followSessionStream, markerBytes, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, streamTurnWatcher, traceTail, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveDestroyed, provedCurrentClear, proveServingPredecessor, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
 
@@ -19,7 +19,7 @@ const proofKey = "io.eden.validation.transaction";
 const nativeArch = { x64: "amd64", arm64: "arm64" }[process.arch];
 const [mode, rootArgument, suite = "lifecycle", outputArgument] = process.argv.slice(2);
 const supportedSuites = ["lifecycle", "crash-deploy", "crash-update", "crash-destroy"];
-const { fetch, AbortController, AbortSignal, TextDecoder } = globalThis;
+const { fetch, AbortController, AbortSignal } = globalThis;
 
 async function eventually(operation, timeout = 60_000) {
   const end = Date.now() + timeout;
@@ -321,31 +321,19 @@ async function prove(staged, selectedSuite, output) {
     scenario.session = admitted.sessionId;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
+    const watch = streamTurnWatcher(admitted.deliveryId);
     try {
-      const stream = await fetch(scenario.active.d.origin + "/eve/v1/session/" + scenario.session + "/stream", { headers, signal: controller.signal });
-      assert.equal(stream.status, 200);
-      let pending = "", turnId, call, outcome;
-      const decoder = new TextDecoder();
-      for await (const chunk of stream.body) {
-        pending += decoder.decode(chunk, { stream: true });
-        let end;
-        while ((end = pending.indexOf("\n")) >= 0) {
-          const line = pending.slice(0, end); pending = pending.slice(end + 1);
-          if (!line.includes('"facts"')) continue;
-          for (const fact of JSON.parse(line).facts) {
-            const data = fact.data ?? {};
-            if (fact.type === "turn.started" && data.cause?.deliveryId === admitted.deliveryId) turnId = data.turnId;
-            if (!turnId || fact.scope?.turnId !== turnId) continue;
-            if (fact.type === "call.settled" && data.output && typeof data.output.exitCode === "number") call = data.output;
-            if (fact.type === "turn.settled") outcome = data.outcome;
-            if (outcome !== undefined) {
-              const checks = success ? assertTurnResult(call, outcome, { raw }) : [];
-              return { call, outcome, checks };
-            }
-          }
-        }
-      }
-      assert.fail("The HTTP stream ended without the requested turn's final result.");
+      let call, outcome;
+      return await followSessionStream(scenario.active.d.origin + "/eve/v1/session/" + scenario.session + "/stream", headers, controller.signal, watch, (fact, data) => {
+        if (fact.type === "call.settled" && data.output && typeof data.output.exitCode === "number") call = data.output;
+        if (fact.type === "turn.settled") outcome = data.outcome;
+        if (outcome === undefined) return undefined;
+        const checks = success ? assertTurnResult(call, outcome, { raw }) : [];
+        return { call, outcome, checks };
+      });
+    } catch (error) {
+      if (error.name === "AbortError") { error.validationCheck = "turn-stream-timeout"; error.message = "The session stream timed out before the requested turn settled."; }
+      throw error;
     } finally {
       clearTimeout(timer); controller.abort();
     }

@@ -219,6 +219,13 @@ Loopback controls and each external connection attempt are separate.
 Only `ENETUNREACH` and `EHOSTUNREACH` pass a raw-network negative;
 connection refusal, other errors and timeouts still fail.
 The loopback connect control sends no payload before the client closes.
+The turn reader follows Eve's stream contract: it tracks the
+`position` record and reconnects with `startIndex` after each
+`stream.lease-ended` record, within the same turn timeout, so a turn that
+outlives the 60-second lease still settles. A stream that ends or
+exhausts its reconnects without a settled turn fails with a fixed
+`turn-stream-*` check; one that closes first names whether the delivery
+started and which fixed fact type came last.
 Workspace snapshots use the pinned native Node reader, not a candidate
 worker image that may have been retired.
 File-checkpoint IDs replace per-run 32- and 64-character hex identities

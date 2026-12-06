@@ -8,6 +8,7 @@ import { createServer } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
+const { fetch, TextDecoder } = globalThis;
 
 export const repository = fileURLToPath(new URL("../..", import.meta.url));
 export const providerName = "@moinulmoin/eden-sandbox-docker";
@@ -140,8 +141,67 @@ function buildFailure(stderr) {
 const rawChecks = ["raw-loopback-listen", "raw-loopback-connect", "raw-loopback-peer", "raw-loopback-close", "raw-unhandled",
   ...["app", "broker", "postgres", "gateway"].flatMap((kind) => [4, 6].flatMap((family) =>
     ["connect", "unreachable"].map((operation) => `raw-${kind}-ipv${family}-${operation}`)))];
-const turnChecks = ["turn-outcome", "turn-worker-status", "worker-command", "raw-records"];
+const streamFacts = ["turn.started", "turn.settled", "call.settled", "session.ended", "session.started", "message", "other"];
+const turnChecks = ["turn-outcome", "turn-worker-status", "worker-command", "raw-records",
+  "turn-stream-status", "turn-stream-timeout", "turn-stream-lease-exhausted", "turn-stream-ended", "turn-delivery-unseen",
+  ...streamFacts.flatMap((fact) => [`turn-last-${fact.replaceAll(".", "-")}`, `turn-ended-${fact.replaceAll(".", "-")}`])];
 const checkNames = new Set([...rawChecks, ...turnChecks]);
+
+export function streamTurnWatcher(deliveryId) {
+  const seen = { started: false, last: null, settled: null, facts: 0 };
+  const scoped = (fact) => {
+    seen.facts++;
+    seen.last = streamFacts.includes(fact.type) ? fact.type : "other";
+    const data = fact.data ?? {};
+    if (fact.type === "turn.started" && data.cause?.deliveryId === deliveryId) { seen.started = true; seen.turnId = data.turnId; }
+    if (fact.type === "turn.settled" && seen.turnId && fact.scope?.turnId === seen.turnId) seen.settled = data.outcome;
+    return seen.turnId && fact.scope?.turnId === seen.turnId ? data : null;
+  };
+  const ended = (how = "closed") => {
+    const error = new Error("The HTTP stream ended without the requested turn's final result.");
+    error.validationCheck = how === "lease-ended" ? "turn-stream-lease-exhausted" : how === "ended" ? "turn-stream-ended" :
+      seen.started ? (seen.last === "session.ended" ? "turn-ended-session-ended" : `turn-last-${seen.last.replaceAll(".", "-")}`) : "turn-delivery-unseen";
+    error.validationChecks = [];
+    throw error;
+  };
+  return { seen, scoped, ended };
+}
+
+export async function followSessionStream(url, headers, signal, watch, onTurn) {
+  let position = 0, reconnects = 0;
+  for (;;) {
+    const stream = await fetch(url + (position ? "?startIndex=" + position : ""), { headers, signal });
+    if (stream.status !== 200) {
+      const error = new Error("The session stream was refused.");
+      error.validationCheck = "turn-stream-status";
+      throw error;
+    }
+    let pending = "", ended = "closed";
+    const decoder = new TextDecoder();
+    for await (const chunk of stream.body) {
+      pending += decoder.decode(chunk, { stream: true });
+      let end;
+      while ((end = pending.indexOf("\n")) >= 0) {
+        const line = pending.slice(0, end); pending = pending.slice(end + 1);
+        const record = JSON.parse(line);
+        if (typeof record.$eve === "string") {
+          if (record.$eve === "position" && Number.isSafeInteger(record.next) && record.next > position) position = record.next;
+          else if (record.$eve === "stream.lease-ended") ended = "lease-ended";
+          else if (record.$eve === "stream.ended") ended = "ended";
+          continue;
+        }
+        for (const fact of record.facts) {
+          const data = watch.scoped(fact);
+          if (data === null) continue;
+          const settled = onTurn(fact, data);
+          if (settled !== undefined) return { ...settled, reconnects };
+        }
+      }
+    }
+    if (ended === "lease-ended" && position > 0 && reconnects < 12) { reconnects++; continue; }
+    watch.ended(ended);
+  }
+}
 const fixedCheck = (record) => record && Object.keys(record).sort().join(",") === "check,exitCode,status" &&
   checkNames.has(record.check) && ["pass", "fail"].includes(record.status) &&
   (record.exitCode === null || Number.isInteger(record.exitCode) && record.exitCode >= 0 && record.exitCode <= 255);

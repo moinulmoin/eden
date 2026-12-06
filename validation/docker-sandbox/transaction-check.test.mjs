@@ -3,6 +3,7 @@ import { Buffer } from "node:buffer";
 import { constants } from "node:fs";
 import { appendFile, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
+import { createServer as createHttpServer } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +14,7 @@ import { Script } from "node:vm";
 import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transaction-control.mjs";
 import { driverArguments, driverSites } from "./transaction-driver.mjs";
 import { assertCleanRecords } from "../live-docker/secrets.mjs";
-import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, installedContext, integrity, markerBytes, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, traceTail, workerChecks, workspaceReaderArgs } from "./transaction-fixture.mjs";
+import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, followSessionStream, installedContext, integrity, markerBytes, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, streamTurnWatcher, traceTail, workerChecks, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveSingleWriter, provedCurrentClear, proveServingPredecessor, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
 
@@ -883,6 +884,105 @@ ${source}`], { timeout: 10_000 });
       });
     });
   }
+});
+
+test("an ended session stream names whether the delivery started and which fixed fact ended it", () => {
+  const line = (type, turnId, extra = {}) => ({ type, scope: { turnId }, data: extra });
+  const started = (deliveryId) => line("turn.started", "t1", { turnId: "t1", cause: { deliveryId } });
+  for (const [facts, check, last] of [
+    [[line("message", "old"), line("turn.settled", "old", { outcome: "completed" })], "turn-delivery-unseen", "turn.settled"],
+    [[started("d1"), line("session.ended", "t1", { reason: "private-reason" })], "turn-ended-session-ended", "session.ended"],
+    [[started("d1"), line("call.settled", "t1", { output: { exitCode: "private" } })], "turn-last-call-settled", "call.settled"],
+    [[started("d1"), line("tool.progress", "t1")], "turn-last-other", "other"],
+    [[started("d1"), line("call.settled", "other", { output: { exitCode: 0 } })], "turn-last-call-settled", "call.settled"],
+  ]) {
+    const watch = streamTurnWatcher("d1");
+    for (const fact of facts) watch.scoped(fact);
+    assert.throws(() => watch.ended(), (error) => failureSummary(error).check === check && watch.seen.last === last);
+    assert.doesNotMatch(publicSummary(failureSummary({ validationCheck: check }), ["private-reason", "private"]), /private/u);
+  }
+  const watch = streamTurnWatcher("d1");
+  assert.deepEqual(watch.scoped(started("d1")), { turnId: "t1", cause: { deliveryId: "d1" } });
+  assert.deepEqual(watch.scoped(line("call.settled", "t1", { output: { exitCode: 0 } })), { output: { exitCode: 0 } });
+  watch.scoped(line("turn.settled", "t1", { outcome: "completed" }));
+  assert.equal(watch.seen.settled, "completed");
+  assert.equal(failureSummary({ validationCheck: "turn-stream-timeout" }).check, "turn-stream-timeout");
+  assert.equal(failureSummary({ validationCheck: "private-fact-name" }).check, null);
+});
+
+test("a turn follows Eve's stream lease by reconnecting from the last position until the turn settles", async (t) => {
+  const requests = [];
+  const encoder = new globalThis.TextEncoder();
+  const record = (value) => encoder.encode(JSON.stringify(value) + "\n");
+  const server = createHttpServer((request, response) => {
+    requests.push(request.url);
+    request.resume();
+    response.writeHead(200, { "content-type": "application/x-ndjson", connection: "close" });
+    const at = new Date(0).toISOString();
+    if (requests.length === 1) {
+      response.write(record({ $eve: "heartbeat" }));
+      response.write(record({ at, facts: [{ type: "turn.started", scope: { turnId: "t1" }, data: { turnId: "t1", cause: { deliveryId: "d1" } } }] }));
+      response.write(record({ $eve: "position", next: 1 }));
+      response.write(record({ $eve: "stream.lease-ended" }));
+    } else {
+      assert.equal(request.url, "/eve/v1/session/s/stream?startIndex=1");
+      response.write(record({ at, facts: [{ type: "call.settled", scope: { turnId: "t1" }, data: { output: { exitCode: 0, status: "completed" } } }] }));
+      response.write(record({ at, facts: [{ type: "turn.settled", scope: { turnId: "t1" }, data: { outcome: "completed" } }] }));
+      response.write(record({ $eve: "position", next: 3 }));
+      response.write(record({ $eve: "stream.ended" }));
+    }
+    response.end();
+  });
+  await new Promise((resolvePromise) => server.listen(0, "127.0.0.1", resolvePromise));
+  server.keepAliveTimeout = 0;
+  t.after(() => new Promise((resolvePromise) => { server.closeAllConnections(); server.close(resolvePromise); }));
+  const origin = "http://127.0.0.1:" + server.address().port + "/eve/v1/session/s/stream";
+  const watch = streamTurnWatcher("d1");
+  let outcome;
+  const settled = await followSessionStream(origin, {}, globalThis.AbortSignal.timeout(10_000), watch, (fact, data) => {
+    if (fact.type === "turn.settled") outcome = data.outcome;
+    return outcome === undefined ? undefined : { outcome };
+  });
+  assert.deepEqual(settled, { outcome: "completed", reconnects: 1 });
+  assert.equal(requests.length, 2);
+  assert.equal(watch.seen.settled, "completed");
+  assert.equal(failureSummary({ validationCheck: "turn-stream-lease-exhausted" }).check, "turn-stream-lease-exhausted");
+
+  const ended = createHttpServer((request, response) => {
+    request.resume(); response.writeHead(200, { connection: "close" });
+    response.write(record({ $eve: "heartbeat" }));
+    response.write(record({ at: new Date(0).toISOString(), facts: [{ type: "turn.started", scope: { turnId: "t1" }, data: { turnId: "t1", cause: { deliveryId: "d1" } } }] }));
+    response.write(record({ $eve: "position", next: 1 }));
+    response.write(record({ $eve: "stream.ended" }));
+    response.end();
+  });
+  await new Promise((resolvePromise) => ended.listen(0, "127.0.0.1", resolvePromise));
+  ended.keepAliveTimeout = 0;
+  t.after(() => new Promise((resolvePromise) => { ended.closeAllConnections(); ended.close(resolvePromise); }));
+  await assert.rejects(followSessionStream("http://127.0.0.1:" + ended.address().port + "/stream", {}, globalThis.AbortSignal.timeout(10_000), streamTurnWatcher("d1"), () => undefined),
+    (error) => failureSummary(error).check === "turn-stream-ended");
+
+  let leases = 0;
+  const exhausted = createHttpServer((request, response) => {
+    request.resume(); leases++;
+    response.writeHead(200, { connection: "close" });
+    response.write(record({ $eve: "position", next: leases }));
+    response.write(record({ $eve: "stream.lease-ended" }));
+    response.end();
+  });
+  await new Promise((resolvePromise) => exhausted.listen(0, "127.0.0.1", resolvePromise));
+  exhausted.keepAliveTimeout = 0;
+  t.after(() => new Promise((resolvePromise) => { exhausted.closeAllConnections(); exhausted.close(resolvePromise); }));
+  await assert.rejects(followSessionStream("http://127.0.0.1:" + exhausted.address().port + "/stream", {}, globalThis.AbortSignal.timeout(10_000), streamTurnWatcher("d1"), () => undefined),
+    (error) => failureSummary(error).check === "turn-stream-lease-exhausted");
+  assert.equal(leases, 13);
+
+  const refused = createHttpServer((request, response) => { request.resume(); response.writeHead(503, { connection: "close" }); response.end(); });
+  await new Promise((resolvePromise) => refused.listen(0, "127.0.0.1", resolvePromise));
+  refused.keepAliveTimeout = 0;
+  t.after(() => new Promise((resolvePromise) => { refused.closeAllConnections(); refused.close(resolvePromise); }));
+  await assert.rejects(followSessionStream("http://127.0.0.1:" + refused.address().port + "/stream", {}, globalThis.AbortSignal.timeout(10_000), streamTurnWatcher("d1"), () => undefined),
+    (error) => failureSummary(error).check === "turn-stream-status");
 });
 
 test("named worker verdicts reject malformed diagnostics and retain only fixed check names and exit codes", () => {
