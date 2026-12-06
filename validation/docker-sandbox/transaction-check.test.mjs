@@ -15,7 +15,7 @@ import { Script } from "node:vm";
 import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transaction-control.mjs";
 import { driverArguments, driverSites } from "./transaction-driver.mjs";
 import { assertCleanRecords } from "../live-docker/secrets.mjs";
-import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, followSessionStream, installedContext, integrity, markerBytes, stallObservation, turnStreamFailure, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, streamTurnWatcher, traceTail, workerChecks, workspaceReaderArgs } from "./transaction-fixture.mjs";
+import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, followSessionStream, installedContext, integrity, markerBytes, prewarmSession, stallObservation, turnStreamFailure, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, streamTurnWatcher, traceTail, workerChecks, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveSingleWriter, provedCurrentClear, proveServingPredecessor, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
 
@@ -1060,6 +1060,34 @@ test("an aborted turn stream keeps its DOMException evidence: the timeout check 
   assert.equal(summary.check, "turn-stream-timeout");
   assert.deepEqual(summary.checks, [{ check: "turn-delivery-started", status: "pass", exitCode: 0 }, { check: "stall-broker-active", status: "fail", exitCode: 1 }]);
   assert.equal(turnStreamFailure(new TypeError("terminated"), watch).validationCheck, undefined);
+});
+
+test("prewarming the production session after a service restart accepts Eve's ready or accepted reply and names a refusal", async (t) => {
+  const replies = [[202, { ok: true, status: "accepted" }], [200, { ok: true, status: "ready" }], [200, { ok: true, status: "unsupported" }], [202, { ok: true, status: "private-status" }], [503, { ok: false, error: "private-error" }]];
+  const seen = [];
+  const server = createHttpServer((request, response) => {
+    seen.push(request.method + " " + request.url);
+    request.resume();
+    const [status, body] = replies[seen.length - 1];
+    response.writeHead(status, { "content-type": "application/json", connection: "close" }); response.end(JSON.stringify(body));
+  });
+  await new Promise((resolvePromise) => server.listen(0, "127.0.0.1", resolvePromise));
+  server.keepAliveTimeout = 0;
+  t.after(() => new Promise((resolvePromise) => { server.closeAllConnections(); server.close(resolvePromise); }));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const accepted = await prewarmSession(origin, "s-private", { authorization: "Bearer private-token" });
+  assert.equal(accepted.ok, true); assert.equal(accepted.status, "accepted");
+  assert.deepEqual(accepted.checks, [{ check: "prewarm-accepted", status: "pass", exitCode: 0 }, { check: "prewarm-ready", status: "fail", exitCode: 1 }]);
+  const ready = await prewarmSession(origin, "s-private", {});
+  assert.equal(ready.ok, true); assert.equal(ready.status, "ready");
+  assert.equal(ready.checks[1].status, "pass");
+  for (const [index, status] of [[2, "refused"], [3, "refused"], [4, "refused"]]) {
+    const refused = await prewarmSession(origin, "s-private", {});
+    assert.equal(refused.ok, false, "reply " + index); assert.equal(refused.status, status);
+    assert.ok(refused.checks.every((row) => row.status === "fail"));
+    assert.ok(!JSON.stringify(publicSummary({ checks: refused.checks, status: refused.status }, ["private"])).includes("private"));
+  }
+  assert.ok(seen.every((line) => line === "POST /eve/v1/session/s-private"));
 });
 
 test("named worker verdicts reject malformed diagnostics and retain only fixed check names and exit codes", () => {

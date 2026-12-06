@@ -8,7 +8,7 @@ import { createServer } from "node:net";
 import { isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
-const { fetch, TextDecoder } = globalThis;
+const { fetch, AbortSignal, TextDecoder } = globalThis;
 
 export const repository = fileURLToPath(new URL("../..", import.meta.url));
 export const providerName = "@moinulmoin/eden-sandbox-docker";
@@ -145,6 +145,7 @@ const streamFacts = ["turn.started", "turn.settled", "call.settled", "session.en
 const turnChecks = ["turn-outcome", "turn-worker-status", "worker-command", "raw-records",
   "turn-stream-status", "turn-stream-timeout", "turn-stream-lease-exhausted", "turn-stream-ended", "turn-delivery-unseen", "turn-delivery-started",
   "stall-broker-admission", "stall-broker-reconciled", "stall-broker-active", "stall-session-worker", "stall-service-running",
+  "prewarm-accepted", "prewarm-ready",
   ...streamFacts.flatMap((fact) => [`turn-last-${fact.replaceAll(".", "-")}`, `turn-ended-${fact.replaceAll(".", "-")}`])];
 const checkNames = new Set([...rawChecks, ...turnChecks]);
 
@@ -166,6 +167,16 @@ export function streamTurnWatcher(deliveryId) {
     throw error;
   };
   return { seen, scoped, ended };
+}
+
+export async function prewarmSession(origin, session, headers) {
+  const response = await fetch(origin + "/eve/v1/session/" + session, { method: "POST", headers, body: "", signal: AbortSignal.timeout(30_000) });
+  const body = await response.json().catch(() => null);
+  const resumed = response.status === 202 && body?.ok === true && body.status === "accepted";
+  const ready = response.status === 200 && body?.ok === true && body.status === "ready";
+  return { ok: resumed || ready, status: resumed ? "accepted" : ready ? "ready" : "refused",
+    checks: [{ check: "prewarm-accepted", status: resumed ? "pass" : "fail", exitCode: resumed ? 0 : 1 },
+      { check: "prewarm-ready", status: ready ? "pass" : "fail", exitCode: ready ? 0 : 1 }] };
 }
 
 export function stallObservation({ status, workers, serviceRunning }) {
