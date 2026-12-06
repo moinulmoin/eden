@@ -226,12 +226,10 @@ turn that outlives the 60-second lease still settles within the same turn
 timeout. A stream that ends without a settled turn fails with a fixed
 `turn-stream-*` check and records whether the delivery's `turn.started`
 was seen; one that closes first also names which fixed fact type came
-last. After the engine restart the proof first reconciles and admits the
-broker, then prewarms the production session with an empty-body POST, as
-Eve's own client does when it attaches a session without a live owner,
-and only then sends the marker turn with a 300-second budget, within
-what Eve's own spawn call allows. If that turn times out, the proof also
-records fixed
+last. After the engine restart the proof reconciles and admits the
+broker, then sends the marker turn as a plain message, with no prewarm,
+with a 300-second budget within what Eve's own spawn call allows. If
+that turn times out, the proof also records fixed
 `stall-*` categories: broker admission open or not, reconciled or not,
 active command count zero or not, exactly one running session worker or
 not, and the service container running or not. They retain no epoch,
