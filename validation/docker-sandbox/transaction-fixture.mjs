@@ -144,6 +144,7 @@ const rawChecks = ["raw-loopback-listen", "raw-loopback-connect", "raw-loopback-
 const streamFacts = ["turn.started", "turn.settled", "call.settled", "session.ended", "session.started", "message", "other"];
 const turnChecks = ["turn-outcome", "turn-worker-status", "worker-command", "raw-records",
   "turn-stream-status", "turn-stream-timeout", "turn-stream-lease-exhausted", "turn-stream-ended", "turn-delivery-unseen", "turn-delivery-started",
+  "stall-broker-admission", "stall-broker-reconciled", "stall-broker-active", "stall-session-worker", "stall-service-running",
   ...streamFacts.flatMap((fact) => [`turn-last-${fact.replaceAll(".", "-")}`, `turn-ended-${fact.replaceAll(".", "-")}`])];
 const checkNames = new Set([...rawChecks, ...turnChecks]);
 
@@ -165,6 +166,15 @@ export function streamTurnWatcher(deliveryId) {
     throw error;
   };
   return { seen, scoped, ended };
+}
+
+export function stallObservation({ status, workers, serviceRunning }) {
+  const rows = [{ check: "stall-broker-admission", status: status?.admission === "open" ? "pass" : "fail", exitCode: status?.admission === "open" ? 0 : 1 },
+    { check: "stall-broker-reconciled", status: status?.reconciled === true ? "pass" : "fail", exitCode: status?.reconciled === true ? 0 : 1 },
+    { check: "stall-broker-active", status: status?.active === 0 ? "pass" : "fail", exitCode: status?.active === 0 ? 0 : 1 },
+    { check: "stall-session-worker", status: workers.running === 1 && workers.total === 1 ? "pass" : "fail", exitCode: workers.running === 1 && workers.total === 1 ? 0 : 1 },
+    { check: "stall-service-running", status: serviceRunning === true ? "pass" : "fail", exitCode: serviceRunning === true ? 0 : 1 }];
+  return rows;
 }
 
 export async function followSessionStream(url, headers, signal, watch, onTurn) {

@@ -14,7 +14,7 @@ import { Script } from "node:vm";
 import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transaction-control.mjs";
 import { driverArguments, driverSites } from "./transaction-driver.mjs";
 import { assertCleanRecords } from "../live-docker/secrets.mjs";
-import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, followSessionStream, installedContext, integrity, markerBytes, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, streamTurnWatcher, traceTail, workerChecks, workspaceReaderArgs } from "./transaction-fixture.mjs";
+import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, followSessionStream, installedContext, integrity, markerBytes, stallObservation, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, streamTurnWatcher, traceTail, workerChecks, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveSingleWriter, provedCurrentClear, proveServingPredecessor, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
 
@@ -1024,6 +1024,21 @@ test("a turn follows Eve's stream lease by reconnecting from the last position u
   t.after(() => new Promise((resolvePromise) => { refused.closeAllConnections(); refused.close(resolvePromise); }));
   await assert.rejects(followSessionStream("http://127.0.0.1:" + refused.address().port + "/stream", {}, globalThis.AbortSignal.timeout(10_000), streamTurnWatcher("d1"), () => undefined),
     (error) => failureSummary(error).check === "turn-stream-status");
+});
+
+test("a stalled turn records only fixed broker, worker and service categories, never raw status", () => {
+  const rows = stallObservation({ status: { epoch: 7, admission: "open", reconciled: true, active: 1 }, workers: { total: 1, running: 0 }, serviceRunning: true });
+  assert.deepEqual(rows, [
+    { check: "stall-broker-admission", status: "pass", exitCode: 0 },
+    { check: "stall-broker-reconciled", status: "pass", exitCode: 0 },
+    { check: "stall-broker-active", status: "fail", exitCode: 1 },
+    { check: "stall-session-worker", status: "fail", exitCode: 1 },
+    { check: "stall-service-running", status: "pass", exitCode: 0 },
+  ]);
+  const unknown = stallObservation({ status: null, workers: { total: 0, running: 0 }, serviceRunning: null });
+  assert.ok(unknown.every((row) => row.status === "fail" && failureSummary({ validationChecks: [row] }).checks.length === 1));
+  const text = JSON.stringify(publicSummary({ checks: rows }, ["epoch", "open"]));
+  assert.ok(!text.includes('"epoch":7') && !text.includes("open"));
 });
 
 test("named worker verdicts reject malformed diagnostics and retain only fixed check names and exit codes", () => {

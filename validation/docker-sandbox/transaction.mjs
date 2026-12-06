@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
 import { assertLedgerLast, control, recoveryResult } from "./transaction-control.mjs";
-import { absentResult, absenceArgs, assertCleanBinaryRecords, assertTurnResult, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, followSessionStream, markerBytes, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, streamTurnWatcher, traceTail, workspaceReaderArgs } from "./transaction-fixture.mjs";
+import { absentResult, absenceArgs, assertCleanBinaryRecords, assertTurnResult, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, followSessionStream, markerBytes, stallObservation, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, streamTurnWatcher, traceTail, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveDestroyed, provedCurrentClear, proveServingPredecessor, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
 
@@ -307,7 +307,7 @@ async function prove(staged, selectedSuite, output) {
     const response = await fetch(origin + "/eve/v1/health", { signal: AbortSignal.timeout(5000) });
     assert.equal(response.status, 200); assert.equal((await response.json()).ok, true);
   }
-  async function turn(scenario, command, { success = true, timeout = 180_000, raw = false } = {}) {
+  async function turn(scenario, command, { success = true, timeout = 180_000, raw = false, stall } = {}) {
     const headers = { authorization: "Bearer " + auth, "content-type": "application/json" };
     const message = "eden-proof-exec:" + Buffer.from(command).toString("base64");
     const response = await fetch(scenario.active.d.origin + "/eve/v1/session" + (scenario.session ? "/" + scenario.session : ""), {
@@ -332,21 +332,21 @@ async function prove(staged, selectedSuite, output) {
         return { call, outcome, checks };
       });
     } catch (error) {
-      if (error.name === "AbortError") {
+      if (error.name === "AbortError" || error.name === "TimeoutError") {
         error.validationCheck = "turn-stream-timeout"; error.message = "The session stream timed out before the requested turn settled.";
-        error.validationChecks = [{ check: "turn-delivery-started", status: watch.seen.started ? "pass" : "fail", exitCode: watch.seen.started ? 0 : 1 }];
+        error.validationChecks = [{ check: "turn-delivery-started", status: watch.seen.started ? "pass" : "fail", exitCode: watch.seen.started ? 0 : 1 }, ...(await stall?.() ?? [])];
       }
       throw error;
     } finally {
       clearTimeout(timer); controller.abort();
     }
   }
-  async function marker(scenario, write = false, { timeout } = {}) {
+  async function marker(scenario, write = false, { timeout, stall } = {}) {
     const path = "/workspace/.eden-transaction-marker.bin";
     const bytes = scenario.marker.toString("base64");
     const script = `const fs=require('node:fs'),assert=require('node:assert/strict');${write ? `fs.writeFileSync(${JSON.stringify(path)},Buffer.from(${JSON.stringify(bytes)},'base64'));` : ""}
 assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.stringify(bytes)});console.log('workspace-bytes-proved');`;
-    await turn(scenario, shellNode(script), { timeout: timeout ?? 180_000 });
+    await turn(scenario, shellNode(script), { timeout: timeout ?? 180_000, stall });
     const hash = sha256(JSON.stringify([scenario.active.config.instance, "eden-docker", scenario.session]));
     scenario.hash = hash;
     const item = (await targetInventory(scenario)).volumes.find((item) => item.Labels["dev.eden.role"] === "workspace" && item.Labels["dev.eden.session"] === hash);
@@ -1000,7 +1000,17 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
           await eventually(() => health(scenario.active.d.origin)); await survives();
           await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "reconcile"]);
           await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "admit"]);
-          await marker(scenario, false, { timeout: 240_000 });
+          await marker(scenario, false, { timeout: 240_000, stall: async () => {
+            let status, serviceRunning = null; const workers = { total: 0, running: 0 };
+            try { status = JSON.parse(await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "status"])); } catch { status = null; }
+            try { serviceRunning = (await inspect("container", scenario.active.service.Id)).State.Running === true; } catch { serviceRunning = null; }
+            try {
+              for (const item of (await targetInventory(scenario)).containers.filter((item) => item.Config.Labels["dev.eden.role"] === "worker")) {
+                workers.total++; if (item.State.Running) workers.running++;
+              }
+            } catch { workers.total = 0; workers.running = 0; }
+            return stallObservation({ status, workers, serviceRunning });
+          } });
         });
         await step("end-and-tombstone-retention-" + egress, async () => {
           for (let count = 0; count < 2; count++) {

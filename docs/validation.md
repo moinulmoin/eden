@@ -227,7 +227,11 @@ timeout. A stream that ends without a settled turn fails with a fixed
 `turn-stream-*` check and records whether the delivery's `turn.started`
 was seen; one that closes first also names which fixed fact type came
 last. The post-engine-restart marker turn uses the existing 240-second
-cold-turn budget.
+cold-turn budget. If it times out, the proof also records fixed
+`stall-*` categories: broker admission open or not, reconciled or not,
+active command count zero or not, exactly one running session worker or
+not, and the service container running or not. They retain no epoch,
+count or status value.
 Workspace snapshots use the pinned native Node reader, not a candidate
 worker image that may have been retired.
 File-checkpoint IDs replace per-run 32- and 64-character hex identities
