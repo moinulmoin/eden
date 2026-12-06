@@ -190,7 +190,9 @@ export async function followSessionStream(url, headers, signal, watch, onTurn) {
           else if (record.$eve === "stream.ended") ended = "ended";
           continue;
         }
-        for (const fact of record.facts) {
+        const facts = Array.isArray(record.facts) ? record.facts : [record.progress];
+        for (const fact of facts) {
+          if (typeof fact !== "object" || fact === null) continue;
           const data = watch.scoped(fact);
           if (data === null) continue;
           const settled = onTurn(fact, data);

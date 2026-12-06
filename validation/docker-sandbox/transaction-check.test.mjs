@@ -921,7 +921,9 @@ test("a turn follows Eve's stream lease by reconnecting from the last position u
     const at = new Date(0).toISOString();
     if (requests.length === 1) {
       response.write(record({ $eve: "heartbeat" }));
+      response.write(record({ progress: { type: "tool.progress", scope: { turnId: "t0" }, data: { private: "progress-payload" } } }));
       response.write(record({ at, facts: [{ type: "turn.started", scope: { turnId: "t1" }, data: { turnId: "t1", cause: { deliveryId: "d1" } } }] }));
+      response.write(record({ progress: { type: "tool.progress", scope: { turnId: "t1" }, data: { stdout: "private-progress-bytes" } } }));
       response.write(record({ $eve: "position", next: 1 }));
       response.write(record({ $eve: "stream.lease-ended" }));
     } else {
@@ -946,7 +948,30 @@ test("a turn follows Eve's stream lease by reconnecting from the last position u
   assert.deepEqual(settled, { outcome: "completed", reconnects: 1 });
   assert.equal(requests.length, 2);
   assert.equal(watch.seen.settled, "completed");
+  assert.equal(watch.seen.facts, 5);
+  assert.equal(watch.seen.last, "turn.settled");
+  assert.doesNotMatch(publicSummary({ check: watch.seen.last }, ["progress-payload", "private-progress-bytes"]), /private|progress-payload/u);
   assert.equal(failureSummary({ validationCheck: "turn-stream-lease-exhausted" }).check, "turn-stream-lease-exhausted");
+
+  const progressed = [];
+  const progressOnly = createHttpServer((request, response) => {
+    request.resume(); response.writeHead(200, { connection: "close" });
+    response.write(record({ progress: { type: "tool.progress", scope: { turnId: "t1" }, data: { stdout: "private-progress-bytes" } } }));
+    response.write(record({ at: new Date(0).toISOString(), facts: [{ type: "call.settled", scope: { turnId: "t1" }, data: { output: { exitCode: 0, status: "completed" } } }] }));
+    response.write(record({ progress: null }));
+    response.write(record({ at: new Date(0).toISOString(), facts: [{ type: "turn.settled", scope: { turnId: "t1" }, data: { outcome: "completed" } }] }));
+    response.end();
+  });
+  await new Promise((resolvePromise) => progressOnly.listen(0, "127.0.0.1", resolvePromise));
+  progressOnly.keepAliveTimeout = 0;
+  t.after(() => new Promise((resolvePromise) => { progressOnly.closeAllConnections(); progressOnly.close(resolvePromise); }));
+  const progressWatch = streamTurnWatcher("d1");
+  progressWatch.scoped({ type: "turn.started", scope: { turnId: "t1" }, data: { turnId: "t1", cause: { deliveryId: "d1" } } });
+  const direct = await followSessionStream("http://127.0.0.1:" + progressOnly.address().port + "/stream", {}, globalThis.AbortSignal.timeout(10_000), progressWatch, (fact, data) => {
+    progressed.push(fact.type); return fact.type === "turn.settled" ? { outcome: data.outcome } : undefined;
+  });
+  assert.deepEqual(direct, { outcome: "completed", reconnects: 0 });
+  assert.deepEqual(progressed, ["tool.progress", "call.settled", "turn.settled"]);
 
   const ended = createHttpServer((request, response) => {
     request.resume(); response.writeHead(200, { connection: "close" });
