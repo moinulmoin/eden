@@ -136,8 +136,54 @@ function buildFailure(stderr) {
   return { phase, reason, canary };
 }
 
+const rawChecks = ["raw-loopback-listen", "raw-loopback-connect", "raw-loopback-peer", "raw-loopback-close", "raw-unhandled",
+  ...["app", "broker", "postgres", "gateway"].flatMap((kind) => [4, 6].flatMap((family) =>
+    ["connect", "unreachable"].map((operation) => `raw-${kind}-ipv${family}-${operation}`)))];
+const turnChecks = ["turn-outcome", "turn-worker-status", "worker-command", "raw-records"];
+const checkNames = new Set([...rawChecks, ...turnChecks]);
+const fixedCheck = (record) => record && Object.keys(record).sort().join(",") === "check,exitCode,status" &&
+  checkNames.has(record.check) && ["pass", "fail"].includes(record.status) &&
+  (record.exitCode === null || Number.isInteger(record.exitCode) && record.exitCode >= 0 && record.exitCode <= 255);
+
+export function workerChecks(call) {
+  let records;
+  try {
+    assert.ok(typeof call?.stdout === "string" && call.stdout.length <= 8192);
+    records = call.stdout.trim().split("\n").map((line) => JSON.parse(line));
+    assert.ok(records.length > 0 && records.length <= 32 && records.every((record) =>
+      fixedCheck(record) && rawChecks.includes(record.check) && record.exitCode === (record.status === "pass" ? 0 : 1)));
+  } catch { records = [{ check: "raw-records", status: "fail", exitCode: 1 }]; }
+  const exitCode = Number.isInteger(call?.exitCode) && call.exitCode >= 0 && call.exitCode <= 255 ? call.exitCode : null;
+  return [...records, { check: "worker-command", status: call?.status === "completed" && exitCode === 0 ? "pass" : "fail", exitCode }];
+}
+
+export function assertTurnResult(call, outcome, { raw = false } = {}) {
+  const checks = raw ? workerChecks(call) : [];
+  let check = "turn-outcome";
+  try {
+    assert.equal(outcome, "completed", "The deterministic real sandbox turn failed.");
+    check = "turn-worker-status"; assert.equal(call?.status, "completed");
+    if (raw) {
+      const connected = checks.find((record) => record.check.endsWith("-connect") &&
+        record.check !== "raw-loopback-connect" && record.status === "pass");
+      const failed = checks.find((record) => record.status === "fail" && record.check !== "worker-command" &&
+        (!record.check.endsWith("-connect") || record.check === "raw-loopback-connect"));
+      check = connected?.check ?? failed?.check ?? "raw-records";
+      assert.ok(!connected && !failed, "A named raw-network check failed.");
+    }
+    check = "worker-command"; assert.equal(call.exitCode, 0, "The real worker command failed.");
+    return checks;
+  } catch (error) {
+    error.validationCheck = check;
+    error.validationChecks = checks;
+    throw error;
+  }
+}
+
 export function failureSummary(error) {
   return { sites: [...new Set(error.stack?.match(/transaction[-\w]*\.mjs:\d+:\d+/gu) ?? [])].slice(0, 5),
+    check: checkNames.has(error.validationCheck) ? error.validationCheck : null,
+    checks: Array.isArray(error.validationChecks) ? error.validationChecks.filter(fixedCheck).slice(0, 33) : [],
     child: error.validationChild ?? null };
 }
 

@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { isIP } from "node:net";
 import { quote } from "./transaction-fixture.mjs";
 
 export const workerState = `const fs=require('node:fs');
@@ -16,16 +18,30 @@ forbiddenEnv:Object.keys(process.env).filter(k=>/^(EDEN_SANDBOX_BROKER_|WORKFLOW
 export const shellNode = (script) => "node -e " + quote(script);
 
 export function rawWorkerProbe(targets) {
-  return shellNode(`const assert=require('node:assert/strict'),net=require('node:net');
-const targets=${JSON.stringify(targets)};
+  const selected = targets.map((target) => {
+    assert.ok(["app", "broker", "postgres", "gateway"].includes(target.kind));
+    assert.ok([4, 6].includes(isIP(target.host)));
+    return { ...target, check: "raw-" + target.kind + "-ipv" + isIP(target.host) };
+  });
+  return shellNode(`const assert=require('node:assert/strict'),net=require('node:net'),fs=require('node:fs');
+const targets=${JSON.stringify(selected)};
+let last;
+const record=(check,ok)=>{last={check,status:ok?'pass':'fail',exitCode:ok?0:1};fs.writeSync(1,JSON.stringify(last)+'\\n')};
+const fail=check=>{if(last?.check!==check||last.status!=='fail')record(check,false);process.exit(1)};
+process.once('uncaughtException',()=>fail('raw-unhandled'));
 const connect=(host,port)=>new Promise(resolve=>{const s=net.connect({host,port});let done=false;
 const end=result=>{if(done)return;done=true;s.destroy();resolve(result)};
 s.once('connect',()=>end('connected'));s.once('error',e=>end(e.code));s.setTimeout(2000,()=>end('ambiguous-timeout'))});
-(async()=>{const witness=net.createServer(s=>s.end('loopback'));
+(async()=>{let check='raw-loopback-listen';try{const witness=net.createServer(s=>{
+s.once('error',()=>fail('raw-loopback-peer'));s.once('close',()=>record('raw-loopback-peer',true));s.end('loopback')});
 await new Promise((r,j)=>{witness.once('error',j);witness.listen(17859,'127.0.0.1',r)});
-assert.equal(await connect('127.0.0.1',17859),'connected');await new Promise(r=>witness.close(r));
-for(const t of targets)assert.ok(['ENETUNREACH','EHOSTUNREACH'].includes(await connect(t.host,t.port)),
-'A raw negative connected, was refused ambiguously, or timed out');console.log('raw-boundaries-proved')})().catch(()=>process.exit(1));`);
+record(check,true);check='raw-loopback-connect';const loopback=await connect('127.0.0.1',17859);
+record(check,loopback==='connected');assert.equal(loopback,'connected');check='raw-loopback-close';
+await new Promise(r=>witness.close(r));record(check,true);
+for(const t of targets){check=t.check+'-unreachable';const result=await connect(t.host,t.port);
+record(t.check+'-connect',result==='connected');const unreachable=['ENETUNREACH','EHOSTUNREACH'].includes(result);
+record(check,unreachable);assert.ok(unreachable,'A raw negative connected, was refused ambiguously, or timed out')}
+}catch{fail(check)}})().catch(()=>fail('raw-unhandled'));`);
 }
 
 export function connectPolicy(authorities, statuses) {

@@ -13,7 +13,7 @@ import { Script } from "node:vm";
 import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transaction-control.mjs";
 import { driverArguments, driverSites } from "./transaction-driver.mjs";
 import { assertCleanRecords } from "../live-docker/secrets.mjs";
-import { absenceArgs, assertCleanBinaryRecords, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, installedContext, integrity, markerBytes, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, traceTail } from "./transaction-fixture.mjs";
+import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, installedContext, integrity, markerBytes, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, traceTail, workerChecks } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveSingleWriter, provedCurrentClear, proveServingPredecessor, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
 
@@ -776,10 +776,90 @@ test("checkpoints cover evidence only, not source snapshots or copied runtime de
 
 test("embedded effective-state, DNS, and raw-network programs parse before a real engine run", () => {
   for (const source of [workerState, dnsWitness, gatewayWitness("172.18.0.1"), positiveControls([{ host: "172.18.0.2", port: 8080 }])]) new Script(source);
-  for (const command of [connectPolicy(["private.test:443"], [403]), rawWorkerProbe([{ host: "172.18.0.2", port: 8080 }]), relayAbsent]) {
+  for (const command of [connectPolicy(["private.test:443"], [403]), rawWorkerProbe([{ host: "172.18.0.2", port: 8080, kind: "app" }]), relayAbsent]) {
     assert.match(command, /^node -e '/u);
     new Script(command.slice(9, -1).replaceAll("'\\''", "'"));
   }
+});
+
+test("raw-network commands name each failed control without printing targets, errors or worker output", async (t) => {
+  const secret = "private-raw-probe-diagnostic";
+  const source = rawWorkerProbe([{ host: "192.0.2.19", port: 8080, kind: "app" }]).slice(9, -1).replaceAll("'\\''", "'");
+  const execute = (result, control = "pass") => run(process.execPath, ["-e", `
+(()=>{const {EventEmitter}=require('node:events'),net=require('node:net');
+let witness;
+net.createServer=accept=>{witness=new EventEmitter();witness.accept=accept;
+witness.listen=(_port,_host,ready)=>queueMicrotask(()=>${JSON.stringify(control)}==='listen-fail'?witness.emit('error',Error(${JSON.stringify(secret)})):ready());
+witness.close=closed=>queueMicrotask(closed);return witness};
+net.connect=({host})=>{const socket=new EventEmitter();socket.destroy=()=>{};
+socket.setTimeout=(_ms,timedOut)=>{if(host!=='127.0.0.1'&&${JSON.stringify(result)}==='ambiguous-timeout')queueMicrotask(timedOut)};
+queueMicrotask(()=>{if(host==='127.0.0.1'){
+if(${JSON.stringify(control)}==='connect-fail'){socket.emit('error',{code:'ECONNREFUSED',message:${JSON.stringify(secret)}});return}
+const peer=new EventEmitter();peer.end=()=>queueMicrotask(()=>${JSON.stringify(control)}==='peer-fail'?peer.emit('error',Error(${JSON.stringify(secret)})):peer.emit('close'));
+witness.accept(peer);socket.emit('connect');
+}else if(${JSON.stringify(result)}==='connected')socket.emit('connect');
+else if(${JSON.stringify(result)}!=='ambiguous-timeout')socket.emit('error',{code:${JSON.stringify(result)},message:${JSON.stringify(secret)}})});
+return socket};})();
+${source}`], { timeout: 10_000 });
+  for (const [control, check] of [["listen-fail", "raw-loopback-listen"], ["connect-fail", "raw-loopback-connect"], ["peer-fail", "raw-loopback-peer"]]) {
+    await t.test(control, async () => {
+      const result = await execute("ENETUNREACH", control);
+      assert.equal(result.exit, 1); assert.equal(result.stderr, "");
+      const call = { status: "completed", exitCode: result.exit, stdout: result.stdout };
+      assert.throws(() => assertTurnResult(call, "completed", { raw: true }), (error) => {
+        const summary = failureSummary(error);
+        assert.equal(summary.check, check);
+        assert.ok(summary.checks.some((record) => record.check === check && record.status === "fail"));
+        assert.ok(!summary.checks.some((record) => record.check.startsWith("raw-app-")));
+        assert.doesNotMatch(publicSummary(summary, [secret, "192.0.2.19"]), /private-raw-probe-diagnostic|192\.0\.2\.19/u);
+        return true;
+      });
+    });
+  }
+  for (const outcome of ["ENETUNREACH", "EHOSTUNREACH", "connected", "ECONNREFUSED", "EACCES", "EPERM", "EADDRNOTAVAIL", "ECONNRESET", "ETIMEDOUT", "ambiguous-timeout", secret]) {
+    await t.test(outcome === secret ? "unknown-error" : outcome, async () => {
+      const result = await execute(outcome);
+      const expected = ["ENETUNREACH", "EHOSTUNREACH"].includes(outcome);
+      assert.equal(result.exit, expected ? 0 : 1); assert.equal(result.stderr, "");
+      const call = { status: "completed", exitCode: result.exit, stdout: result.stdout };
+      const records = workerChecks(call);
+      assert.deepEqual(records.find((record) => record.check === "raw-app-ipv4-connect"),
+        { check: "raw-app-ipv4-connect", status: outcome === "connected" ? "pass" : "fail", exitCode: outcome === "connected" ? 0 : 1 });
+      assert.deepEqual(records.find((record) => record.check === "raw-app-ipv4-unreachable"),
+        { check: "raw-app-ipv4-unreachable", status: expected ? "pass" : "fail", exitCode: expected ? 0 : 1 });
+      assert.doesNotMatch(publicSummary({ records }, [secret, "192.0.2.19"]), /private-raw-probe-diagnostic|192\.0\.2\.19/u);
+      if (expected) assert.deepEqual(assertTurnResult(call, "completed", { raw: true }), records);
+      else assert.throws(() => assertTurnResult(call, "completed", { raw: true }), (error) => {
+        assert.equal(failureSummary(error).check, outcome === "connected" ? "raw-app-ipv4-connect" : "raw-app-ipv4-unreachable");
+        return true;
+      });
+    });
+  }
+});
+
+test("named worker verdicts reject malformed diagnostics and retain only fixed check names and exit codes", () => {
+  const secret = "private-worker-output";
+  for (const stdout of [secret, JSON.stringify({ check: secret, status: "fail", exitCode: 1 }),
+    JSON.stringify({ check: "raw-loopback-connect", status: "fail", exitCode: 1, leaked: secret }),
+    JSON.stringify({ check: "raw-loopback-connect", status: secret, exitCode: 1 }),
+    JSON.stringify({ check: "raw-loopback-connect", status: "fail", exitCode: secret }),
+    JSON.stringify({ check: "raw-loopback-connect", status: "fail", exitCode: 0 })]) {
+    assert.throws(() => assertTurnResult({ status: "completed", exitCode: 1, stdout, stderr: secret }, "completed", { raw: true }), (error) => {
+      const summary = failureSummary(error);
+      assert.equal(summary.check, "raw-records");
+      assert.deepEqual(summary.checks, [
+        { check: "raw-records", status: "fail", exitCode: 1 },
+        { check: "worker-command", status: "fail", exitCode: 1 },
+      ]);
+      assert.ok(!publicSummary(summary, [secret]).includes(secret));
+      return true;
+    });
+  }
+  for (const [call, outcome, check] of [
+    [{ status: "completed", exitCode: 17 }, "failed", "turn-outcome"],
+    [{ status: "failed", exitCode: 17 }, "completed", "turn-worker-status"],
+    [{ status: "completed", exitCode: 17 }, "completed", "worker-command"],
+  ]) assert.throws(() => assertTurnResult(call, outcome), (error) => failureSummary(error).check === check);
 });
 
 test("a repeated public command issues a fresh real tool call instead of replaying an old result", () => {

@@ -213,6 +213,11 @@ verifies the separate native helper manifest on arm64.
 Only a sanitized summary is retained. Failures retain stable CLI codes,
 failed check IDs and fixed child-operation diagnostics, not raw child
 arguments or output.
+Worker failures name the failed turn or raw-network check. Raw-network
+checks retain only a fixed check name, pass/fail and an exit code.
+Loopback controls and each external connection attempt are separate.
+Only `ENETUNREACH` and `EHOSTUNREACH` pass a raw-network negative;
+connection refusal, other errors and timeouts still fail.
 Build failures also retain fixed failing-step and cause categories, plus
 a fixed canary verdict when one was emitted. Earlier cached steps do not
 decide the failing-step category.

@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
 import { assertLedgerLast, control, recoveryResult } from "./transaction-control.mjs";
-import { absentResult, absenceArgs, assertCleanBinaryRecords, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, markerBytes, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, traceTail } from "./transaction-fixture.mjs";
+import { absentResult, absenceArgs, assertCleanBinaryRecords, assertTurnResult, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, markerBytes, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, traceTail } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveDestroyed, provedCurrentClear, proveServingPredecessor, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
 
@@ -307,7 +307,7 @@ async function prove(staged, selectedSuite, output) {
     const response = await fetch(origin + "/eve/v1/health", { signal: AbortSignal.timeout(5000) });
     assert.equal(response.status, 200); assert.equal((await response.json()).ok, true);
   }
-  async function turn(scenario, command, { success = true, timeout = 180_000 } = {}) {
+  async function turn(scenario, command, { success = true, timeout = 180_000, raw = false } = {}) {
     const headers = { authorization: "Bearer " + auth, "content-type": "application/json" };
     const message = "eden-proof-exec:" + Buffer.from(command).toString("base64");
     const response = await fetch(scenario.active.d.origin + "/eve/v1/session" + (scenario.session ? "/" + scenario.session : ""), {
@@ -339,11 +339,8 @@ async function prove(staged, selectedSuite, output) {
             if (fact.type === "call.settled" && data.output && typeof data.output.exitCode === "number") call = data.output;
             if (fact.type === "turn.settled") outcome = data.outcome;
             if (outcome !== undefined) {
-              if (success) {
-                assert.equal(outcome, "completed", "The deterministic real sandbox turn failed.");
-                assert.equal(call?.status, "completed"); assert.equal(call.exitCode, 0, "The real worker command failed.");
-              }
-              return { call, outcome };
+              const checks = success ? assertTurnResult(call, outcome, { raw }) : [];
+              return { call, outcome, checks };
             }
           }
         }
@@ -556,7 +553,10 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       { host: bridgeGateway, port: 55458, kind: "postgres" }, { host: app.Gateway, port: 17859, kind: "gateway" }];
     for (const network of [app, control]) if (network.GlobalIPv6Address) targets.push({ host: network.GlobalIPv6Address, port: network === app ? 8080 : 17800, kind: network === app ? "app" : "broker" });
     const positive = async () => assert.equal(JSON.parse(await docker(["exec", service.Id, "node", "-e", positiveControls(targets)])).gatewayDigest, sha256(witnessNonce + "\n"));
-    await positive(); await turn(scenario, rawWorkerProbe(targets)); await positive();
+    await positive();
+    const { checks } = await turn(scenario, rawWorkerProbe(targets), { raw: true });
+    await positive();
+    summary.phases.push({ id: "raw-network-" + scenario.egress, ok: true, checks });
     await remove(infrastructure.find((receipt) => receipt.id === witness));
   }
   async function proveDns(scenario) {

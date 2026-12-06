@@ -727,6 +727,8 @@ The isolated validation harness reads only identity fields when checking
 absence. It does not read the Postgres fixture's environment for that
 check. Public failure summaries exclude raw child arguments, output and
 CLI failure messages.
+Raw-network diagnostics retain only fixed check names, pass/fail and exit
+codes. They do not retain addresses, ports, socket errors or worker output.
 
 ## AWS template security boundary (internal)
 
