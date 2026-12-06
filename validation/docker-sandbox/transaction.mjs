@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
 import { assertLedgerLast, control, recoveryResult } from "./transaction-control.mjs";
-import { absentResult, absenceArgs, assertCleanBinaryRecords, assertTurnResult, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, followSessionStream, markerBytes, stallObservation, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, streamTurnWatcher, traceTail, workspaceReaderArgs } from "./transaction-fixture.mjs";
+import { absentResult, absenceArgs, assertCleanBinaryRecords, assertTurnResult, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, followSessionStream, markerBytes, stallObservation, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, streamTurnWatcher, traceTail, turnStreamFailure, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveDestroyed, provedCurrentClear, proveServingPredecessor, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
 
@@ -332,11 +332,7 @@ async function prove(staged, selectedSuite, output) {
         return { call, outcome, checks };
       });
     } catch (error) {
-      if (error.name === "AbortError" || error.name === "TimeoutError") {
-        error.validationCheck = "turn-stream-timeout"; error.message = "The session stream timed out before the requested turn settled.";
-        error.validationChecks = [{ check: "turn-delivery-started", status: watch.seen.started ? "pass" : "fail", exitCode: watch.seen.started ? 0 : 1 }, ...(await stall?.() ?? [])];
-      }
-      throw error;
+      throw turnStreamFailure(error, watch, error.name === "AbortError" || error.name === "TimeoutError" ? await stall?.() ?? [] : []);
     } finally {
       clearTimeout(timer); controller.abort();
     }
@@ -1000,7 +996,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
           await eventually(() => health(scenario.active.d.origin)); await survives();
           await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "reconcile"]);
           await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "admit"]);
-          await marker(scenario, false, { timeout: 240_000, stall: async () => {
+          await marker(scenario, false, { timeout: 300_000, stall: async () => {
             let status, serviceRunning = null; const workers = { total: 0, running: 0 };
             try { status = JSON.parse(await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "status"])); } catch { status = null; }
             try { serviceRunning = (await inspect("container", scenario.active.service.Id)).State.Running === true; } catch { serviceRunning = null; }

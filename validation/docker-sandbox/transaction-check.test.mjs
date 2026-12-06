@@ -6,6 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
 import { tmpdir } from "node:os";
+import { setTimeout } from "node:timers";
 import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
@@ -14,7 +15,7 @@ import { Script } from "node:vm";
 import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transaction-control.mjs";
 import { driverArguments, driverSites } from "./transaction-driver.mjs";
 import { assertCleanRecords } from "../live-docker/secrets.mjs";
-import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, followSessionStream, installedContext, integrity, markerBytes, stallObservation, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, streamTurnWatcher, traceTail, workerChecks, workspaceReaderArgs } from "./transaction-fixture.mjs";
+import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, followSessionStream, installedContext, integrity, markerBytes, stallObservation, turnStreamFailure, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, streamTurnWatcher, traceTail, workerChecks, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveSingleWriter, provedCurrentClear, proveServingPredecessor, readEvents } from "./transaction-observation.mjs";
 import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
 
@@ -1039,6 +1040,26 @@ test("a stalled turn records only fixed broker, worker and service categories, n
   assert.ok(unknown.every((row) => row.status === "fail" && failureSummary({ validationChecks: [row] }).checks.length === 1));
   const text = JSON.stringify(publicSummary({ checks: rows }, ["epoch", "open"]));
   assert.ok(!text.includes('"epoch":7') && !text.includes("open"));
+});
+
+test("an aborted turn stream keeps its DOMException evidence: the timeout check and delivery-started record attach without rewriting the message", async (t) => {
+  const server = createHttpServer((request, response) => {
+    request.resume(); response.writeHead(200, { connection: "close" });
+    response.write(JSON.stringify({ at: new Date(0).toISOString(), facts: [{ type: "turn.started", scope: { turnId: "t1" }, data: { turnId: "t1", cause: { deliveryId: "d1" } } }] }) + "\n");
+  });
+  await new Promise((resolvePromise) => server.listen(0, "127.0.0.1", resolvePromise));
+  server.keepAliveTimeout = 0;
+  t.after(() => new Promise((resolvePromise) => { server.closeAllConnections(); server.close(resolvePromise); }));
+  const controller = new globalThis.AbortController(); setTimeout(() => controller.abort(), 200);
+  const watch = streamTurnWatcher("d1");
+  let caught;
+  try { await followSessionStream("http://127.0.0.1:" + server.address().port + "/stream", {}, controller.signal, watch, () => undefined); }
+  catch (error) { caught = turnStreamFailure(error, watch, [{ check: "stall-broker-active", status: "fail", exitCode: 1 }]); }
+  assert.equal(caught?.constructor.name, "DOMException", "the original abort error is rethrown, not replaced");
+  const summary = failureSummary(caught);
+  assert.equal(summary.check, "turn-stream-timeout");
+  assert.deepEqual(summary.checks, [{ check: "turn-delivery-started", status: "pass", exitCode: 0 }, { check: "stall-broker-active", status: "fail", exitCode: 1 }]);
+  assert.equal(turnStreamFailure(new TypeError("terminated"), watch).validationCheck, undefined);
 });
 
 test("named worker verdicts reject malformed diagnostics and retain only fixed check names and exit codes", () => {

@@ -177,6 +177,14 @@ export function stallObservation({ status, workers, serviceRunning }) {
   return rows;
 }
 
+export function turnStreamFailure(error, watch, checks = []) {
+  if (error.name === "AbortError" || error.name === "TimeoutError") {
+    error.validationCheck = "turn-stream-timeout";
+    error.validationChecks = [{ check: "turn-delivery-started", status: watch.seen.started ? "pass" : "fail", exitCode: watch.seen.started ? 0 : 1 }, ...checks];
+  }
+  return error;
+}
+
 export async function followSessionStream(url, headers, signal, watch, onTurn) {
   let position = 0, reconnects = 0;
   for (;;) {
