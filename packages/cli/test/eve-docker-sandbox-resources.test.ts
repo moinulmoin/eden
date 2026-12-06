@@ -63,7 +63,7 @@ function fakeEngine() {
   let build: (() => Promise<void>) | undefined;
   const find = (kind: keyof typeof objects, reference: string) => [...objects[kind].values()].find((item) => item.Id === reference || item.Name?.replace(/^\//u, "") === reference || item.tag === reference);
   for (const [key, entrypoint, user] of [[imageId, brokerEntry, ""], [serviceImageId, serviceEntry, ""], [proxyImageId, ["node", "/opt/eden-egress/proxy.mjs"], "1000:1000"]] as const) {
-    objects.image.set(key, { Id: key, RepoTags: null, RepoDigests: null, Os: "linux", Architecture: "arm64", Config: { Env: Object.entries(env).map(([key, value]) => `${key}=${value}`), Labels: {}, Entrypoint: entrypoint, Cmd: null, User: user, WorkingDir: "", Volumes: {}, ExposedPorts: {} } });
+    objects.image.set(key, { Id: key, RepoTags: null, RepoDigests: null, Os: "linux", Architecture: "arm64", Config: { Env: Object.entries(env).map(([key, value]) => `${key}=${value}`), Labels: {}, Entrypoint: entrypoint, Cmd: null, User: user, WorkingDir: "" } });
   }
   const engine: DockerEngine = {
     id: base.engineId,

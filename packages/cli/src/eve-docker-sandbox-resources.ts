@@ -460,6 +460,7 @@ const CONTAINER_FIELDS = [
   "HostConfig.Binds", "HostConfig.VolumesFrom", "HostConfig.Tmpfs", "HostConfig.ExtraHosts", "HostConfig.PublishAllPorts",
   "HostConfig.IpcMode", "HostConfig.CgroupnsMode", "HostConfig.NanoCPUs", "HostConfig.Memory", "HostConfig.MemorySwap", "HostConfig.PidsLimit", "HostConfig.Init",
 ] as const;
+export const SANDBOX_ID_FIELD: Readonly<Record<"container" | "network" | "volume" | "image", string>> = { container: "ID", network: "ID", image: "ID", volume: "Name" };
 type ContainerView = Record<typeof CONTAINER_FIELDS[number], unknown>;
 const empty = (value: unknown) => value === null || value === undefined || (Array.isArray(value) ? value.length === 0 : typeof value === "object" && Object.keys(value).length === 0);
 
@@ -498,7 +499,7 @@ async function forwardedProxyEnvironment(engine: DockerEngine, identifier: strin
 
 async function safeImageConfig(engine: DockerEngine, spec: SandboxContainerSpec) {
   const image = await engine.inspect<[string, string, string, unknown, unknown, unknown, unknown, unknown, unknown]>("image", spec.imageId,
-    ["Id", "Os", "Architecture", "Config.Entrypoint", "Config.Cmd", "Config.User", "Config.WorkingDir", "Config.Volumes", "Config.Labels"]);
+    ["ID", "Os", "Architecture", "Config.Entrypoint", "Config.Cmd", "Config.User", "Config.WorkingDir", "Config.Volumes", "Config.Labels"]);
   check(image !== undefined && image[0] === spec.imageId && image[1] === "linux" && `linux/${image[2]}` === spec.platform && empty(image[7]) &&
     same(await environmentNames(engine, "image", spec.imageId), spec.imageEnvNames) &&
     Object.keys(obj(image[8])).every((key) => !key.startsWith("dev.eden.") || Object.hasOwn(spec.labels, key)));
@@ -588,7 +589,7 @@ async function verifyContainer(engine: DockerEngine, spec: SandboxContainerSpec,
     check(expected !== undefined);
     const network = obj(value);
     check(network.NetworkID === expected.id || (!running && network.NetworkID === ""));
-    const networkByName = await engine.inspect<[string, string]>("network", name, ["Id", "Name"]);
+    const networkByName = await engine.inspect<[string, string]>("network", name, ["ID", "Name"]);
     check(networkByName?.[0] === expected.id && networkByName[1] === name);
     const aliases = network.Aliases ?? [];
     check(Array.isArray(aliases) && expected.aliases.every((alias) => aliases.includes(alias)) &&
@@ -622,7 +623,7 @@ async function inspectResource(engine: DockerEngine, receipt: SandboxResourceRec
     check(named?.ID === id && exact !== undefined);
     state = await verifyContainer(engine, spec, id, exact);
   } else if (spec.kind === "network") {
-    const fields = ["Id", "Name", "Driver", "Scope", "Internal", "Attachable", "Ingress", "EnableIPv6", "Options", "Labels"];
+    const fields = ["ID", "Name", "Driver", "Scope", "Internal", "Attachable", "Ingress", "EnableIPv6", "Options", "Labels"];
     const named = await engine.inspect<unknown[]>("network", spec.name, fields);
     const exact = await engine.inspect<unknown[]>("network", id, fields);
     if (named === undefined && exact === undefined) { await engine.assertPinned(); return undefined; }
@@ -666,7 +667,7 @@ export function sandboxResourceOperations(engine: DockerEngine): SandboxResource
     const result: SandboxConsumer[] = [];
     for (const id of ids) {
       const data = await engine.inspect<[string, string, boolean, unknown, unknown]>("container", id,
-        ["Id", "Name", "State.Running", "Mounts", "NetworkSettings.Networks"]);
+        ["ID", "Name", "State.Running", "Mounts", "NetworkSettings.Networks"]);
       check(data !== undefined && data[0] === id && typeof data[1] === "string" && data[1].startsWith("/") && typeof data[2] === "boolean");
       const uses = spec.kind === "volume" ? Array.isArray(data[3]) && data[3].some((mount) => obj(mount).Type === "volume" && obj(mount).Name === spec.name) :
         Object.entries(obj(data[4])).some(([name, net]) => name === spec.name || obj(net).NetworkID === receipt.id);
@@ -682,7 +683,7 @@ export function sandboxResourceOperations(engine: DockerEngine): SandboxResource
     async create(value, values = {}) {
       const spec = validateSandboxResourceSpec(value, { engineId: engine.id, identity: value.identity });
       await engine.assertPinned();
-      check(await engine.inspect(spec.kind, spec.name, [spec.kind === "volume" ? "Name" : "Id"]) === undefined);
+      check(await engine.inspect(spec.kind, spec.name, [SANDBOX_ID_FIELD[spec.kind]]) === undefined);
       let args: string[];
       let environment: Readonly<Record<string, string>> | undefined;
       if (spec.kind === "network") {
@@ -875,7 +876,7 @@ async function buildDiskReserve() {
 export async function inspectSandboxImage(engine: DockerEngine, receipt: SandboxImageReceipt): Promise<boolean> {
   const verified = validateSandboxImageReceipt(receipt, { engineId: engine.id, identity: receipt.spec.identity });
   await engine.assertPinned();
-  const fields = ["Id", "Os", "Architecture", "Config.Labels", "Config.Entrypoint", "Config.Cmd", "Config.User", "Config.WorkingDir", "Config.Volumes", "Config.ExposedPorts"];
+  const fields = ["ID", "Os", "Architecture", "Config.Labels", "Config.Entrypoint", "Config.Cmd", "Config.User", "Config.WorkingDir", "Config.Volumes", "Config.ExposedPorts"];
   const tagged = await engine.inspect<unknown[]>("image", verified.spec.name, fields);
   const image = await engine.inspect<unknown[]>("image", verified.id, fields);
   if (tagged === undefined && image === undefined) { await engine.assertPinned(); return false; }
@@ -893,7 +894,7 @@ export async function buildSandboxImage(engine: DockerEngine, value: SandboxImag
   check(spec.platform === await sandboxNativePlatform(engine));
   const context = await imageContext(spec.role);
   check(context.digest === spec.sourceContextDigest);
-  check(await engine.inspect("image", spec.name, ["Id"]) === undefined);
+  check(await engine.inspect("image", spec.name, ["ID"]) === undefined);
   await buildDiskReserve();
   const result = await runSandboxDockerCli(engine, ["build", "--quiet", "--network", "none", "--platform", spec.platform, "--file", context.dockerfile,
     "--tag", spec.name, ...labelArgs(spec.labels), ...SANDBOX_PROXY_ENV_NAMES.flatMap((name) => ["--build-arg", name]), "-"],
@@ -918,14 +919,14 @@ export async function retireSandboxImage(engine: DockerEngine, receipt: SandboxI
   try {
     if (!await inspectSandboxImage(engine, receipt)) return undefined;
   } catch { return { id: receipt.id, reason: "ownership-unproven" }; }
-  const image = await engine.inspect<[string, string[] | null, string[] | null]>("image", receipt.id, ["Id", "RepoTags", "RepoDigests"]);
+  const image = await engine.inspect<[string, string[] | null, string[] | null]>("image", receipt.id, ["ID", "RepoTags", "RepoDigests"]);
   if (image?.[0] !== receipt.id) return { id: receipt.id, reason: "ownership-unproven" };
   if (!same(image[1], [`${receipt.spec.name}:latest`]) || !empty(image[2])) return { id: receipt.id, reason: "shared" };
   const consumers = readLines(await engine.read(["ps", "--all", "--no-trunc", "--filter", `ancestor=${receipt.id}`, "--format", "{{.ID}}"]), DOCKER_OBJECT_ID);
   if (consumers.length > 0) return { id: receipt.id, reason: "in-use" };
   await engine.mutate(["image", "rm", "--no-prune", `${receipt.spec.name}:latest`]).catch(() => undefined);
-  const tagged = await engine.inspect("image", receipt.spec.name, ["Id"]);
-  const exact = await engine.inspect("image", receipt.id, ["Id"]);
+  const tagged = await engine.inspect("image", receipt.spec.name, ["ID"]);
+  const exact = await engine.inspect("image", receipt.id, ["ID"]);
   await engine.assertPinned();
   return tagged === undefined && exact === undefined ? undefined : { id: receipt.id, reason: "removal-unverified" };
 }

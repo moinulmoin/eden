@@ -45,7 +45,7 @@ export async function observeWriters(docker, name, record, details) {
     for (const ref of ids) {
       assert.ok(/^[a-f0-9]{64}$/u.test(ref), "The writer inventory did not return a full identity.");
       const [id, running, restarting, restart] = JSON.parse(await docker(["container", "inspect", "--format",
-        "[{{json .Id}},{{json .State.Running}},{{json .State.Restarting}},{{json .HostConfig.RestartPolicy.Name}}]", ref]));
+        "[{{json .ID}},{{json .State.Running}},{{json .State.Restarting}},{{json .HostConfig.RestartPolicy.Name}}]", ref]));
       assert.ok(id === ref, "The writer inspection changed identity.");
       writers.push({ id, role, running, restarting, restart });
     }

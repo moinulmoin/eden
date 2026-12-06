@@ -54,7 +54,7 @@ else if(a[3]==='inspect'){
 const item=c.containers[ref]??c.item,f=a.indexOf('--format');
 if(f<0)console.log(JSON.stringify([item]));else if(a[f+1]==='{{json .}}')console.log(JSON.stringify(item));else{
 const fields=[...a[f+1].matchAll(/{{json \\.([^}]+)}}/g)].map(x=>x[1]);
-console.log(JSON.stringify(fields.map(p=>p.split('.').reduce((v,k)=>v?.[k],item))))}
+console.log(JSON.stringify(fields.map(p=>p.split('.').map((k)=>k==='ID'?'Id':k==='NanoCPUs'?'NanoCpus':k).reduce((v,k)=>v?.[k],item))))}
 }else if(op==='build'){const b=fs.readFileSync(0);fs.writeFileSync(${JSON.stringify(buildReceived)},JSON.stringify({args:raw,host:process.env.DOCKER_HOST??null}));fs.writeFileSync(${JSON.stringify(received)},createHash('sha256').update(b).digest('hex'));if(c.buildExit){process.stderr.write(c.buildStderr??"");process.exitCode=c.buildExit}else console.log(c.imageId)}
 else if(op==='create'){fs.writeFileSync(${JSON.stringify(createReceived)},JSON.stringify(a.slice(2)));console.log(c.item.Id)}
 else if(op==='rm'){if(!(c.missing??[]).includes(ref))delete c.containers[ref];else{process.stderr.write('Error: No such container: '+ref+'\\n');process.exitCode=1}}

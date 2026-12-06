@@ -178,7 +178,7 @@ function fakeEngine(socket: string, brokerPath: string) {
   const find = (kind: keyof typeof objects, reference: string) => [...objects[kind].values()].find((item) => item.Id === reference || item.Name?.replace(/^\//u, "") === reference || item.tag === reference);
   objects.image.set(IMAGE, { Id: IMAGE, RepoTags: null, RepoDigests: null, Os: "linux", Architecture: "amd64", Config: {
     Env: Object.entries(BASE_ENV).map(([key, value]) => `${key}=${value}`), Labels: { "eden.eve.generation": GENERATION },
-    Entrypoint: SERVICE_ENTRY, Cmd: null, User: "", WorkingDir: "/app", Volumes: {}, ExposedPorts: {},
+    Entrypoint: SERVICE_ENTRY, Cmd: null, User: "", WorkingDir: "/app",
   } });
   const engine: DockerEngine = {
     id: ENGINE, socket, async assertPinned() {},
@@ -296,7 +296,7 @@ function fakeEngine(socket: string, brokerPath: string) {
     objects.image.set(id, { Id: id, tag: spec.name, RepoTags: [`${spec.name}:latest`], RepoDigests: [], Os: "linux", Architecture: "amd64", Config: {
       Env: Object.entries(environment).map(([key, value]) => `${key}=${value}`), Labels: spec.labels,
       Entrypoint: worker ? ["/opt/eden-sandbox/worker-init"] : proxy ? ["node", "/opt/eden-egress/proxy.mjs"] : BROKER_ENTRY, Cmd: worker ? ["none"] : null,
-      User: worker || proxy ? "1000:1000" : "", WorkingDir: worker ? "/workspace" : "", Volumes: {}, ExposedPorts: {},
+      User: worker || proxy ? "1000:1000" : "", WorkingDir: worker ? "/workspace" : "",
     } });
     return { version: 1, spec, specDigest: sandboxSpecDigest(spec), id, os: "linux", architecture: "amd64", envNames: Object.keys(environment).sort() };
   }

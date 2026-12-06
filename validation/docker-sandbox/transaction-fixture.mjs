@@ -152,7 +152,7 @@ export async function nodePlatformImages(docker, architecture) {
 
 export function absenceArgs(kind, ref) {
   assert.ok(["container", "volume", "network", "image"].includes(kind));
-  return [kind, "inspect", "--format", kind === "volume" ? "{{json .Name}}" : "{{json .Id}}", ref];
+  return [kind, "inspect", "--format", kind === "volume" ? "{{json .Name}}" : "{{json .ID}}", ref];
 }
 
 export function inspectAbsent(result, kind, reference) {

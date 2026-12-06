@@ -18,7 +18,7 @@ import {
   createSandboxJournal, MAX_SANDBOX_EVIDENCE_BYTES, readSandboxEvidence, sandboxEvidence, sandboxGenerationWriter, sandboxJournalEntries, syncSandboxDirectory,
 } from "./eve-docker-sandbox-journal.js";
 import {
-  buildSandboxImage, inspectSandboxImage, retireSandboxImage, sandboxBrokerSpec,
+  SANDBOX_ID_FIELD, buildSandboxImage, inspectSandboxImage, retireSandboxImage, sandboxBrokerSpec,
   sandboxImageSpecs, sandboxNetworkSpec, sandboxOfflineHelperSpec,
   sandboxProxySpec, sandboxResourceOperations, sandboxServiceSpec, sandboxVolumeSpec,
   sandboxReservationSpec, sandboxGatewayHelperSpec, sandboxSpecDigest, inspectSandboxSession, stopSandboxWorker, removeSandboxWorker, removeSandboxWorkspace,
@@ -208,8 +208,8 @@ export async function checkSandboxPreparations(input: {
       ["disposable-network", "postgres-sidecar", "boot-bootstrap", "runtime-boot", "port-allocation-network", "port-allocation",
         "connectivity-network", "connectivity", "migration-network", "migration"]);
     for (const probe of probes) {
-      if (await engine.inspect(probe.kind, probe.name, ["Id"]) !== undefined ||
-        (probe.id !== undefined && await engine.inspect(probe.kind, probe.id, ["Id"]) !== undefined)) interrupted(request);
+      if (await engine.inspect(probe.kind, probe.name, [SANDBOX_ID_FIELD[probe.kind]]) !== undefined ||
+        (probe.id !== undefined && await engine.inspect(probe.kind, probe.id, [SANDBOX_ID_FIELD[probe.kind]]) !== undefined)) interrupted(request);
     }
     const packagingIntent = await readSandboxEvidence(layout, root, "packaging-container-intent.json");
     const packagingCreated = await readSandboxEvidence(layout, root, "packaging-container-created.json");
@@ -221,8 +221,8 @@ export async function checkSandboxPreparations(input: {
           packagingCreated.status !== "created" || typeof packagingCreated.id !== "string" || !/^[a-f0-9]{64}$/u.test(packagingCreated.id)))) {
         unproven("A preparation packaging container has disputed receipt references.");
       }
-      if (await engine.inspect("container", packagingIntent.name, ["Id"]) !== undefined ||
-        (packagingCreated !== undefined && await engine.inspect("container", String(packagingCreated.id), ["Id"]) !== undefined)) interrupted(request);
+      if (await engine.inspect("container", packagingIntent.name, ["ID"]) !== undefined ||
+        (packagingCreated !== undefined && await engine.inspect("container", String(packagingCreated.id), ["ID"]) !== undefined)) interrupted(request);
     }
     const imageIntent = await readSandboxEvidence(layout, root, "broker-image-intent.json");
     const imageProof = await readSandboxEvidence(layout, root, "broker-image-verified.json");
@@ -234,7 +234,7 @@ export async function checkSandboxPreparations(input: {
         (image !== undefined && (imageProof?.status !== "verified" || !isDeepStrictEqual(image.spec, spec)))) {
         unproven("The preparation image has no exact supported build intent.");
       }
-      if (image === undefined && await engine.inspect("image", spec.name, ["Id"]) !== undefined) interrupted(request);
+      if (image === undefined && await engine.inspect("image", spec.name, ["ID"]) !== undefined) interrupted(request);
     } else if (image !== undefined) unproven("The preparation image receipt has no build intent.");
     if (image !== undefined) result.identity = image.spec.identity;
     const receipts: SandboxResourceReceipt[] = [];
@@ -245,7 +245,7 @@ export async function checkSandboxPreparations(input: {
       const kind = key === "disk-helper" ? "container" as const : "volume" as const;
       if (planned === undefined) {
         if (created !== undefined) unproven("A preparation object receipt has no creation intent.");
-        if (await engine.inspect(kind, name, [kind === "volume" ? "Name" : "Id"]) !== undefined) interrupted(request);
+        if (await engine.inspect(kind, name, [SANDBOX_ID_FIELD[kind]]) !== undefined) interrupted(request);
         continue;
       }
       const spec = validateSandboxResourceSpec(planned.spec);
@@ -258,7 +258,7 @@ export async function checkSandboxPreparations(input: {
         unproven("A preparation object has disputed image or scratch-volume lineage.");
       }
       if (created === undefined) {
-        if (await engine.inspect(kind, name, [kind === "volume" ? "Name" : "Id"]) !== undefined) interrupted(request);
+        if (await engine.inspect(kind, name, [SANDBOX_ID_FIELD[kind]]) !== undefined) interrupted(request);
         continue;
       }
       const receipt = validateSandboxResourceReceipt(created.receipt);
@@ -726,7 +726,7 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
 
 async function runtimeImageInput(engine: DockerEngine, identity: DockerIdentity, release: string, imageId: string, generationId: string): Promise<SandboxContainerInput> {
   const image = await engine.inspect<[string, string, string, Record<string, string> | null]>("image", imageId,
-    ["Id", "Os", "Architecture", "Config.Labels"]);
+    ["ID", "Os", "Architecture", "Config.Labels"]);
   if (image?.[0] !== imageId || image[1] !== "linux" || image[2] !== "amd64" || image[3]?.["eden.eve.generation"] !== generationId) {
     unproven("The retained Eve runtime does not prove its exact Linux/amd64 image identity.");
   }
@@ -741,7 +741,7 @@ async function runtimeImageInput(engine: DockerEngine, identity: DockerIdentity,
 
 async function reserveSandbox(ctx: JournalContext, intent: SandboxIntent, image: SandboxContainerInput): Promise<SandboxResourceReceipt> {
   const spec = sandboxReservationSpec({ ...image, reservationNonce: intent.reservationNonce });
-  if (await ctx.engine.inspect("container", spec.name, ["Id"]) !== undefined) {
+  if (await ctx.engine.inspect("container", spec.name, ["ID"]) !== undefined) {
     await sandboxEvidence(ctx.writer, "aborted", { status: "reservation-refused" });
     throw dockerFailure("EVE_DEPLOY_BUSY", "A daemon-wide reservation already owns this Docker selector.",
       `Resolve the exact recorded reservation without stealing it, then run ${sandboxDestroyCommand(ctx.request)} after checking ownership and the local lock.`);
@@ -826,7 +826,7 @@ async function quiescePredecessor(ctx: JournalContext, previous: SandboxRecord):
 
 async function probeAbsence(engine: DockerEngine, record: SandboxRecord): Promise<void> {
   for (const { kind, name, id } of await dockerApplyProbeReferences(record)) {
-    if (await engine.inspect(kind, name, ["Id"]) !== undefined || (id !== undefined && await engine.inspect(kind, id, ["Id"]) !== undefined)) {
+    if (await engine.inspect(kind, name, [SANDBOX_ID_FIELD[kind]]) !== undefined || (id !== undefined && await engine.inspect(kind, id, [SANDBOX_ID_FIELD[kind]]) !== undefined)) {
       unproven("A recorded Postgres connectivity or migration probe remains present.");
     }
   }
@@ -946,7 +946,7 @@ async function fixedResources(ctx: JournalContext, history: SandboxHistory): Pro
       const receipt = record.resources[role as SandboxFixedRole];
       if (receipt === undefined) {
         const existing = selected.get(`${plan.kind}:${plan.name}`);
-        if (existing === undefined && await ctx.engine.inspect(plan.kind, plan.name, [plan.kind === "volume" ? "Name" : "Id"]) !== undefined) {
+        if (existing === undefined && await ctx.engine.inspect(plan.kind, plan.name, [SANDBOX_ID_FIELD[plan.kind]]) !== undefined) {
           unproven("A planned sandbox object exists without a full local creation receipt.");
         }
         continue;
@@ -962,7 +962,7 @@ async function fixedResources(ctx: JournalContext, history: SandboxHistory): Pro
       selected.set(key, receipt);
     }
     if (record.service !== undefined) selected.set(`container:${record.service.spec.name}`, record.service);
-    else if (await ctx.engine.inspect("container", record.intent.containerName, ["Id"]) !== undefined) {
+    else if (await ctx.engine.inspect("container", record.intent.containerName, ["ID"]) !== undefined) {
       unproven("An Eve service exists without a full local creation receipt.");
     }
     for (const key of ["capacity-volume", "capacity-helper", "ledger-reader", "ledger-empty-reader", "gateway-0", "gateway-1"]) {
@@ -978,7 +978,7 @@ async function fixedResources(ctx: JournalContext, history: SandboxHistory): Pro
         } else selected.set(`${receipt.spec.kind}:${receipt.spec.name}`, receipt);
       } else if (planned !== undefined) {
         const spec = validateSandboxResourceSpec(planned.spec);
-        if (await ctx.engine.inspect(spec.kind, spec.name, [spec.kind === "volume" ? "Name" : "Id"]) !== undefined) {
+        if (await ctx.engine.inspect(spec.kind, spec.name, [SANDBOX_ID_FIELD[spec.kind]]) !== undefined) {
           unproven("An auxiliary sandbox object has no full creation receipt.");
         }
       }
@@ -1154,7 +1154,7 @@ async function destroySandboxTransaction(input: {
   const image = await runtimeImageInput(engine, identity, nonce(), current.intent.imageId, current.intent.generationId);
   const reservationNonce = nonce();
   const reservationSpec = sandboxReservationSpec({ ...image, reservationNonce });
-  if (await engine.inspect("container", reservationSpec.name, ["Id"]) !== undefined) throw dockerFailure("EVE_DEPLOY_BUSY", "The sandbox target has an existing daemon reservation.",
+  if (await engine.inspect("container", reservationSpec.name, ["ID"]) !== undefined) throw dockerFailure("EVE_DEPLOY_BUSY", "The sandbox target has an existing daemon reservation.",
     `Resolve its exact evidence without stealing it, then run ${sandboxDestroyCommand(request)}.`);
   let root: string;
   let writer: EveGenerationStateWriter;

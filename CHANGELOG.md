@@ -119,7 +119,11 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   keys that are not Go fields (`Id`, `NanoCpus`, `CpuCfsQuota`), so the
   verification fell back to the raw document, where the daemon's omitted
   zero-valued keys are errors, and the capability check failed outright.
-  Every internal Docker deploy and preflight therefore refused.
+  Every internal Docker deploy and preflight therefore refused. The image,
+  network and remaining container templates named the JSON key `Id` as well,
+  which sent them to the raw document, where an image's omitted `Volumes`
+  and `ExposedPorts` are errors. Every internal inspect template now names
+  Go fields.
 - Read a reservation's forwarded proxy entries as the Docker CLI writes them.
   `--env NAME` for an unset variable stays a bare `NAME`, which the internal
   verification took for a forwarded value. Prove an absent image by the
