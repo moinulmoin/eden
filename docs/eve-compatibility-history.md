@@ -23,7 +23,19 @@ The [Postgres gate and both Eden fixtures](https://github.com/moinulmoin/eden/ac
 and the [socket-free sandbox build](https://github.com/moinulmoin/eden/actions/runs/48106593704)
 passed.
 
-Cloudflare live check: not run. The Mac's Docker engine was unavailable.
+The Cloudflare live check passed 17 of 18 steps on
+[`68f735c8`](https://github.com/moinulmoin/eden/commit/68f735c81052b79d16bf8cbaf04d5396d2fa998f).
+It ran from 16:48 to 17:08 UTC on `eden-live-20261208-4ce6fd1f`, upgrading
+Eve `0.91.0` to `1.10.0` with workspace Cloudflare World `0.17.1`.
+Preflight passed all 14 checks. The same-Eve update deleted the superseded
+image. A session kept its history and file through the upgrade and sleep,
+and a fresh `1.10.0` session ran bash.
+
+`eden destroy` passed, but the final readback failed: the public health URL
+returned HTTP 200 instead of 404. The same check found no Worker, Worker
+secrets, or Container application, and no registry objects beyond the 15
+destroy reported it could not delete. A read-only repeat of the public
+health request returned HTTP 404 at 17:09:18 UTC. The live run remains failed.
 
 ## Eve 1.9.0 and Postgres World 5.5.3 checks (2026-12-05)
 
