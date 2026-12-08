@@ -1,5 +1,59 @@
 # Eve compatibility history
 
+## cf 1.0.0-rc.9 command audit (2026-12-08)
+
+Read the [rc.7](https://github.com/cloudflare/cf/releases/tag/cf%401.0.0-rc.7),
+[rc.8](https://github.com/cloudflare/cf/releases/tag/cf%401.0.0-rc.8), and
+[rc.9](https://github.com/cloudflare/cf/releases/tag/cf%401.0.0-rc.9) release
+notes. The generated API command renames do not affect Eden's commands.
+Eden does not run `cf init`, `cf migrate`, or `cf self-update` (formerly
+`cf update`). Eden publishes Build Output with `--prebuilt`, so the new
+OpenNext source-build refusal does not apply. Eden does not pass `--force`
+to deploy, so it does not bypass the new active-traffic-split approval.
+
+The audit used Node `24.22.3` on macOS, with `CLOUDFLARE_API_TOKEN` unset.
+`cf auth whoami --profile default` returned the saved OAuth login for
+`moinulislammoin2019@gmail.com`, `authenticated: true`, `tokenValid: true`,
+and exactly one account with a string `id`. Eden's own runner returned the
+same fields. Its loopback token capture also worked with rc.9: a read of
+the account's Workers subdomain through Eden's API reader returned HTTP 200
+and a string `result.subdomain`. No token was printed or written.
+
+Read `packages/cli/src` and `validation/` for every `cf` invocation. Every
+command and flag below was present in rc.9 help. Commands that change
+resources were also run with `--dry-run`, using dummy values and Eden's
+generated Build Output, not with a real mutation during this audit.
+
+| Command and arguments Eden sends | Output Eden consumes | Audit result |
+| --- | --- | --- |
+| `auth whoami` | JSON `authenticated`, `tokenValid`, `accounts[].id`; exit 0 does not prove a login | Real OAuth call passed |
+| `auth whoami` against Eden's loopback API | A GET of `/accounts`, `/memberships`, or `/user`, a bearer header, and user agent `cf-cli/1.0.0-rc.9`; no stdout fields | Real OAuth API read passed |
+| `containers push --tag <local-image>` | Exit code; stderr `-25299`, `already exists in the keychain`, `Login failed with code: <n>`, `Docker command exited with code: <n>` | Dry run passed; login and Docker failure strings remain in rc.9 code |
+| `workers secrets bulk-edit --worker <name> --secrets @secrets.json` | Exit code; JSON file maps names to `{ type: "secret_text", text }` | Dry run passed |
+| `deploy --prebuilt`, optionally `--secrets-file secrets.json` | Exit code; stderr `application settings were not fully applied`; no stdout fields | Both dry runs passed; failure string remains in rc.9 code |
+| `containers applications create --body <json>` | Exit code only; body has `name`, `scheduling_policy: "durable_object"`, `durable_objects.namespace_id` | Dry run passed |
+| `workers triggers deploy --prebuilt` | Exit code only | Dry run passed |
+| `containers registries credentials generate registry.cloudflare.com --permissions push --permissions pull --expiration-minutes 5` | JSON `account_id`, `registry_host`, `username`, `password`; exit code | Dry run passed; live validation uses the real credential |
+| The same credential command with only `--permissions pull` | Same JSON fields; used by live validation | Dry run passed |
+| `workers delete <name> --force` | Exit code; absence is checked through Cloudflare's API after failure | Dry run passed |
+| `containers applications delete <id> --force` | Exit code; absence is checked through Cloudflare's API after failure | Dry run passed |
+| `containers applications list --name <name>` | Exit code and exact `[]` for the live check's absent target | Real read of a random nonexistent name passed |
+
+`cf` runs non-interactively in its own folder, with an empty
+`cloudflare.config.ts`. Eden selects the profile through
+`CLOUDFLARE_AUTH_PROFILE` (default `default`) and pins resource commands with
+`CLOUDFLARE_ACCOUNT_ID`; the Build Output also sets `settings.accountId`.
+`CLOUDFLARE_API_BASE_URL`, `CF_DELEGATION`, `CF_QUIET`, and `NO_COLOR` retain
+their existing use. Loopback capture disables proxies and telemetry.
+Direct Cloudflare API response fields are not `cf` output fields.
+
+The documented operator commands `auth login`, `workers get`,
+`workers deployments list --worker`, `containers images list`, and
+`containers images delete` also passed rc.9 help checks. Real reads of a
+random absent Worker with `workers get` and `workers deployments list`
+both exited 1 with a not-found response. No login, self-update, or deletion
+of an existing resource was run during the command audit.
+
 Dated records of live runs and notes about older Eve versions. Each one
 describes what was true when it was recorded. For what Eden supports today,
 see [Eve compatibility](./eve-compatibility.md).

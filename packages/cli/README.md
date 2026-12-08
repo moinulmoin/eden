@@ -54,7 +54,7 @@ Bun project lockfiles and native Windows are not supported.
 - a sign-in with Cloudflare's `cf` CLI, or `CLOUDFLARE_API_TOKEN` set:
 
   ```sh
-  npx cf@1.0.0-rc.6 auth login
+  npx cf@1.0.0-rc.9 auth login
   ```
 
   A new `cf` login also asks for billing read and write access, which Eden

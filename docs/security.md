@@ -245,7 +245,7 @@ hostile tenants.
 
 ## What Eden can change in your Cloudflare account
 
-Eden acts through your `cf` sign-in (`npx cf@1.0.0-rc.6 auth whoami`), or
+Eden acts through your `cf` sign-in (`npx cf@1.0.0-rc.9 auth whoami`), or
 through `CLOUDFLARE_API_TOKEN` when you set it, and
 never switches accounts silently. For each target it creates one Worker, one
 Container application, its Durable Objects, registry images, and, only when
@@ -309,7 +309,7 @@ Eden does not store or print the credential.
 
 `cf auth login` keeps its login in the operating system's keychain when one
 is available, and in an encrypted file otherwise. Eden reads neither.
-In `cf` `1.0.0-rc.6`, a new login asks for `cf`'s default scopes, which
+In `cf` `1.0.0-rc.9`, a new login asks for `cf`'s default scopes, which
 include `billing:read` and `billing:write`. Eden never uses them: none of
 its own reads calls a billing endpoint, and in the code of `cf`
 `1.0.0-rc.6` none of the `cf` commands below does either. A login made
@@ -346,7 +346,7 @@ which `cf` made the reads. A narrower set of permissions was not tested, and
 no API token was run against this build's own reads.
 
 Without the variable, Eden uses the token of your `cf` login.
-`cf 1.0.0-rc.6` has no command that prints it, so Eden gets it this way:
+`cf 1.0.0-rc.9` has no command that prints it, so Eden gets it this way:
 
 1. Eden opens a listener on `127.0.0.1`, on a port the system picks, before
    it starts `cf`.
@@ -359,7 +359,7 @@ Without the variable, Eden uses the token of your `cf` login.
    (`1.0.0-rc.6`) one `cf auth whoami` sent three such requests, for
    `/accounts`, `/memberships` and `/user`. Eden takes the token from the
    first request that has the random path, is a `GET` of one of those three,
-   and names the pinned `cf` as its user agent (`cf-cli/1.0.0-rc.6`).
+   and names the pinned `cf` as its user agent (`cf-cli/1.0.0-rc.9`).
 4. The listener answers every request `401` itself and sends none of them
    anywhere.
 5. The listener keeps its port until `cf` has exited, also when Eden stops
@@ -422,7 +422,7 @@ account or the token.
 Eden names the `cf` login in every command: the profile in
 `CLOUDFLARE_AUTH_PROFILE`, else `default`. A folder's `cf auth activate`
 binding never chooses another. To check the login Eden reads, add the
-profile: `npx cf@1.0.0-rc.6 auth whoami --profile default`. Eden's
+profile: `npx cf@1.0.0-rc.9 auth whoami --profile default`. Eden's
 remediations print the command with the profile. `CLOUDFLARE_AUTH_USE_KEYRING`
 is passed to `cf`, so `cf` looks for the login where you told it to keep it.
 

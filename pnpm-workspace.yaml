@@ -11,3 +11,4 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - '@cloudflare/workers-types@5.20261006.1'
   - eve@1.7.0
+  - cf@1.0.0-rc.9
