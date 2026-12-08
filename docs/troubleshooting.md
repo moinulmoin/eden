@@ -2098,8 +2098,9 @@ See the [Docker security boundary](./security.md#docker-security-boundary).
 Start or upgrade the selected local Docker engine to version 28 or later and
 retry. Select a local Unix socket, not a remote Docker endpoint. Older Docker
 releases do not guarantee that loopback-published ports are local-only.
-Set Docker to start at login: after a host reboot, the agent can come back
-only once the Docker engine is running.
+Set Docker to start at login and give local Postgres a restart policy
+(`--restart unless-stopped`): after a host reboot, the agent can come back
+only once the engine is running and Postgres is reachable.
 
 ### `EVE_DOCKER_ENGINE_MISMATCH`
 

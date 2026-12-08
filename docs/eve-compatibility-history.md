@@ -19,6 +19,10 @@ and workspace Cloudflare World `0.17.1`. The supported floor and the
 in-development Docker Linux sandbox's reviewed Eve `1.7.0` / World `5.5.2`
 pair did not change.
 
+The [Postgres gate and both Eden fixtures](https://github.com/moinulmoin/eden/actions/runs/48106593550)
+and the [socket-free sandbox build](https://github.com/moinulmoin/eden/actions/runs/48106593704)
+passed.
+
 Cloudflare live check: not run. The Mac's Docker engine was unavailable.
 
 ## Eve 1.9.0 and Postgres World 5.5.3 checks (2026-12-05)

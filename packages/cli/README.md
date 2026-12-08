@@ -168,6 +168,7 @@ loopback port:
 ```sh
 docker run -d --name my-agent-postgres \
   --env-file ~/.config/my-agent/postgres.env \
+  --restart unless-stopped \
   --volume my-agent-pgdata:/var/lib/postgresql/data \
   --publish 127.0.0.1:32797:5432 postgres:16
 ```
@@ -186,7 +187,7 @@ Use a direct, unpooled database URL and verify it from a container, where
 container retried on its own and was ready about a minute after Postgres
 was reachable again at the original address and port.
 Set Docker to start at login: after a host reboot, the agent can come back
-only once the Docker engine is running.
+only once the Docker engine is running and Postgres is reachable.
 
 From the Eve project root, run preflight and deploy with Eden from npm:
 
