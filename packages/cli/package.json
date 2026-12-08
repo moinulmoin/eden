@@ -37,7 +37,7 @@
   ],
   "dependencies": {
     "@moinulmoin/eden-runtime-cloudflare": "0.17.1",
-    "cf": "1.0.0-rc.6"
+    "cf": "1.0.0-rc.9"
   },
   "scripts": {
     "build": "tsc -b",

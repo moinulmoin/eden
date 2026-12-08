@@ -94,7 +94,9 @@ until the checks in steps 1–4 have passed.
    Output folder under the generation's `worker/` folder and runs
    `cf deploy --prebuilt` once, never twice. The Build Output and
    `CLOUDFLARE_ACCOUNT_ID` both name the checked account; `cf` refuses to
-   deploy when they differ. `cf deploy` uploads the Worker
+   deploy when they differ. `cf` builds nothing from project source in this
+   step and refuses to replace an active Worker traffic split without approval.
+   Eden does not force the replacement. `cf deploy` uploads the Worker
    version first, then sets up the Container application, then the
    `workers.dev` route and the schedule. When it exits with an error, Eden
    checks whether the Worker version in service carries this publish's

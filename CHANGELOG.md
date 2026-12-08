@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Pin Cloudflare's `cf` CLI to `1.0.0-rc.9`. Eden still publishes prebuilt
+  Worker artifacts and does not override active traffic splits.
 - Test Eve `1.10.0` with Postgres World `5.5.3` and `just-bash` `3.6.2`
   on the Cloudflare and Docker targets. New Eve channel sessions are
   member-only by default. The in-development Docker Linux sandbox keeps its
