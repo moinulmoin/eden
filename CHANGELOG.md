@@ -2,15 +2,6 @@
 
 ## Unreleased
 
-### Changed
-
-- Pin Cloudflare's `cf` CLI to `1.0.0-rc.9`. Eden still publishes prebuilt
-  Worker artifacts and does not override active traffic splits.
-- Test Eve `1.10.0` with Postgres World `5.5.3` and `just-bash` `3.6.2`
-  on the Cloudflare and Docker targets. New Eve channel sessions are
-  member-only by default. The in-development Docker Linux sandbox keeps its
-  separately reviewed Eve `1.7.0` / Postgres World `5.5.2` pair.
-
 ### Added
 
 The Docker Linux sandbox is in development and is not available in a released Eden yet.
@@ -33,17 +24,33 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   the wait before it can hand out a stale worker.
 - Keep quiet commands connected in the internal Docker Linux sandbox until
   they exit or reach the deadline.
-- On file systems with stable device and inode numbers, Eden refuses to copy
-  the explicit `--env-file` from another included source path on any target.
-- A project file that disappears during a read now reports `SOURCE_RACE`
-  (the `VAL-CROSS-004` check) instead of `ROOT_INVALID`. An explicit env file
-  that disappears during a read reports `EVE_ENV_FILE_RACE` instead of
-  `EVE_ENV_FILE_INVALID`.
-- The Docker update docs now explain what stays and why an Eve upgrade requires new sessions.
-- The Docker quick starts show how to get from a fresh Eve project to a
-  first authenticated chat and keep Postgres reachable on a fixed port.
-  The update docs record a tested same-Eve redeploy that kept a session usable.
-  Set Docker to start at login so the agent can come back after a host reboot.
+
+## 0.17.2 — 2026-12-08
+
+Eve `1.10.0` compatibility, safer env-file handling, and clearer Docker setup.
+
+### Changed
+
+- Eve `1.10.0` is the latest tested version, with Cloudflare World `0.17.2`
+  on Cloudflare, Postgres World `5.5.3` on Docker, and `just-bash` `3.6.2`
+  on both. Eve `1.9.0` is also tested. The minimum supported versions are
+  unchanged. New Eve channel sessions are member-only by default; configure
+  your app's authenticator before the first chat.
+- Cloudflare deployments use `cf` `1.0.0-rc.9`.
+- The Docker guides walk through a fresh project and the first authenticated
+  chat, keep Postgres on a fixed port, and explain what survives an update.
+  A same-Eve redeploy can keep a session usable; an Eve upgrade needs new
+  sessions.
+
+### Fixed
+
+- Refuse to copy the explicit env file through a hard link at another source
+  path when the file system exposes stable device and inode numbers.
+- A project file that disappears during a read reports `SOURCE_RACE` instead
+  of `ROOT_INVALID`. An env file that disappears reports `EVE_ENV_FILE_RACE`
+  instead of `EVE_ENV_FILE_INVALID`.
+- The Cloudflare live check waits up to 60 seconds for the public URL to
+  return 404 after destroy, rather than failing during edge propagation.
 
 ## 0.17.1 — 2026-12-03
 
