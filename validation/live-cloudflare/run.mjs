@@ -632,9 +632,22 @@ async function verifyGone() {
   const problems = [];
   const notes = [];
   if (summary.origin !== null) {
-    const response = await fetch(summary.origin + "/eve/v1/health").then((result) => result.status, (error) => String(error));
-    if (response === 404) notes.push("URL returns 404");
-    else problems.push("URL returned " + response + ", expected 404");
+    const started = Date.now();
+    const deadline = started + 60_000;
+    let status;
+    let failure = "no response";
+    for (let remaining = 60_000; remaining > 0; remaining = deadline - Date.now()) {
+      try {
+        ({ status } = await request("/eve/v1/health", {}, Math.min(5_000, remaining)));
+        if (status === 404) break;
+      } catch (error) {
+        failure = String(error);
+      }
+      const pause = Math.min(3_000, deadline - Date.now());
+      if (pause > 0) await wait(pause);
+    }
+    if (status === 404) notes.push("URL returns 404 after " + seconds(Date.now() - started) + " s");
+    else problems.push("URL returned " + (status ?? failure) + ", expected 404 within 60 s");
   }
   if (
     await workerAbsent("/workers/scripts/" + target + "/deployments") &&

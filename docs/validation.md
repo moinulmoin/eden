@@ -192,9 +192,10 @@ What it does, in order:
 9. Sends no requests for longer than the idle window, then sends one. The
    server process must be younger than the wait, and the file must still be
    there.
-10. Runs `eden destroy`, confirms the URL returns 404 if one was recorded,
-    and checks that no Worker, secret, or Container application for the
-    target remains. It reads the registry's catalog, which also shows
+10. Runs `eden destroy` and waits up to 60 seconds for the public URL to
+    return 404, if one was recorded. It reports how long that took and checks
+    once that no Worker, secret, or Container application for the target
+    remains. It reads the registry's catalog, which also shows
     manifests that have no tag. It uses a pull-only credential and checks it
     against the account the deploy result named, if one was recorded. It
     starts just before the target's repositories and reads pages of 25
