@@ -1,5 +1,58 @@
 # Eve compatibility history
 
+## Eden 0.17.2 release checks (2026-12-08)
+
+One run of `pnpm run check:live -- --env-file ~/.config/eden/eve-compat.env`
+passed **18 of 18 steps**, exit 0, on final release code commit
+`a6cf8cc3094c067464e4ccaf52a94834eb8af1f9`. It started at
+`2026-12-08T20:09:11.976Z` and finished at `2026-12-08T20:25:25.406Z`
+(16 minutes 13.430 seconds). The target was `eden-live-20261208-6e50a297`.
+
+The run used macOS, Node `24.22.3`, pnpm `11.21.0`, Docker `29.8.2`, and
+`cf` `1.0.0-rc.9`. `cf auth whoami` confirmed the maintainer's OAuth login;
+`CLOUDFLARE_API_TOKEN` was unset and Eden telemetry was off. No other live
+check was running. The internal disk had 19 GiB free (20,368,528 KiB) at
+launch and 21 GiB at exit. The run started on Eve `0.91.0`, upgraded to
+`1.10.0`, and used Cloudflare World `0.17.2` packed from this workspace
+with `just-bash` `3.6.2`.
+
+| Step | Seconds | Result |
+| --- | ---: | --- |
+| Build the local CLI | 2.1 | Passed |
+| Create a fresh Eve 0.91.0 project | 26.7 | Passed |
+| Preflight | 105.9 | 14 checks passed, no warnings |
+| Fresh deploy, with cf interrupted after upload | 198.6 | cf exited 1 after 6 injected refused version reads; Eden finished with `containers applications create` and `workers triggers deploy`, both exit 0 |
+| Unauthenticated session | 0.2 | HTTP 401 |
+| Public workflow queue routes | 0.4 | Both POST routes returned HTTP 404 with the bearer token |
+| Session runs bash and writes a file | 5.8 | Passed |
+| Same-Eve update | 109.5 | Passed; `EVE_UPDATE_IN_FLIGHT`; superseded image deleted by tag |
+| Same session after update | 5.6 | Earlier turn and file intact |
+| New session after update | 4.4 | Bash ran on Eve 0.91.0 |
+| Upgrade project to Eve 1.10.0 | 2.1 | Passed |
+| Eve-upgrade deploy | 206.0 | Passed; `EVE_UPDATE_IN_FLIGHT` |
+| Same session after upgrade | 16.1 | Earlier turns and file intact |
+| New session on Eve 1.10.0 | 6.6 | Bash ran |
+| No queueAuthMode warning | 7.1 | Passed |
+| Sleep and wake | 189.4 | 165 s idle with a 90 s window; health after wake in 8.3 s; server restarted; session and file intact |
+| Destroy | 42.6 | Passed; 15 registry objects reported as kept |
+| Verify cleanup | 39.5 | Public URL returned 404 after 0.2 s; no Worker, secrets, or Container application; only the 15 reported objects remained in the registry listing |
+
+The 15 objects were 12 `refused-snapshot` objects and 3
+`refused-singleton-artifact` objects: 8 tags and 7 digests in total. None
+were `accepted-still-listed`, and no unexpected registry entries remained.
+The harness removed its temporary project. No local container, image,
+network, or volume matched the target name afterward. The run was not repeated.
+
+[Docker live validation 48150402226](https://github.com/moinulmoin/eden/actions/runs/48150402226)
+passed on the same release code commit. It was dispatched from `main` with
+`ref=a6cf8cc3094c067464e4ccaf52a94834eb8af1f9`; the install/build log printed
+that exact checkout SHA. The latest fixture passed all 17 steps and cleanup.
+The separate real-engine suite passed all seven cases in 1,314.88 seconds:
+ownership refusal and repeated destroy, database environment isolation,
+foreign packaging receipts, changed volume birth, changed env file and
+failed readiness, interrupted create, and interrupted update. The job ran
+from `20:09:12Z` to `20:35:22Z`. It was not repeated.
+
 ## cf 1.0.0-rc.9 live check (2026-12-08)
 
 One run of `pnpm run check:live -- --env-file ~/.config/eden/eve-compat.env`
