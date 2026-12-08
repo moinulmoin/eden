@@ -3,3 +3,5 @@ ignoredOptionalDependencies:
   - node-liblzma
 allowBuilds:
   cbor-extract: false
+minimumReleaseAgeExclude:
+  - eve@1.10.0

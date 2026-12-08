@@ -22,18 +22,24 @@ for what happens to running sessions.
 | Eve | Postgres World | Cloudflare World | Tested |
 | --- | --- | --- | --- |
 | `0.91.0`, the oldest supported | `@workflow/world-postgres` `5.0.5` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
-| `1.9.0`, the latest tested | `@workflow/world-postgres` `5.5.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
-| `1.8.0`, accepted between the endpoints | `@workflow/world-postgres` `5.5.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Local production build and preflight version/pairing tests; not a separate CI or live fixture |
+| `1.10.0`, the latest tested | `@workflow/world-postgres` `5.5.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
+| `1.8.0` and `1.9.0`, accepted between the endpoints | `@workflow/world-postgres` `5.5.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Preflight version/pairing tests; not separate CI fixtures |
 
 Versions between the floor and latest, such as `1.5.0`, are still accepted by
 `eden preflight` and `eden deploy`, but the gate no longer tests them.
-Eve `1.8.0` and `1.9.0` bundle Workflow core `5.9.0` and
+Eve `1.8.0`, `1.9.0`, and `1.10.0` bundle Workflow core `5.9.0` and
 `@workflow/world` `5.4.2`. Postgres World `5.5.3` uses that same World
 version and reports lost database connections as retryable transport errors.
-Workflow `5.9.0` improves replay memory and transient-error handling. Eve
-reduces per-step copying and sandbox skill I/O; `1.9.0` also avoids loading
-the Vercel CLI credential reader on cold starts. The production start
-supervisor and compiled manifest schema are unchanged from `1.7.0`.
+
+Eve `1.10.0` limits channel sessions to their members by default. If an
+authenticated teammate or service needs to use another caller's session,
+configure [`sessionAccess`](./security.md#what-is-public) in Eve. Sessions
+created before `1.10.0` keep the old access rules. For local durable sessions,
+use `eve build` and `eve start`, then
+`eve remote connect --url <url> --session <id>`. `eve dev` uses memory and no
+longer takes `--resume`.
+Eve also adds opt-in Python and JavaScript commands to `JustBashSandbox`.
+Eden's sandbox setup does not change.
 
 For databases created before Postgres World `5.0`, upstream requires
 `bootstrap` before upgrading so migration `0034` runs. `eden deploy` already
@@ -74,7 +80,7 @@ From `1.0.0-rc.6`, Eve refuses to start a session unless the World creates the
 session's run and its start hook together. Older Worlds fail every new session
 with HTTP 500, so preflight stops them with `EVE_WORLD_PAIRING`.
 
-New Eve `1.9.0` projects pin `engines.node` to `26.x`. Eden builds and runs
+New Eve `1.10.0` projects pin `engines.node` to `26.x`. Eden builds and runs
 every project on Node.js `24.17.0`, which Eve still supports, so the pin needs
 no change.
 
