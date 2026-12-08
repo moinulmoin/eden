@@ -4,6 +4,23 @@ Dated records of live runs and notes about older Eve versions. Each one
 describes what was true when it was recorded. For what Eden supports today,
 see [Eve compatibility](./eve-compatibility.md).
 
+## Eve 1.10.0 compatibility checks (2026-12-08)
+
+A fresh copy of the latest fixture with Eve `1.10.0`, Postgres World `5.5.3`,
+and `just-bash` `3.6.2` passed frozen install, typecheck, production build,
+and `node --check .output/server/index.mjs`. The build emitted compiled
+manifest version `57` with JustBash and the Postgres World. A separate
+`eve init --non-interactive` scaffold generated a dependency on Eve `^1.10.0`
+and a Node `26.x` pin.
+
+Eve still bundles Workflow core `5.9.0` and `@workflow/world` `5.4.2`.
+The CLI's preflight tests accepted Eve `1.10.0` with Postgres World `5.5.3`
+and workspace Cloudflare World `0.17.1`. The supported floor and the
+in-development Docker Linux sandbox's reviewed Eve `1.7.0` / World `5.5.2`
+pair did not change.
+
+Cloudflare live check: not run. The Mac's Docker engine was unavailable.
+
 ## Eve 1.9.0 and Postgres World 5.5.3 checks (2026-12-05)
 
 `pnpm run check:live -- --env-file <file>` passed all 18 steps on

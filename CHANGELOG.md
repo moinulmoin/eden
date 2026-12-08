@@ -4,10 +4,10 @@
 
 ### Changed
 
-- Test Eve `1.9.0` with Postgres World `5.5.3` and `just-bash` `3.6.2`
-  on the Cloudflare and Docker targets. Eve `1.8.0` is also accepted;
-  the gate still tests only the floor and latest. The in-development Docker
-  Linux sandbox keeps its separately reviewed `1.7.0` / `5.5.2` pair.
+- Test Eve `1.10.0` with Postgres World `5.5.3` and `just-bash` `3.6.2`
+  on the Cloudflare and Docker targets. New Eve channel sessions are
+  member-only by default. The in-development Docker Linux sandbox keeps its
+  separately reviewed Eve `1.7.0` / Postgres World `5.5.2` pair.
 
 ### Added
 
@@ -41,6 +41,7 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - The Docker quick starts show how to get from a fresh Eve project to a
   first authenticated chat and keep Postgres reachable on a fixed port.
   The update docs record a tested same-Eve redeploy that kept a session usable.
+  Set Docker to start at login so the agent can come back after a host reboot.
 
 ## 0.17.1 — 2026-12-03
 

@@ -86,6 +86,12 @@ Vercel and localhost do not grant access on Cloudflare; replace the placeholder 
 [Eve authenticator](https://eve.dev/docs/guides/auth-and-route-protection)
 before you deploy.
 
+Eve `1.10.0` also restricts new channel sessions to their members. An
+authenticated caller outside the session normally gets the same response as
+for a missing session. Use Eve's `eveChannel({ sessionAccess })` to grant
+access when collaborators or services need it. Sessions created before
+`1.10.0` keep the old behavior until they expire.
+
 Any request wakes the container and restarts its idle timer (one hour by
 default), even one your authenticator rejects, because only Eve knows who is
 allowed in. Someone who finds the URL can therefore keep the container

@@ -607,8 +607,9 @@ Postgres-World sessions; read
 [session_stranded](#old-sessions-return-session_stranded-after-an-eve-upgrade)
 before upgrading.
 
-The latest tested pair is Eve `1.9.0` with Postgres World `5.5.3`.
-Eve `1.8.0` is also accepted; the CI gate tests only the floor and latest.
+The latest tested pair is Eve `1.10.0` with Postgres World `5.5.3`.
+Eve `1.8.0` and `1.9.0` are still accepted; the CI gate tests only the floor
+and latest.
 
 Existing older deployments keep running, and `eden destroy` still works.
 To redeploy the older project unchanged, use
@@ -1489,8 +1490,8 @@ transaction-mode pooled URL breaks live session streaming.
 This check runs after the packaging build and before the runtime boot check.
 It checks the two known durable Worlds. Match the World's `@workflow/core`
 or `@workflow/world` dependency to Eve's `@workflow/core` major and, if both
-declare one, prerelease family. For Eve `1.9.0` (and `1.8.0`), which bundles
-`@workflow/core` `5.9.0` and `@workflow/world` `5.4.2`, use
+declare one, prerelease family. For Eve `1.10.0`, `1.9.0`, and `1.8.0`, which
+bundle `@workflow/core` `5.9.0` and `@workflow/world` `5.4.2`, use
 `@workflow/world-postgres@5.5.3`; for Eve `0.91.0`, which bundles
 `@workflow/world` `5.0.5`, it is `@workflow/world-postgres@5.0.5`.
 
@@ -2097,6 +2098,8 @@ See the [Docker security boundary](./security.md#docker-security-boundary).
 Start or upgrade the selected local Docker engine to version 28 or later and
 retry. Select a local Unix socket, not a remote Docker endpoint. Older Docker
 releases do not guarantee that loopback-published ports are local-only.
+Set Docker to start at login: after a host reboot, the agent can come back
+only once the Docker engine is running.
 
 ### `EVE_DOCKER_ENGINE_MISMATCH`
 
