@@ -31,11 +31,11 @@ Eve `1.10.0` compatibility, safer env-file handling, and clearer Docker setup.
 
 ### Changed
 
-- Eve `1.10.0` with Postgres World `5.5.3` and `just-bash` `3.6.2` is the
-  latest tested combination on Cloudflare and Docker. Eve `1.9.0` is also
-  tested. The minimum supported versions are unchanged. New Eve channel
-  sessions are member-only by default; configure your app's authenticator
-  before the first chat.
+- Eve `1.10.0` is the latest tested version, with Cloudflare World `0.17.2`
+  on Cloudflare, Postgres World `5.5.3` on Docker, and `just-bash` `3.6.2`
+  on both. Eve `1.9.0` is also tested. The minimum supported versions are
+  unchanged. New Eve channel sessions are member-only by default; configure
+  your app's authenticator before the first chat.
 - Cloudflare deployments use `cf` `1.0.0-rc.9`.
 - The Docker guides walk through a fresh project and the first authenticated
   chat, keep Postgres on a fixed port, and explain what survives an update.
