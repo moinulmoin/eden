@@ -531,6 +531,10 @@ The remediation is to deploy under a different `--name`, or to remove the
 conflicting Worker and Container yourself. Eden never adopts or replaces
 resources it cannot prove it created.
 
+An active Worker traffic split also prevents Eden from proving ownership.
+If it is present during preflight, Eden stops here before `cf deploy` runs.
+See [Active Worker traffic splits](#active-worker-traffic-splits) before retrying.
+
 **A local record matches but the remote state does not:**
 
 > The exact Worker or Container target exists, and although a local Eden
@@ -902,9 +906,6 @@ push to Cloudflare's registry. The code of `1.0.0-rc.6` has the same
 messages.
 
 The publish is one `cf deploy --prebuilt`, which Eden never runs twice.
-`cf` `1.0.0-rc.9` refuses a non-interactive deploy that would replace an
-active Worker traffic split. Eden does not pass `--force`. Finish the rollout
-in the Cloudflare dashboard, then run `eden deploy` with the same selectors.
 `cf deploy` uploads the Worker version first, then sets up the Container
 application, then the `workers.dev` route and the schedule. When it exits
 with an error, Eden checks whether the Worker version in service carries
@@ -952,6 +953,17 @@ ten of them. Taking the token of the `cf` login counts against the same
 deadline. Once the deadline has passed Eden starts no other command, and
 the message is `The publish was not finished and checked within its 15
 minutes.` Run `eden deploy` again with the same selectors.
+
+#### Active Worker traffic splits
+
+`cf` `1.0.0-rc.9` refuses a non-interactive deploy that would replace an
+active Worker traffic split. Eden does not pass `--force`. In the Cloudflare
+dashboard, restore a release recorded by this project's Eden deployment
+history to 100% of traffic, then run `eden deploy` with the same selectors.
+A release outside those records still fails
+[`VAL-CLI-007-TARGET-CONFLICT`](#val-cli-007-target-conflict--the-target-exists-and-eden-cannot-prove-it-owns-it).
+If the split is already present during preflight, Eden stops at that check
+before it runs `cf deploy`.
 
 ### `EVE_IMAGE_IDENTITY_MISMATCH`
 
