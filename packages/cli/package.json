@@ -1,6 +1,6 @@
 {
   "name": "@moinulmoin/eden",
-  "version": "0.17.1",
+  "version": "0.17.2",
   "description": "Deploy existing Eve projects to your own Cloudflare account or Docker host.",
   "keywords": [
     "ai",
@@ -36,7 +36,7 @@
     "NOTICE"
   ],
   "dependencies": {
-    "@moinulmoin/eden-runtime-cloudflare": "0.17.1",
+    "@moinulmoin/eden-runtime-cloudflare": "0.17.2",
     "cf": "1.0.0-rc.9"
   },
   "scripts": {
