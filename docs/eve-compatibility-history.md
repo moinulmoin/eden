@@ -1,5 +1,45 @@
 # Eve compatibility history
 
+## cf 1.0.0-rc.9 live check (2026-12-08)
+
+One run of `pnpm run check:live -- --env-file ~/.config/eden/eve-compat.env`
+passed **18 of 18 steps**, exit 0, on final code commit `8eb9007f`.
+It started at `2026-12-08T19:15:33.576Z` and finished at
+`2026-12-08T19:33:24.704Z` (17 minutes 51.128 seconds). The target was
+`eden-live-20261208-f3d31f29`. The disk preflight reported 21 GiB free on
+`/System/Volumes/Data`; no other live check was running.
+
+The run used macOS, Node `24.22.3`, `cf` `1.0.0-rc.9`, the maintainer's
+OAuth login, and no `CLOUDFLARE_API_TOKEN`. It started on Eve `0.91.0`,
+upgraded to Eve `1.10.0`, and used Cloudflare World `0.17.1` packed from
+this workspace with `just-bash` `3.6.2`.
+
+| Step | Seconds | Result |
+| --- | ---: | --- |
+| Build the local CLI | 4.2 | Passed |
+| Create a fresh Eve 0.91.0 project | 38.9 | Passed |
+| Preflight | 147.8 | 14 checks passed, no warnings |
+| Fresh deploy, with cf interrupted after upload | 266.6 | cf exited 1 after 6 injected refused version reads; Eden finished with `containers applications create` and `workers triggers deploy`, both exit 0 |
+| Unauthenticated session | 0.2 | HTTP 401 |
+| Public workflow queue routes | 0.3 | Both POST routes returned HTTP 404 with the bearer token |
+| Session runs bash and writes a file | 7.9 | Passed |
+| Same-Eve update | 101.5 | Passed; `EVE_UPDATE_IN_FLIGHT`; superseded image deleted by tag |
+| Same session after update | 5.8 | Earlier turn and file intact |
+| New session after update | 3.6 | Bash ran on Eve 0.91.0 |
+| Upgrade project to Eve 1.10.0 | 1.9 | Passed |
+| Eve-upgrade deploy | 197.7 | Passed; `EVE_UPDATE_IN_FLIGHT` |
+| Same session after upgrade | 21.6 | Earlier turns and file intact |
+| New session on Eve 1.10.0 | 6.5 | Bash ran |
+| No queueAuthMode warning | 6.8 | Passed |
+| Sleep and wake | 185.4 | 165 s idle with a 90 s window; health after wake in 5.2 s; server restarted; session and file intact |
+| Destroy | 37.7 | Passed; 12 registry objects reported as kept |
+| Verify cleanup | 30.4 | Public URL returned 404 after 0.2 s; no Worker, secrets, or Container application; only the 12 reported objects remained in the registry listing |
+
+The 12 objects were 9 `refused-snapshot` objects and 3
+`refused-singleton-artifact` objects. There were no `accepted-still-listed`
+objects and no unexpected registry entries. This is not a claim that the
+registry became empty. The run was not repeated.
+
 ## cf 1.0.0-rc.9 command audit (2026-12-08)
 
 Read the [rc.7](https://github.com/cloudflare/cf/releases/tag/cf%401.0.0-rc.7),
