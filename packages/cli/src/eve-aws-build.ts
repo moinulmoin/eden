@@ -121,7 +121,7 @@ export function requireAwsPreparedRuntime(value: EvePreflightRuntimeEvidence): A
   const runtime = value as Partial<AwsPreparedRuntime>;
   if (runtime.ok !== true || typeof runtime.imageId !== "string" || !AWS_DIGEST.test(runtime.imageId) ||
       runtime.imageDigest !== runtime.imageId || runtime.imageReference !== runtime.imageId ||
-      runtime.archive === undefined || runtime.archive.configDigest !== runtime.imageId || !AWS_DIGEST.test(runtime.archive.digest) ||
+      runtime.archive === undefined || !AWS_DIGEST.test(runtime.archive.configDigest) || !AWS_DIGEST.test(runtime.archive.digest) ||
       value.cleanup.imageIdentity !== "exact" || !value.cleanup.imageRetained || !value.cleanup.verified ||
       !value.cleanup.bootContainerRemoved || typeof runtime.revalidate !== "function" || typeof runtime.dispose !== "function") {
     throw new EveCliError({
@@ -350,7 +350,7 @@ export async function prepareAwsRuntime(
     const savedImage = join(path, "image.tar");
     await engine.assertPinned();
     await exec("docker", [
-      ...eveDockerHostArgs(engine.socket), "image", "save", "--platform=linux/amd64", "--output", savedImage, imageId,
+      ...eveDockerHostArgs(engine.socket), "image", "save", "--output", savedImage, imageId,
     ], { cwd: request.projectRoot, env: pinnedEveDockerEnvironment(), timeout: 900_000, maxBuffer: 64 * 1024 });
     await engine.assertPinned();
     await verifyTemp(path);

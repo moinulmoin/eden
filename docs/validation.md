@@ -134,7 +134,9 @@ policy is restored when job observation ends. No provider source, template,
 or other IAM statement changes.
 
 The script prints one table row per step with the verdict and the failure
-code, then one JSON summary. It exits 0 when the transaction reaches the
+code, then one JSON summary. The summary names the Docker Engine version,
+its storage driver and status, and whether the image ID was the config
+digest or an index or manifest digest. It exits 0 when the transaction reaches the
 non-executing connectivity job and every refusal was an expected absence,
 1 when the emulator refused a request for any other reason, 2 when
 the harness failed, and 70 when a request tried to leave loopback. On a

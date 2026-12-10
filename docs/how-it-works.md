@@ -707,6 +707,14 @@ Before promotion the candidate's image digest identifies the local image.
 After promotion the candidate and deployment both report the ECR manifest
 digest.
 
+Eden publishes the config and layers from `docker image save` of the exact
+image ID. With Docker's classic image store, the image ID is the config
+digest. With the containerd image store, it is an image index or manifest
+digest, and the archive must contain that blob. An index must name exactly
+one linux/amd64 image manifest, not counting attestations, and that
+manifest must name the saved config. The journal and ECR reads then use the
+config digest.
+
 If Eden cannot prove ownership of a local image staging directory, it
 names the path and leaves it in place. If staging and its cleanup both
 fail, Eden reports the staging failure and includes a cleanup diagnostic.

@@ -4,7 +4,7 @@ import { proveAwsNamesFree } from "./eve-aws-absence.js";
 import { type AwsApi, type AwsClock, type AwsData, beforeDeadline, ownership } from "./eve-aws-api.js";
 import { type AwsPreparedRuntime } from "./eve-aws-build.js";
 import { EVE_AWS_CONNECTIVITY_SOURCE } from "./eve-aws-connectivity.js";
-import { AWS_GENERATION_ID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags, awsWithCleanupFailure } from "./eve-aws-contract.js";
+import { AWS_DIGEST, AWS_GENERATION_ID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags, awsWithCleanupFailure } from "./eve-aws-contract.js";
 import {
   type AwsKnownRelease, type AwsTargetInspection, awsKnownImages, awsLatestVersion, awsTaskResolver,
   inspectAwsTarget, readAwsTarget, requireAwsVersions,
@@ -157,7 +157,7 @@ export async function deployAwsTransaction(
   const { generationId } = summary;
   const nonce = randomUUID();
   const secretVersion = randomUUID();
-  if (!AWS_GENERATION_ID.test(generationId) || ready.archive.configDigest !== ready.imageId ||
+  if (!AWS_GENERATION_ID.test(generationId) || !AWS_DIGEST.test(ready.archive.configDigest) ||
       (summary.imageDigest !== undefined && summary.imageDigest !== ready.imageId && summary.imageDigest !== ready.archive.digest)) {
     ownership("The deploy does not have the exact verified local image and release identity.");
   }
@@ -188,7 +188,7 @@ export async function deployAwsTransaction(
     const digest = first.phase === "foundation" ? awsTemplateDigest(first.template) : active!.native.digest;
     const intent: AwsIntent = {
       ...awsIntentBase(inspected, generationId, nonce, digest), operation: "deploy",
-      candidate: { sourceDigest: summary.sourceDigest, outputDigest: summary.outputDigest, imageId: ready.imageId },
+      candidate: { sourceDigest: summary.sourceDigest, outputDigest: summary.outputDigest, imageId: ready.archive.configDigest },
       databaseFingerprint: configuration.databaseFingerprint, secretVersion, secretKeys: configuration.secretKeys,
     };
     const journal = await openAwsJournal(layout, intent, "start");
@@ -223,7 +223,7 @@ export async function deployAwsTransaction(
       compareAwsMembers([native.repository.resource], [repository.resource]);
       if (action === "PutImage") await readAwsImages(api.read, repository, known, removed);
     }), native.repository, generationId, ready.archive);
-    known.set(generationId, { digest: ready.archive.digest, configDigest: ready.imageId });
+    known.set(generationId, { digest: ready.archive.digest, configDigest: ready.archive.configDigest });
     await operation.mutate({
       phase: "secret", action: "PutSecretValue", timeout: 45_000, token: secretVersion,
       fields: { stackId: native.stack.id, secretArn: native.secret.resource.id, secretVersion },
