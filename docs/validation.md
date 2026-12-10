@@ -89,6 +89,61 @@ the lock within 30 seconds and starts its child within 45 seconds.
 The default suite skips it. The manual **AWS fence validation** workflow
 runs the same check on Linux with Docker's reaping init.
 
+## AWS Emulator check
+
+The AWS target is in development and is not available in a released Eden yet.
+
+[AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html)
+is Amazon's local emulator of the AWS APIs. It needs no AWS account, keeps
+its state in memory, and does not run containers. With a built workspace,
+Docker, and curl, run:
+
+```sh
+validation/aws-emulator/run.sh
+```
+
+The script builds an image with AWS Emulator 1.0.1046 from
+`validation/aws-emulator/Dockerfile`. The file pins the base image digest
+and the package URL and checksum for each architecture. The script starts one
+emulator container on loopback and runs the provider's transaction through
+the provider's own SDK clients. A load hook points those clients at the
+emulator. The shell holds the emulator's run keys and no other credential.
+
+The check creates a VPC, two subnets, a routed internet gateway, a public
+hosted zone, and an issued ACM certificate in the emulator. It then runs the
+identity pin, the network and certificate reads, the names-free inspection,
+deploy with the shipped entry, and destroy. Deploy must reach the candidate
+stack update and start the connectivity job. The emulator does not execute
+the job, so Eden must wait its observation window and report
+`DEPLOY_INDETERMINATE` after observing the task RUNNING.
+
+The emulator answers a few requests with loopback substitutes where AWS
+answers with public names. The check translates three of them before the
+provider sees the reply and logs every translation: the ECR repository URI,
+the load balancer DNS name, and the physical ID of the task mount policy.
+To reach the job, it also supplies the emulator's missing EFS network
+interfaces and ALB attachment metadata, separates their reused IPs, and
+restores the EFS IAM authorization field dropped from task-definition
+replies. The emulator omits the entry point's `Fn::FindInMap` value, so the
+check restores that argument from the shipped entry source too. These are
+fabricated observations, not proof of AWS behavior.
+Immediately before RunTask, it temporarily removes the execution role's
+`aws:RequestedRegion` condition on ECR authorization in the emulator. Its
+Fargate image-pull simulation omits that request context. The original
+policy is restored when job observation ends. No provider source, template,
+or other IAM statement changes.
+
+The script prints one table row per step with the verdict and the failure
+code, then one JSON summary. It exits 0 when the transaction reaches the
+non-executing connectivity job and every refusal was an expected absence,
+1 when the emulator refused a request for any other reason, 2 when
+the harness failed, and 70 when a request tried to leave loopback. On a
+failure the per-call log stays in the temporary directory and the script
+prints its path.
+
+The manual **AWS Emulator** workflow runs the same script on a GitHub runner.
+It is dispatch-only, needs no secrets, and is not required.
+
 ## Live check on Docker
 
 Use the Node version in `.nvmrc`, the pinned pnpm version, Python 3, and a
