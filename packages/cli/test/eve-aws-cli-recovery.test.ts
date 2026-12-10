@@ -980,3 +980,58 @@ test("deploys and destroys two independent births under one selector", async () 
   expect(await destroyed(txn, "absent")).toEqual(secondRetained);
   await expectNoReplay(txn);
 });
+
+test("a failed ECS deployment is never promoted and does not block a later deploy or destroy", async () => {
+  const txn = await transaction();
+  const { aws, invoke } = txn;
+  expect((await invoke("deploy")).result.ok).toBe(true);
+  const serving = await readlink(txn.current);
+  let mode: "failing" | "kept" | "replaced" = "failing";
+  let listed: AwsData | undefined;
+  let described: AwsData | undefined;
+  aws.control.afterWrite = async (phase) => {
+    if (mode === "kept" && phase === "candidate") mode = "replaced";
+  };
+  aws.control.readback = async (action, request, original) => {
+    if (mode === "replaced") return original();
+    if (mode === "kept" && action === "DescribeServiceDeployments") {
+      return { serviceDeployments: (request.serviceDeploymentArns as string[]).includes(String(described!.serviceDeploymentArn)) ? [described] : [], failures: [] };
+    }
+    const reply = await original();
+    if (action === "DescribeServices") {
+      return { ...reply, services: (reply.services as AwsData[]).map((service) => ({ ...service,
+        ...(mode === "kept" ? { currentServiceDeployment: listed!.serviceDeploymentArn } : {}),
+        deployments: (service.deployments as AwsData[]).map((deployment) => ({ ...deployment, rolloutState: "FAILED" })) })) };
+    }
+    if (action === "ListServiceDeployments") {
+      if (mode === "kept") return { ...reply, serviceDeployments: [listed] };
+      const rows = (reply.serviceDeployments as AwsData[]).map((row) => ({ ...row, status: "STOPPED" }));
+      listed = rows.at(-1);
+      return { ...reply, serviceDeployments: rows };
+    }
+    if (action === "DescribeServiceDeployments") {
+      const rows = (reply.serviceDeployments as AwsData[]).map((row) => ({ ...row, status: "STOPPED" }));
+      described = rows.at(-1);
+      return { ...reply, serviceDeployments: rows };
+    }
+    return reply;
+  };
+
+  const failed = await invoke("deploy");
+  expect(failed.code).toBe(1);
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "EVE_HEALTH_FAILED" } });
+  expect(phases(txn).filter((phase) => phase === "activate")).toHaveLength(2);
+  expect(await readlink(txn.current)).toBe(serving);
+  expect(listed?.serviceDeploymentArn).toBe(described?.serviceDeploymentArn);
+
+  mode = "kept";
+  const redeployed = await invoke("deploy");
+  expect(redeployed.result, redeployed.serialized).toMatchObject({ ok: true });
+  expect(mode).toBe("replaced");
+  expect(phases(txn).filter((phase) => phase === "activate")).toHaveLength(3);
+
+  mode = "failing";
+  const destroyed = await invoke("destroy");
+  expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "destroyed" });
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
+}, 60_000);

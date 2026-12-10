@@ -637,7 +637,10 @@ accepted public-server trust metadata. If that check fails, Eden leaves
 the current pointer in place and does not
 quiesce the service. A fresh deploy quiesces under a new nonce, verifies that
 the tasks and network drained, then runs and activates the new candidate. It
-never starts an old revision to recover. If an outcome is unknown, Eden
+never starts an old revision to recover. The drain check needs zero tasks and
+no ECS deployment in progress; a deployment that failed earlier does not
+block it. Activation still needs a successful deployment, so a failed one is
+never promoted. If an outcome is unknown, Eden
 keeps the journal and stops; preflight reports the
 interruption instead of taking the lock. If a read finishes after the
 observation deadline, Eden leaves that request pending for the next
