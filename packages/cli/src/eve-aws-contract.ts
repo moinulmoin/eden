@@ -7,19 +7,41 @@ export const AWS_SESSIONS_PATH = "/workspace/.eve/sandbox-cache/just-bash/sessio
 export const AWS_DIGEST = /^sha256:[a-f0-9]{64}$/u;
 export const AWS_UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 export const AWS_PROJECT_ID = /^[a-f0-9]{64}$/u;
+export const AWS_ROLE_ID = /^AROA[A-Z0-9]{12,32}$/u;
 export const AWS_GENERATION_ID = /^aws-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u;
 export const AWS_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+export const AWS_POSTGRES_ENV_OVERRIDES = /^(?:PG(?:HOST(?:ADDR)?|PORT|DATABASE|USER|PASS(?:WORD|FILE)|SERVICE(?:FILE)?|SSL.*|OPTIONS|REPLICATION|BINARY|CLIENT_ENCODING|APPNAME|CONNECT_TIMEOUT)|NODE_PG_FORCE_NATIVE)$/u;
+export const AWS_FENCE_REFUSED_ENV_KEYS = Object.freeze([
+  "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "SSL_CERT_FILE", "SSL_CERT_DIR",
+] as const);
 
 const REMEDIATIONS = {
   EVE_AWS_ACCESS_FAILED: "Restore the selected AWS credentials and local Docker access, then rerun preflight.",
+  EVE_AWS_CERTIFICATE_UNSUPPORTED: "Request a public Amazon-issued ACM certificate for the configured hostname in the selected account and region, set certificateArn to that ARN, then rerun eden preflight --target aws.",
   EVE_AWS_CONFIG_INVALID: "Correct the named field in the nonsecret AWS config and retry.",
   EVE_AWS_DATABASE_SHARED: "Give this target its own database or stop the independently proved other target before retrying.",
   EVE_AWS_DATA_RETAINED: "Review the listed file systems, logs and external resources; remove them separately only if no longer needed.",
   EVE_AWS_DNS_PENDING: "Set the returned DNS-only CNAME and verify the hostname.",
   EVE_AWS_DRIFT: "Restore the recorded resource configuration or reconcile the listed native IDs before retrying.",
-  EVE_AWS_FENCE_FAILED: "Keep the service down and check the recorded task and direct Postgres connection before retrying.",
+  EVE_AWS_FENCE_FAILED: "Keep the service down. Check the named fence failure, then run deploy to reconcile or destroy with the same AWS config and selectors.",
+  EVE_AWS_FENCE_LOST: "Keep the service down. EDEN_AWS_FENCE_LOST means the wrapper lost proof after acquiring the lock. " +
+    "Check the named ECS task and use the direct Postgres endpoint; a transaction pooler can move the holder to a different session. " +
+    "A direct retry can report EDEN_AWS_FENCE_BUSY until the pooler closes the old lock-holding session. " +
+    "Wait for its configured server lifetime or arrange a safe pooler restart. Do not steal the lock. " +
+    "Run deploy to reconcile or destroy with the same AWS config and selectors.",
+  EVE_AWS_FENCE_REFUSED: "Keep the service down. In the named ECS task's wrapper log, " +
+    "EDEN_AWS_FENCE_ENV <name> means a Node.js, trust store or loader variable was refused (encoded name only); " +
+    "EDEN_AWS_FENCE_CONFIG means the wrapper rejected its task mode, platform, Postgres configuration or installed packages; " +
+    "EDEN_AWS_FENCE_INIT means the wrapper could not prove task init reaps; " +
+    "EDEN_AWS_FENCE_CONNECT means the database session could not be established or verified before locking; " +
+    "EDEN_AWS_FENCE_KEEPALIVE means the connected session's setup or required keepalives could not be verified; " +
+    "EDEN_AWS_FENCE_POOLED means the wrapper found a reused or unproved session before locking; use the direct Postgres endpoint; " +
+    "EDEN_AWS_FENCE_BUSY means another session held the lock on the last check before the deadline. " +
+    "A transaction pooler can end a holder with EDEN_AWS_FENCE_LOST and leave a direct retry BUSY until it closes the old session. " +
+    "Wait for its configured server lifetime or arrange a safe pooler restart. " +
+    "Correct the indicated problem. Do not steal the lock. Run deploy to reconcile or destroy with the same AWS config and selectors.",
   EVE_AWS_NETWORK_INVALID: "Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight.",
-  EVE_AWS_OWNERSHIP_UNPROVEN: "Preserve local receipts and reconcile the exact stack and resources before retrying.",
+  EVE_AWS_OWNERSHIP_UNPROVEN: "Keep the AWS journal. Use the exact-resource checks in docs/troubleshooting.md to reconcile before retrying.",
   EVE_AWS_POSTGRES_UNAVAILABLE: "Supply a direct TLS Postgres endpoint reachable from both task subnets, then deploy again.",
   EVE_AWS_SCOPE_MISMATCH: "Select the recorded AWS account, region and role before retrying.",
   EVE_AWS_WORLD_REQUIRED: "Configure compiled @workflow/world-postgres paired with Eve and rerun preflight.",
@@ -36,8 +58,15 @@ export const AWS_CHECK = {
   serving: "AWS-SERVING",
 } as const;
 
-export function awsFailure(code: AwsCode, message: string): EveCliError {
-  return new EveCliError({ code, message, source: "aws", remediation: REMEDIATIONS[code] });
+export function awsFailure(code: AwsCode, message: string, diagnostics?: readonly EveCliDiagnostic[]): EveCliError {
+  return new EveCliError({ code, message, source: "aws", remediation: REMEDIATIONS[code], ...(diagnostics === undefined ? {} : { diagnostics }) });
+}
+
+export function awsWithCleanupFailure(error: EveCliError | undefined, cleanup: EveCliError): EveCliError {
+  return error === undefined ? cleanup : new EveCliError({
+    code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws",
+    diagnostics: [...error.diagnostics, { code: cleanup.code, source: "aws", message: `${cleanup.message} ${cleanup.remediation}` }],
+  });
 }
 
 export function awsWarning(id: "EVE_AWS_DNS_PENDING" | "EVE_AWS_DATA_RETAINED", message: string): EvePreflightWarning {
@@ -88,24 +117,29 @@ export function awsProjectId(projectRoot: string): string {
   return createHash("sha256").update(projectRoot).digest("hex");
 }
 
-export function awsResourceNames(selector: Pick<AwsSelector, "environment" | "name">) {
+export function awsStackName(selector: Pick<AwsSelector, "environment" | "name">): string {
   assertAwsSelector(selector);
-  const key = awsProjectId(`${selector.environment}\n${selector.name}`).slice(0, 24);
-  const stem = `eden-${key}`;
+  return `eden-${awsProjectId(`${selector.environment}\n${selector.name}`).slice(0, 24)}`;
+}
+
+export function awsResourceNames(selector: Pick<AwsTargetIdentity, "environment" | "name" | "instance">) {
+  const stem = awsStackName(selector);
+  if (!AWS_UUID.test(selector.instance)) throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", "The AWS resource names need an exact target instance.");
+  const birth = `${stem}-${selector.instance}`;
   return {
     stack: stem,
     repository: stem,
-    cluster: stem,
-    service: stem,
+    cluster: birth,
+    service: birth,
     loadBalancer: stem,
     targetGroup: stem,
     executionRole: `${stem}-execution`,
     taskRole: `${stem}-task`,
-    logGroup: `/eden/aws/${stem}`,
+    logGroup: `/eden/aws/${stem}/${selector.instance}`,
     secret: `eden/aws/${stem}`,
-    serviceFamily: `${stem}-service`,
-    connectivityFamily: `${stem}-connectivity`,
-    migrationFamily: `${stem}-migration`,
+    serviceFamily: `${birth}-service`,
+    connectivityFamily: `${birth}-connectivity`,
+    migrationFamily: `${birth}-migration`,
     albSecurityGroup: `${stem}-alb`,
     taskSecurityGroup: `${stem}-task`,
     efsSecurityGroup: `${stem}-efs`,
@@ -209,5 +243,5 @@ export type AwsCommandResult = AwsResultBase & (
     { readonly deployment?: never; readonly retained?: never } |
     { readonly deployment: AwsDeployment; readonly retained: readonly AwsRetainedItem[] }
   ) & AwsRefusal)
-  | ({ readonly command: "eden destroy"; readonly status: "failed" | "indeterminate"; readonly retained: readonly AwsRetainedItem[] } & AwsRefusal)
+  | ({ readonly command: "eden destroy"; readonly status: "failed" | "indeterminate" | "destroyed" | "absent"; readonly retained: readonly AwsRetainedItem[] } & AwsRefusal)
 );

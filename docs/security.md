@@ -675,12 +675,28 @@ preserves them and starts fenced from the validated committed records.
 
 The AWS target is in development and is not available in a released Eden yet.
 
+AWS v1 accepts only classic public Amazon-issued ACM server certificates on
+the Amazon Trust Services chain. Imported certificates, including publicly
+trusted imports, private-CA certificates, Amazon N2 certificates and unproved
+trust metadata are refused before deployment writes and again before an
+update quiesces the service. This accepted v1 limit uses DescribeCertificate
+metadata and adds no IAM grants, custom roots or trust configuration.
+The later HTTPS probe still verifies the chain and hostname with Node.js's
+default trust policy; Eden never disables TLS verification. Explicit destroy
+does not depend on certificate acceptance.
+
 The templates use private ECR and reference secret keys by version in ECS.
 They contain no runtime values, and the migration and connectivity task
 definitions receive only the database variable. The execution role can read
 the target secret to inject it. The serving task role can mount and write
 only its conversation file system through its access point. One-shot jobs
 have no task role or file system mount.
+
+A synchronous CloudFormation refusal is not proof that nothing changed.
+Eden records the structured SDK code, fault and matching HTTP status even
+when a Query-protocol reply has no request-ID header. Native reads must
+still prove the new birth absent or the previous stack unchanged before
+Eden closes that request. Timeouts and incomplete errors stay unknown.
 
 The default deployer uses scoped grants, but it needs an identity that can
 create the two ECS roles and author their inline policies. Treat that identity
@@ -699,10 +715,47 @@ In either mode, a deployer can indirectly access runtime secrets by replacing
 application code. AWS administrators can read or change resources they already
 control. Application stdout and stderr are outside Eden's redaction.
 
+Eden owns the target's ECR repository and is its only writer. Do not let
+another tool publish or delete tags there. An immutable tag can still be
+deleted and recreated. Eden checks the recorded digest before a tag-only
+delete, but AWS does not compare the digest and delete the tag atomically.
+A second writer can lose a tag if it recreates it between those two calls.
+
 Each target needs a dedicated Postgres database. The session lock used by
-participating processes is not a hard distributed fence. The AWS template
+participating processes is not a hard distributed fence. Eden validates the
+database URL without printing it. Fence exit diagnostics name the task and
+exit status without fetching its logs. The AWS template
 does not manage the database, VPC, subnets, client security group, certificate,
-or DNS. Destroy retains the conversation file system and seven days of logs.
+or DNS. Destroy retains the conversation file system and log group. The
+template sets seven-day event retention; destroy doesn't prove the current
+retention setting.
+Each new birth uses a different log group and ECS names. Use the exact
+birth's generated grants. Eden pins the instance locally before it renders
+them and keeps it through attempts that never send a write. After a proved
+destroy, render both the bootstrap and caller documents again for the new
+birth, and apply the bootstrap if you use a service role. The old documents
+do not grant access to the new log group or cluster.
+
+Eden uses direct AWS access. It refuses ambient
+`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` (including lower-case
+forms) and `NODE_USE_ENV_PROXY` or `NODE_USE_PROXY`. It prints the names to
+unset, never their values.
+
+AWS preflight refuses the fence wrapper's Postgres environment overrides, so
+they can't override the connection set in `WORKFLOW_POSTGRES_URL`. It also
+refuses `keepAlive` and `keepAliveInitialDelayMillis` URL options before
+provider access; the fence wrapper controls its own keepalives. It
+refuses the wrapper's [Node.js, trust store and loader overrides](./reference.md#reserved-names).
+This guards against accidental misconfiguration. It doesn't protect against
+code that already ran before the wrapper. Eden does not read task logs to
+classify fence exits.
+
+Reconciliation reads secret version metadata, not the values. The journal
+records AWS error codes and HTTP outcome metadata, not response text or
+bodies. Eden does not adopt resources from a matching name or tag alone,
+resend an unproved request, or restart an older task revision. Keep the
+local journal even when a stack is no longer serving; it records what a
+later operation may change.
 
 ## What Eden changes in Eve
 

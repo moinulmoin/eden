@@ -413,4 +413,49 @@ the agent sleeps takes about 10–15 seconds.
   says. For a target's first deploy the remediation also names
   `eden destroy` as the way to remove it instead. Never delete a Worker
   yourself.
+- The AWS target is internal. For an AWS `DEPLOY_INDETERMINATE`, keep the
+  birth record, journal and `CURRENT`. Use the exact reads and next action
+  in [AWS troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#reconcile-an-interrupted-aws-operation).
+  A recorded stack refusal still needs native proof. A lost reply is not
+  a refusal. A corroborated quiesce refusal checks the prior phase's current
+  service tasks; a pending or possibly landed quiesce still needs its exact
+  predecessors and drain proof. Do not replay the request or start the old task. Only the AWS
+  account owner can handle a dropped delete outside Eden as documented,
+  after verifying the recorded role ARN and role ID if one was set.
+- Internal AWS destroy keeps proved `destroyed` or `absent` status when
+  local cleanup fails. It still reports `ok: false`, exit 1 and
+  `CLEANUP_UNVERIFIED`. Recover the exact local artifact or operation lock;
+  do not repeat an AWS write to clean it up.
+- The AWS target is in development. AWS v1 accepts only classic public
+  Amazon-issued ACM server certificates on the Amazon Trust Services chain.
+  Imported certificates, even publicly trusted ones, private-CA certificates,
+  Amazon N2 and unproved metadata are unsupported. For
+  `EVE_AWS_CERTIFICATE_UNSUPPORTED`, request a public Amazon-issued ACM
+  certificate for the configured hostname in the selected account and region,
+  set `certificateArn` to its ARN, then rerun `eden preflight --target aws`.
+  Preflight and the pre-quiesce recheck enforce this accepted v1 limit.
+  Add no custom roots, trust settings or grants. Explicit destroy remains
+  available after this refusal.
+- If internal AWS reports `EVE_AWS_ACCESS_FAILED` and names ambient proxy
+  variables, unset them and rerun preflight with direct AWS access. If it
+  names a denied network read, restore permission for that exact read in
+  the selected account and region before rerunning preflight.
+  If the read could not complete, retry the same preflight; check service
+  availability and the selected credentials if it still fails. Do not
+  change the network based on an unreadable response.
+- If internal AWS reports `EVE_ENV_RESERVED_VARIABLE` for a Postgres override
+  such as `PGAPPNAME` or `PGSSLNEGOTIATION`, remove it from `--env-file` and
+  use only `WORKFLOW_POSTGRES_URL` for the database. Remove the wrapper's
+  reserved Node.js, trust store and loader settings from that file too.
+- For internal AWS `EVE_AWS_POSTGRES_UNAVAILABLE`, use a direct DNS Postgres
+  URL with `sslmode=verify-full`. Remove `sslnegotiation`, `keepAlive` and
+  `keepAliveInitialDelayMillis` URL options, then rerun preflight.
+- For AWS `EVE_AWS_FENCE_REFUSED` (exit 75) or `EVE_AWS_FENCE_LOST` (exit 76),
+  keep the service down. For exit 75, check the named task's wrapper log for
+  the env, config, init, connect, keepalive, pooled or busy marker in the
+  remediation. A pooled marker needs the direct Postgres endpoint. A pooler
+  can end a holder with lost-fence exit 76 and keep its old session locked;
+  a direct retry can then report busy until that session closes. Wait for
+  its configured server lifetime or arrange a safe pooler restart. Then run
+  deploy to reconcile or destroy with the same selectors. Do not steal the lock.
 - Look up any other code in `docs/troubleshooting.md`.

@@ -1,0 +1,255 @@
+import { link, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, test, vi } from "vitest";
+
+import { EveCliError } from "../src/eve.js";
+import { AwsRequestFailure } from "../src/eve-aws-api.js";
+import { AWS_FENCE_REFUSED_ENV_KEYS, AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure, type AwsDeployment } from "../src/eve-aws-contract.js";
+import {
+  canary, dbUrl, evidence, fakeProvider, fixture, imageId, invoke, jsonOutcome, prepareAwsRuntime, transaction, type Provider, unexpected,
+} from "./fixtures/aws-cli.js";
+
+const retained = [{ id: "fs-11223344", reason: "The owned file system is retained." }];
+
+test.each(["DescribeRouteTables", "DescribeCertificate"].flatMap((action) => (["503", "timeout"] as const).map((kind) => [action, kind] as const)))(
+  "reports the failed %s read with retry guidance for %s", async (action, kind) => {
+    const txn = await transaction();
+    txn.aws.control.readback = async (sent, _request, original) => {
+      if (sent === action) throw new AwsRequestFailure(kind === "503"
+        ? { name: "ServiceUnavailable", message: canary, $fault: "server",
+          $metadata: { httpStatusCode: 503, requestId: "synthetic-read-response" }, $response: { statusCode: 503 } }
+        : Object.assign(new Error(canary), { name: "TimeoutError" }));
+      return original();
+    };
+    const outcome = await txn.invoke("preflight");
+    expect(outcome.code).toBe(1);
+    expect(outcome.result).toMatchObject({ ok: false, error: {
+      code: "EVE_AWS_ACCESS_FAILED", message: `AWS could not complete the required ${action} read.`,
+      remediation: expect.stringContaining("Retry eden preflight --target aws"),
+    } });
+    expect(outcome.serialized).not.toContain(canary);
+    expect(outcome.result).not.toHaveProperty("cause");
+    expect(txn.aws.writes).toEqual([]);
+  },
+);
+const deployment: AwsDeployment = {
+  status: "deployed", origin: "https://eve.example.test",
+  dns: { status: "pending", record: { name: "eve.example.test", type: "CNAME", value: "eden-1.us-east-1.elb.amazonaws.com" } },
+  stackId: "arn:aws:cloudformation:us-east-1:123456789012:stack/eden-example/11111111-1111-4111-8111-111111111111",
+  taskDefinitionArn: "arn:aws:ecs:us-east-1:123456789012:task-definition/eden-example-service:1",
+  taskArn: `arn:aws:ecs:us-east-1:123456789012:task/eden-example/${"b".repeat(32)}`,
+  imageDigest: `sha256:${"d".repeat(64)}`,
+};
+
+test.each((["destroyed", "absent"] as const).flatMap((status) => (["JSON", "text"] as const).map((format) => [status, format] as const)))(
+  "keeps proved destroy status %s after cleanup fails in %s", async (status, format) => {
+    const { settings } = await fixture();
+    const flags = Object.entries(settings).filter(([key]) => key !== "envFile").map(([, flag]) => flag);
+    const provider = fakeProvider({
+      async destroy(request, _options, checks, _state, emit) {
+        emit({ command: "eden destroy", target: "aws", ok: true, environment: request.environment, name: request.name,
+          status, retained, checks, warnings: [] });
+        throw new EveCliError({ code: "CLEANUP_UNVERIFIED", source: "aws",
+          message: "The operation lock could not be released.", remediation: "Inspect the exact operation lock." });
+      },
+    });
+    const argv = ["destroy", ...flags];
+    if (format === "JSON") {
+      const outcome = await jsonOutcome(argv, provider);
+      expect(outcome.code).toBe(1);
+      expect(outcome.result).toMatchObject({ ok: false, status, retained,
+        error: { code: "CLEANUP_UNVERIFIED", remediation: "Inspect the exact operation lock." } });
+    } else {
+      const outcome = await invoke(argv, provider);
+      expect(outcome.code).toBe(1);
+      expect(outcome.stdout).toEqual([]);
+      expect(outcome.stderr.join("")).toContain(`The AWS target is proved ${status}.`);
+      expect(outcome.stderr.join("")).toContain("CLEANUP_UNVERIFIED");
+      expect(outcome.stderr.join("")).toContain("Inspect the exact operation lock.");
+    }
+  },
+);
+
+test.each([
+  ["target", "EVE_TARGET_INVALID"], ["project", "EVE_PROJECT_INVALID"], ["environment", "EVE_ENV_INVALID"],
+  ["name", "EVE_NAME_REQUIRED"], ["config", "EVE_AWS_CONFIG_INVALID"], ["envFile", "EVE_ENV_FILE_INVALID"],
+] as const)("AWS deploy refuses missing %s without selecting a provider", async (missing, code) => {
+  const { settings } = await fixture();
+  const provider = fakeProvider();
+  const flags = Object.entries(settings).filter(([key]) => key !== missing).map(([, flag]) => flag);
+  const outcome = await jsonOutcome(["deploy", ...flags], provider);
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({
+    command: "eden deploy", ok: false, target: "aws", candidate: null,
+    environment: missing === "environment" ? null : "preview", name: missing === "name" ? null : "fixture",
+    error: { code, remediation: expect.any(String) },
+  });
+  expect(outcome.result).not.toHaveProperty("deployment");
+  expect(provider).not.toHaveBeenCalled();
+});
+
+test("refuses another target and never echoes an unknown flag or prints human failures to stdout", async () => {
+  const provider = fakeProvider();
+  const wrong = await jsonOutcome(["preflight", "--target", "docker"], provider);
+  expect(wrong.result).toMatchObject({ ok: false, error: { code: "EVE_TARGET_INVALID" } });
+  const human = await invoke(["preflight", `--${canary}`], provider);
+  expect(human.code).toBe(1);
+  expect(human.stdout).toEqual([]);
+  expect(human.stderr.join("")).toContain("EVE_OPTION_UNKNOWN");
+  expect(human.stderr.join("")).not.toContain(canary);
+  expect(provider).not.toHaveBeenCalled();
+});
+
+test("destroy accepts only explicit selectors and never reads an env file or builds an image", async () => {
+  const { root, settings: { envFile, ...flags } } = await fixture();
+  const destroy = vi.fn<Provider["destroy"]>(async ({ environment, name }, _options, checks, _state, emit) => {
+    emit({ command: "eden destroy", target: "aws", ok: true, environment, name, status: "absent", retained, checks, warnings: [] });
+  });
+  const provider = fakeProvider({ destroy, checkAccess: unexpected, inspectTarget: unexpected });
+  const withEnvFile = await jsonOutcome(["destroy", ...Object.values(flags), envFile], provider);
+  expect(withEnvFile.result).toMatchObject({
+    ok: false, status: "failed", retained: [], error: { code: "EVE_ENV_FILE_UNSUPPORTED" },
+  });
+  expect(provider).not.toHaveBeenCalled();
+  const withoutEnvFile = await jsonOutcome(["destroy", ...Object.values(flags)], provider);
+  expect(withoutEnvFile.code).toBe(0);
+  expect(withoutEnvFile.result).toEqual({
+    command: "eden destroy", target: "aws", ok: true, environment: "preview", name: "fixture",
+    status: "absent", checks: [], warnings: [], retained,
+  });
+  expect(destroy.mock.calls[0]?.[0]).toEqual({ projectRoot: root, environment: "preview", name: "fixture" });
+});
+
+test.each([
+  [`DATABASE_URL=${dbUrl}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("verify-full", "require")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("db.example.test", "db-pooler.example.test")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl}&sslmode=disable\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl}&host=other.example.test\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("db.example.test", "192.0.2.18")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("db.example.test", "[2001:db8::18]")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl.replace(/:[^@]+@/u, "://user:@")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("/eden?", "/edén?")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl}&sslnegotiation=direct\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl}&keepAlive=true\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl}&keepAliveInitialDelayMillis=1000\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl}\nAWS_CONTAINER_CREDENTIALS_RELATIVE_URI=${canary}\n`, "EVE_ENV_RESERVED_VARIABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl}\nEXTRA=${"é".repeat(32768)}\n`, "EVE_ENV_FILE_INVALID"],
+] as const)("rejects invalid database or protected env case %# before provider access", async (contents, code) => {
+  const { settings } = await fixture(contents);
+  const provider = fakeProvider();
+  const outcome = await jsonOutcome(["preflight", ...Object.values(settings)], provider);
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, candidate: null, error: { code, remediation: expect.any(String) } });
+  expect(provider).not.toHaveBeenCalled();
+});
+
+test("preflight matches the task wrapper's exported refused keys and Postgres predicate", async () => {
+  const wrapper = await readFile(new URL("../src/eve-aws-entry.ts", import.meta.url), "utf8");
+  const keys = /export const EVE_AWS_REFUSED_ENV_KEYS = Object\.freeze\((\[[^\]]+\]) as const\);/u.exec(wrapper)?.[1];
+  expect(keys).toBeDefined();
+  expect(JSON.parse(keys!.replace(/,\s*\]$/u, "]"))).toEqual(AWS_FENCE_REFUSED_ENV_KEYS);
+  const wrapperRule = /Object\.keys\(process\.env\)\.some\(\(name\) =>\s*(\/\^[^\r\n]+\$\/u)\.test\(name\)/u.exec(wrapper)?.[1];
+  expect(AWS_POSTGRES_ENV_OVERRIDES.toString()).toBe(wrapperRule);
+});
+
+test.each([
+  "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD", "PGPASSFILE",
+  "PGSERVICE", "PGSERVICEFILE", "PGSSL", "PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY",
+  "PGSSLNEGOTIATION", "PGSSL_FUTURE_SETTING", "PGOPTIONS", "PGREPLICATION", "PGBINARY",
+  "PGCLIENT_ENCODING", "PGAPPNAME", "PGCONNECT_TIMEOUT", "NODE_PG_FORCE_NATIVE",
+  ...AWS_FENCE_REFUSED_ENV_KEYS, "LD_PRELOAD", "DYLD_INSERT_LIBRARIES",
+])("rejects the wrapper's reserved env name %s before provider access", async (key) => {
+  const { settings } = await fixture(`WORKFLOW_POSTGRES_URL=${dbUrl}\n${key}=${canary}\n`);
+  const provider = fakeProvider();
+  const outcome = await jsonOutcome(["preflight", ...Object.values(settings)], provider);
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({
+    ok: false, candidate: null,
+    error: { code: "EVE_ENV_RESERVED_VARIABLE", remediation: expect.any(String) },
+  });
+  expect(provider).not.toHaveBeenCalled();
+});
+
+test("refuses an env file with a second hard link before it can enter the source snapshot", async () => {
+  const { root, settings } = await fixture();
+  await link(join(root, "runtime.input"), join(root, "authored-input.txt"));
+  const provider = fakeProvider();
+  const outcome = await jsonOutcome(["preflight", ...Object.values(settings)], provider);
+  expect(outcome.result).toMatchObject({ ok: false, candidate: null, error: { code: "EVE_ENV_FILE_INVALID" } });
+  expect(provider).not.toHaveBeenCalled();
+});
+
+test("preflight proves a candidate without preparing an archive or applying it", async () => {
+  const { settings } = await fixture();
+  const provider = fakeProvider();
+  const argv = ["preflight", ...Object.values(settings)];
+  const invalidHarness = await jsonOutcome(argv, provider, { harnessMemoryMiB: 1024 });
+  expect(invalidHarness.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CONFIG_INVALID" } });
+  expect(provider).not.toHaveBeenCalled();
+  const outcome = await jsonOutcome(argv, provider);
+  expect(outcome.code).toBe(0);
+  expect(outcome.result).toMatchObject({
+    command: "eden preflight", ok: true, candidate: { generationId: expect.stringMatching(AWS_GENERATION_ID), imageDigest: imageId },
+    checks: expect.arrayContaining([{ id: "AWS-WORLD", status: "passed", message: expect.any(String) }]),
+  });
+  expect(outcome.result).not.toHaveProperty("deployment");
+  expect(prepareAwsRuntime).not.toHaveBeenCalled();
+});
+
+test("deploy stops before preparing the runtime when exact ownership was not proved", async () => {
+  const { settings } = await fixture();
+  const provider = fakeProvider({
+    async inspectTarget() {
+      return { checks: [], warnings: [], readExact: async () => ({ failureChecks: () => [] }) };
+    },
+  });
+  const outcome = await jsonOutcome(["deploy", ...Object.values(settings)], provider);
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({
+    command: "eden deploy", ok: false, candidate: { generationId: expect.stringMatching(AWS_GENERATION_ID) },
+    error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN", source: "aws" },
+  });
+  expect(outcome.result).not.toHaveProperty("deployment");
+  expect(prepareAwsRuntime).not.toHaveBeenCalled();
+});
+
+test.each(["success", "cleanup-failed", "apply-failed"] as const)("deploy preserves proof only after promotion (%s)", async (behavior) => {
+  const { settings } = await fixture();
+  const dispose = vi.fn(async () => { if (behavior === "cleanup-failed") throw new Error(canary); });
+  vi.mocked(prepareAwsRuntime).mockResolvedValue({
+    ...evidence, imageId, cleanup: { ...evidence.cleanup, imageRetained: true },
+    archive: { configDigest: imageId, digest: deployment.imageDigest, manifest: "{}", blobs: [], dispose: async () => {} },
+    revalidate: async () => {}, dispose,
+  });
+  const provider = fakeProvider({
+    async apply(_request, _options, { result, verified, onPromotion }) {
+      if (result.command !== "eden preflight" || !result.ok || result.candidate.generationId !== verified.candidate.generationId ||
+          !verified.runtimeEvidence.ok || result.candidate.imageDigest !== imageId) {
+        throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", "The verified candidate did not reach apply.");
+      }
+      if (behavior === "apply-failed") throw new Error(`Raw SDK payload: ${canary}`);
+      const proof = { ...result, candidate: { ...result.candidate, imageDigest: deployment.imageDigest },
+        command: "eden deploy", deployment, retained } as const;
+      onPromotion(proof);
+      return { result: proof };
+    },
+  });
+  const outcome = await jsonOutcome(["deploy", ...Object.values(settings)], provider);
+  expect(outcome.code).toBe(behavior === "success" ? 0 : 1);
+  expect(outcome.result).toMatchObject({
+    command: "eden deploy", ok: behavior === "success",
+    candidate: { generationId: expect.stringMatching(AWS_GENERATION_ID), imageDigest: behavior === "apply-failed" ? imageId : deployment.imageDigest },
+  });
+  if (behavior === "success") expect(outcome.result).not.toHaveProperty("error");
+  else expect(outcome.result).toMatchObject({
+    error: { code: behavior === "cleanup-failed" ? "CLEANUP_UNVERIFIED" : "EVE_EXECUTION_FAILED", remediation: expect.any(String) },
+  });
+  expect(dispose).toHaveBeenCalledOnce();
+  if (behavior !== "apply-failed") expect(outcome.result).toMatchObject({ deployment, retained });
+  else {
+    expect(outcome.result).not.toHaveProperty("deployment");
+    expect(outcome.result).not.toHaveProperty("retained");
+    expect(outcome.serialized).not.toContain("Raw SDK payload");
+  }
+});

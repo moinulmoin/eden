@@ -1,0 +1,125 @@
+import { readdir, readlink, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, test } from "vitest";
+
+import type { AwsData } from "../src/eve-aws-api.js";
+import type { AwsDeployment } from "../src/eve-aws-contract.js";
+import { phases, transaction, transactionWithLostReplies } from "./fixtures/aws-cli.js";
+
+test("replaces an exact AWS deployment twice without replaying lost writes", async () => {
+  const txn = await transactionWithLostReplies();
+  const { aws, invoke, current } = txn;
+  const first = await invoke("deploy");
+  expect(first.result.ok, first.serialized).toBe(true);
+  const oldPointer = await readlink(current);
+  for (let round = 0; round < 2; round++) {
+    const start = aws.writes.length;
+    const replacement = await invoke("deploy");
+    expect(replacement.result.ok, replacement.serialized).toBe(true);
+    expect(replacement.result).toMatchObject({ ok: true, deployment: { stackId: aws.stackId } });
+    const writes = aws.writes.slice(start);
+    expect(writes[0]).toMatchObject({ phase: "quiesce", request: { StackName: aws.stackId, UsePreviousTemplate: true } });
+    expect(writes[1]!.time - writes[0]!.time).toBeGreaterThanOrEqual(aws.control.drainDelay);
+    expect(writes.filter(({ phase }) => phase === "activate")).toHaveLength(1);
+  }
+  expect(await readlink(current)).not.toBe(oldPointer);
+});
+
+test.each(["current-changed", "promotion-exists"] as const)("refuses to publish a deployment when %s", async (mode) => {
+  const txn = await transaction();
+  const first = await txn.invoke("deploy");
+  expect(first.result.ok, first.serialized).toBe(true);
+  const previous = await readlink(txn.current);
+  txn.cname.mockImplementationOnce(async () => {
+    if (mode === "current-changed") await unlink(txn.current);
+    else {
+      const dir = join(txn.state, "generations");
+      const [newGeneration] = (await readdir(dir)).filter((name) => `generations/${name}` !== previous);
+      await writeFile(join(dir, newGeneration!, "promotion.json"), '{"owner":"existing"}\n', { flag: "wx" });
+    }
+    return [];
+  });
+  const replacement = await txn.invoke("deploy");
+  expect(replacement.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(replacement.result).not.toHaveProperty("deployment");
+  expect(phases(txn).filter((phase) => phase === "activate")).toHaveLength(2);
+  expect(await readlink(txn.current).catch(() => null)).toBe(mode === "current-changed" ? null : previous);
+  if (mode === "promotion-exists") expect(await txn.evidenceFiles("terminal")).toContain('{"owner":"existing"}\n');
+});
+
+test("does not treat a disappeared predecessor as stopped", async () => {
+  const txn = await transaction();
+  const first = await txn.invoke("deploy");
+  expect(first.result.ok, first.serialized).toBe(true);
+  const { taskArn } = (first.result as { deployment: AwsDeployment }).deployment;
+  const previous = await readlink(txn.current);
+  const start = txn.aws.writes.length;
+  txn.aws.control.drainDelay = 1000;
+  txn.aws.control.lose.add("quiesce");
+  txn.aws.control.readback = async (action, _request, original) => {
+    const answer = await original();
+    if (txn.aws.desired !== 0 || txn.aws.writes.length === start) return answer;
+    if (action === "ListTasks") return { ...answer, taskArns: (answer.taskArns as string[]).filter((arn) => arn !== taskArn) };
+    if (action === "DescribeTasks" && (answer.tasks as AwsData[]).some((task) => task.taskArn === taskArn)) {
+      return { tasks: (answer.tasks as AwsData[]).filter((task) => task.taskArn !== taskArn), failures: [{ arn: taskArn, reason: "MISSING" }] };
+    }
+    return answer;
+  };
+  const second = await txn.invoke("deploy");
+  expect(second.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(phases(txn).slice(start)).toEqual(["quiesce"]);
+  expect(txn.aws.desired).toBe(0);
+  expect(await readlink(txn.current)).toBe(previous);
+});
+
+test("a failed exact migration stays at zero and never restarts the old release", async () => {
+  const txn = await transaction();
+  const first = await txn.invoke("deploy");
+  expect(first.result.ok, first.serialized).toBe(true);
+  const previous = await readlink(txn.current);
+  const start = txn.aws.writes.length;
+  txn.aws.control.failMigration = 75;
+  txn.aws.control.lose.add("migration");
+  const second = await txn.invoke("deploy");
+  expect(second.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_FENCE_REFUSED" } });
+  expect(second.result).not.toHaveProperty("deployment");
+  expect(phases(txn).slice(start).at(-1)).toBe("migration");
+  expect(phases(txn).slice(start)).not.toContain("activate");
+  expect(txn.aws.desired).toBe(0);
+  expect(await readlink(txn.current)).toBe(previous);
+  const end = txn.aws.writes.length;
+  txn.aws.control.failMigration = 0;
+  const recovered = await txn.invoke("deploy");
+  expect(recovered.result.ok, recovered.serialized).toBe(true);
+  const forwarded = txn.aws.writes.slice(end);
+  expect(forwarded[0]?.phase).toBe("quiesce");
+  expect(forwarded.slice(-4).map(({ phase }) => phase)).toEqual(["candidate", "connectivity", "migration", "activate"]);
+  expect((recovered.result as { deployment: AwsDeployment }).deployment.taskDefinitionArn)
+    .not.toBe((first.result as { deployment: AwsDeployment }).deployment.taskDefinitionArn);
+  expect(new Set(txn.aws.writes.filter(({ phase }) => phase === "migration").map(({ request }) => request.clientToken)).size).toBe(3);
+  expect(await readlink(txn.current)).not.toBe(previous);
+});
+
+test.each(["stale-nonce", "foreign-reference", "changed-policy"] as const)("refuses a recorded deployment with %s before quiescing", async (mode) => {
+  const txn = await transaction();
+  const first = await txn.invoke("deploy");
+  expect(first.result.ok, first.serialized).toBe(true);
+  const start = txn.aws.writes.length;
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (mode === "foreign-reference" && action === "DescribeSecurityGroupReferences") {
+      return { SecurityGroupReferenceSet: [{ GroupId: txn.aws.resources.TaskSecurityGroup, ReferencingVpcId: "vpc-99999999" }] };
+    }
+    if (mode === "changed-policy" && action === "GetStackPolicy") return { StackPolicyBody: "{}" };
+    const reply = await original();
+    if (mode === "stale-nonce" && action === "DescribeStacks") {
+      const [stack] = reply.Stacks as Record<string, unknown>[];
+      return { Stacks: [{ ...stack, Parameters: [{ ParameterKey: "OperationNonce", ParameterValue: "99999999-9999-4999-8999-999999999999" },
+        { ParameterKey: "DesiredCount", ParameterValue: "1" }] }] };
+    }
+    return reply;
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: false, error: { code: mode === "stale-nonce" ? "EVE_DEPLOY_BUSY" : "EVE_AWS_DRIFT" } });
+  expect(txn.aws.writes).toHaveLength(start);
+  expect(txn.aws.desired).toBe(1);
+});

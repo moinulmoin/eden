@@ -1,0 +1,192 @@
+import { createHash } from "node:crypto";
+
+import { awsFailure } from "./eve-aws-contract.js";
+
+export type AwsData = Record<string, unknown>;
+export type AwsRead = (action: string, input: Readonly<AwsData>) => Promise<AwsData>;
+export type AwsEvidenceCheck = (reads: string, ...ids: (string | undefined)[]) => void;
+
+export function withAwsEvidence<T>(
+  result: Promise<T>, checking: AwsEvidenceCheck | undefined, reads: string, ...ids: (string | undefined)[]
+): Promise<T> {
+  if (checking === undefined) return result;
+  return result.catch((error: unknown) => {
+    checking(reads, ...ids);
+    throw error;
+  });
+}
+
+export interface AwsApi {
+  readonly cfnRoleId?: string;
+  assertScope(): Promise<void>;
+  read: AwsRead;
+  write(action: string, input: Readonly<AwsData>): Promise<AwsData>;
+}
+
+export interface AwsClock {
+  now(): number;
+  sleep(ms: number): Promise<void>;
+  jitter(): number;
+}
+
+export const awsClock: AwsClock = {
+  now: Date.now,
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  jitter: Math.random,
+};
+
+export const AWS_ERROR_CODE = /^[A-Za-z][A-Za-z0-9.]{0,63}$/u;
+
+export type AwsWriteResponse =
+  | { readonly kind: "acknowledged" }
+  | { readonly kind: "unknown" }
+  | {
+    readonly kind: "service-error";
+    readonly code: string;
+    readonly httpStatus: number;
+    readonly fault: "client" | "server";
+    readonly retryable?: true;
+  };
+
+export function isAwsStackRefusal(action: string, response: AwsWriteResponse | undefined): boolean {
+  if ((action !== "CreateStack" && action !== "UpdateStack" && action !== "DeleteStack") ||
+      response?.kind !== "service-error" || response.fault !== "client" || response.retryable === true) return false;
+  return (response.httpStatus === 403 && /^(?:AccessDenied|AccessDeniedException)$/u.test(response.code)) ||
+    (response.httpStatus === 400 && (response.code === "ValidationError" ||
+      (action === "CreateStack" && /^InsufficientCapabilities(?:Exception)?$/u.test(response.code))));
+}
+
+export class AwsRequestFailure extends Error {
+  readonly code: string;
+  readonly response: AwsWriteResponse;
+  #description: string;
+
+  constructor(error: unknown) {
+    super("AWS did not confirm the requested operation.");
+    const data = object(error);
+    this.code = typeof data?.name === "string" && AWS_ERROR_CODE.test(data.name) ? data.name : "";
+    this.#description = typeof data?.message === "string" && data.message.length <= 4096 ? data.message : "";
+    const metadata = object(data?.$metadata);
+    const httpStatus = metadata?.httpStatusCode;
+    const fault = data?.$fault;
+    const wireCode = data?.Code ?? this.code;
+    const query = object(data?.Error);
+    const queryError = typeof data?.Code === "string" && data.Code === this.code && query?.Code === data.Code &&
+      (data.Type === undefined || data.Type === (fault === "client" ? "Sender" : "Receiver"));
+    this.response = typeof wireCode === "string" && AWS_ERROR_CODE.test(wireCode) &&
+      typeof httpStatus === "number" && Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599 &&
+      object(data?.$response)?.statusCode === httpStatus &&
+      (typeof metadata?.requestId === "string" && metadata.requestId.length > 0 || queryError) && (fault === "client" || fault === "server")
+      ? { kind: "service-error", code: wireCode, httpStatus, fault,
+        ...(data?.$retryable === undefined ? {} : { retryable: true }) }
+      : { kind: "unknown" };
+  }
+
+  says(code: string, exactMessage: string): boolean {
+    return this.code === code && this.#description === exactMessage;
+  }
+
+  identifies(code: string, id: string): boolean {
+    return this.code === code && this.#description.split(/[\s'"`[\](){},;]+/u)
+      .some((token) => token === id || token === `${id}.`);
+  }
+}
+
+export function object(value: unknown): AwsData | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as AwsData : undefined;
+}
+
+export function ownership(message: string): never {
+  throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", message);
+}
+
+export function rows(value: unknown, absentMeansEmpty = false): readonly AwsData[] {
+  if (value === undefined && absentMeansEmpty) return [];
+  if (!Array.isArray(value) || value.some((row) => object(row) === undefined)) {
+    ownership("An AWS inventory did not return a complete list of objects.");
+  }
+  return value as AwsData[];
+}
+
+export async function* inventoryPages(
+  read: AwsRead, action: string, input: Readonly<AwsData>, key: string,
+  requestToken = "NextToken", responseToken = requestToken, absentMeansEmpty = false,
+): AsyncGenerator<readonly AwsData[]> {
+  const seen = new Set<string>();
+  let token: string | undefined;
+  for (let index = 0; index < 100; index++) {
+    const page = await read(action, { ...input, ...(token === undefined ? {} : { [requestToken]: token }) });
+    const items = rows(page[key], absentMeansEmpty);
+    const next = page[responseToken];
+    if (next === undefined || next === "") {
+      if (page.IsTruncated === true) ownership("An AWS inventory marked a page truncated without a continuation token.");
+      yield items;
+      return;
+    }
+    if (typeof next !== "string" || next.length > 16_384 || seen.has(next)) {
+      ownership("An AWS inventory returned an invalid or repeated continuation token.");
+    }
+    yield items;
+    token = next;
+    seen.add(next);
+  }
+  return ownership("The AWS inventory exceeded its bounded page count.");
+}
+
+export async function pages(
+  read: AwsRead, action: string, input: Readonly<AwsData>, key: string,
+  requestToken = "NextToken", responseToken = requestToken, absentMeansEmpty = false,
+): Promise<readonly AwsData[]> {
+  const result: AwsData[] = [];
+  for await (const items of inventoryPages(read, action, input, key, requestToken, responseToken, absentMeansEmpty)) {
+    result.push(...items);
+  }
+  return result;
+}
+
+export function awsCanonical(value: unknown): string {
+  return JSON.stringify(value, (_key: string, part: unknown) => {
+    const record = object(part);
+    return record === undefined ? part : Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]));
+  });
+}
+
+export function awsConfiguration(value: unknown): string {
+  return createHash("sha256").update(awsCanonical(value)).digest("hex");
+}
+
+export function awsBirth(value: unknown): { readonly createdAt: string } {
+  if (!(value instanceof Date) || !Number.isFinite(value.getTime())) ownership("AWS did not return a valid creation time.");
+  return { createdAt: value.toISOString() };
+}
+
+export function stringPages(
+  read: AwsRead, action: string, input: Readonly<AwsData>, key: string, token: string,
+): Promise<readonly string[]> {
+  return pages(async (name, request) => {
+    const page = await read(name, request);
+    const value = page[key];
+    if (!Array.isArray(value) || value.some((entry: unknown) => typeof entry !== "string")) {
+      ownership("An AWS inventory did not return a complete list of identifiers.");
+    }
+    return { ...page, [key]: value.map((id: unknown) => ({ id })) };
+  }, action, input, key, token).then((entries) => {
+    const values = entries.map((entry) => entry.id as string);
+    if (new Set(values).size !== values.length) ownership("An AWS inventory returned a repeated native identifier.");
+    return values;
+  });
+}
+
+export async function beforeDeadline<T>(
+  clock: AwsClock, timeout: number, observe: () => Promise<T | undefined>,
+): Promise<T | undefined> {
+  const deadline = clock.now() + timeout;
+  while (clock.now() < deadline) {
+    const value = await observe();
+    const remaining = deadline - clock.now();
+    if (remaining <= 0) return undefined;
+    if (value !== undefined) return value;
+    await clock.sleep(Math.min(remaining, 500 + Math.floor(clock.jitter() * 500)));
+  }
+  return undefined;
+}

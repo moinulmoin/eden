@@ -36,6 +36,20 @@
     "NOTICE"
   ],
   "dependencies": {
+    "@aws-sdk/client-acm": "3.1183.0",
+    "@aws-sdk/client-application-auto-scaling": "3.1183.0",
+    "@aws-sdk/client-cloudformation": "3.1183.0",
+    "@aws-sdk/client-cloudwatch-logs": "3.1183.0",
+    "@aws-sdk/client-ec2": "3.1183.0",
+    "@aws-sdk/client-ecr": "3.1183.0",
+    "@aws-sdk/client-ecs": "3.1183.0",
+    "@aws-sdk/client-efs": "3.1183.0",
+    "@aws-sdk/client-elastic-load-balancing-v2": "3.1183.0",
+    "@aws-sdk/client-iam": "3.1183.0",
+    "@aws-sdk/client-secrets-manager": "3.1183.0",
+    "@aws-sdk/client-sts": "3.1183.0",
+    "@aws-sdk/credential-provider-ini": "3.973.33",
+    "@aws-sdk/credential-provider-node": "3.972.100",
     "@moinulmoin/eden-runtime-cloudflare": "0.17.2",
     "cf": "1.0.0-rc.9"
   },

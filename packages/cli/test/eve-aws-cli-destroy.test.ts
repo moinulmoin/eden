@@ -1,0 +1,202 @@
+import { lstat, readlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, test } from "vitest";
+
+import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
+import { canary, password, phases, transaction, transactionWithLostReplies } from "./fixtures/aws-cli.js";
+
+test.each(["destroyed", "absent"] as const)("preserves %s after a real target lock release failure", async (status) => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  if (status === "absent") expect((await txn.invoke("destroy")).result.ok).toBe(true);
+  const lock = join(txn.state, "../../locks/preview-fixture.lock");
+  if (status === "destroyed") {
+    txn.aws.control.afterWrite = async (phase) => {
+      if (phase === "DeleteStack") await writeFile(lock, "changed reservation");
+    };
+  } else {
+    txn.aws.control.readback = async (action, _request, original) => {
+      if (action === "DescribeStackEvents") await writeFile(lock, "changed reservation");
+      return original();
+    };
+  }
+  const outcome = await txn.invoke("destroy");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, status, error: { code: "CLEANUP_UNVERIFIED" } });
+  await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/tombstone.json"))).toHaveLength(1);
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
+});
+
+test("destroys an exact AWS deployment and all three recorded images without replaying lost writes", async () => {
+  const txn = await transactionWithLostReplies();
+  const { aws, invoke, current } = txn;
+  for (let round = 0; round < 3; round++) {
+    const deployed = await invoke("deploy");
+    expect(deployed.result.ok, deployed.serialized).toBe(true);
+  }
+
+  const destroy = await invoke("destroy");
+  expect(destroy.result.ok, destroy.serialized).toBe(true);
+  expect(destroy.result).toMatchObject({ ok: true, status: "destroyed", retained: expect.arrayContaining([
+    expect.objectContaining({ id: aws.resources.FileSystem }), expect.objectContaining({ id: aws.resources.LogGroup }),
+  ]) });
+  await expect(lstat(current)).rejects.toHaveProperty("code", "ENOENT");
+  expect(aws.writes.filter(({ phase }) => phase === "BatchDeleteImage")).toHaveLength(3);
+  expect(aws.writes.find(({ phase }) => phase === "DeleteStack")?.request).toEqual({
+    StackName: aws.stackId, ClientRequestToken: expect.any(String),
+  });
+  const terminal = await txn.evidenceFiles("terminal");
+  expect(terminal.map((text) => JSON.parse(text) as AwsData).filter((item) => item.deployment)).toHaveLength(3);
+  expect(terminal.map((text) => JSON.parse(text) as AwsData).filter((item) => item.deleted)).toHaveLength(1);
+  const records = [...terminal, ...await txn.evidenceFiles("receipts")].join("\n");
+  expect(records).not.toContain(canary);
+  expect(records).not.toContain(password);
+  expect(records).not.toContain("mock private AWS diagnostic");
+});
+
+test.each(["wrong-repository", "wrong-registry", "default-registry"] as const)("requires the selected ECR repository before removing a tag (%s)", async (mode) => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const pointer = await readlink(txn.current);
+  let imageTag: string | undefined;
+  txn.aws.control.mutation = async (phase, _action, input) => {
+    if (phase !== "BatchDeleteImage") return;
+    imageTag = String((input.imageIds as AwsData[])[0]!.imageTag);
+    if (mode === "wrong-repository") input.repositoryName = "not-the-selected-repository";
+    else if (mode === "wrong-registry") input.registryId = "999999999999";
+    else delete input.registryId;
+  };
+  const outcome = await txn.invoke("destroy");
+  if (mode === "default-registry") {
+    expect(outcome.result, outcome.serialized).toMatchObject({ ok: true, status: "destroyed" });
+    await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  } else {
+    expect(outcome.code).toBe(1);
+    expect(outcome.result).toMatchObject({ ok: false, status: "indeterminate", error: { code: "DEPLOY_INDETERMINATE" } });
+    expect(phases(txn).at(-1)).toBe("BatchDeleteImage");
+    expect(phases(txn)).not.toContain("DeleteStack");
+    expect(await readlink(txn.current)).toBe(pointer);
+    expect(imageTag).toBeDefined();
+    const images = await txn.aws.api.read("ListImages", { registryId: txn.aws.config.account, repositoryName: txn.aws.names.repository });
+    expect(images.imageIds).toContainEqual(expect.objectContaining({ imageTag }));
+  }
+});
+
+test("re-proves native absence on repeated destroy without writing", async () => {
+  const txn = await transactionWithLostReplies();
+  const { aws, invoke } = txn;
+  const deployed = await invoke("deploy");
+  expect(deployed.result.ok, deployed.serialized).toBe(true);
+  const destroy = await invoke("destroy");
+  expect(destroy.result.ok, destroy.serialized).toBe(true);
+  const before = aws.writes.length;
+  aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (action !== "DescribeLogGroups") return reply;
+    return { logGroups: (reply.logGroups as AwsData[]).map((group) => ({ ...group, retentionInDays: 30 })) };
+  };
+  expect(destroy.result).toMatchObject({ retained: expect.arrayContaining([{ id: aws.resources.LogGroup, reason: "The log group was retained." }]) });
+  expect((await invoke("destroy")).result).toMatchObject({ ok: true, status: "absent", retained: (destroy.result as { retained: unknown }).retained });
+  expect(aws.writes).toHaveLength(before);
+  aws.control.readback = async (action, _request, original) => {
+    if (action === "DescribeFileSystems") throw new AwsRequestFailure({ name: "AccessDeniedException", message: canary });
+    return original();
+  };
+  expect((await invoke("destroy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(aws.writes).toHaveLength(before);
+});
+
+test("preserves a pinned role mismatch after DeleteStack without clearing CURRENT", async () => {
+  const txn = await transaction();
+  const { aws } = txn;
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const current = await readlink(txn.current);
+  let stack: AwsData | undefined;
+  aws.control.readback = async (action, request, original) => {
+    if (action !== "DescribeStacks" || request.StackName !== aws.stackId) return original();
+    if (aws.status === "DELETE_COMPLETE") {
+      if (stack === undefined) throw new Error("The fixture must have captured the exact stack.");
+      return { Stacks: [{ ...stack, StackStatus: aws.status, RoleARN: "arn:aws:iam::123456789012:role/other-role" }] };
+    }
+    const reply = await original();
+    [stack] = reply.Stacks as AwsData[];
+    return reply;
+  };
+  const outcome = await txn.invoke("destroy");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_SCOPE_MISMATCH", remediation: expect.stringContaining("recorded AWS account"),
+  } });
+  expect(await readlink(txn.current)).toBe(current);
+  aws.control.readback = undefined;
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "absent" });
+  await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
+});
+
+test.each(["unknown-delete", "unreadable-absence"] as const)("preserves CURRENT for destroy with %s", async (mode) => {
+  const txn = await transaction();
+  const first = await txn.invoke("deploy");
+  expect(first.result.ok, first.serialized).toBe(true);
+  const current = await readlink(txn.current);
+  if (mode === "unknown-delete") txn.aws.control.drop.add("DeleteStack");
+  else txn.aws.control.readback = async (action, _request, original) => {
+    if (txn.aws.status === "DELETE_COMPLETE" && action === "DescribeFileSystems") {
+      throw new AwsRequestFailure({ name: "AccessDeniedException", message: canary });
+    }
+    return original();
+  };
+  const result = await txn.invoke("destroy");
+  expect(result.result).toMatchObject({ ok: false, status: "indeterminate",
+    error: { code: mode === "unknown-delete" ? "DEPLOY_INDETERMINATE" : "EVE_DESTROY_ABSENCE_UNPROVEN" } });
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
+  expect(await readlink(txn.current)).toBe(current);
+});
+
+test.each(["denied", "timeout"] as const)("keeps CURRENT after an unreadable task response even with an absent cluster (%s)", async (kind) => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const clusterArn = txn.aws.resources.Cluster;
+  const pointer = await readlink(txn.current);
+  txn.aws.control.readback = async (action, request, original) => {
+    if (txn.aws.status === "DELETE_COMPLETE" && action === "DescribeTasks" && request.cluster === clusterArn) {
+      if (kind === "timeout") throw new Error(canary);
+      throw new AwsRequestFailure({ name: "AccessDeniedException", message: canary, $fault: "client",
+        $metadata: { httpStatusCode: 403, requestId: "synthetic-ecs-response" }, $response: { statusCode: 403 } });
+    }
+    return original();
+  };
+  const outcome = await txn.invoke("destroy");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, status: "indeterminate", error: { code: "EVE_DESTROY_ABSENCE_UNPROVEN" } });
+  expect(await txn.aws.api.read("DescribeClusters", { clusters: [clusterArn] })).toEqual({
+    clusters: [], failures: [{ arn: clusterArn, reason: "MISSING" }],
+  });
+  expect(await readlink(txn.current)).toBe(pointer);
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
+});
+
+test.each([true, false])("only accepts a deleted-cluster task refusal with exact absence (proved: %s)", async (proved) => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const clusterArn = txn.aws.resources.Cluster;
+  const pointer = await readlink(txn.current);
+  txn.aws.control.readback = async (action, request, original) => {
+    if (txn.aws.status === "DELETE_COMPLETE" && action === "DescribeTasks" && request.cluster === clusterArn) {
+      throw new AwsRequestFailure({ name: "ClusterNotFoundException", message: canary, $fault: "client",
+        $metadata: { httpStatusCode: 400, requestId: "synthetic-ecs-response" }, $response: { statusCode: 400 } });
+    }
+    if (!proved && txn.aws.status === "DELETE_COMPLETE" && action === "DescribeClusters" && String(request.clusters) === clusterArn) {
+      return { clusters: [{ clusterArn, clusterName: txn.aws.names.cluster, status: "ACTIVE" }], failures: [] };
+    }
+    return original();
+  };
+  const { result } = await txn.invoke("destroy");
+  expect(result).toMatchObject(proved ? { ok: true, status: "destroyed" } : {
+    ok: false, status: "indeterminate", error: { code: "EVE_DESTROY_ABSENCE_UNPROVEN" },
+  });
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
+  if (proved) await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  else expect(await readlink(txn.current)).toBe(pointer);
+});

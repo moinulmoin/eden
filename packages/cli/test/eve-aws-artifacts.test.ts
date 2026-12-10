@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 
+import { EVE_AWS_CONNECTIVITY_SOURCE } from "../dist/eve-aws-connectivity.js";
+import { EVE_AWS_ENTRY_SOURCE } from "../dist/eve-aws-entry.js";
 import { parseAwsConfig, readAwsConfig } from "../src/eve-aws-config.js";
 import { awsResourceNames } from "../src/eve-aws-contract.js";
 import { renderAwsDeployerPolicies, renderAwsServiceRoleBootstrap, type AwsIamStatement } from "../src/eve-aws-iam.js";
@@ -122,7 +124,7 @@ test("renders stable, retained infrastructure and registers the candidate at zer
   expect(base).toEqual(first.template.Resources);
   expect(candidate.template.Parameters).toEqual(first.template.Parameters);
   expect({
-    parameters: candidate.parameters, disableRollback: candidate.disableRollback,
+    parameters: candidate.parameters, disableRollback: candidate.disableRollback, mappings: candidate.template.Mappings,
     Service, ServiceDefinition, ConnectivityDefinition, MigrationDefinition, outputs: candidate.template.Outputs,
   }).toMatchSnapshot("candidate");
   expect(first.template.Resources.FileSystem).toMatchObject({ DeletionPolicy: "Retain", UpdateReplacePolicy: "Retain" });
@@ -141,6 +143,60 @@ test("renders stable, retained infrastructure and registers the candidate at zer
   expect(JSON.stringify(candidate.template)).not.toMatch(/SecretString|GenerateSecretString|EnvironmentFiles|SensitiveValue/u);
   expect(awsTemplateDigest(first.template)).toBe(awsTemplateDigest({ ...first.template, Resources: Object.fromEntries(Object.entries(base).reverse()) }));
   expect(awsTemplateDigest(first.template)).not.toBe(awsTemplateDigest(candidate.template));
+});
+
+const entryMapping = ["node", "--input-type=commonjs", "-e", { "Fn::FindInMap": ["EdenEntry", "Source", "Value"] }, "--"];
+const widest: AwsStackInput = {
+  config: parseAwsConfig(JSON.stringify({
+    profile: "p".repeat(128), account: "999999999999", region: "us-isof-south-1", vpc: `vpc-${"a".repeat(17)}`,
+    subnets: [`subnet-${"b".repeat(17)}`, `subnet-${"c".repeat(17)}`], hostname: `${"d".repeat(63)}.${"e".repeat(62)}.f`,
+    certificateArn: "arn:aws-iso-f:acm:us-isof-south-1:999999999999:certificate/11111111-2222-4333-8444-555555555555",
+    dbSecurityGroup: `sg-${"1".repeat(17)}`,
+    cfnRoleArn: `arn:aws-iso-f:iam::999999999999:role/${`${"g".repeat(63)}/`.repeat(7)}${"g".repeat(62)}/${"g".repeat(64)}`,
+  })),
+  identity: {
+    projectId: "a".repeat(64), instance: "11111111-1111-4111-8111-111111111111", environment: "production", name: "h".repeat(63),
+  },
+};
+const largest: AwsStackInput = {
+  ...widest, harnessTags: { runId: "55555555-5555-4555-8555-555555555555", expiresAt: "9999-12-31T23:59:59.000Z" }, harnessMemoryMiB: 1024,
+};
+const shipped = {
+  release: `aws-${nonce}`, imageDigest: `sha256:${"b".repeat(64)}`, secretVersion: "33333333-3333-4333-8333-333333333333",
+  secretKeys: ["WORKFLOW_POSTGRES_URL"], entrySource: EVE_AWS_ENTRY_SOURCE, connectivitySource: EVE_AWS_CONNECTIVITY_SOURCE,
+};
+
+test("keeps every stack phase inside the CloudFormation inline limit with the shipped entry and the largest inputs", () => {
+  const foundation = renderAwsStackPhase(largest, { phase: "foundation", nonce });
+  const candidate = renderAwsStackPhase(largest, { phase: "candidate", candidate: shipped });
+  if (foundation.phase !== "foundation" || candidate.phase !== "candidate") throw new Error("Unexpected AWS stack phase");
+  const body = JSON.stringify(candidate.template);
+  const sizes = { foundation: Buffer.byteLength(JSON.stringify(foundation.template)), candidate: Buffer.byteLength(body) };
+  expect(sizes.candidate).toBeGreaterThan(sizes.foundation);
+  expect(sizes.candidate, JSON.stringify(sizes)).toBeLessThanOrEqual(44_200);
+  for (const bytes of Object.values(sizes)) expect(bytes, JSON.stringify(sizes)).toBeLessThanOrEqual(51_200);
+  expect(body.split(JSON.stringify(EVE_AWS_ENTRY_SOURCE))).toHaveLength(2);
+  expect(candidate.template.Mappings).toEqual({ EdenEntry: { Source: { Value: EVE_AWS_ENTRY_SOURCE } } });
+  for (const id of ["ServiceDefinition", "MigrationDefinition"]) {
+    expect(candidate.template.Resources[id]).toHaveProperty("Properties.ContainerDefinitions.0.EntryPoint", entryMapping);
+  }
+  expect(candidate.template.Resources.ConnectivityDefinition).toHaveProperty("Properties.ContainerDefinitions.0.EntryPoint",
+    ["node", "--input-type=commonjs", "-e", EVE_AWS_CONNECTIVITY_SOURCE, "--"]);
+  expect(foundation.template.Mappings).toBeUndefined();
+  for (const change of [renderAwsStackPhase(largest, { phase: "quiesce", nonce }), renderAwsStackPhase(largest, { phase: "activate" })]) {
+    expect(change).toHaveProperty("usePreviousTemplate", true);
+    expect(change).not.toHaveProperty("template");
+    expect(Buffer.byteLength(JSON.stringify(change))).toBeLessThanOrEqual(51_200);
+  }
+});
+
+test("leaves room beside the shipped entry and the widest inputs for 48 runtime variables of 32 characters", () => {
+  const keys = Array.from({ length: 48 }, (_, index) => `V${index.toString(36).toUpperCase().padStart(4, "0")}${"X".repeat(27)}`);
+  const candidate = renderAwsStackPhase(widest, {
+    phase: "candidate", candidate: { ...shipped, secretKeys: ["WORKFLOW_POSTGRES_URL", ...keys] },
+  });
+  if (candidate.phase !== "candidate") throw new Error("Unexpected AWS stack phase");
+  expect(Buffer.byteLength(JSON.stringify(candidate.template))).toBeLessThanOrEqual(51_200);
 });
 
 test("admits only public HTTPS, ALB-to-task HTTP and task-to-EFS NFS", () => {
@@ -323,7 +379,7 @@ const fileSystemTypeArn = regionalArn("elasticfilesystem", "file-system/*");
 const accessPointTypeArn = regionalArn("elasticfilesystem", "access-point/*");
 
 const scopedGrants: readonly GrantScope[] = [
-  { service: "cloudformation", resource: stackArn, caller: "CreateStack UpdateStack DeleteStack DescribeStacks DescribeStackEvents ListStackResources GetTemplate" },
+  { service: "cloudformation", resource: stackArn, caller: "CreateStack UpdateStack DeleteStack DescribeStacks DescribeStackEvents ListStackResources GetTemplate GetStackPolicy" },
   {
     service: "iam", resource: taskRoles,
     shared: "PassRole GetRole GetRolePolicy ListRolePolicies ListAttachedRolePolicies ListInstanceProfilesForRole",
@@ -412,13 +468,15 @@ const accountTypeGrants: readonly GrantScope[] = [
 const regionWideGrants: readonly GrantScope[] = [
   { service: "application-autoscaling", resource: "*", caller: "DescribeScalableTargets" },
   {
-    service: "ecs", resource: "*", shared: "DescribeTaskDefinition", caller: "ListServices ListTasks",
+    service: "ecs", resource: "*", shared: "DescribeTaskDefinition", caller: "ListServices ListTasks ListTaskDefinitions",
     provision: "DeregisterTaskDefinition",
   },
   {
     service: "ec2", resource: "*",
     shared: "DescribeVpcs DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeNetworkInterfaces",
+    caller: "DescribeSecurityGroupReferences",
   },
+  { service: "secretsmanager", resource: "*", caller: "ListSecrets" },
   { service: "logs", resource: "*", shared: "DescribeLogGroups" },
   { service: "elasticfilesystem", resource: "*", provision: "CreateFileSystem" },
   {

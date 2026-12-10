@@ -1,0 +1,401 @@
+import { readFile, readlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { DescribeSubnetsCommand, EC2Client } from "@aws-sdk/client-ec2";
+import { expect, test } from "vitest";
+
+import { EVE_AWS_ENTRY_SOURCE } from "../dist/eve-aws-entry.js";
+import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
+import { awsFailure } from "../src/eve-aws-contract.js";
+import {
+  canary, imageId, phases, prepareAwsRuntime, transaction, transactionConfig, transactionWithLostReplies,
+} from "./fixtures/aws-cli.js";
+
+test("creates an exact AWS deployment without replaying lost writes", async () => {
+  const txn = await transactionWithLostReplies();
+  const { aws, invoke, healthy, cname } = txn;
+  const preflight = await invoke("preflight");
+  expect(preflight.result).toMatchObject({ ok: true, command: "eden preflight" });
+  expect(aws.writes).toHaveLength(0);
+  expect(prepareAwsRuntime).not.toHaveBeenCalled();
+
+  const first = await invoke("deploy");
+  expect(aws.fixtureErrors).toEqual([]);
+  expect(first.result.ok, `${phases(txn).join(", ")}\n${first.serialized}`).toBe(true);
+  expect(first.result).toMatchObject({ ok: true, command: "eden deploy", deployment: {
+    status: "deployed", stackId: aws.stackId, origin: `https://${transactionConfig.hostname}`,
+    dns: { status: "pending", record: { type: "CNAME", name: transactionConfig.hostname, value: aws.alb } },
+  }, warnings: expect.arrayContaining([expect.objectContaining({ id: "EVE_AWS_DNS_PENDING" })]) });
+  expect(healthy.mock.calls).toEqual([[aws.alb, transactionConfig.hostname], [aws.alb, transactionConfig.hostname]]);
+  expect(cname).toHaveBeenCalledWith(transactionConfig.hostname);
+  expect(phases(txn)).toEqual(["create", "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload",
+    "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload", "PutImage", "PutSecretValue", "candidate", "connectivity", "migration", "activate"]);
+  expect(aws.writes.filter(({ action }) => action === "RunTask").map(({ request }) => request.taskDefinition))
+    .toEqual([aws.resources.ConnectivityDefinition, aws.resources.MigrationDefinition]);
+  const responses = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-response.json")))
+    .map((text) => JSON.parse(text) as { response: { kind: string }; action: string });
+  expect(responses.map(({ response, action }) => [action, response.kind])).toEqual(aws.writes.map(({ phase, action }) =>
+    [action, aws.control.lose.has(phase) ? "unknown" : "acknowledged"]));
+});
+
+test("deploys with the shipped entry, which the candidate template carries once", async () => {
+  const txn = await transaction(transactionConfig, "shipped");
+  const result = await txn.invoke("deploy");
+  expect(result.result, result.serialized).toMatchObject({ ok: true, command: "eden deploy", deployment: { status: "deployed" } });
+  expect(txn.aws.fixtureErrors).toEqual([]);
+  expect(phases(txn).at(-1)).toBe("activate");
+  const body = txn.aws.writes.find(({ phase }) => phase === "candidate")?.request.TemplateBody;
+  expect(typeof body === "string" && body.length).toBeGreaterThan(0);
+  expect(String(body).split(JSON.stringify(EVE_AWS_ENTRY_SOURCE))).toHaveLength(2);
+  expect(JSON.parse(String(body)).Mappings).toEqual({ EdenEntry: { Source: { Value: EVE_AWS_ENTRY_SOURCE } } });
+});
+
+test.each(["during-deploy", "between-deploys"] as const)("refuses a provisioner recreated under the same ARN %s", async (mode) => {
+  const cfnRoleArn = "arn:aws:iam::123456789012:role/eden-test-provisioner";
+  const txn = await transaction({ ...transactionConfig, cfnRoleArn });
+  if (mode === "during-deploy") {
+    txn.aws.control.mutation = async (phase) => {
+      if (phase === "create") txn.aws.control.provisionerRoleId = "AROA55556666777788889";
+    };
+  } else {
+    const first = await txn.invoke("deploy");
+    expect(first.result.ok, first.serialized).toBe(true);
+    txn.aws.control.provisionerRoleId = "AROA55556666777788889";
+  }
+  const start = txn.aws.writes.length;
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_SCOPE_MISMATCH" } });
+  expect(phases(txn).slice(start)).toEqual(mode === "during-deploy" ? ["create"] : []);
+  expect(txn.aws.writes[0]?.request.RoleARN).toBe(cfnRoleArn);
+});
+
+test("the exact public CNAME only verifies DNS after HTTPS through that hostname", async () => {
+  const txn = await transaction();
+  txn.cname.mockResolvedValueOnce([`${txn.aws.alb}.`]);
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: true, deployment: { dns: { status: "verified" } } });
+  expect(txn.healthy.mock.calls).toEqual([
+    [txn.aws.alb, transactionConfig.hostname],
+    [transactionConfig.hostname, transactionConfig.hostname],
+    [txn.aws.alb, transactionConfig.hostname],
+  ]);
+});
+
+test("an ACM certificate expiring after inspection leaves the serving release in place", async () => {
+  const txn = await transaction();
+  const { aws } = txn;
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const current = await readlink(txn.current);
+  const { nonce } = aws;
+  const start = aws.writes.length;
+  const expires = aws.clock.now() + 1;
+  const descriptions: number[] = [];
+  aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (action === "DescribeCertificate") {
+      descriptions.push(aws.clock.now());
+      return { Certificate: { ...reply.Certificate as AwsData, NotAfter: new Date(expires) } };
+    }
+    if (action === "DescribeStacks" && descriptions.length !== 0 && aws.clock.now() < expires) await aws.clock.sleep(1);
+    return reply;
+  };
+  const outcome = await txn.invoke("deploy");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false,
+    checks: expect.arrayContaining([expect.objectContaining({ id: "AWS-NETWORK", status: "failed" })]),
+    error: { code: "EVE_AWS_NETWORK_INVALID", remediation: expect.stringContaining("rerun preflight") },
+  });
+  expect(descriptions).toEqual([expires - 1, expires]);
+  expect(aws.writes).toHaveLength(start);
+  expect(aws.nonce).toBe(nonce);
+  expect(aws.desired).toBe(1);
+  expect(await readlink(txn.current)).toBe(current);
+
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "destroyed" });
+  expect(descriptions).toHaveLength(2);
+});
+
+test.each([
+  ["DescribeSubnets", "UnauthorizedOperation", 403, "EVE_AWS_ACCESS_FAILED"],
+  ["DescribeSubnets", "Client.UnauthorizedOperation", 403, "EVE_AWS_ACCESS_FAILED"],
+  ["DescribeCertificate", "AccessDeniedException", 403, "EVE_AWS_ACCESS_FAILED"],
+  ["DescribeCertificate", "NotAuthorized", 401, "EVE_AWS_ACCESS_FAILED"],
+  ["DescribeCertificate", "scope", undefined, "EVE_AWS_SCOPE_MISMATCH"],
+  ["DescribeCertificate", "AccessDeniedException", undefined, "EVE_AWS_ACCESS_FAILED"],
+] as const)("reports %s %s (HTTP %s) as %s", async (read, refusal, httpStatusCode, code) => {
+  const txn = await transaction();
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action !== read) return original();
+    if (refusal === "scope") throw awsFailure("EVE_AWS_SCOPE_MISMATCH", "The selected AWS principal changed during the read.");
+    throw new AwsRequestFailure({
+      name: refusal, message: canary, $fault: "client",
+      ...(httpStatusCode === undefined ? {} : { $metadata: { httpStatusCode, requestId: "fixture-network-read" }, $response: { statusCode: httpStatusCode } }),
+    });
+  };
+  const outcome = await txn.invoke("preflight");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: { code,
+    remediation: expect.stringContaining(code === "EVE_AWS_SCOPE_MISMATCH" ? "recorded AWS account"
+      : httpStatusCode === undefined ? "Retry eden preflight" : "permission for the named AWS read"),
+  } });
+  expect(txn.aws.writes).toHaveLength(0);
+  expect(outcome.serialized).not.toContain(canary);
+});
+
+test("reports an EC2 AWSQuery denial without a request-ID header as an access failure", async () => {
+  const txn = await transaction();
+  const client = new EC2Client({
+    region: transactionConfig.region, maxAttempts: 1, credentials: { accessKeyId: "fixture", secretAccessKey: "fixture" },
+    requestHandler: { async handle() {
+      const body = `<Response><Errors><Error><Code>UnauthorizedOperation</Code><Message>${canary}</Message></Error></Errors>` +
+        "<RequestID>44663311-abcd-4d3a-90a9-aaaaaaaaaaaa</RequestID></Response>";
+      return { response: { statusCode: 403, headers: { "content-type": "text/xml" }, body: Buffer.from(body) } };
+    } },
+  });
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action !== "DescribeSubnets") return original();
+    try {
+      await client.send(new DescribeSubnetsCommand({ SubnetIds: [...transactionConfig.subnets] }));
+    } catch (error: unknown) {
+      throw new AwsRequestFailure(error);
+    }
+    throw new Error("The offline EC2 denial was not rejected.");
+  };
+  try {
+    const outcome = await txn.invoke("preflight");
+    expect(outcome.code).toBe(1);
+    expect(outcome.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_ACCESS_FAILED",
+      message: "AWS denied the required DescribeSubnets read.", remediation: expect.stringContaining("Restore permission") } });
+    expect(txn.aws.writes).toEqual([]);
+  } finally {
+    client.destroy();
+  }
+});
+
+test.each([
+  ["migration", 75, "EVE_AWS_FENCE_REFUSED"], ["migration", 76, "EVE_AWS_FENCE_LOST"],
+  ["serving", 75, "EVE_AWS_FENCE_REFUSED"], ["serving", 76, "EVE_AWS_FENCE_LOST"],
+] as const)("names the exact %s wrapper failure for exit %s", async (role, exitCode, code) => {
+  const txn = await transaction();
+  const { aws } = txn;
+  let failedTask: string | undefined;
+  if (role === "migration") {
+    aws.control.failMigration = exitCode;
+    aws.control.afterWrite = (phase, _action, _request, reply) => {
+      if (phase === "migration") failedTask = String((reply.tasks as AwsData[])[0]?.taskArn);
+    };
+  } else {
+    let servingReads = 0;
+    aws.control.readback = async (action, _request, original) => {
+      const reply = await original();
+      if (aws.desired !== 1 || action !== "DescribeTasks") return reply;
+      return { ...reply, tasks: (reply.tasks as AwsData[]).map((task) => {
+        if (task.group !== `service:${aws.names.service}`) return task;
+        if (++servingReads === 1 && exitCode === 76) return task;
+        failedTask = String(task.taskArn);
+        return { ...task, desiredStatus: "STOPPED", lastStatus: "STOPPED",
+          containers: (task.containers as AwsData[]).map((container) => ({ ...container, lastStatus: "STOPPED", exitCode })),
+        };
+      }) };
+    };
+  }
+  const result = await txn.invoke("deploy");
+  expect(failedTask).toBeDefined();
+  expect(result.code).toBe(1);
+  expect(result.result, result.serialized).toMatchObject({ ok: false, error: {
+    code, message: expect.stringContaining(`AWS ${role} task ${failedTask} exited ${exitCode}`),
+    remediation: expect.stringMatching(/run deploy to reconcile or destroy/iu),
+  }, checks: expect.arrayContaining([expect.objectContaining({ id: "AWS-FENCE", status: "failed" })]) });
+  if (exitCode === 75) {
+    expect(result.result).toMatchObject({ error: {
+      remediation: expect.stringMatching(/EDEN_AWS_FENCE_ENV.*EDEN_AWS_FENCE_CONFIG.*EDEN_AWS_FENCE_INIT.*EDEN_AWS_FENCE_CONNECT.*EDEN_AWS_FENCE_KEEPALIVE.*EDEN_AWS_FENCE_POOLED.*EDEN_AWS_FENCE_BUSY/u),
+    } });
+  } else {
+    expect(result.result).toMatchObject({ error: {
+      remediation: expect.stringContaining("lost proof after acquiring the lock"),
+    } });
+  }
+  expect(result.result).toMatchObject({ error: {
+    remediation: expect.stringMatching(/direct Postgres endpoint.*pooler.*old.*session.*server lifetime.*safe pooler restart.*Do not steal the lock/u),
+  } });
+  expect(aws.reads.filter(({ action }) => /^(?:GetLogEvents|FilterLogEvents|StartQuery)$/u.test(action))).toEqual([]);
+  expect(result.result).not.toHaveProperty("deployment");
+  expect(phases(txn).at(-1)).toBe(role === "migration" ? "migration" : "activate");
+  expect(phases(txn).filter((phase) => phase === "migration")).toHaveLength(1);
+  expect(txn.healthy).not.toHaveBeenCalled();
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+});
+
+test.each(["target-ip", "eni-ip"] as const)("does not promote HTTPS without an exact serving %s", async (mode) => {
+  const txn = await transaction();
+  txn.aws.control.readback = async (action, request, original) => {
+    const answer = await original();
+    if (txn.aws.desired !== 1) return answer;
+    if (mode === "target-ip" && action === "DescribeTargetHealth") {
+      return { TargetHealthDescriptions: [{ Target: { Id: "10.0.0.200", Port: 8080 }, TargetHealth: { State: "healthy" } }] };
+    }
+    if (mode === "eni-ip" && action === "DescribeNetworkInterfaces" && request.NetworkInterfaceIds !== undefined) {
+      return { NetworkInterfaces: (answer.NetworkInterfaces as AwsData[]).map((eni) => ({ ...eni, PrivateIpAddress: "10.0.0.200" })) };
+    }
+    return answer;
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: false, error: { code: mode === "target-ip" ? "EVE_AWS_DRIFT" : "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(result.result).not.toHaveProperty("deployment");
+  expect(phases(txn).at(-1)).toBe("activate");
+  expect(txn.healthy).not.toHaveBeenCalled();
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+});
+
+test("preserves the exact promotion after local cleanup fails", async () => {
+  const txn = await transaction();
+  txn.dispose.mockRejectedValueOnce(Error(`unredacted local error ${canary}`));
+  const result = await txn.invoke("deploy");
+  expect(result.code).toBe(1);
+  expect(result.result).toMatchObject({ ok: false, error: { code: "CLEANUP_UNVERIFIED" },
+    deployment: { stackId: txn.aws.stackId, status: "deployed" } });
+  const pointer = await readlink(txn.current);
+  expect(JSON.parse(await readFile(join(txn.state, pointer, "promotion.json"), "utf8"))).toMatchObject({
+    deployment: { stackId: txn.aws.stackId, status: "deployed" },
+  });
+  expect(phases(txn).at(-1)).toBe("activate");
+  expect(txn.dispose).toHaveBeenCalledOnce();
+});
+
+test.each([
+  ["a different account", "EVE_AWS_SCOPE_MISMATCH", async ({ aws }) => { aws.control.wrongScope = true; }],
+  ["a different region", "EVE_AWS_SCOPE_MISMATCH", async ({ root }) => {
+    await writeFile(join(root, "aws.json"), JSON.stringify({ ...transactionConfig, region: "us-west-2" }));
+  }],
+  ["an unrecorded same-name stack", "EVE_AWS_OWNERSHIP_UNPROVEN", async ({ aws }) => { aws.control.reusedStack = true; }],
+  ["an incomplete planned-deletion inventory", "EVE_AWS_OWNERSHIP_UNPROVEN", async ({ aws }) => {
+    aws.control.readback = async (action, request, original) => action === "ListSecrets"
+      ? request.NextToken === undefined ? { SecretList: [], NextToken: "withheld" } : {} : original();
+  }],
+  ["a repository NotFound for another account", "EVE_AWS_OWNERSHIP_UNPROVEN", async ({ aws }) => {
+    aws.control.readback = async (action, _request, original) => {
+      if (action === "DescribeRepositories") throw new AwsRequestFailure({ name: "RepositoryNotFoundException",
+        message: `The repository with name '${aws.names.repository}' does not exist in the registry with id '999999999999'` });
+      return original();
+    };
+  }],
+] satisfies [string, string, (txn: Awaited<ReturnType<typeof transaction>>) => Promise<void>][])(
+  "does not write with %s", async (_label, code, inject) => {
+    const txn = await transaction();
+    await inject(txn);
+    const result = await txn.invoke("deploy");
+    expect(result.code).toBe(1);
+    expect(result.result).toMatchObject({ ok: false, error: { code, remediation: expect.any(String) } });
+    expect(txn.aws.writes).toHaveLength(0);
+  },
+);
+
+test.each(["wrong-token", "foreign-nonce"] as const)("does not accept %s as the lost CreateStack receipt", async (mode) => {
+  const txn = await transaction();
+  txn.aws.control.lose.add("create");
+  txn.aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (mode === "wrong-token" && action === "DescribeStackEvents") {
+      return { ...reply, StackEvents: (reply.StackEvents as Record<string, unknown>[]).map((event) => ({ ...event, ClientRequestToken: "not-this-write" })) };
+    }
+    if (mode === "foreign-nonce" && action === "DescribeStacks") {
+      const [stack] = reply.Stacks as Record<string, unknown>[];
+      return { Stacks: [{ ...stack, Parameters: [{ ParameterKey: "OperationNonce", ParameterValue: "99999999-9999-4999-8999-999999999999" },
+        { ParameterKey: "DesiredCount", ParameterValue: "0" }] }] };
+    }
+    return reply;
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.code).toBe(1);
+  expect(result.result).toMatchObject({ ok: false, error: { code: mode === "wrong-token" ? "DEPLOY_INDETERMINATE" : "EVE_DEPLOY_BUSY" } });
+  expect(phases(txn)).toEqual(["create"]);
+  expect(await readlink(txn.current).catch(() => null)).toBeNull();
+});
+
+test.each(["InitiateLayerUpload", "UploadLayerPart"] as const)("does not replay an unobservable lost %s", async (phase) => {
+  const txn = await transaction();
+  txn.aws.control.lose.add(phase);
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(phases(txn).filter((write) => write === phase)).toHaveLength(1);
+  expect(phases(txn).at(-1)).toBe(phase);
+  expect(await readlink(txn.current).catch(() => null)).toBeNull();
+});
+
+test.each(["PutSecretValue", "migration"] as const)("does not replay %s when its result never appears", async (phase) => {
+  const txn = await transaction();
+  txn.aws.control.drop.add(phase);
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(phases(txn).at(-1)).toBe(phase);
+  expect(phases(txn).filter((write) => write === phase)).toHaveLength(1);
+  expect(txn.aws.desired).toBe(0);
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+});
+
+test.each(["arn", "image", "startedBy"] as const)("refuses a lost job when the exact %s cannot be proved", async (mode) => {
+  const txn = await transaction();
+  txn.aws.control.lose.add("connectivity");
+  txn.aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (action !== "DescribeTasks" || phases(txn).at(-1) !== "connectivity") return reply;
+    return { ...reply, tasks: (reply.tasks as AwsData[]).map((task) => {
+      if (mode === "arn") return { ...task, taskArn: String(task.taskArn).replace("/0000", "/ffff") };
+      if (mode === "startedBy") return { ...task, startedBy: "another-request" };
+      return { ...task, containers: (task.containers as AwsData[]).map((container) => ({ ...container, imageDigest: imageId })) };
+    }) };
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: false,
+    error: { code: mode === "startedBy" ? "DEPLOY_INDETERMINATE" : "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(phases(txn).at(-1)).toBe("connectivity");
+  expect(phases(txn).filter((write) => write === "connectivity")).toHaveLength(1);
+  expect(txn.aws.desired).toBe(0);
+});
+
+test.each(["stopped-only", "startedBy", "acknowledged", "wrong reason", "expired"] as const)(
+  "handles a missing job inventory entry from %s without resending RunTask", async (mode) => {
+    const txn = await transaction();
+    const { aws } = txn;
+    let acknowledged: AwsData | undefined;
+    let missingReads = 0;
+    let inventories = 0;
+    aws.control.afterWrite = (phase, _action, _request, reply) => {
+      if (phase === "connectivity") [acknowledged] = reply.tasks as AwsData[];
+    };
+    aws.control.readback = async (action, request, original) => {
+      const reply = await original();
+      if (acknowledged === undefined || phases(txn).at(-1) !== "connectivity") return reply;
+      const taskArn = String(acknowledged.taskArn);
+      const missing = mode === "acknowledged" ? taskArn : taskArn.replace(/[^/]+$/u, "f".repeat(32));
+      if (action === "ListTasks" && request.startedBy === acknowledged.startedBy) {
+        inventories++;
+        if (mode === "startedBy") return { ...reply, taskArns: [missing] };
+      }
+      if (action === "ListTasks" && request.desiredStatus === "STOPPED" && request.nextToken === undefined && missingReads === 0) {
+        const taskArns = (reply.taskArns as string[]).filter((arn) => arn !== missing);
+        return { ...reply, taskArns: mode === "acknowledged" ? taskArns : [...taskArns, missing] };
+      }
+      if (action === "DescribeTasks" && (request.tasks as string[]).includes(missing) && missingReads === 0) {
+        missingReads++;
+        if (mode === "expired") await aws.clock.sleep(6 * 60_000);
+        return { ...reply, tasks: (reply.tasks as AwsData[]).filter(({ taskArn }) => taskArn !== missing),
+          failures: [{ arn: missing, reason: mode === "wrong reason" ? "ACCESS_DENIED" : "MISSING" }] };
+      }
+      return reply;
+    };
+    const result = await txn.invoke("deploy");
+    expect(missingReads).toBe(1);
+    expect(phases(txn).filter((phase) => phase === "connectivity")).toHaveLength(1);
+    if (mode === "stopped-only") {
+      expect(result.result, result.serialized).toMatchObject({ ok: true, deployment: { status: "deployed" } });
+      expect(inventories).toBe(2);
+    } else {
+      expect(result.result).toMatchObject({ ok: false, error: {
+        code: mode === "expired" ? "DEPLOY_INDETERMINATE" : "EVE_AWS_OWNERSHIP_UNPROVEN",
+      } });
+      expect(inventories).toBe(1);
+      expect(phases(txn).at(-1)).toBe("connectivity");
+      await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+    }
+  },
+);

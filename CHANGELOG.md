@@ -17,13 +17,66 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   retry relay startup refusals and keep their workspace if the proxy stays
   unavailable. The `none` mode still has no relay or network route.
 
+### Changed
+
+- Eden installs the pinned AWS provider dependencies, adding about 40 MiB to
+  a fresh npm install on macOS. Cloudflare and Docker don't load them. The
+  public CLI doesn't expose the AWS target yet.
+- The internal AWS provider can reconcile proved interrupted deployments
+  and destroys without replaying writes, and can deploy a new instance of
+  a destroyed target without reusing retained resources.
+- The internal AWS provider pins the instance before rendering grants and
+  keeps it across no-send attempts. It records synchronous AWS outcomes so
+  a proved CloudFormation refusal can close without replaying the request.
+  Ambient proxy settings are refused.
+- The internal AWS provider uses the current tasks of a settled service
+  when preparing to drain it, preserves distinct Postgres database names,
+  and reports the registry image digest after promotion.
+- The internal AWS provider limits stack event reads to the operation it
+  must prove, refreshes stale stopped-job inventory without resending
+  tasks, and names unproved local staging directories without removing them.
+- The internal AWS preflight rejects Postgres URLs and Postgres, Node.js,
+  trust store and loader environment overrides the fencing wrapper refuses.
+  Deploy distinguishes refused-fence and lost-fence exits for the exact
+  migration or serving task and names all seven refusal markers.
+- AWS v1 accepts only classic public Amazon-issued ACM server certificates
+  on the Amazon Trust Services chain. Preflight and the pre-quiesce recheck
+  refuse imported, private, Amazon N2 and unproved certificate types.
+
 ### Fixed
 
+- AWS records structured Query-protocol refusals even when the SDK omits
+  a request-ID header. A proved refusal no longer waits out the stack
+  window; native reads still must prove it had no effect before recovery.
+- AWS accepts ECS's documented customer-management and circuit-breaker
+  defaults while still refusing other values as configuration drift.
+- AWS reads ECR's capitalized resource tags, so the first ownership check
+  after stack creation no longer refuses a correctly tagged repository.
+- AWS deploy carries the task entry once in the stack template. The shipped
+  fencing entry no longer exceeds CloudFormation's inline template limit, so
+  a deploy no longer refuses with `EVE_RUNTIME_INJECTION_INVALID`.
+- AWS can reconcile a corroborated quiesce refusal after ECS replaces its
+  predecessor. Possibly landed quiesces still require exact predecessor proof.
+- AWS reports transient network read failures with the action and retry
+  guidance instead of calling the network configuration invalid.
+- AWS destroy keeps a proved terminal status when local lock cleanup fails,
+  while still returning the cleanup error and a nonzero exit.
+- AWS keeps probe recovery instructions when candidate image cleanup also fails.
+- AWS keeps the boot failure first when probe cleanup also fails, and appends
+  probe and image cleanup instructions.
+- AWS preflight refuses keepalive URL options before provider access rather
+  than waiting for the migration fence to reject them after quiescing.
 - Keep other sessions and broker admin calls responsive while an HTTPS
   worker waits for its relay. Drain, reconcile, and session cleanup cancel
   the wait before it can hand out a stale worker.
 - Keep quiet commands connected in the internal Docker Linux sandbox until
   they exit or reach the deadline.
+- AWS recovery polls for an exact stopped job and exit code without sending
+  it again. An update rechecks the ACM certificate before stopping the service.
+- AWS keeps the primary staging error and reports cleanup failures in text and
+  JSON. It distinguishes AWS scope and read permission failures from invalid
+  network or deletion evidence and reports retained log groups without
+  claiming their current retention setting.
 
 ## 0.17.2 — 2026-12-08
 
