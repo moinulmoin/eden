@@ -493,6 +493,30 @@ verifies the exact owned resources and their absence before clearing the
 current deployment. It deletes the conversation volume and its files but
 does not read an env file or connect to Postgres.
 
+### Recovery after an engine restart or crash
+
+An open session resumes by itself after the engine or the service restarts.
+When the service shuts down cleanly, the Postgres World releases the
+session's delivery lock and the next turn starts at once. When the process
+dies without releasing it, `@workflow/world-postgres` 5.1.0 and later keep
+the lock until it has gone unrenewed for 300 seconds, so expect about five
+to eight minutes. World 5.0.5, the floor pairing for Eve 0.91.0, has no such
+window: Graphile Worker releases the lock after four hours. Meanwhile Eve
+still accepts messages with HTTP 202 and runs them once the lock is
+released. The measurements below used World 5.5.3.
+
+Measured on Docker 28.0.4, with a message sent as soon as the service was
+healthy again:
+
+- After `docker stop` and `docker start`, the turn started after 0.3
+  seconds.
+- After `systemctl restart docker`, the turn started after 305.5 seconds in
+  one run and after 0.4 seconds in another. Postgres ran on the same engine.
+
+The World's README says a process killed mid-delivery continues "within
+about 8 minutes". See
+[Sessions wait minutes after a restart](./troubleshooting.md#sessions-wait-minutes-after-a-restart).
+
 ### Docker Linux sandbox build contract (internal)
 
 The Docker Linux sandbox is in development and is not available in a released Eden yet.

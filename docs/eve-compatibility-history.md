@@ -1,5 +1,43 @@
 # Eve compatibility history
 
+## Docker restart recovery measurement (2026-12-10)
+
+[Run 48646040045](https://github.com/moinulmoin/eden/actions/runs/48646040045)
+measured the public Docker target on `main` at
+`89daf0d260b037a576c7186cb0df9dfb069a3551`. It ran on GitHub's
+ubuntu-24.04 runner with Docker `28.0.4`. The project was the `latest`
+fixture (Eve `1.10.0`, `@workflow/world-postgres` `5.5.3`, JustBash) with a
+mock model that runs one bash call. Postgres 16 ran in a container with a
+named volume and `--restart unless-stopped`.
+
+Each job completed a first turn, then ran `sudo systemctl restart docker`
+(1.8 seconds). The service was healthy 2.9 seconds after the restart, on the
+same origin, and one message was sent at once.
+
+| Env file | Turn started | Turn completed |
+| --- | ---: | ---: |
+| No stale-lock setting | 305.5 s | 305.6 s |
+| `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS=30` | 28.4 s | 28.5 s |
+
+In both jobs, the session's delivery lease was present and its owner
+Graphile job was locked before the restart, after it, and 5 seconds after
+the message. The run was not repeated.
+
+[Run 48652186133](https://github.com/moinulmoin/eden/actions/runs/48652186133)
+repeated the setup on the same commit with no stale-lock setting, then ran
+two interruptions in turn. Each sent one message as soon as the service was
+healthy again.
+
+| Interruption | Container exit | Healthy after | Lease after recovery | Turn started | Turn completed |
+| --- | ---: | ---: | --- | ---: | ---: |
+| `docker stop` (5.2 s), then `docker start` | 0 | 6.5 s | released | 0.3 s | 0.4 s |
+| `sudo systemctl restart docker` (6.9 s) | 0 | 8.0 s | released | 0.4 s | 0.5 s |
+
+The container had Docker's default stop timeout and signal, and no init.
+Its logs showed Graphile Worker's graceful shutdown start and complete, and
+the server close, both times. The first run recorded neither the exit code
+nor the logs, so why its engine restart kept the lock is not measured.
+
 ## Eden 0.17.2 release checks (2026-12-08)
 
 One run of `pnpm run check:live -- --env-file ~/.config/eden/eve-compat.env`

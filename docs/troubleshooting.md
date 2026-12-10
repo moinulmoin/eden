@@ -2117,6 +2117,42 @@ Set Docker to start at login and give local Postgres a restart policy
 (`--restart unless-stopped`): after a host reboot, the agent can come back
 only once the engine is running and Postgres is reachable.
 
+### Sessions wait minutes after a restart
+
+After the Docker engine restarts, the host reboots, or the service crashes,
+an open session can take about five to eight minutes to run its next turn.
+Messages sent meanwhile return HTTP 202 and run when the session resumes.
+`@workflow/world-postgres` 5.1.0 and later hold the dead process's delivery
+lock until it has gone unrenewed for 300 seconds. On World 5.0.5, the floor
+pairing for Eve 0.91.0, Graphile Worker releases it after four hours. The
+measurements used World 5.5.3. A clean `docker stop` releases it: the next turn
+started after 0.3 seconds. Of two measured engine restarts, one turn started
+after 305.5 seconds and one after 0.4 seconds. See
+[Recovery after an engine restart or crash](./how-it-works.md#recovery-after-an-engine-restart-or-crash).
+
+To shorten the wait on World 5.1.0 or later, set
+`WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS` in the env file, for example to
+`30`, and run `eden deploy` again with the same `--env-file`: Eden passes
+the env file to the service container when it creates it. In the engine
+restart that waited 305.5 seconds, the same steps with `30` started the
+turn after 28.4 seconds. World 5.0.5 ignores the setting. Eden does not set
+it for you. The World's README states the cost:
+
+> Use the same value on every process that shares the database. Keep it
+> well above the longest a process can go without running its timers
+> (synchronous work that blocks the event loop) or getting a connection
+> from its pool. A delivery whose renewals stall past the window is
+> redelivered while it still runs, and the original delivery is not
+> acknowledged when it finishes.
+
+> So set it only once every process that shares the database runs a
+> version that includes `jobLockStaleSeconds`, and set the same value on
+> all of them.
+
+With any value set, the World can release the lock of every job, including
+a step's, not only a session's delivery. If the process stalls longer than
+the window, a step may run twice.
+
 ### `EVE_DOCKER_ENGINE_MISMATCH`
 
 Select the engine recorded for this target and retry. Eden doesn't adopt resources
