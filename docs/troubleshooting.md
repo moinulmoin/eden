@@ -2122,16 +2122,21 @@ only once the engine is running and Postgres is reachable.
 After the Docker engine restarts, the host reboots, or the service crashes,
 an open session can take about five to eight minutes to run its next turn.
 Messages sent meanwhile return HTTP 202 and run when the session resumes.
-The Postgres World holds the dead process's delivery lock until it has gone
-unrenewed for 300 seconds. A clean `docker stop` releases it: the next turn
+`@workflow/world-postgres` 5.1.0 and later hold the dead process's delivery
+lock until it has gone unrenewed for 300 seconds. On World 5.0.5, the floor
+pairing for Eve 0.91.0, Graphile Worker releases it after four hours. The
+measurements used World 5.5.3. A clean `docker stop` releases it: the next turn
 started after 0.3 seconds. Of two measured engine restarts, one turn started
 after 305.5 seconds and one after 0.4 seconds. See
 [Recovery after an engine restart or crash](./how-it-works.md#recovery-after-an-engine-restart-or-crash).
 
-To shorten the wait, set `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS` in the
-env file, for example to `30`. In the engine restart that waited 305.5
-seconds, the same steps with `30` started the turn after 28.4 seconds. Eden does not set it for you. The World's README
-states the cost:
+To shorten the wait on World 5.1.0 or later, set
+`WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS` in the env file, for example to
+`30`, and run `eden deploy` again with the same `--env-file`: Eden passes
+the env file to the service container when it creates it. In the engine
+restart that waited 305.5 seconds, the same steps with `30` started the
+turn after 28.4 seconds. World 5.0.5 ignores the setting. Eden does not set
+it for you. The World's README states the cost:
 
 > Use the same value on every process that shares the database. Keep it
 > well above the longest a process can go without running its timers
