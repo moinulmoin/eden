@@ -381,12 +381,13 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
       "dev.eden.instance": expect.stringMatching(/^[a-f0-9]{32}$/u),
     };
     const service = await inspect("container", value.container.id,
-      "[{{json .Image}},{{json .Config.Labels}},{{json .HostConfig.RestartPolicy.Name}},{{json .Mounts}},{{json .NetworkSettings.Networks}}]");
+      "[{{json .Image}},{{json .Config.Labels}},{{json .HostConfig.RestartPolicy.Name}},{{json .Config.StopTimeout}},{{json .Mounts}},{{json .NetworkSettings.Networks}}]");
     expect(JSON.parse(service ?? "null")).toEqual([
       value.imageId,
       expect.objectContaining({ ...common, "dev.eden.role": "service", "dev.eden.generation": generation,
         "dev.eden.release": expect.stringMatching(/^[a-f0-9]{32}$/u) }),
       "unless-stopped",
+      30,
       [expect.objectContaining({ Type: "volume", Name: value.volume.name, Destination: mount })],
       { [value.network.name]: expect.objectContaining({ NetworkID: value.network.id }) },
     ]);

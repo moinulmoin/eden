@@ -505,6 +505,14 @@ window: Graphile Worker releases the lock after four hours. Meanwhile Eve
 still accepts messages with HTTP 202 and runs them once the lock is
 released. The measurements below used World 5.5.3.
 
+Eden creates the service container with a 30-second stop timeout, and its
+own update and destroy use it. Docker sends `SIGTERM`, then `SIGKILL` once
+the timeout passes. Docker 28's daemon applies the same per-container
+timeout when the engine shuts down. Eve gives its server 25 seconds to close
+before it kills it, so a slow clean stop is not cut short at Docker's default
+10 seconds. A service created by an earlier Eden keeps the default until
+the next deploy replaces it.
+
 Measured on Docker 28.0.4, with a message sent as soon as the service was
 healthy again:
 

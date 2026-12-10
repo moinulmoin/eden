@@ -23,6 +23,11 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Changed
 
+- The Docker target creates the Eve service container with a 30-second
+  stop timeout instead of Docker's default 10 seconds, and Eden's own stop
+  uses it. Eve waits 25 seconds for its server to close, so a slow clean
+  stop now releases the session's lock instead of being killed and leaving
+  the session to wait about five minutes.
 - Eden installs the pinned AWS provider dependencies, adding about 40 MiB to
   a fresh npm install on macOS. Cloudflare and Docker don't load them. The
   public CLI doesn't expose the AWS target yet.
