@@ -182,7 +182,7 @@ test("retains the exact release NOTICE", async () => {
 });
 
 test("the site, the collector, and the repository's own scripts install the cf the CLI runs", async () => {
-  expect(CF_VERSION).toBe("1.0.0-rc.6");
+  expect(CF_VERSION).toBe("1.0.0-rc.9");
   for (const manifest of ["package.json", "site/package.json", "telemetry/package.json"]) {
     expect(JSON.parse(await readRepositoryFile(manifest)).devDependencies.cf, manifest).toBe(CF_VERSION);
   }

@@ -1893,8 +1893,9 @@ describe("top-level Eden Deploy commands", () => {
   });
 
   test.each([
-    [null, "Eden runs Cloudflare's cf CLI 1.0.0-rc.6, which is installed with Eden, and could not find it."],
-    ["99.0.0", "Eden runs Cloudflare's cf CLI 1.0.0-rc.6 and found cf 99.0.0 installed in its place."],
+    [null, "Eden runs Cloudflare's cf CLI 1.0.0-rc.9, which is installed with Eden, and could not find it."],
+    ["1.0.0-rc.6", "Eden runs Cloudflare's cf CLI 1.0.0-rc.9 and found cf 1.0.0-rc.6 installed in its place."],
+    ["99.0.0", "Eden runs Cloudflare's cf CLI 1.0.0-rc.9 and found cf 99.0.0 installed in its place."],
   ])("a missing or different cf (%s) stops every command with one JSON error and how to reinstall", async (cfVersion, message) => {
     for (const command of ["preflight", "deploy", "destroy"]) {
       const output: string[] = [];
@@ -3963,6 +3964,40 @@ export default eveChannel({
     );
     expect(pairing?.status).toBe("passed");
     expect(result.warnings.map((warning) => warning.id)).not.toContain("EVE_WORLD_LOCAL");
+  });
+
+  test.each([
+    { eveVersion: "1.8.0", world: "@workflow/world-postgres", worldVersion: "5.5.3", worldRange: "5.4.2" },
+    { eveVersion: "1.9.0", world: "@workflow/world-postgres", worldVersion: "5.5.3", worldRange: "5.4.2" },
+    { eveVersion: "1.10.0", world: "@workflow/world-postgres", worldVersion: "5.5.3", worldRange: "5.4.2" },
+    { eveVersion: "1.8.0", world: "@moinulmoin/eden-world-cloudflare", worldVersion: "0.17.1", worldRange: "5.1.0" },
+    { eveVersion: "1.9.0", world: "@moinulmoin/eden-world-cloudflare", worldVersion: "0.17.1", worldRange: "5.1.0" },
+    { eveVersion: "1.10.0", world: "@moinulmoin/eden-world-cloudflare", worldVersion: "0.17.1", worldRange: "5.1.0" },
+  ])("accepts Eve $eveVersion with $world $worldVersion", async ({ eveVersion, world, worldVersion, worldRange }) => {
+    const root = await createRoot();
+    await writeFixtureProject(root);
+    await mkdir(join(root, "node_modules/eve"), { recursive: true });
+    await writeFile(join(root, "node_modules/eve/package.json"), JSON.stringify({ name: "eve", version: eveVersion }));
+    const output: string[] = [];
+
+    await expect(runEdenCli(
+      ["preflight", "--project", root, "--name", "eve-latest-paired", "--json"],
+      {
+        cwd: root,
+        stdout: (line) => output.push(line),
+        eveControlPlane: passingControlPlane(root, postgresWorldBuilder({ eveVersion, eveCore: "5.9.0", world, worldVersion, worldRange })),
+      },
+    )).resolves.toBe(0);
+
+    expect(output).toHaveLength(1);
+    const result = JSON.parse(output[0] as string) as {
+      readonly checks: readonly { readonly id: string; readonly status: string; readonly message: string }[];
+    };
+    expect(result.checks.some((value) => value.id === "EVE_VERSION_UNSUPPORTED")).toBe(false);
+    expect(result.checks.find((value) => value.id === "EVE_WORLD_PAIRING")).toMatchObject({
+      status: "passed",
+      message: expect.stringContaining("@workflow/core 5.9.0"),
+    });
   });
 
   test.each(["@workflow/world-postgres", "@moinulmoin/eden-world-cloudflare"])("fails %s pre-checks when the World line does not pair with Eve", async (world) => {

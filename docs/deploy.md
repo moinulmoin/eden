@@ -26,7 +26,7 @@ Before deploying, confirm:
 - `eden --help` starts successfully.
 - `node --version` shows `v24.22.0` or newer on the 24 line, or `v26.12.0` or
   newer on the 26 line.
-- `npx cf@1.0.0-rc.6 auth whoami` shows the intended Cloudflare account, and
+- `npx cf@1.0.0-rc.9 auth whoami` shows the intended Cloudflare account, and
   only that one, on the Workers Paid plan, which Containers requires.
 - Docker or OrbStack is running with Linux/amd64 support.
 - The selected Eve root contains `package.json` and one `package-lock.json`
@@ -340,7 +340,7 @@ Also compare the Cloudflare Workers list and the Container inventory before and
 after the run:
 
 ```sh
-npx cf@1.0.0-rc.6 containers applications list
+npx cf@1.0.0-rc.9 containers applications list
 ```
 
 The exact Worker and Container must be gone. Use the
@@ -509,10 +509,11 @@ easy to miss; `eden preflight` warns when it sees a pooled URL.
 
 Use the tested pairs below. Eden checks the installed World after the
 packaging build, before booting the runtime image.
-For Eve `1.7.0`, which bundles `@workflow/world` `5.4.0`:
+Eve `1.10.0`, `1.9.0`, and `1.8.0` bundle Workflow core `5.9.0` and
+`@workflow/world` `5.4.2`:
 
 ```sh
-npm add @workflow/world-postgres@5.5.2
+npm add @workflow/world-postgres@5.5.3
 ```
 
 Eve `1.0.0-rc.6` and later refuse to start a session unless the World creates the

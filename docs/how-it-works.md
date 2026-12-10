@@ -94,7 +94,9 @@ until the checks in steps 1–4 have passed.
    Output folder under the generation's `worker/` folder and runs
    `cf deploy --prebuilt` once, never twice. The Build Output and
    `CLOUDFLARE_ACCOUNT_ID` both name the checked account; `cf` refuses to
-   deploy when they differ. `cf deploy` uploads the Worker
+   deploy when they differ. `cf` builds nothing from project source in this
+   step and refuses to replace an active Worker traffic split without approval.
+   Eden does not force the replacement. `cf deploy` uploads the Worker
    version first, then sets up the Container application, then the
    `workers.dev` route and the schedule. When it exits with an error, Eden
    checks whether the Worker version in service carries this publish's
@@ -500,6 +502,9 @@ against their installed packages. It checks the sandbox provider's exact
 production pin and frozen lockfile. Every independent local agent must
 select the same literal provider and egress policy. An inheriting agent
 shares its parent's template; it does not prepare another one.
+
+The socket-free build proof stages that reviewed pair explicitly. It does
+not use the newest Eve and World from the public-target compatibility fixture.
 
 The provider records Eve's workspace and skill files during `eve build`.
 It does not run a shell or need a broker or Docker socket to prepare them.

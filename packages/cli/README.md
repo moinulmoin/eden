@@ -54,7 +54,7 @@ Bun project lockfiles and native Windows are not supported.
 - a sign-in with Cloudflare's `cf` CLI, or `CLOUDFLARE_API_TOKEN` set:
 
   ```sh
-  npx cf@1.0.0-rc.6 auth login
+  npx cf@1.0.0-rc.9 auth login
   ```
 
   A new `cf` login also asks for billing read and write access, which Eden
@@ -144,10 +144,10 @@ Linux/amd64 support. No Cloudflare login or `cf` is needed.
 For a fresh project, scaffold Eve and install the paired Postgres World:
 
 ```sh
-npx eve@1.7.0 init my-agent --non-interactive
+npx eve@1.10.0 init my-agent --non-interactive
 cd my-agent
-npm pkg set dependencies.eve="1.7.0"
-npm install just-bash @workflow/world-postgres@5.5.2
+npm pkg set dependencies.eve="1.10.0"
+npm install just-bash@3.6.2 @workflow/world-postgres@5.5.3
 ```
 
 Copy the sandbox and channel auth examples (steps 1 and 2 of the
@@ -168,6 +168,7 @@ loopback port:
 ```sh
 docker run -d --name my-agent-postgres \
   --env-file ~/.config/my-agent/postgres.env \
+  --restart unless-stopped \
   --volume my-agent-pgdata:/var/lib/postgresql/data \
   --publish 127.0.0.1:32797:5432 postgres:16
 ```
@@ -185,6 +186,8 @@ Use a direct, unpooled database URL and verify it from a container, where
 `127.0.0.1` is not the Docker host. In a test on OrbStack, the agent
 container retried on its own and was ready about a minute after Postgres
 was reachable again at the original address and port.
+Set Docker to start at login: after a host reboot, the agent can come back
+only once the Docker engine is running and Postgres is reachable.
 
 From the Eve project root, run preflight and deploy with Eden from npm:
 

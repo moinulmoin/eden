@@ -46,6 +46,32 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   on the Amazon Trust Services chain. Preflight and the pre-quiesce recheck
   refuse imported, private, Amazon N2 and unproved certificate types.
 
+### Changed
+
+- Eden installs the pinned AWS provider dependencies, adding about 40 MiB to
+  a fresh npm install on macOS. Cloudflare and Docker don't load them. The
+  public CLI doesn't expose the AWS target yet.
+- The internal AWS provider can reconcile proved interrupted deployments
+  and destroys without replaying writes, and can deploy a new instance of
+  a destroyed target without reusing retained resources.
+- The internal AWS provider pins the instance before rendering grants and
+  keeps it across no-send attempts. It records synchronous AWS outcomes so
+  a proved CloudFormation refusal can close without replaying the request.
+  Ambient proxy settings are refused.
+- The internal AWS provider uses the current tasks of a settled service
+  when preparing to drain it, preserves distinct Postgres database names,
+  and reports the registry image digest after promotion.
+- The internal AWS provider limits stack event reads to the operation it
+  must prove, refreshes stale stopped-job inventory without resending
+  tasks, and names unproved local staging directories without removing them.
+- The internal AWS preflight rejects Postgres URLs and Postgres, Node.js,
+  trust store and loader environment overrides the fencing wrapper refuses.
+  Deploy distinguishes refused-fence and lost-fence exits for the exact
+  migration or serving task and names all seven refusal markers.
+- AWS v1 accepts only classic public Amazon-issued ACM server certificates
+  on the Amazon Trust Services chain. Preflight and the pre-quiesce recheck
+  refuse imported, private, Amazon N2 and unproved certificate types.
+
 ### Fixed
 
 - AWS records structured Query-protocol refusals even when the SDK omits
@@ -80,16 +106,33 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   JSON. It distinguishes AWS scope and read permission failures from invalid
   network or deletion evidence and reports retained log groups without
   claiming their current retention setting.
-- On file systems with stable device and inode numbers, Eden refuses to copy
-  the explicit `--env-file` from another included source path on any target.
-- A project file that disappears during a read now reports `SOURCE_RACE`
-  (the `VAL-CROSS-004` check) instead of `ROOT_INVALID`. An explicit env file
-  that disappears during a read reports `EVE_ENV_FILE_RACE` instead of
-  `EVE_ENV_FILE_INVALID`.
-- The Docker update docs now explain what stays and why an Eve upgrade requires new sessions.
-- The Docker quick starts show how to get from a fresh Eve project to a
-  first authenticated chat and keep Postgres reachable on a fixed port.
-  The update docs record a tested same-Eve redeploy that kept a session usable.
+
+## 0.17.2 — 2026-12-08
+
+Eve `1.10.0` compatibility, safer env-file handling, and clearer Docker setup.
+
+### Changed
+
+- Eve `1.10.0` is the latest tested version, with Cloudflare World `0.17.2`
+  on Cloudflare, Postgres World `5.5.3` on Docker, and `just-bash` `3.6.2`
+  on both. Eve `1.9.0` is also tested. The minimum supported versions are
+  unchanged. New Eve channel sessions are member-only by default; configure
+  your app's authenticator before the first chat.
+- Cloudflare deployments use `cf` `1.0.0-rc.9`.
+- The Docker guides walk through a fresh project and the first authenticated
+  chat, keep Postgres on a fixed port, and explain what survives an update.
+  A same-Eve redeploy can keep a session usable; an Eve upgrade needs new
+  sessions.
+
+### Fixed
+
+- Refuse to copy the explicit env file through a hard link at another source
+  path when the file system exposes stable device and inode numbers.
+- A project file that disappears during a read reports `SOURCE_RACE` instead
+  of `ROOT_INVALID`. An env file that disappears reports `EVE_ENV_FILE_RACE`
+  instead of `EVE_ENV_FILE_INVALID`.
+- The Cloudflare live check waits up to 60 seconds for the public URL to
+  return 404 after destroy, rather than failing during edge propagation.
 
 ## 0.17.1 — 2026-12-03
 

@@ -1765,7 +1765,7 @@ describe("Eden reads Cloudflare's API with the token of cf's login, or with CLOU
       "does not show its workers.dev subdomain is told to check the login, not to register",
       refused(403, 10000, "Authentication error"),
       /^Eden could not read the workers\.dev subdomain of Cloudflare account 1{32}/u,
-      /^Confirm the login with npx cf@1\.0\.0-rc\.6 auth whoami --profile default, then run eden deploy again/u,
+      /^Confirm the login with npx cf@1\.0\.0-rc\.9 auth whoami --profile default, then run eden deploy again/u,
     ],
   ] as const)("an account that %s, before any write", async (_name, answer, message, remediation) => {
     const root = await deployableProject();
