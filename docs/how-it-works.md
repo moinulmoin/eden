@@ -493,6 +493,21 @@ verifies the exact owned resources and their absence before clearing the
 current deployment. It deletes the conversation volume and its files but
 does not read an env file or connect to Postgres.
 
+### Recovery after an engine restart or crash
+
+An open session resumes by itself after the engine or the service restarts,
+but not at once: expect about five to eight minutes. The Postgres World keeps
+the session's delivery lock while the process that held it is gone. It
+releases the lock only after it has gone unrenewed for 300 seconds.
+Meanwhile Eve still accepts messages with HTTP 202 and runs them once the
+lock is released.
+
+In one measured engine restart (`systemctl restart docker`, Docker 28.0.4),
+the service was healthy 2.9 seconds later. A message sent at once started
+its turn after 305.5 seconds and completed. The World's README says a
+process killed mid-delivery continues "within about 8 minutes". See
+[Sessions wait minutes after a restart](./troubleshooting.md#sessions-wait-minutes-after-a-restart).
+
 ### Docker Linux sandbox build contract (internal)
 
 The Docker Linux sandbox is in development and is not available in a released Eden yet.

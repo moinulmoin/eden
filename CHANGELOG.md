@@ -93,6 +93,14 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   network or deletion evidence and reports retained log groups without
   claiming their current retention setting.
 
+### Docs
+
+- The Docker docs say that an open session takes about five to eight
+  minutes to run its next turn after an engine restart, host reboot or
+  service crash, and that messages sent meanwhile run then. They describe
+  `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS`, which shortens the wait at the
+  cost of a step possibly running twice.
+
 ## 0.17.2 — 2026-12-08
 
 Eve `1.10.0` compatibility, safer env-file handling, and clearer Docker setup.
