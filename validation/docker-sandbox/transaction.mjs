@@ -307,7 +307,7 @@ async function prove(staged, selectedSuite, output) {
     const response = await fetch(origin + "/eve/v1/health", { signal: AbortSignal.timeout(5000) });
     assert.equal(response.status, 200); assert.equal((await response.json()).ok, true);
   }
-  async function turn(scenario, command, { success = true, timeout = 180_000, raw = false, stall } = {}) {
+  async function turn(scenario, command, { success = true, timeout = 180_000, raw = false, stall, started } = {}) {
     const headers = { authorization: "Bearer " + auth, "content-type": "application/json" };
     const message = "eden-proof-exec:" + Buffer.from(command).toString("base64");
     const response = await fetch(scenario.active.d.origin + "/eve/v1/session" + (scenario.session ? "/" + scenario.session : ""), {
@@ -323,13 +323,16 @@ async function prove(staged, selectedSuite, output) {
     const timer = setTimeout(() => controller.abort(), timeout);
     const watch = streamTurnWatcher(admitted.deliveryId);
     try {
-      let call, outcome;
+      let call, outcome, first = true;
+      const codes = new Set();
       return await followSessionStream(scenario.active.d.origin + "/eve/v1/session/" + scenario.session + "/stream", headers, controller.signal, watch, (fact, data) => {
+        if (first) { first = false; started?.(); }
+        for (const [code] of JSON.stringify(data).matchAll(/EVE_DOCKER_SANDBOX_[A-Z_]+/gu)) codes.add(code);
         if (fact.type === "call.settled" && data.output && typeof data.output.exitCode === "number") call = data.output;
         if (fact.type === "turn.settled") outcome = data.outcome;
         if (outcome === undefined) return undefined;
         const checks = success ? assertTurnResult(call, outcome, { raw }) : [];
-        return { call, outcome, checks };
+        return { call, outcome, checks, codes: [...codes].sort() };
       });
     } catch (error) {
       throw turnStreamFailure(error, watch, error.name === "AbortError" || error.name === "TimeoutError" ? await stall?.() ?? [] : []);
@@ -337,12 +340,12 @@ async function prove(staged, selectedSuite, output) {
       clearTimeout(timer); controller.abort();
     }
   }
-  async function marker(scenario, write = false, { timeout, stall } = {}) {
+  async function marker(scenario, write = false, { timeout, stall, started } = {}) {
     const path = "/workspace/.eden-transaction-marker.bin";
     const bytes = scenario.marker.toString("base64");
     const script = `const fs=require('node:fs'),assert=require('node:assert/strict');${write ? `fs.writeFileSync(${JSON.stringify(path)},Buffer.from(${JSON.stringify(bytes)},'base64'));` : ""}
 assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.stringify(bytes)});console.log('workspace-bytes-proved');`;
-    await turn(scenario, shellNode(script), { timeout: timeout ?? 180_000, stall });
+    await turn(scenario, shellNode(script), { timeout: timeout ?? 180_000, stall, started });
     const hash = sha256(JSON.stringify([scenario.active.config.instance, "eden-docker", scenario.session]));
     scenario.hash = hash;
     const item = (await targetInventory(scenario)).volumes.find((item) => item.Labels["dev.eden.role"] === "workspace" && item.Labels["dev.eden.session"] === hash);
@@ -563,6 +566,30 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       await docker(["exec", "--user", "0", proxy.Id, "node", "-e", `require('node:fs').writeFileSync('/etc/resolv.conf',Buffer.from(${JSON.stringify(previous)},'base64'))`]);
       await remove(infrastructure.find((receipt) => receipt.id === witness));
     }
+  }
+  const seconds = (from) => Math.round((Date.now() - from) / 100) / 10;
+  async function brokerAdmin(id, op) {
+    return JSON.parse(await docker(["exec", id, "node", "/opt/eden-sandbox/admin.mjs", op]));
+  }
+  async function brokerStatus(id) {
+    const { admission, reconciled, active } = await brokerAdmin(id, "status");
+    return { admission, reconciled, active };
+  }
+  async function bootAdmitted(id, timeout = 120_000) {
+    const status = await eventually(async () => {
+      const value = await brokerAdmin(id, "status");
+      assert.equal(value.admission, "open"); assert.equal(value.reconciled, true);
+      return value;
+    }, timeout);
+    const receipt = JSON.parse(await docker(["exec", id, "cat", "/var/lib/eden-sandbox/boot.json"]));
+    assert.equal(receipt.version, 1); assert.equal(receipt.admission, "open"); assert.equal(receipt.epoch, status.epoch);
+    return status;
+  }
+  async function sessionWorkers(scenario) {
+    const hash = sha256(JSON.stringify([scenario.active.config.instance, "eden-docker", scenario.session]));
+    return (await targetInventory(scenario)).containers
+      .filter((item) => item.Config.Labels["dev.eden.role"] === "worker" && item.Config.Labels["dev.eden.session"] === hash && item.State.Running)
+      .map((item) => item.Id).sort();
   }
   async function survives() {
     assert.equal((await inspect("container", foreign)).State.Running, true);
@@ -951,14 +978,25 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
           await turn(scenario, egress === "registries" ? tools : "curl -fsS --max-time 20 https://example.com/ >/dev/null && printf public-https-proved", { timeout: 240_000 });
         });
         if (egress === "public") await step("controlled-private-mixed-dns", () => proveDns(scenario));
-        await step("broker-auth-and-fenced-restart-" + egress, async () => {
+        await step("broker-auth-and-boot-admission-" + egress, async () => {
           const wrong = `fetch(process.env.EDEN_SANDBOX_BROKER_URL+'/v1/resume',{method:'POST',headers:{authorization:'Bearer '+ '0'.repeat(64),'content-type':'application/json'},body:'{}'}).then(async r=>{if(r.status!==401||(await r.json()).error.code!=='EVE_DOCKER_SANDBOX_UNAUTHORIZED')process.exit(1)}).catch(()=>process.exit(1));`;
           await docker(["exec", first.service.Id, "node", "-e", wrong]);
           await docker(["restart", first.broker.Id]);
-          await eventually(async () => assert.equal(JSON.parse(await docker(["exec", first.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "status"])).admission, "fenced"));
+          await bootAdmitted(first.broker.Id);
           await health(first.d.origin);
-          await docker(["exec", first.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "reconcile"]);
-          await docker(["exec", first.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "admit"]);
+          await marker(scenario);
+          await brokerAdmin(first.broker.Id, "fence");
+          await docker(["restart", first.broker.Id]);
+          await eventually(async () => assert.deepEqual(await brokerStatus(first.broker.Id), { admission: "fenced", reconciled: false, active: 0 }));
+          const workers = await sessionWorkers(scenario);
+          const refused = await turn(scenario, "printf fenced-must-not-run", { success: false, timeout: 600_000 });
+          assert.ok(refused.codes.includes("EVE_DOCKER_SANDBOX_FENCED"), "A fenced message must settle with the stable fenced code.");
+          assert.notEqual(refused.call?.status, "completed");
+          assert.deepEqual(await sessionWorkers(scenario), workers, "A fenced message must not start a worker.");
+          summary.phases.push({ id: "fenced-message-" + egress, ok: true, outcome: ["completed", "failed"].includes(refused.outcome) ? refused.outcome : "other",
+            codes: refused.codes.filter((code) => /^EVE_DOCKER_SANDBOX_[A-Z_]{1,40}$/u.test(code)) });
+          await brokerAdmin(first.broker.Id, "reconcile");
+          await brokerAdmin(first.broker.Id, "admit");
           await marker(scenario);
         });
         await step("refused-policy-switch-" + egress, async () => {
@@ -988,15 +1026,25 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
           await marker(scenario); assert.notEqual(scenario.worker.Id, firstWorker.Id);
           await snapshot(scenario);
         });
-        if (egress === "none") await step("isolated-engine-restart-fences", async () => {
+        if (egress === "none") await step("isolated-engine-restart-self-admits", async () => {
+          const service = scenario.active.service.Id;
+          const since = Math.floor(Date.now() / 1000) - 1;
+          const died = run(executable, ["--host", socket, "events", "--filter", "container=" + service, "--filter", "event=die",
+            "--format", "{{json .Actor.Attributes.exitCode}}", "--since", String(since), "--until", String(since + 120)], { env: baseEnv, timeout: 180_000 })
+            .then((result) => String(result.stdout), () => "");
+          const restartAt = Date.now();
           await checked("sudo", ["systemctl", "restart", "docker"], { env: baseEnv, timeout: 90_000 });
+          const restartSeconds = seconds(restartAt);
           await eventually(() => docker(["info", "--format", "{{.ID}}"]));
           assert.equal((JSON.parse(await docker(["info", "--format", "{{json .}}"]))).ID, engineId);
-          await eventually(async () => assert.equal(JSON.parse(await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "status"])).admission, "fenced"));
-          await eventually(() => health(scenario.active.d.origin)); await survives();
-          await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "reconcile"]);
-          await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "admit"]);
-          await marker(scenario, false, { timeout: 300_000, stall: async () => {
+          await bootAdmitted(scenario.active.broker.Id, 180_000);
+          await eventually(() => health(scenario.active.d.origin), 180_000); await survives();
+          const logs = await run(executable, ["--host", socket, "logs", "--since", String(since), service], { env: baseEnv, timeout: 60_000 })
+            .catch(() => ({ stdout: "", stderr: "" }));
+          const shutdown = /Global graceful shutdown complete/u.test(logs.stdout + logs.stderr);
+          const sentAt = Date.now();
+          let startedSeconds = null;
+          await marker(scenario, false, { timeout: 600_000, started: () => { startedSeconds = seconds(sentAt); }, stall: async () => {
             let status, serviceRunning = null; const workers = { total: 0, running: 0 };
             try { status = JSON.parse(await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "status"])); } catch { status = null; }
             try { serviceRunning = (await inspect("container", scenario.active.service.Id)).State.Running === true; } catch { serviceRunning = null; }
@@ -1007,6 +1055,13 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
             } catch { workers.total = 0; workers.running = 0; }
             return stallObservation({ status, workers, serviceRunning });
           } });
+          const settledSeconds = seconds(sentAt);
+          assert.equal((await sessionWorkers(scenario)).length, 1, "Exactly one worker must run the session after the restart.");
+          const exitCodes = (await died).trim().split("\n").filter(Boolean)
+            .map((line) => /^"\d{1,3}"$/u.test(line) ? Number(JSON.parse(line)) : null);
+          const clean = exitCodes.length > 0 && exitCodes.every((code) => code === 0) && shutdown;
+          summary.phases.push({ id: "engine-restart-recovery", ok: true, case: clean ? "clean-stop" : "killed-or-unknown",
+            serviceExitCodes: exitCodes, gracefulShutdownLogged: shutdown, restartSeconds, turnStartSeconds: startedSeconds, turnSettledSeconds: settledSeconds });
         });
         await step("end-and-tombstone-retention-" + egress, async () => {
           for (let count = 0; count < 2; count++) {

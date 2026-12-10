@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, open, opendir, rename, unlink } from "node:fs/promises";
+import { lstat, open, opendir, readdir, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 import { CANARY_LIMIT, HASH, IDENTITY_FIELDS, IMAGE, NONCE, SESSION_LIMIT, WORKER_LIMIT, SandboxError, fields, identityOf, matches,
@@ -92,7 +92,7 @@ async function* scan(root, identity, initialize) {
     let canaryWorkers = 0;
     const ids = new Set();
     for await (const entry of await opendir(root)) {
-      if (entry.name === "identity.json" || entry.name === ".writer.lock") {
+      if (entry.name === "identity.json" || entry.name === "boot.json" || entry.name === ".writer.lock") {
         requireThat(entry.isFile(), "INDETERMINATE");
         continue;
       }
@@ -146,6 +146,8 @@ export class Ledger {
       else rows.set(entry.hash, entry);
     }
     const ledger = new Ledger(root, meta, rows);
+    ledger.bootAdmission = meta.admission;
+    ledger.interruptedWrite = (await readdir(root)).some((name) => name.startsWith(".pending-"));
     await ledger.admission("fenced");
     return ledger;
   }
@@ -202,6 +204,12 @@ export class Ledger {
     const meta = { ...this.meta, epoch, admission, canaries };
     await this.save("identity.json", meta);
     this.meta = meta;
+  }
+
+  async bootReceipt() {
+    requireThat(this.meta.admission === "fenced", "INDETERMINATE");
+    await this.save("boot.json", { version: 1, epoch: this.meta.epoch + 1, admission: "open", sessions: this.rows.size });
+    await this.admission("open");
   }
 
   async write(row, changes = {}) {

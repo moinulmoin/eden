@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { afterEach, expect, test, vi } from "vitest";
 import { EdenDockerSandbox } from "../src/index.js";
 
+vi.mock("node:timers/promises", () => ({ setTimeout: vi.fn(async () => undefined) }));
 vi.mock("eve/sandbox/provider", async (importOriginal) => {
   const actual = await importOriginal<typeof import("eve/sandbox/provider")>();
   return { ...actual, defineSandboxProvider: vi.fn(actual.defineSandboxProvider) };
@@ -339,4 +341,23 @@ test("does not report a write as successful after an invalid reply", async () =>
     files: [{ path: "/workspace/upload.bin", content: Buffer.of(1) }],
   })).rejects.toMatchObject({ code: "EVE_DOCKER_SANDBOX_INDETERMINATE", remediation: expect.any(String) });
   expect(calls.map(({ operation }) => operation)).toEqual(["start", "writeFiles"]);
+});
+
+test("waits a bounded time for a booting broker to admit, then fails with the fenced code", async () => {
+  let fenced = 2;
+  let booting = true;
+  const calls = await withBroker((_operation, _body, response) => {
+    if (fenced-- > 0) {
+      if (booting) response.setHeader("retry-after", "3");
+      notFound(response, "FENCED", 503);
+    } else send(response, { state });
+  });
+  await expect(provider.resume(session, fixture, state)).resolves.toMatchObject({ workspaceRoot: "/workspace" });
+  fenced = Infinity;
+  await expect(provider.start(session, undefined, fixture)).rejects.toMatchObject({ code: "EVE_DOCKER_SANDBOX_FENCED" });
+  expect(calls.map(({ operation }) => operation)).toEqual([...Array(3).fill("resume"), ...Array(30).fill("start")]);
+  expect(vi.mocked(delay).mock.calls).toEqual(Array(31).fill([3000]));
+  booting = false;
+  await expect(provider.start(session, undefined, fixture)).rejects.toMatchObject({ code: "EVE_DOCKER_SANDBOX_FENCED" });
+  expect(calls).toHaveLength(34);
 });

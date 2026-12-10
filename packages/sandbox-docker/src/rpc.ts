@@ -142,7 +142,9 @@ async function post(operation: Operation, body: JsonObject, signal?: AbortSignal
   const response = await request.catch(() => { throw sandboxError("INDETERMINATE"); });
   const contentType = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
   if (response.status !== 200 && contentType === "application/json") {
-    throw replyError((await readObject(response, 4096)).error, response.status);
+    const error = replyError((await readObject(response, 4096)).error, response.status);
+    error.booting = response.headers.get("retry-after") !== null;
+    throw error;
   }
   if (response.status !== 200 || contentType !== (operation === "spawn" ? "application/x-ndjson" : "application/json")) {
     await response.body?.cancel().catch(() => undefined);

@@ -47,7 +47,7 @@ async function fixture({ egress = "none", ...options } = {}) {
     });
   }
   const start = () => serve(config, auth, {
-    ledgerPath, adminPath, socket, host: "127.0.0.1", port: 0, disk: async () => true, ...options,
+    ledgerPath, adminPath, socket, host: "127.0.0.1", port: 0, disk: async () => true, bootRetryMs: 10, ...options,
   });
   let broker = await start();
   cleanups.push(() => broker.close());
@@ -80,7 +80,7 @@ async function fixture({ egress = "none", ...options } = {}) {
       });
       return { status: res.status, body: await res.json() };
     },
-    restart: async () => { await broker.close(); broker = await start(); },
+    restart: async () => { await broker.close(); broker = await start(); await broker.booting; },
     open: async () => {
       expect((await admin("reconcile")).status).toBe(200);
       expect((await admin("admit")).body).toMatchObject({ admission: "open", reconciled: true });
@@ -502,6 +502,8 @@ it.each(["createVolume", "createWorker"])("isolates a disputed %s without blocki
   if (worker) worker.HostConfig.NetworkMode = "bridge";
   else volume.Options = { device: "/foreign" };
   await f.restart();
+  expect((await f.admin("status")).body).toMatchObject({ admission: "fenced" });
+  await expect(readFile(join(f.ledgerPath, "boot.json"))).rejects.toMatchObject({ code: "ENOENT" });
   await f.open();
   error(await f.invoke("start", { session: "A", template: template() }), 503, "INDETERMINATE");
   error(await f.invoke("end", { session: "A", state: null }), 503, "INDETERMINATE");
@@ -766,7 +768,7 @@ it("stops a disconnected or externally killed command without losing the workspa
   expect((await f.invoke("readFile", { session: "A", state, path: "/workspace/born.txt" })).body).toEqual({ data: b64("first") });
 });
 
-it("restarts fenced, verifies the engine, and reconciles a worker without reseeding", async () => {
+it("restarts, verifies the engine, and admits by itself with a boot receipt without reseeding", async () => {
   const f = await fixture();
   await f.open();
   const state = await f.first("A");
@@ -774,18 +776,43 @@ it("restarts fenced, verifies the engine, and reconciles a worker without reseed
   const before = (await f.admin("status")).body;
   await f.restart();
   const after = (await f.admin("status")).body;
-  expect(after).toMatchObject({ admission: "fenced", reconciled: false });
+  expect(after).toMatchObject({ admission: "open", reconciled: true, active: 0 });
   expect(after.epoch).toBeGreaterThan(before.epoch);
-  error(await f.invoke("resume", { session: "A", state }), 503, "FENCED");
-  f.engine.changeId("different-fake-engine");
-  error(await f.admin("reconcile"), 409, "OWNERSHIP");
-  expect(f.worker("A").Id).toBe(id);
-  f.engine.changeId(engineId);
-  await f.open();
+  expect(JSON.parse(await readFile(join(f.ledgerPath, "boot.json"), "utf8")))
+    .toEqual({ version: 1, epoch: after.epoch, admission: "open", sessions: 1 });
   expect(f.worker("A")).toBeUndefined();
   expect((await f.invoke("resume", { session: "A", state })).body).toEqual({ state });
   expect(f.worker("A").Id).not.toBe(id);
   expect((await f.invoke("readFile", { session: "A", state, path: "/workspace/born.txt" })).body).toEqual({ data: b64("first") });
+});
+
+it("stays fenced after a restart on another engine until the operator reconciles", async () => {
+  const f = await fixture();
+  await f.open();
+  const state = await f.first("A");
+  const id = f.worker("A").Id;
+  f.engine.changeId("different-fake-engine");
+  await f.restart();
+  expect((await f.admin("status")).body).toMatchObject({ admission: "fenced", reconciled: false });
+  error(await f.invoke("resume", { session: "A", state }), 503, "FENCED");
+  await expect(readFile(join(f.ledgerPath, "boot.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  expect(f.worker("A").Id).toBe(id);
+  f.engine.changeId(engineId);
+  await f.open();
+  expect((await f.invoke("resume", { session: "A", state })).body).toEqual({ state });
+});
+
+it("stays fenced and unreconciled after a restart that follows an operator fence", async () => {
+  const f = await fixture();
+  await f.open();
+  const state = await f.first("A");
+  expect((await f.admin("fence")).body.admission).toBe("fenced");
+  await f.restart();
+  expect((await f.admin("status")).body).toMatchObject({ admission: "fenced", reconciled: false });
+  const refused = await f.rpc("resume", { session: "A", state });
+  expect(refused.headers.get("retry-after")).toBeNull();
+  error({ status: refused.status, body: await refused.json() }, 503, "FENCED");
+  await expect(readFile(join(f.ledgerPath, "boot.json"))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("bounds concurrent compute and stops on idle or disk pressure without deleting data", async () => {

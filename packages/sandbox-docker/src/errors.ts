@@ -17,6 +17,7 @@ type Suffix = keyof typeof errors;
 class BrokerError extends Error {
   readonly code: `EVE_DOCKER_SANDBOX_${Suffix}`;
   readonly remediation: string;
+  booting = false;
   constructor(suffix: Suffix) {
     const code = `EVE_DOCKER_SANDBOX_${suffix}` as const;
     super(`${code}: ${errors[suffix][1]}`);
@@ -27,6 +28,10 @@ class BrokerError extends Error {
 
 export function sandboxError(suffix: Suffix) {
   return new BrokerError(suffix);
+}
+
+export function isBooting(error: unknown): boolean {
+  return error instanceof BrokerError && error.code === "EVE_DOCKER_SANDBOX_FENCED" && error.booting;
 }
 
 export function isGone(error: unknown): boolean {
