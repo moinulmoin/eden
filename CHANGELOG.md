@@ -17,34 +17,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   retry relay startup refusals and keep their workspace if the proxy stays
   unavailable. The `none` mode still has no relay or network route.
 - Add a dispatch-only AWS Emulator check for the internal AWS provider. It
-  runs the identity pin, network reads, names-free inspection, deploy and
-  destroy against a pinned AWS Emulator in Docker, without an AWS account.
-
-### Changed
-
-- Eden installs the pinned AWS provider dependencies, adding about 40 MiB to
-  a fresh npm install on macOS. Cloudflare and Docker don't load them. The
-  public CLI doesn't expose the AWS target yet.
-- The internal AWS provider can reconcile proved interrupted deployments
-  and destroys without replaying writes, and can deploy a new instance of
-  a destroyed target without reusing retained resources.
-- The internal AWS provider pins the instance before rendering grants and
-  keeps it across no-send attempts. It records synchronous AWS outcomes so
-  a proved CloudFormation refusal can close without replaying the request.
-  Ambient proxy settings are refused.
-- The internal AWS provider uses the current tasks of a settled service
-  when preparing to drain it, preserves distinct Postgres database names,
-  and reports the registry image digest after promotion.
-- The internal AWS provider limits stack event reads to the operation it
-  must prove, refreshes stale stopped-job inventory without resending
-  tasks, and names unproved local staging directories without removing them.
-- The internal AWS preflight rejects Postgres URLs and Postgres, Node.js,
-  trust store and loader environment overrides the fencing wrapper refuses.
-  Deploy distinguishes refused-fence and lost-fence exits for the exact
-  migration or serving task and names all seven refusal markers.
-- AWS v1 accepts only classic public Amazon-issued ACM server certificates
-  on the Amazon Trust Services chain. Preflight and the pre-quiesce recheck
-  refuse imported, private, Amazon N2 and unproved certificate types.
+  runs the identity pin, network reads, names-free inspection, deploy up to
+  the connectivity job, and destroy against a pinned AWS Emulator in Docker,
+  without an AWS account.
 
 ### Changed
 
