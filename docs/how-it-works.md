@@ -498,10 +498,12 @@ does not read an env file or connect to Postgres.
 An open session resumes by itself after the engine or the service restarts.
 When the service shuts down cleanly, the Postgres World releases the
 session's delivery lock and the next turn starts at once. When the process
-dies without releasing it, the World keeps the lock until it has gone
-unrenewed for 300 seconds, so expect about five to eight minutes. Meanwhile
-Eve still accepts messages with HTTP 202 and runs them once the lock is
-released.
+dies without releasing it, `@workflow/world-postgres` 5.1.0 and later keep
+the lock until it has gone unrenewed for 300 seconds, so expect about five
+to eight minutes. World 5.0.5, the floor pairing for Eve 0.91.0, has no such
+window: Graphile Worker releases the lock after four hours. Meanwhile Eve
+still accepts messages with HTTP 202 and runs them once the lock is
+released. The measurements below used World 5.5.3.
 
 Measured on Docker 28.0.4, with a message sent as soon as the service was
 healthy again:
