@@ -9,17 +9,17 @@ importers:
   .:
     dependencies:
       '@workflow/world-postgres':
-        specifier: 5.5.2
-        version: 5.5.2(@types/pg@8.23.1)(sql.js@1.15.2)(supports-color@7.2.0)(typescript@5.9.3)
+        specifier: 5.5.3
+        version: 5.5.3(@types/pg@8.23.1)(sql.js@1.15.2)(supports-color@7.2.0)(typescript@5.9.3)
       ai:
         specifier: 7.0.173
         version: 7.0.173(zod@4.5.4)
       eve:
-        specifier: 1.7.0
-        version: 1.7.0(ai@7.0.173(zod@4.5.4))(just-bash@3.6.1(supports-color@7.2.0))
+        specifier: 1.10.0
+        version: 1.10.0(ai@7.0.173(zod@4.5.4))(just-bash@3.6.2(supports-color@7.2.0))
       just-bash:
-        specifier: 3.6.1
-        version: 3.6.1(supports-color@7.2.0)
+        specifier: 3.6.2
+        version: 3.6.2(supports-color@7.2.0)
       pg:
         specifier: 8.16.3
         version: 8.16.3
@@ -263,17 +263,17 @@ packages:
     resolution: {integrity: sha512-UycprH3T6n3jH0k44NHMa7pnFHGu/N05MjojYr+Mc6I7obkoLIJujSWwin1pCvdy/eOxrI/l3uDLQsmcrOb4ug==}
     engines: {node: '>= 20'}
 
-  '@workflow/errors@5.2.1':
-    resolution: {integrity: sha512-hq9GtZGNHQL2BfjnQ4DK8VaZ/qz1o/TdLus8MzjvVBmuz5E8XAC82Dw/CeTIn6l42VeBVWHjNBv7+LmHef6jPQ==}
+  '@workflow/errors@5.2.2':
+    resolution: {integrity: sha512-yBFZdCu3e/h7pzDRh4OCfyc/drXr7L44GSGRuKn2I1ZcEE6WInTueJKx+nxoJEa7OcN1Cen2dpp/rqk6my8N1w==}
 
   '@workflow/serde@4.1.0':
     resolution: {integrity: sha512-pav4F2BoirECWR7Nf1TKt+2eETcBj7jj4cBefQ8VXQCA6NPkaKeLfj/zMgi+3zYV5ZIBT4GuUiphsj0/b9hPQQ==}
 
-  '@workflow/utils@5.1.1':
-    resolution: {integrity: sha512-Ew38LKcOoO3Lg1uxB6bCykJICNgRoUbscks8YqNbDRa8IX+wJe+ZqA9a2RGaXgDCXYId+v0wMVAj8iKGtv3XNA==}
+  '@workflow/utils@5.2.0':
+    resolution: {integrity: sha512-fQAKNCh6rkwH13UNoKPL44Ym4gI4+8lqm4XeeWc1YaBAzI/xGrTZUeEgIPYdjih9ml00alIF9vp4bbT0FHReHw==}
 
-  '@workflow/world-local@5.6.1':
-    resolution: {integrity: sha512-TvSN4At8sXIUj6YIP2k25vOoK1HQsG8kmTGTNg8QrU7ZBi7urIyWL21YPIGzdBED4ttxsReHu+4g53kKpXBekw==}
+  '@workflow/world-local@5.6.2':
+    resolution: {integrity: sha512-zfw4BbwYDE7tmvdqSMvoPgfpjWVeaipQpXeyd91YlrSXOdOTF995E8MqdN/wh7hDTmFyjGfKXXD4zFfHNt0Ilg==}
     engines: {node: '>=22.13.0'}
     peerDependencies:
       '@opentelemetry/api': '1'
@@ -281,12 +281,12 @@ packages:
       '@opentelemetry/api':
         optional: true
 
-  '@workflow/world-postgres@5.5.2':
-    resolution: {integrity: sha512-F9P/pAbEfb4TYtRi0kcY0KB71LO4GLAvGRkDIIfDwOtEovGCeB5qC7SahkDE/PH6Py3U1svhn1La6GT3f0Jg7Q==}
+  '@workflow/world-postgres@5.5.3':
+    resolution: {integrity: sha512-Hv0xFnLPz86sNNXdLE3yUxyjpCSgEnJfvmHHebq5xuRVZgdCTJF5YkcdWuHhNb/iCpgtzSl7soaNXVLVWPB4Lg==}
     hasBin: true
 
-  '@workflow/world@5.4.1':
-    resolution: {integrity: sha512-d7SCcrldlU1+Q8HBaoItxASsn5wrWGAp/vIyUNsUQiUmcYqFqkev5zpc5CWY6sRglU9razx41fdjVBG3Ncl+zA==}
+  '@workflow/world@5.4.2':
+    resolution: {integrity: sha512-8+5oigxNNxCPz83rTS+T+scCy2Ve1rczvZm+UvILWbL52kYxACziaBujLDDQ4fsXOnQHr28xHb8ph3/dz1n9AA==}
 
   ai@7.0.173:
     resolution: {integrity: sha512-dLea37zT1h7cjkUsBprU4Rq35HJqhtHHaq1jTAXjHQoyfpeswpgCrhjZJWdWc10gjEAxmz114py7iLGQ3xIMxw==}
@@ -488,8 +488,8 @@ packages:
     resolution: {integrity: sha512-WUj2qlxaQtO4g6Pq5c29GTcWGDyd8itL8zTlipgECz3JesAiiOKotd8JU6otB3PACgG6xkJUyVhboMS+bje/jA==}
     engines: {node: '>=6'}
 
-  eve@1.7.0:
-    resolution: {integrity: sha512-LkhC0Db2vmA98SoIXKsimvHk0f/xmfYp9Sjr/GER64XmjI93IGmjdWMVzv+2xagtzCa+nFDrK81v8q8uySPzOQ==}
+  eve@1.10.0:
+    resolution: {integrity: sha512-mZOGtBosqpCcxeg2X8v18LHHcYqT0n3Ri1TKqWLZDvHHx4JdV25HQvMW2Ie7P5ANLW3V15o4Lz3HXuvnQbKzGw==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -566,8 +566,8 @@ packages:
     engines: {node: '>=14.0.0'}
     hasBin: true
 
-  guarded-fetch@0.1.3:
-    resolution: {integrity: sha512-PSaNyJk8VJlUVEhMHPXT/Z/WgNrLBh43WaYQJiu1qvyCuPQA+kgFMNmAOxI3GU3uXrCkO/xRW11XjcswrksYOA==}
+  guarded-fetch@0.2.0:
+    resolution: {integrity: sha512-5TEji0gMKD9colS4Gs3zCGtabdc2T23AvDgejBIyY53F/pOz64mKLGSTHqnXjJo3wqTiX3X0gxzh6KyqLZwg9A==}
     engines: {node: '>=20.19'}
 
   h3@2.0.8:
@@ -634,8 +634,8 @@ packages:
     engines: {node: '>=6'}
     hasBin: true
 
-  just-bash@3.6.1:
-    resolution: {integrity: sha512-+osGKzPqnX4sdOBsaHFJvg1cr3izbkj3c3cyxnK6TLEHUOQrGdtylsrg8p5QjiWqBpyzylAyAY0CPd4KCQ9EUw==}
+  just-bash@3.6.2:
+    resolution: {integrity: sha512-bZj0j7JjwOGYLDj5VwyNO7pjFgk93pVtrE7hJPUyDs/oO9rmihxbE1RvvaCsOUOfOH36j3p8JVcI2oiMauaGNg==}
     engines: {node: '>=20.19'}
     hasBin: true
 
@@ -848,8 +848,8 @@ packages:
   undici-types@7.8.0:
     resolution: {integrity: sha512-9UJ2xGDvQ43tYyVMpuHlsgApydB8ZKfVYTsLDhXkFL/6gfkp+U8xTGdh8pMJv1SpZna0zxG1DwsKZsreLbXBxw==}
 
-  undici@7.29.0:
-    resolution: {integrity: sha512-IDxfleLmmbSskfWSUATiN1nfn2rDuvnMOqb5CWR92iIfojA0Ud+ulOAAEQ57LPr9rWmsreUyf5lwyao+7GNNVw==}
+  undici@7.30.1:
+    resolution: {integrity: sha512-03KrMbjIFDWQR5RNPrSw3bd1r12JpyFQl9/yxjUbJtqkjmllqC5lFjZh6ujeuJCKr8EOQvRW872Oy/az+nLYxg==}
     engines: {node: '>=20.18.1'}
 
   undici@7.30.2:
@@ -1077,34 +1077,34 @@ snapshots:
 
   '@vercel/oidc@3.2.0': {}
 
-  '@workflow/errors@5.2.1':
+  '@workflow/errors@5.2.2':
     dependencies:
-      '@workflow/utils': 5.1.1
-      '@workflow/world': 5.4.1
+      '@workflow/utils': 5.2.0
+      '@workflow/world': 5.4.2
       ms: 2.1.3
 
   '@workflow/serde@4.1.0': {}
 
-  '@workflow/utils@5.1.1':
+  '@workflow/utils@5.2.0':
     dependencies:
       ms: 2.1.3
 
-  '@workflow/world-local@5.6.1':
+  '@workflow/world-local@5.6.2':
     dependencies:
-      '@workflow/errors': 5.2.1
-      '@workflow/utils': 5.1.1
-      '@workflow/world': 5.4.1
+      '@workflow/errors': 5.2.2
+      '@workflow/utils': 5.2.0
+      '@workflow/world': 5.4.2
       async-sema: 3.1.1
       ulid: 3.0.2
       undici: 7.30.2
       zod: 4.6.7
 
-  '@workflow/world-postgres@5.5.2(@types/pg@8.23.1)(sql.js@1.15.2)(supports-color@7.2.0)(typescript@5.9.3)':
+  '@workflow/world-postgres@5.5.3(@types/pg@8.23.1)(sql.js@1.15.2)(supports-color@7.2.0)(typescript@5.9.3)':
     dependencies:
-      '@workflow/errors': 5.2.1
-      '@workflow/utils': 5.1.1
-      '@workflow/world': 5.4.1
-      '@workflow/world-local': 5.6.1
+      '@workflow/errors': 5.2.2
+      '@workflow/utils': 5.2.0
+      '@workflow/world': 5.4.2
+      '@workflow/world-local': 5.6.2
       cbor-x: 1.6.9
       dotenv: 17.4.2
       drizzle-orm: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)(sql.js@1.15.2)
@@ -1146,9 +1146,9 @@ snapshots:
       - supports-color
       - typescript
 
-  '@workflow/world@5.4.1':
+  '@workflow/world@5.4.2':
     dependencies:
-      '@workflow/utils': 5.1.1
+      '@workflow/utils': 5.2.0
       ulid: 3.0.2
       zod: 4.6.7
 
@@ -1253,14 +1253,14 @@ snapshots:
 
   escalade@3.2.0: {}
 
-  eve@1.7.0(ai@7.0.173(zod@4.5.4))(just-bash@3.6.1(supports-color@7.2.0)):
+  eve@1.10.0(ai@7.0.173(zod@4.5.4))(just-bash@3.6.2(supports-color@7.2.0)):
     dependencies:
       ai: 7.0.173(zod@4.5.4)
       nitro: 3.0.261103-rc
       rolldown: 1.3.2
       undici: 8.12.4
     optionalDependencies:
-      just-bash: 3.6.1(supports-color@7.2.0)
+      just-bash: 3.6.2(supports-color@7.2.0)
 
   eventsource-parser@3.1.1: {}
 
@@ -1319,10 +1319,10 @@ snapshots:
       - supports-color
       - typescript
 
-  guarded-fetch@0.1.3:
+  guarded-fetch@0.2.0:
     dependencies:
       ipaddr.js: 2.2.0
-      undici: 7.29.0
+      undici: 7.30.1
 
   h3@2.0.8(crossws@0.4.17(srvx@1.0.8))(ocache@0.3.1):
     dependencies:
@@ -1365,12 +1365,12 @@ snapshots:
 
   json5@2.2.3: {}
 
-  just-bash@3.6.1(supports-color@7.2.0):
+  just-bash@3.6.2(supports-color@7.2.0):
     dependencies:
       diff: 8.0.4
       fast-xml-parser: 5.12.0
       file-type: 21.3.4(supports-color@7.2.0)
-      guarded-fetch: 0.1.3
+      guarded-fetch: 0.2.0
       ini: 6.0.0
       modern-tar: 0.7.7
       papaparse: 5.7.0
@@ -1580,7 +1580,7 @@ snapshots:
 
   undici-types@7.8.0: {}
 
-  undici@7.29.0: {}
+  undici@7.30.1: {}
 
   undici@7.30.2: {}
 

@@ -1,8 +1,220 @@
 # Eve compatibility history
 
+## Eden 0.17.2 release checks (2026-12-08)
+
+One run of `pnpm run check:live -- --env-file ~/.config/eden/eve-compat.env`
+passed **18 of 18 steps**, exit 0, on final release code commit
+`a6cf8cc3094c067464e4ccaf52a94834eb8af1f9`. It started at
+`2026-12-08T20:09:11.976Z` and finished at `2026-12-08T20:25:25.406Z`
+(16 minutes 13.430 seconds). The target was `eden-live-20261208-6e50a297`.
+
+The run used macOS, Node `24.22.3`, pnpm `11.21.0`, Docker `29.8.2`, and
+`cf` `1.0.0-rc.9`. `cf auth whoami` confirmed the maintainer's OAuth login;
+`CLOUDFLARE_API_TOKEN` was unset and Eden telemetry was off. No other live
+check was running. The internal disk had 19 GiB free (20,368,528 KiB) at
+launch and 21 GiB at exit. The run started on Eve `0.91.0`, upgraded to
+`1.10.0`, and used Cloudflare World `0.17.2` packed from this workspace
+with `just-bash` `3.6.2`.
+
+| Step | Seconds | Result |
+| --- | ---: | --- |
+| Build the local CLI | 2.1 | Passed |
+| Create a fresh Eve 0.91.0 project | 26.7 | Passed |
+| Preflight | 105.9 | 14 checks passed, no warnings |
+| Fresh deploy, with cf interrupted after upload | 198.6 | cf exited 1 after 6 injected refused version reads; Eden finished with `containers applications create` and `workers triggers deploy`, both exit 0 |
+| Unauthenticated session | 0.2 | HTTP 401 |
+| Public workflow queue routes | 0.4 | Both POST routes returned HTTP 404 with the bearer token |
+| Session runs bash and writes a file | 5.8 | Passed |
+| Same-Eve update | 109.5 | Passed; `EVE_UPDATE_IN_FLIGHT`; superseded image deleted by tag |
+| Same session after update | 5.6 | Earlier turn and file intact |
+| New session after update | 4.4 | Bash ran on Eve 0.91.0 |
+| Upgrade project to Eve 1.10.0 | 2.1 | Passed |
+| Eve-upgrade deploy | 206.0 | Passed; `EVE_UPDATE_IN_FLIGHT` |
+| Same session after upgrade | 16.1 | Earlier turns and file intact |
+| New session on Eve 1.10.0 | 6.6 | Bash ran |
+| No queueAuthMode warning | 7.1 | Passed |
+| Sleep and wake | 189.4 | 165 s idle with a 90 s window; health after wake in 8.3 s; server restarted; session and file intact |
+| Destroy | 42.6 | Passed; 15 registry objects reported as kept |
+| Verify cleanup | 39.5 | Public URL returned 404 after 0.2 s; no Worker, secrets, or Container application; only the 15 reported objects remained in the registry listing |
+
+The 15 objects were 12 `refused-snapshot` objects and 3
+`refused-singleton-artifact` objects: 8 tags and 7 digests in total. None
+were `accepted-still-listed`, and no unexpected registry entries remained.
+The harness removed its temporary project. No local container, image,
+network, or volume matched the target name afterward. The run was not repeated.
+
+[Docker live validation 48150402226](https://github.com/moinulmoin/eden/actions/runs/48150402226)
+passed on the same release code commit. It was dispatched from `main` with
+`ref=a6cf8cc3094c067464e4ccaf52a94834eb8af1f9`; the install/build log printed
+that exact checkout SHA. The latest fixture passed all 17 steps and cleanup.
+The separate real-engine suite passed all seven cases in 1,314.88 seconds:
+ownership refusal and repeated destroy, database environment isolation,
+foreign packaging receipts, changed volume birth, changed env file and
+failed readiness, interrupted create, and interrupted update. The job ran
+from `20:09:12Z` to `20:35:22Z`. It was not repeated.
+
+## cf 1.0.0-rc.9 live check (2026-12-08)
+
+One run of `pnpm run check:live -- --env-file ~/.config/eden/eve-compat.env`
+passed **18 of 18 steps**, exit 0, on final code commit `8eb9007f`.
+It started at `2026-12-08T19:15:33.576Z` and finished at
+`2026-12-08T19:33:24.704Z` (17 minutes 51.128 seconds). The target was
+`eden-live-20261208-f3d31f29`. The disk preflight reported 21 GiB free on
+`/System/Volumes/Data`; no other live check was running.
+
+The run used macOS, Node `24.22.3`, `cf` `1.0.0-rc.9`, the maintainer's
+OAuth login, and no `CLOUDFLARE_API_TOKEN`. It started on Eve `0.91.0`,
+upgraded to Eve `1.10.0`, and used Cloudflare World `0.17.1` packed from
+this workspace with `just-bash` `3.6.2`.
+
+| Step | Seconds | Result |
+| --- | ---: | --- |
+| Build the local CLI | 4.2 | Passed |
+| Create a fresh Eve 0.91.0 project | 38.9 | Passed |
+| Preflight | 147.8 | 14 checks passed, no warnings |
+| Fresh deploy, with cf interrupted after upload | 266.6 | cf exited 1 after 6 injected refused version reads; Eden finished with `containers applications create` and `workers triggers deploy`, both exit 0 |
+| Unauthenticated session | 0.2 | HTTP 401 |
+| Public workflow queue routes | 0.3 | Both POST routes returned HTTP 404 with the bearer token |
+| Session runs bash and writes a file | 7.9 | Passed |
+| Same-Eve update | 101.5 | Passed; `EVE_UPDATE_IN_FLIGHT`; superseded image deleted by tag |
+| Same session after update | 5.8 | Earlier turn and file intact |
+| New session after update | 3.6 | Bash ran on Eve 0.91.0 |
+| Upgrade project to Eve 1.10.0 | 1.9 | Passed |
+| Eve-upgrade deploy | 197.7 | Passed; `EVE_UPDATE_IN_FLIGHT` |
+| Same session after upgrade | 21.6 | Earlier turns and file intact |
+| New session on Eve 1.10.0 | 6.5 | Bash ran |
+| No queueAuthMode warning | 6.8 | Passed |
+| Sleep and wake | 185.4 | 165 s idle with a 90 s window; health after wake in 5.2 s; server restarted; session and file intact |
+| Destroy | 37.7 | Passed; 12 registry objects reported as kept |
+| Verify cleanup | 30.4 | Public URL returned 404 after 0.2 s; no Worker, secrets, or Container application; only the 12 reported objects remained in the registry listing |
+
+The 12 objects were 9 `refused-snapshot` objects and 3
+`refused-singleton-artifact` objects. There were no `accepted-still-listed`
+objects and no unexpected registry entries. This is not a claim that the
+registry became empty. The run was not repeated.
+
+## cf 1.0.0-rc.9 command audit (2026-12-08)
+
+Read the [rc.7](https://github.com/cloudflare/cf/releases/tag/cf%401.0.0-rc.7),
+[rc.8](https://github.com/cloudflare/cf/releases/tag/cf%401.0.0-rc.8), and
+[rc.9](https://github.com/cloudflare/cf/releases/tag/cf%401.0.0-rc.9) release
+notes. The generated API command renames do not affect Eden's commands.
+Eden does not run `cf init`, `cf migrate`, or `cf self-update` (formerly
+`cf update`). Eden publishes Build Output with `--prebuilt`, so the new
+OpenNext source-build refusal does not apply. Eden does not pass `--force`
+to deploy, so it does not bypass the new active-traffic-split approval.
+
+The audit used Node `24.22.3` on macOS, with `CLOUDFLARE_API_TOKEN` unset.
+`cf auth whoami --profile default` returned the saved OAuth login for
+`moinulislammoin2019@gmail.com`, `authenticated: true`, `tokenValid: true`,
+and exactly one account with a string `id`. Eden's own runner returned the
+same fields. Its loopback token capture also worked with rc.9: a read of
+the account's Workers subdomain through Eden's API reader returned HTTP 200
+and a string `result.subdomain`. No token was printed or written.
+
+Read `packages/cli/src` and `validation/` for every `cf` invocation. Every
+command and flag below was present in rc.9 help. Commands that change
+resources were also run with `--dry-run`, using dummy values and Eden's
+generated Build Output, not with a real mutation during this audit.
+
+| Command and arguments Eden sends | Output Eden consumes | Audit result |
+| --- | --- | --- |
+| `auth whoami` | JSON `authenticated`, `tokenValid`, `accounts[].id`; exit 0 does not prove a login | Real OAuth call passed |
+| `auth whoami` against Eden's loopback API | A GET of `/accounts`, `/memberships`, or `/user`, a bearer header, and user agent `cf-cli/1.0.0-rc.9`; no stdout fields | Real OAuth API read passed |
+| `containers push --tag <local-image>` | Exit code; stderr `-25299`, `already exists in the keychain`, `Login failed with code: <n>`, `Docker command exited with code: <n>` | Dry run passed; login and Docker failure strings remain in rc.9 code |
+| `workers secrets bulk-edit --worker <name> --secrets @secrets.json` | Exit code; JSON file maps names to `{ type: "secret_text", text }` | Dry run passed |
+| `deploy --prebuilt`, optionally `--secrets-file secrets.json` | Exit code; stderr `application settings were not fully applied`; no stdout fields | Both dry runs passed; failure string remains in rc.9 code |
+| `containers applications create --body <json>` | Exit code only; body has `name`, `scheduling_policy: "durable_object"`, `durable_objects.namespace_id` | Dry run passed |
+| `workers triggers deploy --prebuilt` | Exit code only | Dry run passed |
+| `containers registries credentials generate registry.cloudflare.com --permissions push --permissions pull --expiration-minutes 5` | JSON `account_id`, `registry_host`, `username`, `password`; exit code | Dry run passed; live validation uses the real credential |
+| The same credential command with only `--permissions pull` | Same JSON fields; used by live validation | Dry run passed |
+| `workers delete <name> --force` | Exit code; absence is checked through Cloudflare's API after failure | Dry run passed |
+| `containers applications delete <id> --force` | Exit code; absence is checked through Cloudflare's API after failure | Dry run passed |
+| `containers applications list --name <name>` | Exit code and exact `[]` for the live check's absent target | Real read of a random nonexistent name passed |
+
+`cf` runs non-interactively in its own folder, with an empty
+`cloudflare.config.ts`. Eden selects the profile through
+`CLOUDFLARE_AUTH_PROFILE` (default `default`) and pins resource commands with
+`CLOUDFLARE_ACCOUNT_ID`; the Build Output also sets `settings.accountId`.
+`CLOUDFLARE_API_BASE_URL`, `CF_DELEGATION`, `CF_QUIET`, and `NO_COLOR` retain
+their existing use. Loopback capture disables proxies and telemetry.
+Direct Cloudflare API response fields are not `cf` output fields.
+
+The documented operator commands `auth login`, `workers get`,
+`workers deployments list --worker`, `containers images list`, and
+`containers images delete` also passed rc.9 help checks. Real reads of a
+random absent Worker with `workers get` and `workers deployments list`
+both exited 1 with a not-found response. No login, self-update, or deletion
+of an existing resource was run during the command audit.
+
 Dated records of live runs and notes about older Eve versions. Each one
 describes what was true when it was recorded. For what Eden supports today,
 see [Eve compatibility](./eve-compatibility.md).
+
+## Eve 1.10.0 compatibility checks (2026-12-08)
+
+A fresh copy of the latest fixture with Eve `1.10.0`, Postgres World `5.5.3`,
+and `just-bash` `3.6.2` passed frozen install, typecheck, production build,
+and `node --check .output/server/index.mjs`. The build emitted compiled
+manifest version `57` with JustBash and the Postgres World. A separate
+`eve init --non-interactive` scaffold generated a dependency on Eve `^1.10.0`
+and a Node `26.x` pin.
+
+Eve still bundles Workflow core `5.9.0` and `@workflow/world` `5.4.2`.
+The CLI's preflight tests accepted Eve `1.10.0` with Postgres World `5.5.3`
+and workspace Cloudflare World `0.17.1`. The supported floor and the
+in-development Docker Linux sandbox's reviewed Eve `1.7.0` / World `5.5.2`
+pair did not change.
+
+The [Postgres gate and both Eden fixtures](https://github.com/moinulmoin/eden/actions/runs/48106593550)
+and the [socket-free sandbox build](https://github.com/moinulmoin/eden/actions/runs/48106593704)
+passed.
+
+The Cloudflare live check passed 17 of 18 steps on
+[`68f735c8`](https://github.com/moinulmoin/eden/commit/68f735c81052b79d16bf8cbaf04d5396d2fa998f).
+It ran from 16:48 to 17:08 UTC on `eden-live-20261208-4ce6fd1f`, upgrading
+Eve `0.91.0` to `1.10.0` with workspace Cloudflare World `0.17.1`.
+Preflight passed all 14 checks. The same-Eve update deleted the superseded
+image. A session kept its history and file through the upgrade and sleep,
+and a fresh `1.10.0` session ran bash.
+
+`eden destroy` passed, but the final readback failed: the public health URL
+returned HTTP 200 instead of 404. The same check found no Worker, Worker
+secrets, or Container application, and no registry objects beyond the 15
+destroy reported it could not delete. A read-only repeat of the public
+health request returned HTTP 404 at 17:09:18 UTC. The live run remains failed.
+
+## Eve 1.9.0 and Postgres World 5.5.3 checks (2026-12-05)
+
+`pnpm run check:live -- --env-file <file>` passed all 18 steps on
+[`9db1a953`](https://github.com/moinulmoin/eden/commit/9db1a95329dcea65af26449cee1e58097c193c58).
+The Mac had 15 GiB free before launch. The run used Node `24.22.3`,
+`cf` `1.0.0-rc.6`, the required maintainer OAuth account, workspace
+Cloudflare World `0.17.1`, and `just-bash` `3.6.2`. No API token was set.
+It ran `13:43:36Z`–`13:58:06Z` on `eden-live-20261205-46bbcd79`, upgrading
+Eve `0.91.0` to `1.9.0`.
+
+- Preflight passed 14 checks without warnings. Fresh deploy recovered from
+  the harness's interrupted upload. Same-Eve update passed `VAL-LIFE-007`
+  and deleted the superseded image by its tag.
+- The original session kept its earlier turns and file through both
+  updates. A fresh session ran bash on Eve `1.9.0`. Eve logged no
+  `queueAuthMode` warning.
+- After 165 seconds idle, health returned in 3.2 seconds and server uptime
+  was five seconds. The original session still answered with its file intact.
+- Destroy and independent readback found HTTP 404, no Worker, no secrets,
+  and no Container application. The registry held exactly the 12 reported
+  refused objects: nine snapshots and three singleton artifacts; none were
+  `accepted-still-listed`.
+
+The PR's CI passed the Postgres gate, floor and latest Eden legs, and the
+separate socket-free sandbox build. The sandbox proof retains its reviewed
+Eve `1.7.0` / World `5.5.2` pair rather than following the latest fixture.
+Disposable Eve `1.8.0` and `1.9.0` projects with Postgres World `5.5.3` and
+`just-bash` `3.6.2` passed install, typecheck, production build and server
+syntax checks. Eve `1.8.0` has preflight version/pairing coverage but no
+separate CI or live fixture. No upgrade from a pre-5.0 Postgres database
+was tested.
 
 ## Cloudflare check for release 0.17.1 (2026-12-03)
 

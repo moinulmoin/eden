@@ -8,9 +8,13 @@ This is the maintainer runbook. First-time users should start with
 
 The gate tests two frozen fixtures: `validation/eve-compat/floor/` pins Eve
 0.91.0 and `@workflow/world-postgres` 5.0.5; `validation/eve-compat/latest/`
-pins Eve 1.7.0 and World 5.5.2. Renovate updates only the latest fixture's
-Eve, World, and `just-bash` exact pins, in separate pull requests without
+pins Eve 1.10.0, Postgres World 5.5.3, and just-bash 3.6.2. Renovate updates
+only the latest fixture's exact pins, in separate pull requests without
 automerge, once a release is one day old; the floor stays frozen.
+
+The separate socket-free Docker Linux sandbox build proof stages the floor's
+scaffolding with explicit Eve 1.7.0 and World 5.5.2 pins. That reviewed
+in-development sandbox pair does not track the latest public-target fixture.
 
 Start a local Postgres service, then run both fixtures from the repository root:
 
@@ -188,9 +192,10 @@ What it does, in order:
 9. Sends no requests for longer than the idle window, then sends one. The
    server process must be younger than the wait, and the file must still be
    there.
-10. Runs `eden destroy`, confirms the URL returns 404 if one was recorded,
-    and checks that no Worker, secret, or Container application for the
-    target remains. It reads the registry's catalog, which also shows
+10. Runs `eden destroy` and waits up to 60 seconds for the public URL to
+    return 404, if one was recorded. It reports how long that took and checks
+    once that no Worker, secret, or Container application for the target
+    remains. It reads the registry's catalog, which also shows
     manifests that have no tag. It uses a pull-only credential and checks it
     against the account the deploy result named, if one was recorded. It
     starts just before the target's repositories and reads pages of 25

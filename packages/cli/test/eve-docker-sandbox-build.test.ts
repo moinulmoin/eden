@@ -161,7 +161,7 @@ describe("Eve Docker Linux sandbox packaging", () => {
     const lines: string[] = [];
     const build = builder();
     const code = await runEdenCli(["preflight", "--target", "cloudflare", "--project", projectRoot, "--json"], {
-      cfVersion: "1.0.0-rc.6",
+      cfVersion: "1.0.0-rc.9",
       stdout: (line) => lines.push(line),
       stderr: () => undefined,
       eveControlPlane: {
