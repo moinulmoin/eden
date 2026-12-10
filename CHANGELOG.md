@@ -95,9 +95,10 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Docs
 
-- The Docker docs say that an open session takes about five to eight
+- The Docker docs say that an open session can take about five to eight
   minutes to run its next turn after an engine restart, host reboot or
-  service crash, and that messages sent meanwhile run then. They describe
+  service crash, and that messages sent meanwhile run then. After a clean
+  `docker stop`, the next turn starts at once. They describe
   `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS`, which shortens the wait at the
   cost of a step possibly running twice.
 

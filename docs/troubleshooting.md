@@ -2120,16 +2120,17 @@ only once the engine is running and Postgres is reachable.
 ### Sessions wait minutes after a restart
 
 After the Docker engine restarts, the host reboots, or the service crashes,
-an open session takes about five to eight minutes to run its next turn.
+an open session can take about five to eight minutes to run its next turn.
 Messages sent meanwhile return HTTP 202 and run when the session resumes.
-In one measured engine restart, a message sent at once started its turn
-after 305.5 seconds and completed. The Postgres World holds the dead
-process's delivery lock until it has gone unrenewed for 300 seconds. See
+The Postgres World holds the dead process's delivery lock until it has gone
+unrenewed for 300 seconds. A clean `docker stop` releases it: the next turn
+started after 0.3 seconds. Of two measured engine restarts, one turn started
+after 305.5 seconds and one after 0.4 seconds. See
 [Recovery after an engine restart or crash](./how-it-works.md#recovery-after-an-engine-restart-or-crash).
 
 To shorten the wait, set `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS` in the
-env file, for example to `30`. In the same measurement with `30`, the turn
-started after 28.4 seconds. Eden does not set it for you. The World's README
+env file, for example to `30`. In the engine restart that waited 305.5
+seconds, the same steps with `30` started the turn after 28.4 seconds. Eden does not set it for you. The World's README
 states the cost:
 
 > Use the same value on every process that shares the database. Keep it

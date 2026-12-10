@@ -495,17 +495,24 @@ does not read an env file or connect to Postgres.
 
 ### Recovery after an engine restart or crash
 
-An open session resumes by itself after the engine or the service restarts,
-but not at once: expect about five to eight minutes. The Postgres World keeps
-the session's delivery lock while the process that held it is gone. It
-releases the lock only after it has gone unrenewed for 300 seconds.
-Meanwhile Eve still accepts messages with HTTP 202 and runs them once the
-lock is released.
+An open session resumes by itself after the engine or the service restarts.
+When the service shuts down cleanly, the Postgres World releases the
+session's delivery lock and the next turn starts at once. When the process
+dies without releasing it, the World keeps the lock until it has gone
+unrenewed for 300 seconds, so expect about five to eight minutes. Meanwhile
+Eve still accepts messages with HTTP 202 and runs them once the lock is
+released.
 
-In one measured engine restart (`systemctl restart docker`, Docker 28.0.4),
-the service was healthy 2.9 seconds later. A message sent at once started
-its turn after 305.5 seconds and completed. The World's README says a
-process killed mid-delivery continues "within about 8 minutes". See
+Measured on Docker 28.0.4, with a message sent as soon as the service was
+healthy again:
+
+- After `docker stop` and `docker start`, the turn started after 0.3
+  seconds.
+- After `systemctl restart docker`, the turn started after 305.5 seconds in
+  one run and after 0.4 seconds in another. Postgres ran on the same engine.
+
+The World's README says a process killed mid-delivery continues "within
+about 8 minutes". See
 [Sessions wait minutes after a restart](./troubleshooting.md#sessions-wait-minutes-after-a-restart).
 
 ### Docker Linux sandbox build contract (internal)
