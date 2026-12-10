@@ -637,7 +637,10 @@ accepted public-server trust metadata. If that check fails, Eden leaves
 the current pointer in place and does not
 quiesce the service. A fresh deploy quiesces under a new nonce, verifies that
 the tasks and network drained, then runs and activates the new candidate. It
-never starts an old revision to recover. If an outcome is unknown, Eden
+never starts an old revision to recover. The drain check needs zero tasks and
+no ECS deployment in progress; a deployment that failed earlier does not
+block it. Activation still needs a successful deployment, so a failed one is
+never promoted. If an outcome is unknown, Eden
 keeps the journal and stops; preflight reports the
 interruption instead of taking the lock. If a read finishes after the
 observation deadline, Eden leaves that request pending for the next
@@ -703,6 +706,14 @@ Eden still requires the refused-token event check before closing it.
 Before promotion the candidate's image digest identifies the local image.
 After promotion the candidate and deployment both report the ECR manifest
 digest.
+
+Eden publishes the config and layers from `docker image save` of the exact
+image ID. With Docker's classic image store, the image ID is the config
+digest. With the containerd image store, it is an image index or manifest
+digest, and the archive must contain that blob. An index must name exactly
+one linux/amd64 image manifest, not counting attestations, and that
+manifest must name the saved config. The journal and ECR reads then use the
+config digest.
 
 If Eden cannot prove ownership of a local image staging directory, it
 names the path and leaves it in place. If staging and its cleanup both

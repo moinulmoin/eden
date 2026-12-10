@@ -381,7 +381,8 @@ async function readServiceDeployments(read: AwsRead, clusterArn: string, service
 
   const ids = [...byArn.keys()];
   const deployments: (ReturnType<typeof parse> & { targetServiceRevisionArn?: string })[] = [];
-  let pending = [...byArn.values()].some(({ status }) => activeDeployment.has(status));
+  let active = [...byArn.values()].some(({ status }) => activeDeployment.has(status));
+  let pending = active;
   for (let offset = 0; offset < ids.length; offset += 20) {
     const batch = ids.slice(offset, offset + 20);
     const reply = await read("DescribeServiceDeployments", { serviceDeploymentArns: batch });
@@ -398,8 +399,8 @@ async function readServiceDeployments(read: AwsRead, clusterArn: string, service
       if (listedTarget !== undefined && target?.arn !== listedTarget) {
         ownership("AWS did not confirm the listed ECS deployment's exact target revision.");
       }
-      pending ||= activeDeployment.has(deployment.status) ||
-        (deployment.serviceDeploymentArn === current && deployment.status !== "SUCCESSFUL");
+      active ||= activeDeployment.has(deployment.status);
+      pending ||= active || (deployment.serviceDeploymentArn === current && deployment.status !== "SUCCESSFUL");
       deployments.push({ ...deployment, ...(target === undefined ? {} : { targetServiceRevisionArn: target.arn as string }) });
     }
   }
@@ -412,7 +413,7 @@ async function readServiceDeployments(read: AwsRead, clusterArn: string, service
     revisions.add(arn);
     return { arn, requestedTaskCount: count(value.requestedTaskCount), pendingTaskCount: count(value.pendingTaskCount), runningTaskCount: count(value.runningTaskCount) };
   });
-  return { deployments, currentRevisions, current, pending };
+  return { deployments, currentRevisions, current, pending, active };
 }
 
 export async function verifyAwsEcs(
@@ -605,9 +606,13 @@ export async function verifyAwsEcs(
     const stable = !history.pending && revisionsStable && deployments.length === 1 && current.taskDefinition === definitions.ServiceDefinition &&
       current.rolloutState === "COMPLETED" && current.desiredCount === stack.desired && current.runningCount === stack.desired &&
       current.pendingCount === 0 && runningCount === stack.desired && pendingCount === 0;
+    const drained = !history.active && stack.desired === 0 && runningCount === 0 && pendingCount === 0 &&
+      history.currentRevisions.every((value) => value.requestedTaskCount === 0 && value.pendingTaskCount === 0 && value.runningTaskCount === 0) &&
+      deployments.every((deployment) => deployment.rolloutState !== "IN_PROGRESS" && deployment.desiredCount === 0 &&
+        deployment.runningCount === 0 && deployment.pendingCount === 0);
     service = {
       serviceArn, clusterArn, serviceName: names.service, status: observed.status, taskDefinition: observed.taskDefinition,
-      desiredCount: stack.desired, runningCount, pendingCount, deployments, serviceDeployments: history.deployments, stable,
+      desiredCount: stack.desired, runningCount, pendingCount, deployments, serviceDeployments: history.deployments, stable, drained,
       currentServiceRevisions: history.currentRevisions, ...(history.current === undefined ? {} : { currentServiceDeployment: history.current }),
     };
   } else if (stack.desired !== 0 || stack.outputs.ServiceArn !== undefined || members.Service !== undefined) {

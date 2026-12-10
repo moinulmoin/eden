@@ -106,6 +106,90 @@ test("prepares deterministic Docker v2 publication of the exact config and order
   });
 });
 
+const OCI_INDEX = "application/vnd.oci.image.index.v1+json";
+const OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json";
+const blobPath = (bytes: Buffer) => `blobs/sha256/${digest(bytes).slice(7)}`;
+const json = (value: unknown) => Buffer.from(JSON.stringify(value));
+
+function ociManifest(configBytes: Buffer): Buffer {
+  return json({
+    schemaVersion: 2, mediaType: OCI_MANIFEST,
+    config: { mediaType: "application/vnd.oci.image.config.v1+json", digest: digest(configBytes), size: configBytes.length },
+    layers: [{ mediaType: "application/vnd.oci.image.layer.v1.tar+gzip", digest: digest(gzip), size: gzip.length }],
+  });
+}
+
+function ociIndex(...manifests: Array<readonly [Buffer, Record<string, unknown>, Record<string, string>?]>): Buffer {
+  return json({
+    schemaVersion: 2, mediaType: OCI_INDEX,
+    manifests: manifests.map(([bytes, platform, annotations]) => ({ mediaType: OCI_MANIFEST, digest: digest(bytes), size: bytes.length, platform, annotations })),
+  });
+}
+
+const ociConfig = config([digest(second)]);
+const amd64Manifest = ociManifest(ociConfig);
+const attestation = json({ schemaVersion: 2, mediaType: OCI_MANIFEST, config: { digest: digest("attestation") }, layers: [] });
+const attestationRow = [attestation, { os: "unknown", architecture: "unknown" }, { "vnd.docker.reference.type": "attestation-manifest" }] as const;
+const containerdIndex = ociIndex([amd64Manifest, { os: "linux", architecture: "amd64" }], attestationRow);
+
+function containerdSave(target: Buffer, blobs: readonly Buffer[], configBytes: Buffer = ociConfig): Buffer {
+  return tar([
+    ["blobs/", Buffer.alloc(0), "5"],
+    ["blobs/sha256/", Buffer.alloc(0), "5"],
+    ...[target, ...blobs, configBytes, gzip].map((bytes): TarEntry => [blobPath(bytes), bytes]),
+    ["index.json", json({ schemaVersion: 2, mediaType: OCI_INDEX, manifests: [{ mediaType: OCI_INDEX, digest: digest(target), size: target.length }] })],
+    ["manifest.json", json([{ Config: blobPath(configBytes), RepoTags: null, Layers: [blobPath(gzip)] }])],
+    ["oci-layout", json({ imageLayoutVersion: "1.0.0" })],
+  ]);
+}
+
+test.each([
+  { name: "an image index digest", bytes: containerdSave(containerdIndex, [amd64Manifest, attestation]), imageId: digest(containerdIndex) },
+  { name: "a manifest digest", bytes: containerdSave(amd64Manifest, []), imageId: digest(amd64Manifest) },
+])("publishes the exact config of a containerd image store save whose image ID is $name", async ({ bytes, imageId }) => {
+  await withArchive(bytes, async (path) => {
+    const artifact = await prepareAwsImageArchive(path, imageId);
+    try {
+      expect(artifact.configDigest).toBe(digest(ociConfig));
+      expect(JSON.parse(artifact.manifest)).toEqual({
+        schemaVersion: 2, mediaType: "application/vnd.docker.distribution.manifest.v2+json",
+        config: { mediaType: "application/vnd.docker.container.image.v1+json", digest: digest(ociConfig), size: ociConfig.length },
+        layers: [{ mediaType: "application/vnd.docker.image.rootfs.diff.tar.gzip", digest: digest(gzip), size: gzip.length }],
+      });
+      expect(artifact.blobs.map((blob) => blob.digest)).toEqual([digest(ociConfig), digest(gzip)]);
+    } finally {
+      await artifact.dispose();
+    }
+  });
+});
+
+const otherConfig = config([digest(second)], "amd64").subarray(0, -1);
+const otherManifest = ociManifest(otherConfig);
+const arm64Manifest = ociManifest(config([digest(second)], "arm64"));
+const wrongTarget = ociIndex([otherManifest, { os: "linux", architecture: "amd64" }]);
+const twoTargets = ociIndex([amd64Manifest, { os: "linux", architecture: "amd64" }], [otherManifest, { os: "linux", architecture: "amd64" }]);
+const armTarget = ociIndex([arm64Manifest, { os: "linux", architecture: "arm64" }], attestationRow);
+
+test.each([
+  { name: "an index whose amd64 manifest names another config", bytes: containerdSave(wrongTarget, [otherManifest]), imageId: digest(wrongTarget) },
+  { name: "an index with two amd64 manifests", bytes: containerdSave(twoTargets, [amd64Manifest, otherManifest]), imageId: digest(twoTargets) },
+  { name: "an index with only an arm64 manifest", bytes: containerdSave(armTarget, [arm64Manifest, attestation]), imageId: digest(armTarget) },
+  { name: "a single-platform save without the image index", bytes: containerdSave(amd64Manifest, []), imageId: digest(containerdIndex) },
+  { name: "an index without its manifest", bytes: containerdSave(containerdIndex, [attestation]), imageId: digest(containerdIndex) },
+  {
+    name: "an index blob that does not match its digest",
+    bytes: tar([[blobPath(containerdIndex), wrongTarget], [blobPath(amd64Manifest), amd64Manifest], [blobPath(ociConfig), ociConfig], [blobPath(gzip), gzip],
+      ["manifest.json", json([{ Config: blobPath(ociConfig), Layers: [blobPath(gzip)] }])]]),
+    imageId: digest(containerdIndex),
+  },
+])("rejects a containerd image store save with $name", async ({ bytes, imageId }) => {
+  await withArchive(bytes, async (path, directory) => {
+    const result = prepareAwsImageArchive(path, imageId);
+    await expect(result).rejects.toMatchObject({ name: "EveCliError", source: "aws", code: "EVE_AWS_OWNERSHIP_UNPROVEN", remediation: expect.any(String) });
+    expect(await readdir(directory)).toEqual(["fixture-do-not-print.tar"]);
+  });
+});
+
 const singleConfig = config([digest(first)]);
 const configPath = "image.json";
 const layerPath = "layer/layer.tar";

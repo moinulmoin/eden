@@ -38,7 +38,7 @@ const credentials = { accessKeyId: process.env.AWS_ACCESS_KEY_ID, secretAccessKe
 const settings = {
   EDEN_AWS_EMULATOR_ENDPOINT: endpoint, EDEN_AWS_EMULATOR_WORK: process.env.EDEN_AWS_EMULATOR_WORK,
   EDEN_AWS_EMULATOR_IMAGE: process.env.EDEN_AWS_EMULATOR_IMAGE, EDEN_AWS_EMULATOR_ARCHIVE: process.env.EDEN_AWS_EMULATOR_ARCHIVE,
-  EDEN_AWS_EMULATOR_VERSION: process.env.EDEN_AWS_EMULATOR_VERSION,
+  EDEN_AWS_EMULATOR_VERSION: process.env.EDEN_AWS_EMULATOR_VERSION, EDEN_AWS_EMULATOR_ENGINE: process.env.EDEN_AWS_EMULATOR_ENGINE,
 };
 const missing = Object.entries(settings).filter(([, value]) => value === undefined).map(([key]) => key);
 if (missing.length > 0) throw new Error(`run through validation/aws-emulator/run.sh; missing ${missing.join(", ")}`);
@@ -277,19 +277,20 @@ async function deploy(config, selector, entrySource) {
   const configuration = await validateAwsRuntimeConfig(runtimeConfig);
   const { prepareAwsImageArchive } = await dist("eve-aws-image.js");
   const archive = await prepareAwsImageArchive(process.env.EDEN_AWS_EMULATOR_ARCHIVE, process.env.EDEN_AWS_EMULATOR_IMAGE);
+  summary.imageId = archive.configDigest === process.env.EDEN_AWS_EMULATOR_IMAGE ? "config digest" : "image index or manifest digest";
   const ready = {
     ok: true, imageDigest: process.env.EDEN_AWS_EMULATOR_IMAGE, imageReference: process.env.EDEN_AWS_EMULATOR_IMAGE,
     imageId: process.env.EDEN_AWS_EMULATOR_IMAGE, archive, checks: [],
     cleanup: { imageIdentity: "exact", imageRetained: true, verified: true, bootContainerRemoved: true },
     revalidate: async () => {}, dispose: () => archive.dispose(),
   };
-  const summary = {
+  const candidate = {
     generationId: `aws-${randomUUID()}`, sourceDigest: createHash("sha256").update("source").digest("hex"),
     outputDigest: createHash("sha256").update("output").digest("hex"),
   };
   const { deployAwsTransaction } = await dist("eve-aws-transaction.js");
   try {
-    await deployAwsTransaction({ api, clock, serving: awsServingTransport() }, target, ready, runtimeConfig, summary, configuration, entrySource,
+    await deployAwsTransaction({ api, clock, serving: awsServingTransport() }, target, ready, runtimeConfig, candidate, configuration, entrySource,
       () => {});
     return { outcome: "promoted" };
   } catch (error) {
@@ -321,7 +322,7 @@ async function destroy(config, selector) {
 const selectorFor = (name) => ({ projectRoot: work, environment: "preview", name });
 const outcome = (result) => result.outcome === "stopped" ? `${result.error.code}: ${result.error.message}` : JSON.stringify(result.proof ?? "promoted");
 const between = (from, action) => log.slice(from).filter((entry) => entry.kind === action).map((entry) => entry.action.replace(/^client-[^/]+\//u, ""));
-const summary = { emulator: settings.EDEN_AWS_EMULATOR_VERSION, region, egressViolations: violations.length };
+const summary = { emulator: settings.EDEN_AWS_EMULATOR_VERSION, engine: settings.EDEN_AWS_EMULATOR_ENGINE, region, egressViolations: violations.length };
 
 process.stdout.write("| Step | Verdict | Detail |\n| --- | --- | --- |\n");
 try {

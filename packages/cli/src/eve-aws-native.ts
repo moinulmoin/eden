@@ -147,10 +147,6 @@ export function awsTaskReceipt(native: AwsNative): readonly AwsNativeIdentity[] 
 
 export function isAwsDrained(native: AwsNative): boolean {
   const service = native.ecs.service;
-  const serviceEmpty = service === undefined || (service.stable === true && service.desiredCount === 0 && service.pendingCount === 0 &&
-    service.runningCount === 0 && Array.isArray(service.deployments) && service.deployments.length === 1 &&
-    service.deployments[0]?.rolloutState === "COMPLETED" && service.deployments[0]?.pendingCount === 0 &&
-    service.deployments[0]?.runningCount === 0);
-  return native.stack.desired === 0 && serviceEmpty && native.tasks.every((task) => task.status === "STOPPED") &&
+  return native.stack.desired === 0 && (service === undefined || service.drained === true) && native.tasks.every((task) => task.status === "STOPPED") &&
     native.attachedTaskEnis.length === 0 && native.targets.length === 0;
 }

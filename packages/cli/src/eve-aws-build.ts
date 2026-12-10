@@ -47,6 +47,7 @@ function postgresFingerprint(value: string | undefined): string {
         /-pooler|(?:^|[.-])(?:pooler|pgbouncer)(?:[.-]|$)|(?:^|\.)localhost$/u.test(host) ||
         port <= 0 || port === 6543 || port === 6432 ||
         url.searchParams.get("sslmode") !== "verify-full" ||
+        url.searchParams.getAll("sslrootcert").some((root) => !root.startsWith("/")) ||
         new Set(keys.map((key) => key.toLowerCase())).size !== keys.length ||
         keys.some((key) => POSTGRES_URL_OVERRIDES.test(key))) {
       throw new Error();
@@ -56,7 +57,7 @@ function postgresFingerprint(value: string | undefined): string {
     throw new EveCliError({
       code: "EVE_AWS_POSTGRES_UNAVAILABLE", source: "aws",
       message: "WORKFLOW_POSTGRES_URL is not an accepted direct Postgres URL for AWS.",
-      remediation: "Set a direct DNS hostname, username, password and database in WORKFLOW_POSTGRES_URL. Use sslmode=verify-full, remove sslnegotiation, keepAlive and keepAliveInitialDelayMillis, percent-encode non-ASCII characters, then rerun eden preflight --target aws.",
+      remediation: "Set a direct DNS hostname, username, password and database in WORKFLOW_POSTGRES_URL. Use sslmode=verify-full, give sslrootcert as an absolute path or omit it, remove sslnegotiation, keepAlive and keepAliveInitialDelayMillis, percent-encode non-ASCII characters, then rerun eden preflight --target aws.",
     });
   }
 }
@@ -120,7 +121,7 @@ export function requireAwsPreparedRuntime(value: EvePreflightRuntimeEvidence): A
   const runtime = value as Partial<AwsPreparedRuntime>;
   if (runtime.ok !== true || typeof runtime.imageId !== "string" || !AWS_DIGEST.test(runtime.imageId) ||
       runtime.imageDigest !== runtime.imageId || runtime.imageReference !== runtime.imageId ||
-      runtime.archive === undefined || runtime.archive.configDigest !== runtime.imageId || !AWS_DIGEST.test(runtime.archive.digest) ||
+      runtime.archive === undefined || !AWS_DIGEST.test(runtime.archive.configDigest) || !AWS_DIGEST.test(runtime.archive.digest) ||
       value.cleanup.imageIdentity !== "exact" || !value.cleanup.imageRetained || !value.cleanup.verified ||
       !value.cleanup.bootContainerRemoved || typeof runtime.revalidate !== "function" || typeof runtime.dispose !== "function") {
     throw new EveCliError({
@@ -349,7 +350,7 @@ export async function prepareAwsRuntime(
     const savedImage = join(path, "image.tar");
     await engine.assertPinned();
     await exec("docker", [
-      ...eveDockerHostArgs(engine.socket), "image", "save", "--platform=linux/amd64", "--output", savedImage, imageId,
+      ...eveDockerHostArgs(engine.socket), "image", "save", "--output", savedImage, imageId,
     ], { cwd: request.projectRoot, env: pinnedEveDockerEnvironment(), timeout: 900_000, maxBuffer: 64 * 1024 });
     await engine.assertPinned();
     await verifyTemp(path);

@@ -18,6 +18,8 @@ const MANIFEST_TYPE = "application/vnd.docker.distribution.manifest.v2+json";
 const CONFIG_TYPE = "application/vnd.docker.container.image.v1+json";
 const LAYER_TYPE = "application/vnd.docker.image.rootfs.diff.tar.gzip";
 const SAVE_MANIFEST_FIELDS = new Set(["Config", "Layers", "RepoTags", "Parent", "LayerSources"]);
+const INDEX_TYPES = new Set(["application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"]);
+const IMAGE_TYPES = new Set(["application/vnd.oci.image.manifest.v1+json", MANIFEST_TYPE]);
 
 interface Slice {
   readonly offset: number;
@@ -152,6 +154,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+async function proveImageTarget(archive: FileHandle, entries: Map<string, Slice | null>, imageId: string, configDigest: string) {
+  const blob = async (digest: unknown) => {
+    const entry = typeof digest === "string" && AWS_DIGEST.test(digest) ? entries.get(`blobs/sha256/${digest.slice(7)}`) : undefined;
+    if (!entry) invalid("The Docker image archive does not contain the image index or manifest named by the exact image ID.");
+    const bytes = await metadata(archive, entry);
+    if (`sha256:${createHash("sha256").update(bytes).digest("hex")}` !== digest) invalid("A Docker image archive blob does not match its digest.");
+    const value = parseMetadata(bytes);
+    return isRecord(value) ? value : invalid("The Docker image archive has an invalid image index or manifest.");
+  };
+  let target = await blob(imageId);
+  if (INDEX_TYPES.has(target.mediaType as string)) {
+    const images = (Array.isArray(target.manifests) ? target.manifests as unknown[] : []).filter((descriptor): descriptor is Record<string, unknown> => {
+      if (!isRecord(descriptor) || !isRecord(descriptor.platform)) return false;
+      const { os, architecture, variant } = descriptor.platform;
+      return os === "linux" && architecture === "amd64" && (variant === undefined || variant === "" || variant === "v1") &&
+        !(isRecord(descriptor.annotations) && Object.hasOwn(descriptor.annotations, "vnd.docker.reference.type"));
+    });
+    if (images.length !== 1 || !IMAGE_TYPES.has(images[0]!.mediaType as string)) {
+      invalid("The Docker image index does not name exactly one linux/amd64 image manifest.");
+    }
+    target = await blob(images[0]!.digest);
+  }
+  if (!IMAGE_TYPES.has(target.mediaType as string) || !isRecord(target.config) || target.config.digest !== configDigest) {
+    invalid("The Docker image archive config does not match the exact image ID.");
+  }
+}
+
 async function stageLayer(archive: FileHandle, entry: Slice, storage: FileHandle, offset: number, diffId: string) {
   const signature = await readBytes(archive, entry.offset, Math.min(2, entry.size));
   const gzip = signature[0] === 0x1f && signature[1] === 0x8b;
@@ -218,7 +247,7 @@ export async function prepareAwsImageArchive(archivePath: string, imageId: strin
     }
     const configBytes = await metadata(archive, entries.get(configPath));
     const configDigest = `sha256:${createHash("sha256").update(configBytes).digest("hex")}`;
-    if (configDigest !== imageId) invalid("The Docker image archive config does not match the exact image ID.");
+    if (configDigest !== imageId) await proveImageTarget(archive, entries, imageId, configDigest);
     const config = parseMetadata(configBytes);
     if (!isRecord(config) || config.os !== "linux" || config.architecture !== "amd64" ||
         (config.variant !== undefined && config.variant !== "" && config.variant !== "v1") ||

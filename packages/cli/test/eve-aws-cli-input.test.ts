@@ -1,4 +1,4 @@
-import { link, readFile } from "node:fs/promises";
+import { link, readFile, readlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 
@@ -133,6 +133,9 @@ test.each([
   [`WORKFLOW_POSTGRES_URL=${dbUrl}&sslnegotiation=direct\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl}&keepAlive=true\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl}&keepAliveInitialDelayMillis=1000\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("%2Fworkspace%2Frds-roots.crt", "rds-roots.crt")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("%2Fworkspace%2Frds-roots.crt", ".%2Fcerts%2Frds-roots.crt")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("%2Fworkspace%2Frds-roots.crt", "")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl}\nAWS_CONTAINER_CREDENTIALS_RELATIVE_URI=${canary}\n`, "EVE_ENV_RESERVED_VARIABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl}\nEXTRA=${"é".repeat(32768)}\n`, "EVE_ENV_FILE_INVALID"],
 ] as const)("rejects invalid database or protected env case %# before provider access", async (contents, code) => {
@@ -142,6 +145,30 @@ test.each([
   expect(outcome.code).toBe(1);
   expect(outcome.result).toMatchObject({ ok: false, candidate: null, error: { code, remediation: expect.any(String) } });
   expect(provider).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["an absolute", dbUrl],
+  ["no", dbUrl.replace("&sslrootcert=%2Fworkspace%2Frds-roots.crt", "")],
+])("preflight accepts %s sslrootcert in the database URL", async (_case, url) => {
+  const { settings } = await fixture(`WORKFLOW_POSTGRES_URL=${url}\n`);
+  const provider = fakeProvider();
+  const outcome = await jsonOutcome(["preflight", ...Object.values(settings)], provider);
+  expect(outcome.result, outcome.serialized).toMatchObject({ ok: true });
+});
+
+test("a relative sslrootcert stops an update before AWS drains the serving release", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const serving = await readlink(txn.current);
+  const writes = txn.aws.writes.length;
+  await writeFile(join(txn.root, "runtime.input"), `WORKFLOW_POSTGRES_URL=${dbUrl.replace("%2Fworkspace%2Frds-roots.crt", "rds-roots.crt")}\n`);
+  const outcome = await txn.invoke("deploy");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_POSTGRES_UNAVAILABLE", remediation: expect.stringContaining("sslrootcert") } });
+  expect(txn.aws.writes).toHaveLength(writes);
+  expect(txn.aws.desired).toBe(1);
+  expect(await readlink(txn.current)).toBe(serving);
 });
 
 test("preflight matches the task wrapper's exported refused keys and Postgres predicate", async () => {

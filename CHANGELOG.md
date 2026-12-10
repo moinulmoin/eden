@@ -49,6 +49,17 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- AWS no longer stays unable to quiesce, deploy or destroy after an ECS
+  deployment fails. The drain check needs zero tasks and no deployment in
+  progress; activation still needs a successful deployment.
+- AWS preflight refuses an empty or relative `sslrootcert` in
+  `WORKFLOW_POSTGRES_URL`. Before, deploy stopped the serving release and the
+  task wrapper refused the path only afterwards.
+- AWS proves image ownership on Docker's containerd image store, the default
+  since Docker Engine 29. There the image ID is an index or manifest digest,
+  so Eden checks that it names the saved config instead of refusing with
+  `EVE_AWS_OWNERSHIP_UNPROVEN`. The AWS Emulator summary names the Docker
+  Engine version and storage driver.
 - AWS records structured Query-protocol refusals even when the SDK omits
   a request-ID header. A proved refusal no longer waits out the stack
   window; native reads still must prove it had no effect before recovery.
