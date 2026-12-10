@@ -772,7 +772,8 @@ The port defaults to 5432. The wrapper refuses separate Postgres connection
 variables.
 The fence verifies the server certificate and endpoint name. Use a trusted
 CA bundle; an explicit `sslrootcert` must be an absolute path to a regular,
-nonsymlink PEM file up to 1 MiB.
+nonsymlink PEM file up to 1 MiB. Preflight refuses an empty or relative
+`sslrootcert` before any AWS change.
 Use a direct Postgres endpoint, not a pooler. The wrapper uses a random
 session nonce to distinguish its own lock session from one a proxy reused.
 The nonce is not passed to the child or printed in a fence marker. These

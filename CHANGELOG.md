@@ -48,6 +48,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - AWS no longer stays unable to quiesce, deploy or destroy after an ECS
   deployment fails. The drain check needs zero tasks and no deployment in
   progress; activation still needs a successful deployment.
+- AWS preflight refuses an empty or relative `sslrootcert` in
+  `WORKFLOW_POSTGRES_URL`. Before, deploy stopped the serving release and the
+  task wrapper refused the path only afterwards.
 - AWS records structured Query-protocol refusals even when the SDK omits
   a request-ID header. A proved refusal no longer waits out the stack
   window; native reads still must prove it had no effect before recovery.
