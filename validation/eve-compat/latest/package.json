@@ -16,7 +16,7 @@
   "dependencies": {
     "ai": "7.0.173",
     "eve": "1.10.0",
-    "just-bash": "3.6.2",
+    "just-bash": "3.6.4",
     "zod": "4.5.4",
     "@workflow/world-postgres": "5.5.3",
     "pg": "8.16.3"
