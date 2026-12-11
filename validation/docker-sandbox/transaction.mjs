@@ -555,16 +555,27 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     await eventually(async () => assert.match(await docker(["logs", witness]), /ready/u));
     const address = Object.values((await inspect("container", witness)).NetworkSettings.Networks)[0].IPAddress;
     const previous = await docker(["exec", proxy.Id, "node", "-e", "process.stdout.write(require('node:fs').readFileSync('/etc/resolv.conf').toString('base64'))"]);
+    let failed = false, stage = "resolver-write";
     try {
       await docker(["exec", "--user", "0", proxy.Id, "node", "-e", `require('node:fs').writeFileSync('/etc/resolv.conf',${JSON.stringify(`nameserver ${address}\noptions timeout:1 attempts:1\n`)})`]);
       const positive = `const a=require('node:assert/strict'),dns=require('node:dns/promises');(async()=>{for(const host of ['private.test','mixed.test']){const all=await dns.lookup(host,{all:true});a.ok(all.some(x=>x.address===${JSON.stringify(address)}));if(host==='mixed.test')a.ok(all.some(x=>x.address==='93.184.216.34'))}console.log('controlled-dns-proved')})().catch(()=>process.exit(1));`;
+      stage = "lookup-before";
       await docker(["exec", proxy.Id, "node", "-e", positive]);
+      stage = "policy-turn";
       await turn(scenario, connectPolicy(["private.test:443", "mixed.test:443"], [403, 403]));
+      stage = "lookup-after";
       await docker(["exec", proxy.Id, "node", "-e", positive]);
+      stage = "no-tunnel";
       assert.ok(!(await docker(["logs", witness])).includes("unexpected-tunnel"), "The proxy reached a controlled private destination.");
+    } catch (error) {
+      failed = true;
+      const running = await inspect("container", proxy.Id).then((item) => item.State.Running, () => null);
+      summary.phases.push({ id: "controlled-dns-failure", stage, proxyRunning: running });
+      throw error;
     } finally {
-      await docker(["exec", "--user", "0", proxy.Id, "node", "-e", `require('node:fs').writeFileSync('/etc/resolv.conf',Buffer.from(${JSON.stringify(previous)},'base64'))`]);
-      await remove(infrastructure.find((receipt) => receipt.id === witness));
+      const restored = await docker(["exec", "--user", "0", proxy.Id, "node", "-e", `require('node:fs').writeFileSync('/etc/resolv.conf',Buffer.from(${JSON.stringify(previous)},'base64'))`])
+        .then(() => true, (error) => { if (!failed) throw error; return false; });
+      if (restored) await remove(infrastructure.find((receipt) => receipt.id === witness));
     }
   }
   const seconds = (from) => Math.round((Date.now() - from) / 100) / 10;
@@ -599,6 +610,8 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     ["srvx-closed", /Server closed successfully/u],
     ["child-exited", /Built server process exited/u],
   ];
+  const stepKind = (name) => /idle/iu.test(name ?? "") ? "idle" : /sandbox/iu.test(name ?? "") ? "sandbox" : /bash|tool|call/iu.test(name ?? "") ? "tool" :
+    /turn|model|agent|session/iu.test(name ?? "") ? "turn" : "other";
   const jobKind = (name) => /flows_executor$/u.test(name) ? "executor" : /flows$/u.test(name) ? "step" : name ? "other" : null;
   async function leaseState(scenario, strict = false) {
     let rows;
@@ -607,7 +620,8 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
 union all select 'owner', case when j.locked_at is null then 'free' else 'held' end, t.identifier from workflow.workflow_run_delivery_leases l
   join graphile_worker._private_jobs j on j.id = l.owner_job_id join graphile_worker._private_tasks t on t.id = j.task_id where l.run_id = '${scenario.session}'
 union all select 'locked', count(*)::text, t.identifier from graphile_worker._private_jobs j join graphile_worker._private_tasks t on t.id = j.task_id
-  where j.locked_at is not null group by t.identifier;`)).split("\n").filter(Boolean).map((line) => line.split("|"));
+  where j.locked_at is not null group by t.identifier
+union all select 'running-step', count(*)::text, step_name from workflow.workflow_steps where run_id = '${scenario.session}' and status::text = 'running' group by step_name;`)).split("\n").filter(Boolean).map((line) => line.split("|"));
     } catch (error) {
       if (strict) throw error;
       return { lease: "unknown" };
@@ -615,10 +629,15 @@ union all select 'locked', count(*)::text, t.identifier from graphile_worker._pr
     const count = rows.find(([kind]) => kind === "lease")?.[1];
     const owner = rows.find(([kind]) => kind === "owner");
     const locked = {};
-    for (const [kind, value, name] of rows) if (kind === "locked" && /^\d{1,6}$/u.test(value)) locked[jobKind(name)] = (locked[jobKind(name)] ?? 0) + Number(value);
+    const runningSteps = {};
+    for (const [kind, value, name] of rows) {
+      if (!/^\d{1,6}$/u.test(value)) continue;
+      if (kind === "locked") locked[jobKind(name)] = (locked[jobKind(name)] ?? 0) + Number(value);
+      if (kind === "running-step") runningSteps[stepKind(name)] = (runningSteps[stepKind(name)] ?? 0) + Number(value);
+    }
     return { lease: count === "0" ? "missing" : count === "1" ? "present" : "unknown",
       ownerLock: owner ? (["held", "free"].includes(owner[1]) ? owner[1] : "unknown") : count === "1" ? "gone" : null,
-      ownerKind: owner ? jobKind(owner[2]) : null, lockedJobs: locked };
+      ownerKind: owner ? jobKind(owner[2]) : null, lockedJobs: locked, runningSteps };
   }
   async function sessionWorkers(scenario) {
     const hash = sha256(JSON.stringify([scenario.active.config.instance, "eden-docker", scenario.session]));
