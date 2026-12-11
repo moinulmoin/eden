@@ -19,12 +19,13 @@ function json(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
-function fail(res, error) {
+function fail(res, error, booting = false) {
   const failure = safeError(error);
   if (res.headersSent) {
     if (!res.destroyed) res.end(`${JSON.stringify({ type: "error", error: failure.wire })}\n`);
   } else {
     if (!res.destroyed) res.setHeader("Connection", "close");
+    if (!res.destroyed && booting && failure.kind === "FENCED") res.setHeader("Retry-After", "3");
     json(res, failure.status, { error: failure.wire });
   }
 }
@@ -74,7 +75,7 @@ function requestHandler(broker, token) {
         json(res, 200, payload);
       }
     } catch (error) {
-      fail(res, error);
+      fail(res, error, broker.bootPending);
     } finally {
       if (op) {
         requests--;
@@ -125,6 +126,23 @@ export async function serve(configuration, token, options = {}) {
     server.close();
     throw error;
   }
+  const booting = (async () => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await broker.serial(() => broker.boot());
+      } catch (error) {
+        const stop = await broker.serial(async () => {
+          if (!broker.bootPending) return true;
+          await broker.quarantine();
+          broker.bootPending = attempt < (options.bootAttempts ?? 12) && !broker.ledger.closed && !broker.ledger.failed &&
+            safeError(error).kind !== "OWNERSHIP";
+          return !broker.bootPending;
+        });
+        if (stop) return;
+        await new Promise((resolve) => setTimeout(resolve, options.bootRetryMs ?? 5000).unref());
+      }
+    }
+  })();
   let sweeping = false;
   const sweep = setInterval(() => {
     if (sweeping) return;
@@ -140,6 +158,7 @@ export async function serve(configuration, token, options = {}) {
   let closing;
   return {
     port: server.address().port,
+    booting,
     close: () => {
       if (closing) return closing;
       clearInterval(sweep);

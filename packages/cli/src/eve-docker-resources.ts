@@ -28,6 +28,8 @@ import {
 import type { EveGenerationStateWriter } from "./eve-target-state.js";
 import { healthReady } from "./eve-runtime-image.js";
 
+export const EVE_SERVICE_STOP_TIMEOUT_SECONDS = 30;
+
 type Labels = Readonly<Record<string, string>>;
 type Bindings = Record<string, readonly { readonly HostIp: string; readonly HostPort: string }[] | null>;
 type ContainerInspect = [
@@ -354,7 +356,7 @@ export async function createDockerService(
     unproven("The replacement container name or network was not available for an exact create.");
   }
   const id = await engine.mutate([
-    "create", "--platform", "linux/amd64", "--name", intent.containerName, "--restart", "no", "--stop-timeout", "30",
+    "create", "--platform", "linux/amd64", "--name", intent.containerName, "--restart", "no", "--stop-timeout", String(EVE_SERVICE_STOP_TIMEOUT_SECONDS),
     "--network", networkId, "--add-host", EVE_DOCKER_HOST_GATEWAY,
     "--publish", `127.0.0.1:${intent.requestedPort}:8080`,
     "--mount", `type=volume,src=${intent.volumeName},dst=${DOCKER_SESSIONS}`,

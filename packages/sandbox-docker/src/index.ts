@@ -1,10 +1,25 @@
 import { defineSandboxProvider, SandboxSessionGoneError } from "eve/sandbox/provider";
 import type { SandboxEnvironment, SandboxSession } from "eve/sandbox";
-import { isGone, sandboxError } from "./errors.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { isBooting, isGone, sandboxError } from "./errors.js";
 import { prepareTemplate, PROVIDER, type Egress } from "./record-seeds.js";
 import { connection, rpc, sessionId, state } from "./rpc.js";
 
 type Options = { readonly egress?: Egress };
+
+const ADMISSION_ATTEMPTS = 30;
+const ADMISSION_RETRY_MS = 3000;
+
+async function admitted<T>(call: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await call();
+    } catch (error: unknown) {
+      if (!isBooting(error) || attempt >= ADMISSION_ATTEMPTS) throw error;
+      await delay(ADMISSION_RETRY_MS);
+    }
+  }
+}
 
 const provider = defineSandboxProvider({
   name: PROVIDER,
@@ -16,7 +31,7 @@ const provider = defineSandboxProvider({
         if (options !== undefined || template === null || template.provider !== PROVIDER || template.version !== 1 ||
           template.egress !== egress) throw sandboxError("POLICY");
         const session = sessionId(ctx);
-        const recorded = state((await rpc("start", { session, template })).state);
+        const recorded = state((await admitted(() => rpc("start", { session, template }))).state);
         return { state: recorded, connection: connection(session, recorded) };
       },
       async resume(ctx, template, previous) {
@@ -26,7 +41,7 @@ const provider = defineSandboxProvider({
         const session = sessionId(ctx);
         const recorded = state(previous);
         try {
-          const resumed = state((await rpc("resume", { session, state: recorded })).state);
+          const resumed = state((await admitted(() => rpc("resume", { session, state: recorded }))).state);
           if (resumed.handle !== recorded.handle) throw sandboxError("INDETERMINATE");
           return connection(session, recorded);
         } catch (error: unknown) {

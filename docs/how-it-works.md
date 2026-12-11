@@ -666,6 +666,19 @@ settle. It exits with status 1 if shutdown takes longer than 7.5 seconds.
 A replacement starts fenced from validated committed receipts. It does not
 apply or delete staged writes left behind by an interrupted broker.
 
+When the ledger was open before the restart, the replacement reconciles by
+itself. It admits by itself and writes `boot.json`, its boot receipt with
+the new epoch, only when reconcile proves every object, no create is
+disputed, and no staged write remains. Otherwise it stays fenced until the
+operator reconciles and admits. A ledger the operator or a deploy fenced
+stays fenced. A failed boot reconcile is retried every 5 seconds, 12 times
+at most, and stops at once on an ownership failure.
+
+While that boot reconcile is pending, a fenced reply carries `Retry-After`.
+Eve's sandbox provider retries such a `start` or `resume` every 3 seconds,
+30 times at most. Any other fenced reply, or the last retry, fails at once
+with `EVE_DOCKER_SANDBOX_FENCED`.
+
 ## AWS transaction (internal)
 
 The AWS target is in development and is not available in a released Eden yet.
@@ -828,6 +841,10 @@ at that point keeps the same result and names both recovery actions.
 A refusal before predecessor quiescence leaves the previous service and
 `CURRENT` unchanged. Once quiescence begins, Eden never restarts the old
 service automatically; migration may already have advanced the schema.
+A failure after that point keeps its code, says that the previous
+release is stopped and the target is not serving, and names the cause's
+fix and then the exact destroy. A rerun of deploy is refused while the
+failed generation is recorded.
 An uncertain create is not adopted, and an uncertain operation is not
 replayed. A later command either proves a safe result from exact receipts
 or refuses with the next action. Locks and reservations are never stolen.

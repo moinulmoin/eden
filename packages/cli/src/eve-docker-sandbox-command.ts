@@ -33,6 +33,22 @@ export function sandboxDestroyCommand(request: Pick<EveCliExecutionRequest, "env
   return `node validation/docker-sandbox/transaction-driver.mjs destroy --project . --environment ${request.environment} --name ${request.name}`;
 }
 
+const STOPPED_TARGET_FIXES: Readonly<Record<string, string>> = {
+  WORLD_MIGRATION_FAILED: "Check that WORKFLOW_POSTGRES_URL is direct, reachable, and has schema migration privileges.",
+  EVE_DOCKER_SANDBOX_PROBE: "Restore the exact broker and compiled sandbox image, and inspect the compiled-root canary failure.",
+  EVE_DOCKER_SANDBOX_ISOLATION: "Inspect the exact engine, network, mounts and proxy; do not bypass the canary.",
+  EVE_DOCKER_SANDBOX_LIMIT: "End unused sessions or reduce sandbox work.",
+  EVE_DOCKER_SANDBOX_DISK: "Free storage on the selected Docker engine.",
+};
+
+export function stoppedPredecessorFailure(request: Pick<EveCliExecutionRequest, "environment" | "name">, cause: EveCliError): EveCliError {
+  const destroy = sandboxDestroyCommand(request);
+  const fix = STOPPED_TARGET_FIXES[cause.code] ?? "Preserve the exact evidence and inspect the recorded Docker resources.";
+  const remediation = cause.remediation.includes(destroy) ? cause.remediation
+    : `${fix} The failed deploy is retained, so a rerun is refused. Run ${destroy} to remove the stopped target before deploying again.`;
+  return dockerFailure(cause.code, `${cause.message} The previous release is stopped and the target is not serving.`, remediation);
+}
+
 export async function runEveDockerSandboxCommand(
   invocation: EveCliInvocation,
   cwd: string,
@@ -186,9 +202,10 @@ export async function runEveDockerSandboxCommand(
   }
   if (error === undefined && result === undefined) error = dockerFailure("EVE_EXECUTION_FAILED", "No internal sandbox outcome was proved.");
   if (error !== undefined && /^EVE_DOCKER_SANDBOX_(?:BUSY|FENCED|OWNERSHIP|INDETERMINATE|INCOMPLETE|IO|TIMEOUT)$/u.test(error.code)) {
+    const stopped = request !== undefined && error.remediation.includes(sandboxDestroyCommand(request));
     error = dockerFailure(error.code === "EVE_DOCKER_SANDBOX_OWNERSHIP" ? "EVE_DOCKER_OWNERSHIP_UNPROVEN" : "DEPLOY_INDETERMINATE",
-      "The sandbox broker refused a safe transaction proof; the exact resources and receipts are retained.",
-      request === undefined ? "Preserve the exact Docker sandbox evidence and resolve ownership before retrying the internal command." :
+      stopped ? error.message : "The sandbox broker refused a safe transaction proof; the exact resources and receipts are retained.",
+      stopped ? error.remediation : request === undefined ? "Preserve the exact Docker sandbox evidence and resolve ownership before retrying the internal command." :
         `Resolve the recorded ownership and locks, then run ${sandboxDestroyCommand(request)} from the checkout with --project set to the selected project. Do not restart the predecessor.`);
   }
   if (error !== undefined && request !== undefined && ["DEPLOY_INDETERMINATE", "EVE_DOCKER_OWNERSHIP_UNPROVEN", "CLEANUP_UNVERIFIED",

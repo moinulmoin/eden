@@ -201,12 +201,43 @@ The separate `sandbox-measure` suite uses a temporary direct bridge for
 tool timings. It does not prove proxy policy.
 
 The internal transaction proof uses `sandbox-transaction` in the same
-workflow, with the exact commit SHA as `ref`. It runs lifecycle and
+workflow, with the exact commit SHA as `ref`. It runs a lifecycle lane, a
+fault lane (failed and interrupted transactions) and sharded
 deploy/update/destroy crash lanes on disposable Linux amd64 and arm64
 runners with Engine 28 and cgroup v2. Native helper images use the runner's
 architecture. The existing amd64 Eve image uses pinned emulation on arm64.
 The workflow accepts only a full 40-character SHA and selects it once
 before expanding the matrix.
+Crash lanes start with one discovery on amd64. It runs deploy, update and
+destroy once and gives each step key a class and a family from the Eden
+code that ran it. A class is an engine object change, a record write, an
+incidental step (file sync, packaging and Postgres probes, read-only
+admin) or a read. A record's family is an intent, a verified record, a
+pointer or lock write, a broker ledger write, a preparation record or
+another generation record. A key with several call sites takes its strongest class and the report
+lists every class seen. An unclassified call fails discovery. On amd64
+each operation crashes before its first step, after every pointer, lock
+and broker ledger write, and after one engine key per verb and resource
+kind (service, then broker, then proxy). After each intent record that
+directly precedes a chosen engine key, it crashes once more, because the
+action may or may not have happened. It also crashes after 2 seeded
+preparation or generation records and 5 seeded incidental or read keys.
+arm64 crashes at 10 seeded points per operation. Shards keep each job
+under 120 minutes. A plan over 30 job-hours on amd64 drops its 2 seeded
+record points, and one still over 30 on amd64 or 16 on arm64 stops before
+the shards run unless the `approved_job_hours` input covers it. A last
+job checks that every chosen point ran and lists every key with its class,
+family and the points crashed.
+After each scenario the lane removes the images that scenario built, after
+scanning them, and prunes build cache unused for 15 minutes, so a long lane
+cannot fill the runner's disk. It records the lowest free-disk bucket seen,
+and the bucket and the number of retained runtime contexts at a failure.
+For the controlled DNS step, the lifecycle lane runs a DNS witness on the
+runner at `127.0.0.66` and lists it first in the runner's
+`/etc/resolv.conf`, then restarts the engine before the scenarios. The
+witness answers only `private.test` and `mixed.test` and refuses other
+names, so the engine's resolver falls through to the runner's upstream.
+The proxy stays read-only, and nothing is written inside it.
 The fixture resolves exact platform manifests from the pinned Node index.
 It pulls and verifies amd64 before its emulation control, then pulls and
 verifies the separate native helper manifest on arm64.
@@ -228,7 +259,7 @@ timeout. A stream that ends without a settled turn fails with a fixed
 was seen; one that closes first also names which fixed fact type came
 last. After the engine restart the proof reconciles and admits the
 broker, then sends the marker turn as a plain message, with no prewarm,
-with a 300-second budget within what Eve's own spawn call allows. If
+with a 600-second budget. If
 that turn times out, the proof also records fixed
 `stall-*` categories: broker admission open or not, reconciled or not,
 active command count zero or not, exactly one running session worker or

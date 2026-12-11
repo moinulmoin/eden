@@ -34,6 +34,7 @@ export class Broker {
     this.tail = Promise.resolve();
     this.reconciled = false;
     this.draining = false;
+    this.bootPending = ledger.bootAdmission === "open" && !ledger.interruptedWrite;
     this.lastUsed = new Map();
     this.readyRelays = new Set();
     this.waitingRelays = new Map();
@@ -80,7 +81,8 @@ export class Broker {
     for (const waiting of this.waitingRelays.values()) waiting.controller.abort();
   }
 
-  async admin(op, data) {
+  async admin(op, data, boot = false) {
+    if (!boot) this.bootPending = false;
     requireThat(!this.ledger.closed, "FENCED");
     requireThat(!this.draining, "BUSY");
     if (op === "disk") {
@@ -141,6 +143,21 @@ export class Broker {
     return this.status();
   }
 
+  async boot() {
+    if (!this.bootPending) return this.status();
+    await this.admin("reconcile", undefined, true);
+    const disputed = [...this.ledger.rows.values()].some(hasCreateIntent);
+    if (!this.bootPending || !this.reconciled || disputed || this.ledger.meta.canaries.length > 0) {
+      this.bootPending = false;
+      return this.status();
+    }
+    await this.engine.pin();
+    this.bootPending = false;
+    await this.ledger.bootReceipt();
+    this.cancelRelays();
+    return this.status();
+  }
+
   async checkInventory(signal, quiescent = false, isolateDisputed = false) {
     requireThat(!this.ledger.failed && !signal?.aborted, "INDETERMINATE");
     await this.engine.pin(false, signal);
@@ -172,6 +189,7 @@ export class Broker {
   }
 
   drain() {
+    this.bootPending = false;
     requireThat(!this.ledger.closed, "FENCED");
     requireThat(!this.draining, "BUSY");
     const signal = AbortSignal.timeout(this.drainMs);

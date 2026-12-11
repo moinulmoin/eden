@@ -331,17 +331,19 @@ async function offline() {
   assert.ok(!missing("volume", ledger));
   proof.push(["Proof cleanup retains the ledger while a session survives a broker crash", "pass"]);
   const stale = await startBroker("replacement", image, ledger);
-  const boot = admin("status");
-  assert.equal(boot.reconciled, false);
+  const boot = await eventually(() => {
+    const status = admin("status");
+    return status.admission === "open" && status;
+  }, 90_000, 250);
+  assert.equal(boot.reconciled, true);
   assert.ok(boot.epoch > before.epoch);
+  const receipt = JSON.parse(docker(["exec", broker, "cat", "/var/lib/eden-sandbox/boot.json"]));
+  assert.deepEqual({ ...receipt, sessions: undefined }, { version: 1, epoch: boot.epoch, admission: "open", sessions: undefined });
+  assert.ok(Number.isSafeInteger(receipt.sessions) && receipt.sessions >= 2);
   const forbidden = await stale("resume", { session: "A", state: a });
   assert.equal(forbidden.status, 401);
   await forbidden.body.cancel();
-  await invoke("resume", { session: "A", state: a }, 503, "FENCED");
-  assert.equal(worker("A"), oldWorker);
-  assert.equal(admin("reconcile").admission, "fenced");
   assert.ok(missing("container", oldWorker));
-  assert.equal(admin("admit").admission, "open");
   await invoke("resume", { session: "A", state: a });
   assert.notEqual(worker("A"), oldWorker);
   assert.deepEqual(await invoke("readFile", { session: "A", state: a, path }), { data });
@@ -371,7 +373,7 @@ async function offline() {
   }
   assert.equal(docker(["exec", foreign, "/bin/cat", "/workspace/foreign"]), "survivor");
   assert.ok(!missing("volume", foreignVolume));
-  proof.push(["Fenced broker restart, reconciliation, stop, end and foreign survival", "pass"]);
+  proof.push(["Broker crash, self-admitted boot with receipt, stop, end and foreign survival", "pass"]);
   assert.equal(admin("canaries", { sessions: canarySessions }).admission, "canaries");
   const receipts = [];
   for (const session of canarySessions) {

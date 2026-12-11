@@ -1,24 +1,30 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { chmod, lstat, mkdir, readFile, readdir, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
 import process from "node:process";
+import { createInterface } from "node:readline";
 import { clearTimeout, setTimeout } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
+import { crashKeys } from "./crash-plan.mjs";
 import { assertLedgerLast, control, recoveryResult } from "./transaction-control.mjs";
 import { absentResult, absenceArgs, assertCleanBinaryRecords, assertTurnResult, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, followSessionStream, markerBytes, stallObservation, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, streamTurnWatcher, traceTail, turnStreamFailure, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveDestroyed, provedCurrentClear, proveServingPredecessor, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
-import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
+import { connectPolicy, gatewayWitness, hostDnsWitness, hostDnsWitnessAddress, positiveControls, rawWorkerProbe, relayAbsent, shellNode, tunnelWitness, workerState } from "./transaction-probes.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const proofKey = "io.eden.validation.transaction";
 const nativeArch = { x64: "amd64", arm64: "arm64" }[process.arch];
 const [mode, rootArgument, suite = "lifecycle", outputArgument] = process.argv.slice(2);
-const supportedSuites = ["lifecycle", "crash-deploy", "crash-update", "crash-destroy"];
+const crashCommands = ["deploy", "update", "destroy"];
+const supportedSuites = ["lifecycle", "failures", "crash-discover", ...crashCommands.map((command) => "crash-" + command)];
+const stepClasses = ["engine-mutation", "record-write", "incidental", "read"];
 const { fetch, AbortController, AbortSignal } = globalThis;
 
 async function eventually(operation, timeout = 60_000) {
@@ -63,7 +69,7 @@ async function prove(staged, selectedSuite, output) {
       providerIntegrity: staged.providerIntegrity, cliTarballSha256: staged.cliTarballSha256, lockSha256: staged.lockSha256 },
     phases: [], crashes: [], faults: [], cleanup: { ok: false } };
   let phase = "engine", postgres, foreign, foreignVolume, engineId, bridgeGateway, nativeNodeImage;
-  let serial = 0;
+  let serial = 0, hostDns;
   const scenarios = [], infrastructure = [];
   const baseEnv = { PATH: process.env.PATH, HOME: staged.home, TMPDIR: process.env.TMPDIR,
     DOCKER_CONFIG: process.env.DOCKER_CONFIG ?? join(homedir(), ".docker"), EDEN_TELEMETRY: "off", DO_NOT_TRACK: "1" };
@@ -84,9 +90,45 @@ async function prove(staged, selectedSuite, output) {
     return (await docker([kind, "ls", ...(kind === "container" ? ["--all"] : []), "--quiet", ...(kind !== "volume" ? ["--no-trunc"] : []),
       "--filter", `label=dev.eden.name=${name}`])).split("\n").filter(Boolean);
   }
+  const diskBuckets = ["8g-plus", "4g-8g", "2g-4g", "1g-2g", "under-1g"];
+  // Built images and their build cache are removed after each scenario, so a long lane cannot fill the runner's disk.
+  const imageFailures = [];
+  async function removeBuiltImages(journals) {
+    const audited = await auditTraces(journals);
+    let built = 0;
+    for (const event of audited.events.filter((item) => item.event === "image-built")) {
+      built++;
+      try {
+        if (!await absent("image", event.id)) {
+          assertNoSecrets(JSON.stringify(await inspect("image", event.id)) + await docker(["history", "--no-trunc", event.id]), values, "image metadata");
+          await cleanImage(executable, socket, event.id, imageNeedles(), baseEnv);
+          await docker(["image", "rm", event.id]);
+        }
+        assert.ok(await absent("image", event.id));
+      } catch (error) { imageFailures.push({ id: event.id, ...failureSummary(error) }); }
+    }
+    return { audited, built };
+  }
+  async function diskBucket() {
+    const output = await run("df", ["-Pk", root], { env: baseEnv }).catch(() => null);
+    const kilobytes = Number(output?.stdout.trimEnd().split("\n").at(-1)?.split(/\s+/u)[3]);
+    return Number.isFinite(kilobytes) && kilobytes >= 0 ? diskBuckets.find((_, index) => kilobytes >= [8, 4, 2, 1, 0][index] * 1024 * 1024) : "unknown";
+  }
+  async function retainedRuntimeContexts() {
+    let count = 0;
+    for (const scenario of scenarios) {
+      const generations = join(scenario.targetRoot, "generations");
+      for (const entry of await readdir(generations).catch(() => [])) {
+        if (await lstat(join(generations, entry, "container", "runtime-context")).then(() => true, () => false)) count++;
+      }
+    }
+    return count;
+  }
   async function step(id, operation) {
     phase = id;
     const start = Date.now();
+    const disk = await diskBucket();
+    if (diskBuckets.indexOf(disk) > diskBuckets.indexOf(summary.disk?.lowest ?? diskBuckets[0])) summary.disk = { lowest: disk, phase: id };
     await operation();
     summary.phases.push({ id, ok: true, durationMs: Date.now() - start });
   }
@@ -307,7 +349,7 @@ async function prove(staged, selectedSuite, output) {
     const response = await fetch(origin + "/eve/v1/health", { signal: AbortSignal.timeout(5000) });
     assert.equal(response.status, 200); assert.equal((await response.json()).ok, true);
   }
-  async function turn(scenario, command, { success = true, timeout = 180_000, raw = false, stall } = {}) {
+  async function turn(scenario, command, { success = true, timeout = 180_000, raw = false, stall, started } = {}) {
     const headers = { authorization: "Bearer " + auth, "content-type": "application/json" };
     const message = "eden-proof-exec:" + Buffer.from(command).toString("base64");
     const response = await fetch(scenario.active.d.origin + "/eve/v1/session" + (scenario.session ? "/" + scenario.session : ""), {
@@ -323,13 +365,16 @@ async function prove(staged, selectedSuite, output) {
     const timer = setTimeout(() => controller.abort(), timeout);
     const watch = streamTurnWatcher(admitted.deliveryId);
     try {
-      let call, outcome;
+      let call, outcome, first = true;
+      const codes = new Set();
       return await followSessionStream(scenario.active.d.origin + "/eve/v1/session/" + scenario.session + "/stream", headers, controller.signal, watch, (fact, data) => {
+        if (first) { first = false; started?.(); }
+        if (fact.type === "call.settled") for (const [code] of JSON.stringify(data).matchAll(/EVE_DOCKER_SANDBOX_[A-Z_]+/gu)) codes.add(code);
         if (fact.type === "call.settled" && data.output && typeof data.output.exitCode === "number") call = data.output;
         if (fact.type === "turn.settled") outcome = data.outcome;
         if (outcome === undefined) return undefined;
         const checks = success ? assertTurnResult(call, outcome, { raw }) : [];
-        return { call, outcome, checks };
+        return { call, outcome, checks, codes: [...codes].sort() };
       });
     } catch (error) {
       throw turnStreamFailure(error, watch, error.name === "AbortError" || error.name === "TimeoutError" ? await stall?.() ?? [] : []);
@@ -337,12 +382,12 @@ async function prove(staged, selectedSuite, output) {
       clearTimeout(timer); controller.abort();
     }
   }
-  async function marker(scenario, write = false, { timeout, stall } = {}) {
+  async function marker(scenario, write = false, { timeout, stall, started } = {}) {
     const path = "/workspace/.eden-transaction-marker.bin";
     const bytes = scenario.marker.toString("base64");
     const script = `const fs=require('node:fs'),assert=require('node:assert/strict');${write ? `fs.writeFileSync(${JSON.stringify(path)},Buffer.from(${JSON.stringify(bytes)},'base64'));` : ""}
 assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.stringify(bytes)});console.log('workspace-bytes-proved');`;
-    await turn(scenario, shellNode(script), { timeout: timeout ?? 180_000, stall });
+    await turn(scenario, shellNode(script), { timeout: timeout ?? 180_000, stall, started });
     const hash = sha256(JSON.stringify([scenario.active.config.instance, "eden-docker", scenario.session]));
     scenario.hash = hash;
     const item = (await targetInventory(scenario)).volumes.find((item) => item.Labels["dev.eden.role"] === "workspace" && item.Labels["dev.eden.session"] === hash);
@@ -457,12 +502,15 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     }
     const unique = [...new Map(receipts.map((receipt) => [receipt.kind + receipt.id, receipt])).values()];
     for (const kind of ["container", "network", "volume"]) {
-      const selected = unique.filter((receipt) => receipt.kind === kind).sort((a, b) => Number(a.role === "ledger") - Number(b.role === "ledger"));
+      const selected = unique.filter((receipt) => receipt.kind === kind).reverse().sort((a, b) => Number(a.role === "ledger") - Number(b.role === "ledger"));
       for (const receipt of selected) await remove(receipt);
       assert.equal((await list(kind, scenario.name)).length, 0, "Scoped cleanup left an unknown target resource; it was not adopted.");
     }
     await query("postgres", `DROP DATABASE ${scenario.database} WITH (FORCE);`);
     scenario.destroyed = true;
+    await removeBuiltImages([scenario.journal]);
+    // Without --all the CLI adds a 24-hour floor, so the window is passed with --all.
+    await docker(["builder", "prune", "--force", "--all", "--filter", "until=15m"], { timeout: 300_000 });
   }
   async function destroy(scenario) {
     await rm(scenario.envFile, { force: true });
@@ -543,26 +591,128 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     summary.phases.push({ id: "raw-network-" + scenario.egress, ok: true, checks });
     await remove(infrastructure.find((receipt) => receipt.id === witness));
   }
+  async function startHostDns() {
+    const upstream = await readFile("/run/systemd/resolve/resolv.conf", "utf8").catch(() => readFile("/etc/resolv.conf", "utf8"));
+    const kept = upstream.split("\n").filter((line) => /^(?:nameserver|search|options)\s/u.test(line) && !/^nameserver\s+127\./u.test(line));
+    assert.ok(kept.some((line) => line.startsWith("nameserver")), "The runner has no non-loopback upstream resolver.");
+    const child = spawn("sudo", ["-n", process.execPath, "-e", hostDnsWitness], { stdio: ["pipe", "pipe", "ignore"] });
+    const lines = [];
+    createInterface({ input: child.stdout }).on("line", (line) => lines.push(line));
+    await eventually(() => assert.ok(lines.includes("ready")), 30_000);
+    const link = await readlink("/etc/resolv.conf").catch(() => null);
+    const original = join(root, "host-resolv.conf.original"), controlled = join(root, "host-resolv.conf");
+    if (link === null) await writeFile(original, await readFile("/etc/resolv.conf"));
+    await writeFile(controlled, [`nameserver ${hostDnsWitnessAddress}`, ...kept].join("\n") + "\n");
+    await checked("sudo", ["-n", "cp", "--remove-destination", controlled, "/etc/resolv.conf"]);
+    await checked("sudo", ["-n", "systemctl", "restart", "docker"], { env: baseEnv, timeout: 90_000 });
+    await eventually(() => docker(["info", "--format", "{{.ID}}"]), 90_000);
+    return {
+      answer: (address) => child.stdin.write(JSON.stringify({ address }) + "\n"),
+      queries: () => lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line).query),
+      async stop() {
+        if (link === null) await checked("sudo", ["-n", "cp", "--remove-destination", original, "/etc/resolv.conf"]);
+        else await checked("sudo", ["-n", "ln", "-sfn", link, "/etc/resolv.conf"]);
+        child.stdin.end();
+      },
+    };
+  }
   async function proveDns(scenario) {
     const proxy = await inspect("container", scenario.active.proxy.Id);
+    assert.equal(proxy.HostConfig.ReadonlyRootfs, true, "Eden must create the egress proxy read-only.");
     const network = Object.values(proxy.NetworkSettings.Networks)[0].NetworkID;
     const witness = await own("container", ["create", "--name", `${prefix}-dns-${++serial}`, "--label", `${proofKey}=${nonce}`, "--network", network,
-      "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "node", nativeNodeImage, "-e", dnsWitness]);
+      "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "node", nativeNodeImage, "-e", tunnelWitness]);
     await docker(["start", witness]);
     await eventually(async () => assert.match(await docker(["logs", witness]), /ready/u));
     const address = Object.values((await inspect("container", witness)).NetworkSettings.Networks)[0].IPAddress;
-    const previous = await docker(["exec", proxy.Id, "node", "-e", "process.stdout.write(require('node:fs').readFileSync('/etc/resolv.conf').toString('base64'))"]);
+    let stage = "lookup-before";
+    hostDns.answer(address);
     try {
-      await docker(["exec", "--user", "0", proxy.Id, "node", "-e", `require('node:fs').writeFileSync('/etc/resolv.conf',${JSON.stringify(`nameserver ${address}\noptions timeout:1 attempts:1\n`)})`]);
       const positive = `const a=require('node:assert/strict'),dns=require('node:dns/promises');(async()=>{for(const host of ['private.test','mixed.test']){const all=await dns.lookup(host,{all:true});a.ok(all.some(x=>x.address===${JSON.stringify(address)}));if(host==='mixed.test')a.ok(all.some(x=>x.address==='93.184.216.34'))}console.log('controlled-dns-proved')})().catch(()=>process.exit(1));`;
       await docker(["exec", proxy.Id, "node", "-e", positive]);
+      stage = "policy-turn";
       await turn(scenario, connectPolicy(["private.test:443", "mixed.test:443"], [403, 403]));
+      stage = "lookup-after";
       await docker(["exec", proxy.Id, "node", "-e", positive]);
+      stage = "no-tunnel";
       assert.ok(!(await docker(["logs", witness])).includes("unexpected-tunnel"), "The proxy reached a controlled private destination.");
+      summary.phases.push({ id: "controlled-dns-route", resolver: "engine-upstream", proxyReadOnly: true,
+        witnessQueries: [...new Set(hostDns.queries())].sort() });
+    } catch (error) {
+      const running = await inspect("container", proxy.Id).then((item) => item.State.Running, () => null);
+      summary.phases.push({ id: "controlled-dns-failure", stage, proxyRunning: running });
+      throw error;
     } finally {
-      await docker(["exec", "--user", "0", proxy.Id, "node", "-e", `require('node:fs').writeFileSync('/etc/resolv.conf',Buffer.from(${JSON.stringify(previous)},'base64'))`]);
+      hostDns.answer(null);
       await remove(infrastructure.find((receipt) => receipt.id === witness));
     }
+  }
+  const seconds = (from) => Math.round((Date.now() - from) / 100) / 10;
+  async function brokerAdmin(id, op) {
+    return JSON.parse(await docker(["exec", id, "node", "/opt/eden-sandbox/admin.mjs", op]));
+  }
+  async function brokerStatus(id) {
+    const { admission, reconciled, active } = await brokerAdmin(id, "status");
+    return { admission, reconciled, active };
+  }
+  async function bootAdmitted(id, timeout = 120_000) {
+    const status = await eventually(async () => {
+      const value = await brokerAdmin(id, "status");
+      assert.equal(value.admission, "open"); assert.equal(value.reconciled, true);
+      return value;
+    }, timeout);
+    const receipt = JSON.parse(await docker(["exec", id, "cat", "/var/lib/eden-sandbox/boot.json"]));
+    assert.equal(receipt.version, 1); assert.equal(receipt.admission, "open"); assert.equal(receipt.epoch, status.epoch);
+    return status;
+  }
+  const restartMarkers = [
+    ["graphile-graceful-start", /attempting global graceful shutdown/u],
+    ["graphile-graceful-complete", /Global graceful shutdown complete/u],
+    ["graphile-forceful", /attempting global forceful shutdown/u],
+    ["graphile-shutdown-error", /Error occurred during graceful shutdown/u],
+    ["graphile-release-failed", /Failed to release job|failed to release/iu],
+    ["world-lost-lock", /\[world-postgres\] Lost the lock/u],
+    ["world-released", /\[world-postgres\] Released \d+ Graphile job/u],
+    ["postgres-admin-shutdown", /terminating connection due to administrator command|57P01/u],
+    ["postgres-refused", /ECONNREFUSED/u],
+    ["postgres-connection-ended", /Connection terminated|connection terminated unexpectedly/iu],
+    ["srvx-closed", /Server closed successfully/u],
+    ["child-exited", /Built server process exited/u],
+  ];
+  const stepKind = (name) => /idle/iu.test(name ?? "") ? "idle" : /sandbox/iu.test(name ?? "") ? "sandbox" : /bash|tool|call/iu.test(name ?? "") ? "tool" :
+    /turn|model|agent|session/iu.test(name ?? "") ? "turn" : "other";
+  const jobKind = (name) => /flows_executor$/u.test(name) ? "flows_executor" : /flows$/u.test(name) ? "flows" : name ? "other" : null;
+  async function leaseState(scenario, strict = false) {
+    let rows;
+    try {
+      rows = (await query(scenario.database, `select 'lease', count(*)::text, '' from workflow.workflow_run_delivery_leases where run_id = '${scenario.session}'
+union all select 'owner', case when j.locked_at is null then 'free' else 'held' end, t.identifier from workflow.workflow_run_delivery_leases l
+  join graphile_worker._private_jobs j on j.id = l.owner_job_id join graphile_worker._private_tasks t on t.id = j.task_id where l.run_id = '${scenario.session}'
+union all select 'locked', count(*)::text, t.identifier from graphile_worker._private_jobs j join graphile_worker._private_tasks t on t.id = j.task_id
+  where j.locked_at is not null group by t.identifier
+union all select 'running-step', count(*)::text, step_name from workflow.workflow_steps where run_id = '${scenario.session}' and status::text = 'running' group by step_name;`)).split("\n").filter(Boolean).map((line) => line.split("|"));
+    } catch (error) {
+      if (strict) throw error;
+      return { lease: "unknown" };
+    }
+    const count = rows.find(([kind]) => kind === "lease")?.[1];
+    const owner = rows.find(([kind]) => kind === "owner");
+    const locked = {};
+    const runningSteps = {};
+    for (const [kind, value, name] of rows) {
+      if (!/^\d{1,6}$/u.test(value)) continue;
+      if (kind === "locked") locked[jobKind(name)] = (locked[jobKind(name)] ?? 0) + Number(value);
+      if (kind === "running-step") runningSteps[stepKind(name)] = (runningSteps[stepKind(name)] ?? 0) + Number(value);
+    }
+    return { lease: count === "0" ? "missing" : count === "1" ? "present" : "unknown",
+      ownerLock: owner ? (["held", "free"].includes(owner[1]) ? owner[1] : "unknown") : count === "1" ? "gone" : null,
+      ownerKind: owner ? jobKind(owner[2]) : null, lockedJobs: locked, runningSteps };
+  }
+  async function sessionWorkers(scenario) {
+    const hash = sha256(JSON.stringify([scenario.active.config.instance, "eden-docker", scenario.session]));
+    return (await targetInventory(scenario)).containers
+      .filter((item) => item.Config.Labels["dev.eden.role"] === "worker" && item.Config.Labels["dev.eden.session"] === hash && item.State.Running)
+      .map((item) => item.Id).sort();
   }
   async function survives() {
     assert.equal((await inspect("container", foreign)).State.Running, true);
@@ -570,56 +720,78 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     assert.equal(await docker(["exec", foreign, "cat", "/workspace/foreign-marker"]), "unrelated-fixture-survives");
     assert.equal((await inspect("container", postgres)).State.Running, true);
   }
-  async function crashSweep(command) {
+  async function discoverCrashPlan(command) {
+    phase = "crash-discover-" + command;
     const baseline = await newScenario("baseline-" + command);
+    let started = Date.now();
     if (command !== "deploy") { await deployment(baseline, await invoke(baseline, "deploy")); await marker(baseline, true); }
+    const deploySeconds = seconds(started);
+    started = Date.now();
     const traced = await invoke(baseline, command === "update" ? "deploy" : command);
+    const operationSeconds = seconds(started);
     if (command === "destroy") { assert.equal(traced.value.ok, true); await destroyed(baseline); }
     else await deployment(baseline, traced);
-    const points = traced.events.filter((event) => event.event === "checkpoint" && event.when === "before" &&
-      (!event.key.startsWith("engine:") || event.mutating));
+    await cleanupScenario(baseline);
+    const points = traced.events.filter((event) => event.event === "checkpoint" && event.when === "before");
+    const { keys, intents } = crashKeys(points, stepClasses);
+    summary.plans[command] = { command, steps: points.length, start: points[0].key, keys, intents,
+      deploySeconds: command === "deploy" ? operationSeconds : deploySeconds, operationSeconds };
     assert.ok(points.some((point) => point.key.includes("canary-")) || command === "destroy", "The crash trace did not include the real canary evidence.");
     assert.ok(points.some((point) => point.key.startsWith("engine:")) && points.some((point) => point.key.startsWith("file:")));
-    await cleanupScenario(baseline);
-    summary.coverage = { command, discoveredSteps: points.length, beforeCrashes: 0, afterCrashes: 0 };
-    for (const point of points) {
-      for (const when of ["before", "after"]) {
-        phase = `crash-${command}-${point.key}-${point.ordinal}-${when}`;
-        const scenario = await newScenario(phase);
-        if (command !== "deploy") { await deployment(scenario, await invoke(scenario, "deploy")); await marker(scenario, true); }
-        const prior = scenario.active;
-        const priorEvidence = await filesBelow(scenario.targetRoot);
-        const interrupted = await invoke(scenario, command === "update" ? "deploy" : command, { fault: { key: point.key, ordinal: point.ordinal, when, action: "crash" }, expectCrash: true });
-        const before = await snapshot(scenario, command !== "destroy", priorEvidence);
-        const rerun = await invoke(scenario, command === "update" ? "deploy" : command);
-        const recovery = recoveryResult(rerun.value);
-        const after = await snapshot(scenario, command !== "destroy", priorEvidence);
-        const writers = proveSingleWriter([...interrupted.events, ...rerun.events]);
-        const destruction = rerun.value.ok && command === "destroy" ? await destroyed(scenario) : undefined;
-        if (prior) {
-          const previous = before.containers.find((item) => item.id === prior.service.Id);
-          const later = after.containers.find((item) => item.id === prior.service.Id);
-          if (command === "update" && !before.quiescence) {
-            assert.equal(previous?.running, true, "A pre-quiescence failure stopped the predecessor.");
-            if (!rerun.value.ok) assert.equal(later?.running, true);
-          }
-          if (previous && !previous.running) assert.ok(!later?.running, "A rerun resurrected the predecessor after quiescence.");
-          if (before.quiescence && previous && !previous.running) assert.equal(previous.restart, "no");
-        }
-        if (rerun.value.ok && command !== "destroy") await deployment(scenario, rerun);
-        const cleared = !rerun.value.ok && command === "destroy" && before.current !== null && after.current === null &&
-          await provedCurrentClear({ events: rerun.events, call: rerun.call, pointer: before.current,
-            readEvidence: (name) => readNewEvidence(scenario.targetRoot, name + ".json", priorEvidence) });
-        assert.ok(rerun.value.ok || before.current === after.current || cleared, "A refused rerun changed CURRENT without its bound verified clear.");
-        summary.crashes.push({ key: point.key, ordinal: point.ordinal, when, recovery, code: rerun.value.error?.code ?? null,
-          observations: { quiescence: before.quiescence, currentUnchangedOnRefusal: rerun.value.ok || before.current === after.current,
-            currentClearedWithProof: cleared, singleWriter: writers.singleWriter, writerSamples: writers.samples, writerTransitions: writers.transitions,
-            ...(destruction ? { destroy: destruction } : {}), databasePreserved: true, workspace: after.workspace, predecessorNotResurrected: true } });
-        summary.coverage[when + "Crashes"]++;
-        await cleanupScenario(scenario); await survives();
+  }
+  async function crashAt(command, selection) {
+    const { key, ordinal, when } = selection;
+    phase = `crash-${command}-${key}-${ordinal}-${when}`;
+    const started = Date.now();
+    const scenario = await newScenario(phase);
+    if (command !== "deploy") { await deployment(scenario, await invoke(scenario, "deploy")); await marker(scenario, true); }
+    const setupSeconds = seconds(started);
+    const prior = scenario.active;
+    const priorEvidence = await filesBelow(scenario.targetRoot);
+    const interrupted = await invoke(scenario, command === "update" ? "deploy" : command, { fault: { key, ordinal, when, action: "crash" }, expectCrash: true });
+    const before = await snapshot(scenario, command !== "destroy", priorEvidence);
+    const rerunStarted = Date.now();
+    const rerun = await invoke(scenario, command === "update" ? "deploy" : command);
+    const rerunSeconds = seconds(rerunStarted);
+    const recovery = recoveryResult(rerun.value);
+    const after = await snapshot(scenario, command !== "destroy", priorEvidence);
+    const writers = proveSingleWriter([...interrupted.events, ...rerun.events]);
+    const destruction = rerun.value.ok && command === "destroy" ? await destroyed(scenario) : undefined;
+    if (prior) {
+      const previous = before.containers.find((item) => item.id === prior.service.Id);
+      const later = after.containers.find((item) => item.id === prior.service.Id);
+      if (command === "update" && !before.quiescence) {
+        assert.equal(previous?.running, true, "A pre-quiescence failure stopped the predecessor.");
+        if (!rerun.value.ok) assert.equal(later?.running, true);
       }
+      if (previous && !previous.running) assert.ok(!later?.running, "A rerun resurrected the predecessor after quiescence.");
+      if (before.quiescence && previous && !previous.running) assert.equal(previous.restart, "no");
     }
-    assert.equal(summary.coverage.beforeCrashes, points.length); assert.equal(summary.coverage.afterCrashes, points.length);
+    if (rerun.value.ok && command !== "destroy") await deployment(scenario, rerun);
+    const cleared = !rerun.value.ok && command === "destroy" && before.current !== null && after.current === null &&
+      await provedCurrentClear({ events: rerun.events, call: rerun.call, pointer: before.current,
+        readEvidence: (name) => readNewEvidence(scenario.targetRoot, name + ".json", priorEvidence) });
+    assert.ok(rerun.value.ok || before.current === after.current || cleared, "A refused rerun changed CURRENT without its bound verified clear.");
+    await cleanupScenario(scenario); await survives();
+    const record = { key, ordinal, when, point: selection.point, stepClass: selection.stepClass, recovery, code: rerun.value.error?.code ?? null,
+      observations: { quiescence: before.quiescence, currentUnchangedOnRefusal: rerun.value.ok || before.current === after.current,
+        currentClearedWithProof: cleared, singleWriter: writers.singleWriter, writerSamples: writers.samples, writerTransitions: writers.transitions,
+        ...(destruction ? { destroy: destruction } : {}), databasePreserved: true, workspace: after.workspace, predecessorNotResurrected: true },
+      seconds: { setup: setupSeconds, rerun: rerunSeconds, total: seconds(started) } };
+    summary.crashes.push(record);
+    return record;
+  }
+  async function crashShard(command) {
+    const plan = JSON.parse(await readFile(process.env.EDEN_CRASH_PLAN, "utf8"));
+    const shard = Number(process.env.EDEN_CRASH_SHARD);
+    const assigned = plan.selections.filter((selection) => selection.arch === nativeArch && selection.command === command && selection.shard === shard);
+    assert.ok(assigned.length > 0, "This crash shard has no assigned points.");
+    summary.coverage = { arch: nativeArch, command, shard, shards: assigned[0].shards, seed: plan.seed, planSha256: sha256(JSON.stringify(plan.selections)),
+      selected: assigned.length, crashed: 0 };
+    for (const selection of assigned) {
+      await crashAt(command, selection);
+      summary.coverage.crashed++;
+    }
   }
   async function refusedBeforeDowntime(scenario, operation) {
     const before = scenario.active;
@@ -884,6 +1056,14 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       await cleanupScenario(scenario);
     }
   }
+  const privateValues = () => [...values, nonce, engineId, bridgeGateway,
+    ...scenarios.flatMap((scenario) => [scenario.session, scenario.databaseMarker, scenario.marker.toString("base64")])];
+  const interrupted = () => {
+    summary.error = { code: "DOCKER_TRANSACTION_PROOF_INTERRUPTED", phase,
+      remediation: "The job was cancelled or reached its time limit in the named phase. Inspect that phase's timeouts before rerunning." };
+    try { if (output) writeFileSync(output, publicSummary(summary, privateValues()) + "\n", { mode: 0o600 }); } finally { process.exit(1); }
+  };
+  process.once("SIGINT", interrupted); process.once("SIGTERM", interrupted);
   try {
     secretScanner = await secretCollector(secretSocket, values);
     summary.head = await checked("git", ["rev-parse", "HEAD"], { cwd: repository });
@@ -927,15 +1107,24 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     phase = "engine-postgres";
     const postgresVolume = await own("volume", ["volume", "create", "--label", `${proofKey}=${nonce}`, `${prefix}-postgres`]);
     postgres = await own("container", ["create", "--name", `${prefix}-postgres`, "--label", `${proofKey}=${nonce}`, "--restart", "unless-stopped",
-      "--publish", `${gateway}:55458:5432`, "--env", "POSTGRES_PASSWORD", "--env", "POSTGRES_INITDB_ARGS",
+      "--stop-signal", "SIGTERM", "--stop-timeout", "60", "--publish", `${gateway}:55458:5432`, "--env", "POSTGRES_PASSWORD", "--env", "POSTGRES_INITDB_ARGS",
       "--mount", `type=volume,source=${postgresVolume},target=/var/lib/postgresql/data`,
       "postgres:16"], { env: { ...baseEnv, POSTGRES_PASSWORD: password, POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256" } });
     await docker(["start", postgres]);
     await eventually(async () => assert.equal(await query("postgres", "SELECT 1;"), "1"));
     summary.postgres = { imageId: (await inspect("container", postgres)).Image, version: await query("postgres", "SHOW server_version;") };
-    if (selectedSuite.startsWith("crash-")) await step(selectedSuite, () => crashSweep(selectedSuite.slice(6)));
+    if (selectedSuite === "crash-discover") {
+      summary.plans = {};
+      for (const command of crashCommands) await step("crash-discover-" + command, () => discoverCrashPlan(command));
+      assert.ok(crashCommands.every((command) => Object.values(summary.plans[command].keys).every((entry) => entry.stepClass !== "unclassified")),
+        "A crash step key was not classified from the code path that ran it.");
+    } else if (selectedSuite.startsWith("crash-")) await step(selectedSuite, () => crashShard(selectedSuite.slice(6)));
     else {
-      for (const egress of ["none", "registries", "public"]) {
+      phase = "engine-host-dns";
+      hostDns = await startHostDns();
+      await eventually(async () => { assert.equal(await query("postgres", "SELECT 1;"), "1"); await survives(); }, 120_000);
+      if (selectedSuite === "failures") await step("transaction-failures-and-surviving-evidence", negativeTransactions);
+      else for (const egress of ["none", "registries", "public"]) {
         const scenario = await newScenario("lifecycle-" + egress, egress);
         await step("preflight-" + egress, async () => {
           const result = await invoke(scenario, "preflight");
@@ -951,14 +1140,25 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
           await turn(scenario, egress === "registries" ? tools : "curl -fsS --max-time 20 https://example.com/ >/dev/null && printf public-https-proved", { timeout: 240_000 });
         });
         if (egress === "public") await step("controlled-private-mixed-dns", () => proveDns(scenario));
-        await step("broker-auth-and-fenced-restart-" + egress, async () => {
+        await step("broker-auth-and-boot-admission-" + egress, async () => {
           const wrong = `fetch(process.env.EDEN_SANDBOX_BROKER_URL+'/v1/resume',{method:'POST',headers:{authorization:'Bearer '+ '0'.repeat(64),'content-type':'application/json'},body:'{}'}).then(async r=>{if(r.status!==401||(await r.json()).error.code!=='EVE_DOCKER_SANDBOX_UNAUTHORIZED')process.exit(1)}).catch(()=>process.exit(1));`;
           await docker(["exec", first.service.Id, "node", "-e", wrong]);
           await docker(["restart", first.broker.Id]);
-          await eventually(async () => assert.equal(JSON.parse(await docker(["exec", first.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "status"])).admission, "fenced"));
+          await bootAdmitted(first.broker.Id);
           await health(first.d.origin);
-          await docker(["exec", first.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "reconcile"]);
-          await docker(["exec", first.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "admit"]);
+          await marker(scenario);
+          await brokerAdmin(first.broker.Id, "fence");
+          await docker(["restart", first.broker.Id]);
+          await eventually(async () => assert.deepEqual(await brokerStatus(first.broker.Id), { admission: "fenced", reconciled: false, active: 0 }));
+          const workers = await sessionWorkers(scenario);
+          const refused = await turn(scenario, "printf fenced-must-not-run", { success: false, timeout: 600_000 });
+          assert.ok(refused.codes.includes("EVE_DOCKER_SANDBOX_FENCED"), "A fenced message's sandbox call must fail with the stable fenced code.");
+          assert.notEqual(refused.call?.status, "completed");
+          assert.deepEqual(await sessionWorkers(scenario), workers, "A fenced message must not start a worker.");
+          summary.phases.push({ id: "fenced-message-" + egress, ok: true, outcome: ["completed", "failed"].includes(refused.outcome) ? refused.outcome : "other",
+            codes: refused.codes.filter((code) => /^EVE_DOCKER_SANDBOX_[A-Z_]{1,40}$/u.test(code)) });
+          await brokerAdmin(first.broker.Id, "reconcile");
+          await brokerAdmin(first.broker.Id, "admit");
           await marker(scenario);
         });
         await step("refused-policy-switch-" + egress, async () => {
@@ -985,18 +1185,37 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
           }
           assert.ok(await absent("container", firstWorker.Id));
           assert.ok(await absent("container", first.service.Id));
-          await marker(scenario); assert.notEqual(scenario.worker.Id, firstWorker.Id);
+          const sentAt = Date.now();
+          let turnStartSeconds = null;
+          await marker(scenario, false, { started: () => { turnStartSeconds = seconds(sentAt); } });
+          summary.phases.push({ id: "update-turn-" + egress, turnStartSeconds, turnSettledSeconds: seconds(sentAt) });
+          assert.notEqual(scenario.worker.Id, firstWorker.Id);
           await snapshot(scenario);
         });
-        if (egress === "none") await step("isolated-engine-restart-fences", async () => {
+        if (egress === "none") await step("isolated-engine-restart-self-admits", async () => {
+          const service = scenario.active.service.Id;
+          const beforeRestart = await leaseState(scenario);
+          const since = Math.floor(Date.now() / 1000) - 1;
+          const died = run(executable, ["--host", socket, "events", "--filter", "container=" + service, "--filter", "container=" + postgres, "--filter", "event=die",
+            "--format", "{{json .ID}} {{json .Actor.Attributes.exitCode}} {{json .TimeNano}}", "--since", String(since), "--until", String(since + 120)], { env: baseEnv, timeout: 180_000 })
+            .then((result) => String(result.stdout), () => "");
+          const restartAt = Date.now();
           await checked("sudo", ["systemctl", "restart", "docker"], { env: baseEnv, timeout: 90_000 });
+          const restartSeconds = seconds(restartAt);
           await eventually(() => docker(["info", "--format", "{{.ID}}"]));
           assert.equal((JSON.parse(await docker(["info", "--format", "{{json .}}"]))).ID, engineId);
-          await eventually(async () => assert.equal(JSON.parse(await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "status"])).admission, "fenced"));
-          await eventually(() => health(scenario.active.d.origin)); await survives();
-          await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "reconcile"]);
-          await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "admit"]);
-          await marker(scenario, false, { timeout: 300_000, stall: async () => {
+          const afterRestart = await eventually(() => leaseState(scenario, true), 180_000);
+          const afterRestartSeconds = seconds(restartAt);
+          await bootAdmitted(scenario.active.broker.Id, 180_000);
+          await eventually(() => health(scenario.active.d.origin), 180_000); await survives();
+          const logs = await run(executable, ["--host", socket, "logs", "--since", String(since), service], { env: baseEnv, timeout: 60_000 })
+            .catch(() => ({ stdout: "", stderr: "" }));
+          const shutdown = /Global graceful shutdown complete/u.test(logs.stdout + logs.stderr);
+          const markers = restartMarkers.filter(([, pattern]) => pattern.test(logs.stdout + logs.stderr)).map(([id]) => id);
+          const sentAt = Date.now();
+          const fiveSecondsAfterMessage = delay(5000).then(() => leaseState(scenario)).catch(() => ({ lease: "unknown" }));
+          let startedSeconds = null;
+          await marker(scenario, false, { timeout: 600_000, started: () => { startedSeconds = seconds(sentAt); }, stall: async () => {
             let status, serviceRunning = null; const workers = { total: 0, running: 0 };
             try { status = JSON.parse(await docker(["exec", scenario.active.broker.Id, "node", "/opt/eden-sandbox/admin.mjs", "status"])); } catch { status = null; }
             try { serviceRunning = (await inspect("container", scenario.active.service.Id)).State.Running === true; } catch { serviceRunning = null; }
@@ -1007,14 +1226,42 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
             } catch { workers.total = 0; workers.running = 0; }
             return stallObservation({ status, workers, serviceRunning });
           } });
+          const settledSeconds = seconds(sentAt);
+          assert.equal((await sessionWorkers(scenario)).length, 1, "Exactly one worker must run the session after the restart.");
+          const deaths = (await died).trim().split("\n").filter(Boolean).map((line) => {
+            const [id, code, time] = line.split(" ").map((value) => { try { return JSON.parse(value); } catch { return null; } });
+            return { role: id === service ? "service" : id === postgres ? "postgres" : "other",
+              exitCode: /^\d{1,3}$/u.test(code ?? "") ? Number(code) : null, at: /^\d{1,20}$/u.test(String(time)) ? BigInt(time) : null };
+          });
+          const exitCodes = deaths.filter((item) => item.role === "service").map((item) => item.exitCode);
+          const serviceDied = deaths.find((item) => item.role === "service")?.at, postgresDied = deaths.find((item) => item.role === "postgres")?.at;
+          const clean = exitCodes.length > 0 && exitCodes.every((code) => code === 0) && shutdown;
+          const lease = beforeRestart.lease !== "present" ? "not-held" : afterRestart.lease === "missing" ? "released" : "held-after-restart";
+          summary.phases.push({ id: "engine-restart-recovery", ok: true, case: clean ? "clean-stop" : "killed-or-unknown", lease,
+            serviceExitCodes: exitCodes, postgresExitCodes: deaths.filter((item) => item.role === "postgres").map((item) => item.exitCode),
+            serviceDiedAfterPostgresSeconds: serviceDied && postgresDied ? Number(serviceDied - postgresDied) / 1e9 : null,
+            gracefulShutdownLogged: shutdown, markers, restartSeconds, beforeRestart, afterRestart, afterRestartSeconds,
+            fiveSecondsAfterMessage: await fiveSecondsAfterMessage, turnStartSeconds: startedSeconds, turnSettledSeconds: settledSeconds });
         });
         await step("end-and-tombstone-retention-" + egress, async () => {
-          for (let count = 0; count < 2; count++) {
+          const end = async () => {
             const response = await fetch(scenario.active.d.origin + "/eve/v1/session/" + scenario.session + "/end", {
               method: "POST", headers: { authorization: "Bearer " + auth, "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(10_000),
             });
-            assert.ok([200, 202].includes(response.status));
+            const body = await response.json().catch(() => null);
+            return { status: response.status, code: typeof body?.code === "string" && /^[a-z_]{1,40}$/u.test(body.code) ? body.code : null };
+          };
+          const ends = [];
+          for (let attempt = 0; attempt < 30; attempt++) {
+            ends.push(await end());
+            if (ends.at(-1).status !== 409 || ends.at(-1).code !== "session_not_ready") break;
+            await delay(2000);
           }
+          ends.push(await end());
+          summary.phases.push({ id: "session-end-" + egress, ends });
+          assert.equal(ends.at(-2).status, 202, "Ending the session must be accepted.");
+          assert.ok(ends.at(-1).status === 202 || ends.at(-1).status === 409 && ends.at(-1).code === "session_not_active",
+            "Ending an ended session must be accepted again or refused as no longer active.");
           await eventually(async () => {
             const row = JSON.parse(await docker(["exec", scenario.active.broker.Id, "cat", `/var/lib/eden-sandbox/session-${scenario.hash}.json`]));
             assert.equal(row.phase, "ended"); assert.equal(row.volume, "removed"); assert.equal(row.worker.stage, "removed");
@@ -1032,7 +1279,6 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
         await step("destroy-twice-ledger-last-" + egress, () => destroy(scenario));
         await cleanupScenario(scenario); await survives();
       }
-      await step("transaction-failures-and-surviving-evidence", negativeTransactions);
     }
     summary.ok = true;
   } catch (error) {
@@ -1045,6 +1291,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       driverFailure: scenarios.at(-1)?.lastDriverFailure ?? null,
       inspect: scenarios.at(-1)?.lastInspectInconclusive ?? null,
       trace: scenarios.at(-1)?.lastTrace ?? null,
+      disk: await diskBucket().catch(() => "unknown"), retainedRuntimeContexts: await retainedRuntimeContexts().catch(() => null),
       remediation: "Inspect the fixed assertion at the named proof phase. Resolve exact lock/reservation evidence before using node validation/docker-sandbox/transaction-driver.mjs destroy --project <path> --environment preview --name <name>." };
   } finally {
     let clean = true;
@@ -1055,25 +1302,16 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     for (const receipt of [...infrastructure.filter((item) => item.kind === "container").reverse(), ...infrastructure.filter((item) => item.kind === "volume").reverse()]) {
       try { await remove(receipt); } catch (error) { clean = false; failures.push({ operation: receipt.kind, ...failureSummary(error) }); }
     }
-    const audited = await auditTraces(scenarios.map((scenario) => scenario.journal));
+    if (hostDns) try { await hostDns.stop(); } catch (error) { clean = false; failures.push({ operation: "host-dns", ...failureSummary(error) }); }
+    const { audited, built: builtCount } = await removeBuiltImages(scenarios.map((scenario) => scenario.journal));
     if (audited.failures.length) { clean = false; failures.push(...audited.failures); }
-    const built = new Set(audited.events.filter((event) => event.event === "image-built").map((event) => event.id));
-    const retainedImages = [];
-    for (const id of built) {
-      try {
-        if (!await absent("image", id)) {
-          assertNoSecrets(JSON.stringify(await inspect("image", id)) + await docker(["history", "--no-trunc", id]), values, "final image metadata");
-          await cleanImage(executable, socket, id, imageNeedles(), baseEnv);
-          await docker(["image", "rm", id]);
-        }
-        assert.ok(await absent("image", id));
-      } catch (error) { retainedImages.push(id); clean = false; failures.push({ operation: "image", ...failureSummary(error) }); }
-    }
-    summary.cleanup = { ok: clean, builtImages: built.size, retainedImages, failures };
+    if (imageFailures.length) { clean = false; failures.push(...imageFailures); }
+    const retainedImages = imageFailures.map((failure) => failure.id).filter(Boolean);
+    summary.cleanup = { ok: clean, builtImages: builtCount, retainedImages, failures };
     summary.ok &&= clean;
     if (secretScanner) await new Promise((resolvePromise) => secretScanner.close(resolvePromise));
-    const text = publicSummary(summary, [...values, nonce, engineId, bridgeGateway,
-      ...scenarios.flatMap((scenario) => [scenario.session, scenario.databaseMarker, scenario.marker.toString("base64")])]);
+    process.off("SIGINT", interrupted); process.off("SIGTERM", interrupted);
+    const text = publicSummary(summary, privateValues());
     if (output) await writeFile(output, text + "\n", { mode: 0o600 });
     process.stdout.write(text + "\n");
     process.exitCode = summary.ok ? 0 : 1;

@@ -20,6 +20,13 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   Eve's compiled root binding. Updates retain workspaces, the database and
   origin. Exact receipts fence interrupted work; offline destroy removes
   the ledger last. Public CLI selection is still disabled.
+- The internal sandbox broker admits by itself after an unplanned restart
+  when reconcile proves every object, and records a boot receipt. Eve's
+  provider waits a bounded time while that boot is pending, then fails
+  with `EVE_DOCKER_SANDBOX_FENCED`.
+- An internal sandbox deploy that fails after stopping the previous
+  release keeps its code, says the target is not serving, and names the
+  cause's fix and then the exact destroy.
 
 - Add a dispatch-only AWS Emulator check for the internal AWS provider. It
   runs the identity pin, network reads, names-free inspection, deploy up to

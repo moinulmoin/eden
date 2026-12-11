@@ -128,7 +128,8 @@ function fakeEngine() {
           Id: result, Name: `/${name}`, Image: image.Id, State: { Running: false, ExitCode: 0 },
           Config: { Labels: { ...image.Config.Labels, ...labels }, Env: envList,
             Entrypoint: valueFor(args, "--entrypoint") === undefined ? image.Config.Entrypoint : [valueFor(args, "--entrypoint")],
-            Cmd: imageIndex === args.length - 1 ? image.Config.Cmd : args.slice(imageIndex + 1), User: valueFor(args, "--user") ?? image.Config.User, WorkingDir: image.Config.WorkingDir },
+            Cmd: imageIndex === args.length - 1 ? image.Config.Cmd : args.slice(imageIndex + 1), User: valueFor(args, "--user") ?? image.Config.User, WorkingDir: image.Config.WorkingDir,
+            ...(valueFor(args, "--stop-timeout") === undefined ? {} : { StopTimeout: Number(valueFor(args, "--stop-timeout")) }) },
           Mounts: mounts.map((mount) => mount.type === "volume" ? { Type: "volume", Name: mount.src, Driver: "local", Destination: mount.dst, RW: !mount.readonly } :
             { Type: "bind", Source: mount.src, Destination: mount.dst, RW: true }),
           HostConfig: { RestartPolicy: { Name: "no" }, ...(mounts.length === 0 ? {} : { Mounts: mounts.map((mount) => ({ Type: mount.type, Source: mount.src, Target: mount.dst,
@@ -246,6 +247,20 @@ describe("exact sandbox resource operations", () => {
     expect(state.commands.flatMap((entry) => entry.args).join(" ")).not.toContain("synthetic-secret");
     expect(state.find("container", receipt.id).NetworkSettings.Ports).toEqual({ "8080/tcp": [{ HostIp: "127.0.0.1", HostPort: "37818" }] });
     state.find("container", receipt.id).NetworkSettings.Networks.foreign = { NetworkID: id(999) };
+    await expect(state.ops.inspect(receipt)).rejects.toMatchObject({ code: "EVE_DOCKER_OWNERSHIP_UNPROVEN" });
+  });
+
+  it("gives the service Eve's 30-second stop timeout, stops it with that timeout, and refuses a service without it", async () => {
+    const state = await topology();
+    const spec = sandboxServiceSpec({ ...state.common, imageId: serviceImageId, generationId: `docker-${release}`, databaseFingerprint: "b".repeat(64),
+      port: 37818, envNames: [], app: state.app, control: state.control });
+    let receipt = await state.ops.create(spec, { EDEN_SANDBOX_BROKER_TOKEN: "9".repeat(64) });
+    expect(state.find("container", receipt.id).Config.StopTimeout).toBe(30);
+    receipt = await state.ops.connect(receipt, state.control.id);
+    receipt = await state.ops.start(receipt);
+    await state.ops.stop(receipt);
+    expect(state.commands.filter((entry) => entry.args[0] === "stop").map((entry) => entry.args)).toEqual([["stop", receipt.id]]);
+    delete state.find("container", receipt.id).Config.StopTimeout;
     await expect(state.ops.inspect(receipt)).rejects.toMatchObject({ code: "EVE_DOCKER_OWNERSHIP_UNPROVEN" });
   });
 

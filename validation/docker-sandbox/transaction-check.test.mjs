@@ -13,11 +13,12 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
 import { Script } from "node:vm";
 import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transaction-control.mjs";
+import { crashCoverage, crashKeys, crashPlan } from "./crash-plan.mjs";
 import { driverArguments, driverSites } from "./transaction-driver.mjs";
 import { assertCleanRecords } from "../live-docker/secrets.mjs";
 import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, followSessionStream, installedContext, integrity, markerBytes, prewarmSession, stallObservation, turnStreamFailure, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, streamTurnWatcher, traceTail, workerChecks, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveSingleWriter, provedCurrentClear, proveServingPredecessor, readEvents } from "./transaction-observation.mjs";
-import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
+import { connectPolicy, gatewayWitness, hostDnsWitness, positiveControls, rawWorkerProbe, relayAbsent, tunnelWitness, workerState } from "./transaction-probes.mjs";
 
 const version = "0.17.1", bytes = Buffer.from("exact unpublished provider bytes");
 const productionRoot = process.env.EDEN_TRANSACTION_PRODUCTION_ROOT ?? repository;
@@ -220,6 +221,18 @@ test("a failed production build retains only allowlisted child diagnostics in th
     build: { phase: "unknown", reason: "offline-cache-miss", canary: null } });
   assert.ok(!text.includes(secret));
   assert.equal(JSON.parse(publicSummary(failure, [secret])).reason, "offline-cache-miss");
+});
+
+test("a build that runs out of disk retains a fixed no-space reason and nothing else", async (t) => {
+  const secret = "private-build-path-and-argument";
+  const fixture = await fixtureEngine(t, { buildExit: 1, buildStderr: "failed to solve: write /var/lib/docker/tmp/" + secret + ": no space left on device" });
+  const result = await fixture.invoke(["build", "--quiet", "--file", "fixture.Dockerfile", ".", "--label", "private=" + secret]);
+  assert.equal(result.exit, 1);
+  const text = await readFile(fixture.config.journal, "utf8");
+  const failure = text.trim().split("\n").map(JSON.parse).find((event) => event.event === "child-failure");
+  assert.deepEqual(failure, { call: "fixture", event: "child-failure", command: "child", operation: "child", exit: 1, signal: null, reason: "no-space",
+    build: { phase: "unknown", reason: "space", canary: null } });
+  assert.ok(!text.includes(secret));
 });
 
 test("failed Buildx output retains only fixed failing-step diagnostics and canary verdicts", async (t) => {
@@ -577,9 +590,9 @@ test("driver refusal diagnostics preserve stable codes and failed checks without
     { event: "inspect-inconclusive", kind: "container", command: "container", verb: "inspect", ref: "name", exit: 1, stdout: "array", stderr: "absent-shape" },
     { event: "proxy-failure", name: "AssertionError", site: "transaction-proxy.mjs:123:5", message: "The helper source tar differs from its exact installed assets.", command: "build", dispatched: false },
     { event: nonce, when: nonce, key: "engine:" + nonce, kind: nonce, message: nonce, site: nonce, command: nonce, exit: 1.5, dispatched: "yes" },
-    ...Array.from({ length: 40 }, () => ({ event: "checkpoint", key: "engine:rm:other", when: "before" })),
+    ...Array.from({ length: 90 }, () => ({ event: "checkpoint", key: "engine:rm:other", when: "before" })),
   ]), [nonce, secret]));
-  assert.equal(boundedTrace.length, 24); assert.ok(boundedTrace.every((event) => event.event === "checkpoint" && event.key === "engine:rm:other"));
+  assert.equal(boundedTrace.length, 72); assert.ok(boundedTrace.every((event) => event.event === "checkpoint" && event.key === "engine:rm:other"));
   const reduced = traceTail([
     { event: "checkpoint", when: "before", key: "engine:create:reservation", role: "reservation" },
     { event: "inspect-inconclusive", kind: "container", command: "container", verb: "inspect", ref: "name", exit: 1, stdout: "array", stderr: "absent-shape" },
@@ -816,7 +829,7 @@ test("file crashes discovered under one reservation or session identity also fir
 });
 
 test("embedded effective-state, DNS, and raw-network programs parse before a real engine run", () => {
-  for (const source of [workerState, dnsWitness, gatewayWitness("172.18.0.1"), positiveControls([{ host: "172.18.0.2", port: 8080 }])]) new Script(source);
+  for (const source of [workerState, hostDnsWitness, tunnelWitness, gatewayWitness("172.18.0.1"), positiveControls([{ host: "172.18.0.2", port: 8080 }])]) new Script(source);
   for (const command of [connectPolicy(["private.test:443"], [403]), rawWorkerProbe([{ host: "172.18.0.2", port: 8080, kind: "app" }]), relayAbsent]) {
     assert.match(command, /^node -e '/u);
     new Script(command.slice(9, -1).replaceAll("'\\''", "'"));
@@ -1839,4 +1852,133 @@ test("the proxy and the crash preload load their scripts from a checkout path wi
   await writeFile(configPath, JSON.stringify({ plan: join(scratch, "plan.json"), fired: join(scratch, "fired.json"), journal: join(scratch, "events.ndjson") }));
   const child = await run(process.execPath, ["--import", join(spaced, "transaction-crash.mjs"), program], { env: { ...process.env, EDEN_TRANSACTION_CONTROL: configPath } });
   assert.equal(child.exit, 0, child.stderr); assert.equal(await readFile(join(scratch, "out.txt"), "utf8"), "ran");
+});
+
+test("the crash preload labels each Docker call by the Eden engine method that ran it", async (t) => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), "eden-step-class-")));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  await mkdir(join(scratch, "bin"));
+  await writeFile(join(scratch, "bin", "docker"), `#!${process.execPath}\nprocess.stdout.write(process.env.EDEN_TRANSACTION_STEP_CLASS ?? "missing");\n`, { mode: 0o700 });
+  await writeFile(join(scratch, "package.json"), '{"type":"module"}\n');
+  await writeFile(join(scratch, "eve-docker-engine.js"), `import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const exec = promisify(execFile);
+async function command(args) { return (await exec("docker", ["--host", "unix:///fixture.sock", ...args], { env: { PATH: process.env.PATH } })).stdout; }
+async function engineInfo() { return command(["info"]); }
+export const engine = { async read() { return command(["ps"]); }, async mutate(args) { await engineInfo(); return command(args); },
+  async inspect() { return command(["container", "inspect", "x"]); }, async other() { return command(["info"]); } };
+`);
+  await writeFile(join(scratch, "eve-docker-sandbox-exec.js"), `import { spawn } from "node:child_process";
+export function runSandboxDockerCli() { return new Promise((resolve) => { let out = ""; const child = spawn("docker", ["--host", "unix:///fixture.sock", "exec", "x", "node", "/opt/eden-sandbox/admin.mjs", process.argv.at(-1)], { env: { PATH: process.env.PATH } });
+  child.stdout.on("data", (chunk) => { out += chunk; }); child.on("close", () => resolve(out)); }); }
+`);
+  await writeFile(join(scratch, "elsewhere.js"), `import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+export const elsewhere = async () => (await promisify(execFile)("docker", ["ps"], { env: { PATH: process.env.PATH } })).stdout;
+`);
+  await writeFile(join(scratch, "child.js"), `import { engine } from "./eve-docker-engine.js";
+import { runSandboxDockerCli } from "./eve-docker-sandbox-exec.js";
+import { elsewhere } from "./elsewhere.js";
+console.log(JSON.stringify([await engine.read(), await engine.mutate(["create", "--name", "x", "image"]), await engine.mutate(["network", "connect", "n", "x"]), await engine.mutate(["update", "--restart", "no", "x"]),
+  await engine.mutate(["info"]), await engine.inspect(), await engine.other(), await runSandboxDockerCli(), await elsewhere()]));
+`);
+  const configPath = join(scratch, "config.json");
+  await writeFile(configPath, JSON.stringify({ plan: join(scratch, "plan.json"), fired: join(scratch, "fired.json"), journal: join(scratch, "events.ndjson") }));
+  const child = await run(process.execPath, ["--import", fileURLToPath(new URL("./transaction-crash.mjs", import.meta.url)), join(scratch, "child.js"), "status"],
+    { env: { ...process.env, PATH: join(scratch, "bin") + ":" + process.env.PATH, EDEN_TRANSACTION_CONTROL: configPath } });
+  assert.equal(child.exit, 0, child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout), ["read", "engine-mutation", "engine-mutation", "engine-mutation", "unclassified", "read", "unclassified", "incidental", "unclassified"]);
+  const admit = await run(process.execPath, ["--import", fileURLToPath(new URL("./transaction-crash.mjs", import.meta.url)), "-e",
+    `import(${JSON.stringify(pathToFileURL(join(scratch, "eve-docker-sandbox-exec.js")).href)}).then(async (m) => console.log(await m.runSandboxDockerCli()))`, "admit"],
+    { env: { ...process.env, PATH: join(scratch, "bin") + ":" + process.env.PATH, EDEN_TRANSACTION_CONTROL: configPath } });
+  assert.equal(admit.stdout.trim(), "record-write", admit.stderr);
+});
+
+test("crash points follow the Captain's final cut: the intent before each picked engine key, pointer, lock and ledger writes, seeded samples, within the budget", () => {
+  const count = 5;
+  const steps = [
+    ["file:writeFile:lock", "record-write"], ["engine:info:other", "read"], ["file:writeFile:preparations/p-intent.json", "record-write"],
+    ["engine:exec:health:service", "incidental"],
+    ["file:writeFile:preparations/p.json", "record-write"], ["file:sync:generation/x.json", "incidental"],
+    ...Array.from({ length: count }, (_, index) => [`engine:create:probe-${index}`, "engine-mutation"]),
+    ["file:writeFile:generation/a-intent.json", "record-write"],
+    ["engine:volume:create:ledger", "engine-mutation"], ["engine:volume:create:probe", "engine-mutation"], ["engine:volume:rm:probe", "engine-mutation"],
+    ["engine:create:service", "engine-mutation"], ["engine:create:broker", "engine-mutation"],
+    ["engine:exec:admin-admit:broker", "record-write"],
+    ["file:writeFile:generation/a-verified.json", "record-write"], ["file:rename:CURRENT", "record-write"], ["file:rm:CURRENT", "record-write"], ["file:rm:lock", "record-write"],
+    ...Array.from({ length: count }, (_, index) => [`engine:exec:admin-x${index}:broker`, "record-write"]),
+    ["engine:start:service", "engine-mutation"], ["engine:start:probe", "engine-mutation"], ["engine:start:probe", "engine-mutation"],
+    ["engine:stop:broker", "engine-mutation"], ["engine:stop:probe", "engine-mutation"], ["engine:rm:other", "engine-mutation"], ["engine:rm:reservation", "engine-mutation"],
+    ["engine:network:create:network", "engine-mutation"], ["engine:network:create:control", "engine-mutation"], ["engine:network:connect:other", "engine-mutation"],
+    ["engine:build:worker-image", "engine-mutation"], ["engine:build:broker-image", "engine-mutation"], ["engine:image:rm:worker-image", "engine-mutation"],
+    ["file:writeFile:generation/manifest.json", "record-write"], ["engine:update:service", "engine-mutation"], ["engine:update:service", "engine-mutation"],
+    ...Array.from({ length: count * 2 }, (_, index) => [`engine:inspect-read-${index}`, index % 2 ? "read" : "incidental"]),
+    ["engine:info:other", "incidental"], ["engine:exec:health:service", "unclassified"],
+  ];
+  const discovery = (extra) => ({ ok: true, suite: "crash-discover", platform: { runner: "x64" }, plans: Object.fromEntries(["deploy", "update", "destroy"].map((command) => {
+    const points = [...steps, ...Array.from({ length: extra }, (_, index) => [`engine:exec:admin-extra${index}:broker`, "record-write"])]
+      .map(([key, stepClass], ordinal) => ({ key, stepClass, ordinal, when: "before" }));
+    return [command, { command, steps: points.length, start: points[0].key, ...crashKeys(points, ["engine-mutation", "record-write", "incidental", "read"]), deploySeconds: 60, operationSeconds: 30 }];
+  })) });
+  const shared = crashKeys([{ key: "engine:info:shared", stepClass: "read" }, { key: "engine:info:shared", stepClass: "incidental" },
+    { key: "engine:create:shared", stepClass: "incidental" }, { key: "engine:create:shared", stepClass: "engine-mutation" },
+    { key: "engine:rm:shared", stepClass: "read" }, { key: "engine:rm:shared", stepClass: "unclassified" }], ["engine-mutation", "record-write", "incidental", "read"]).keys;
+  assert.deepEqual(shared["engine:info:shared"], { stepClass: "incidental", family: "incidental", classes: ["read", "incidental"], count: 2 });
+  assert.deepEqual(shared["engine:create:shared"], { stepClass: "engine-mutation", family: "engine-mutation", classes: ["incidental", "engine-mutation"], count: 2 });
+  assert.equal(shared["engine:rm:shared"].stepClass, "unclassified");
+  const plan = crashPlan(discovery(0), 7);
+  assert.equal(plan.approved, true); assert.equal(plan.recordSampleDropped, false);
+  assert.deepEqual(plan.budget, { amd64: 30, arm64: 16 });
+  const deploy = plan.selections.filter((item) => item.arch === "amd64" && item.command === "deploy");
+  const ofKind = (kind) => deploy.filter((item) => item.point === kind).map((item) => item.key);
+  assert.deepEqual(ofKind("start"), ["file:writeFile:lock"]);
+  assert.deepEqual(deploy.filter((item) => item.point === "start").map((item) => item.when), ["before"]);
+  assert.ok(deploy.filter((item) => item.point !== "start").every((item) => item.when === "after" && item.ordinal === 1));
+  assert.deepEqual(ofKind("pointer"), ["file:writeFile:lock", "file:rename:CURRENT", "file:rm:CURRENT", "file:rm:lock"]);
+  assert.deepEqual(ofKind("ledger"), ["engine:exec:admin-admit:broker", ...Array.from({ length: count }, (_, index) => `engine:exec:admin-x${index}:broker`)]);
+  assert.deepEqual(ofKind("engine-mutation"), ["engine:volume:create:ledger", "engine:volume:rm:probe", "engine:create:service", "engine:create:broker", "engine:start:service",
+    "engine:stop:broker", "engine:rm:other", "engine:network:create:network", "engine:network:connect:other", "engine:build:broker-image", "engine:image:rm:worker-image"]);
+  assert.deepEqual(ofKind("intent"), ["file:writeFile:generation/a-intent.json"]);
+  assert.equal(ofKind("record-sample").length, 2);
+  assert.ok(ofKind("record-sample").every((key) => ["file:writeFile:preparations/p-intent.json", "file:writeFile:preparations/p.json", "file:writeFile:generation/manifest.json"].includes(key)));
+  assert.equal(ofKind("sample").length, 5);
+  assert.ok(ofKind("sample").every((key) => /inspect-read-|file:sync|engine:info:other/u.test(key)));
+  assert.ok(!deploy.some((item) => /verified|probe-[0-9]|update:/.test(item.key)));
+  assert.equal(deploy.length, 30);
+  assert.deepEqual(plan.estimate.amd64.commands.deploy.classes, { start: 1, pointer: 4, ledger: 6, "engine-mutation": 11, intent: 1, "record-sample": 2, sample: 5 });
+  const arm64 = plan.selections.filter((item) => item.arch === "arm64" && item.command === "deploy");
+  assert.equal(arm64.length, 10);
+  assert.ok(arm64.every((item) => deploy.some((chosen) => chosen.key === item.key && chosen.when === item.when)));
+  assert.deepEqual(crashPlan(discovery(0), 7).selections, plan.selections);
+  for (const [arch, entry] of Object.entries(plan.estimate)) for (const command of ["deploy", "update", "destroy"]) {
+    const { pointSeconds, shards } = entry.commands[command];
+    const counts = Array.from({ length: shards }, (_, shard) => plan.selections.filter((item) => item.arch === arch && item.command === command && item.shard === shard).length);
+    assert.ok(Math.max(...counts) * pointSeconds + 8 * 60 <= 110 * 60, arch + command);
+  }
+  assert.ok(plan.estimate.amd64.jobHours <= 30 && plan.estimate.arm64.jobHours <= 16);
+  const over = crashPlan(discovery(300), 7);
+  assert.equal(over.approved, false); assert.equal(over.recordSampleDropped, true);
+  assert.ok(over.selections.every((item) => item.point !== "record-sample"));
+  const raised = crashPlan(discovery(300), 7, 10_000);
+  assert.equal(raised.approved, true); assert.equal(raised.recordSampleDropped, false);
+  assert.deepEqual(raised.budget, { amd64: 10_000, arm64: 10_000 });
+  const hash = createHash("sha256").update(JSON.stringify(plan.selections)).digest("hex");
+  const shardsFrom = (selections) => plan.include.map(({ arch, command, shard }) => ({ ok: true, suite: "crash-" + command,
+    coverage: { arch, command, shard, planSha256: hash }, crashes: selections.filter((item) => item.arch === arch && item.command === command && item.shard === shard) }));
+  const full = crashCoverage(discovery(0), plan, shardsFrom(plan.selections));
+  assert.deepEqual(full.failures, []);
+  const onArm64 = (key, when) => arm64.filter((item) => item.key === key && item.when === when).map((item) => item.point);
+  assert.deepEqual(full.keys.deploy["engine:info:other"], { family: "incidental", stepClass: "incidental", classes: ["read", "incidental"], count: 2,
+    amd64: onArm64 === undefined ? [] : plan.selections.filter((item) => item.arch === "amd64" && item.command === "deploy" && item.key === "engine:info:other").map((item) => item.point), arm64: onArm64("engine:info:other", "after") });
+  assert.deepEqual(full.keys.deploy["engine:create:service"], { family: "engine-mutation", stepClass: "engine-mutation", classes: ["engine-mutation"], count: 1, amd64: ["engine-mutation"], arm64: onArm64("engine:create:service", "after") });
+  assert.deepEqual(full.keys.deploy["engine:volume:create:probe"], { family: "engine-mutation", stepClass: "engine-mutation", classes: ["engine-mutation"], count: 1, amd64: [], arm64: [] });
+  assert.deepEqual(full.keys.deploy["engine:update:service"], { family: "engine-mutation", stepClass: "engine-mutation", classes: ["engine-mutation"], count: 2, amd64: [], arm64: [] });
+  assert.deepEqual(full.keys.deploy["file:writeFile:lock"], { family: "pointer", stepClass: "record-write", classes: ["record-write"], count: 1, amd64: ["start", "pointer"],
+    arm64: [...onArm64("file:writeFile:lock", "before"), ...onArm64("file:writeFile:lock", "after")] });
+  assert.deepEqual(full.keys.deploy["file:writeFile:generation/a-verified.json"], { family: "verified", stepClass: "record-write", classes: ["record-write"], count: 1, amd64: [], arm64: [] });
+  assert.deepEqual(full.keys.deploy["file:writeFile:preparations/p.json"], { family: "preparation", stepClass: "record-write", classes: ["record-write"], count: 1,
+    amd64: ofKind("record-sample").includes("file:writeFile:preparations/p.json") ? ["record-sample"] : [], arm64: onArm64("file:writeFile:preparations/p.json", "after") });
+  assert.equal(Object.keys(full.keys.update).length, Object.keys(discovery(0).plans.update.keys).length);
+  const missing = crashCoverage(discovery(0), plan, shardsFrom(plan.selections.slice(1)));
+  assert.deepEqual(missing.failures.map((item) => [item.arch, item.command, item.key, item.when]), [["amd64", "deploy", "file:writeFile:lock", "before"]]);
 });

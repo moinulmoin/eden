@@ -8,6 +8,7 @@ import { isDeepStrictEqual, promisify } from "node:util";
 
 import { DOCKER_IMAGE_ID, DOCKER_OBJECT_ID, dockerFailure, type DockerEngine } from "./eve-docker-engine.js";
 import { runSandboxDockerCli, validateSandboxSessionRow, type SandboxSessionRow } from "./eve-docker-sandbox-exec.js";
+import { EVE_SERVICE_STOP_TIMEOUT_SECONDS } from "./eve-docker-resources.js";
 import { dockerLabels, dockerReservationName, dockerResourceNames, dockerTargetKey, type DockerIdentity } from "./eve-docker-state.js";
 
 export type SandboxRole = "app" | "control" | "ledger" | "broker" | "egress" | "proxy" | "proxy-ipc" | "service" | "helper" | "reservation";
@@ -459,6 +460,7 @@ const CONTAINER_FIELDS = [
   "Config.User", "Config.WorkingDir", "HostConfig.ReadonlyRootfs", "HostConfig.CapAdd", "HostConfig.CapDrop", "HostConfig.SecurityOpt",
   "HostConfig.Binds", "HostConfig.VolumesFrom", "HostConfig.Tmpfs", "HostConfig.ExtraHosts", "HostConfig.PublishAllPorts",
   "HostConfig.IpcMode", "HostConfig.CgroupnsMode", "HostConfig.NanoCPUs", "HostConfig.Memory", "HostConfig.MemorySwap", "HostConfig.PidsLimit", "HostConfig.Init",
+  "Config.StopTimeout",
 ] as const;
 export const SANDBOX_ID_FIELD: Readonly<Record<"container" | "network" | "volume" | "image", string>> = { container: "ID", network: "ID", image: "ID", volume: "Name" };
 type ContainerView = Record<typeof CONTAINER_FIELDS[number], unknown>;
@@ -543,7 +545,8 @@ async function verifyContainer(engine: DockerEngine, spec: SandboxContainerSpec,
     actual["HostConfig.IpcMode"] === "private" && actual["HostConfig.CgroupnsMode"] === "private" &&
     actual["HostConfig.NanoCPUs"] === 0 && actual["HostConfig.Memory"] === 0 && actual["HostConfig.MemorySwap"] === 0 &&
     (actual["HostConfig.PidsLimit"] === null || actual["HostConfig.PidsLimit"] === 0) &&
-    (actual["HostConfig.Init"] === null || actual["HostConfig.Init"] === false));
+    (actual["HostConfig.Init"] === null || actual["HostConfig.Init"] === false) &&
+    actual["Config.StopTimeout"] === (spec.role === "service" ? EVE_SERVICE_STOP_TIMEOUT_SECONDS : null));
   const requested = spec.role === "service" ? { "8080/tcp": [{ HostIp: "127.0.0.1", HostPort: String(spec.port) }] } : {};
   check(same(actual["HostConfig.PortBindings"] ?? {}, requested));
   if (running) {
@@ -707,7 +710,8 @@ export function sandboxResourceOperations(engine: DockerEngine): SandboxResource
           ...first?.aliases.flatMap((alias) => ["--network-alias", alias]) ?? [],
           "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--ipc", "private", "--cgroupns", "private",
           ...(["proxy", "helper", "reservation"].includes(spec.role) ? ["--read-only"] : []),
-          ...(spec.role === "service" ? ["--add-host", "host.docker.internal:host-gateway", "--publish", `127.0.0.1:${spec.port}:8080`] : []),
+          ...(spec.role === "service" ? ["--stop-timeout", String(EVE_SERVICE_STOP_TIMEOUT_SECONDS), "--add-host", "host.docker.internal:host-gateway",
+            "--publish", `127.0.0.1:${spec.port}:8080`] : []),
           ...(spec.role === "broker" ? ["--mount", "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock"] : []),
           ...spec.mounts.flatMap((mount) => ["--mount", `type=volume,src=${mount.name},dst=${mount.destination}${mount.readOnly ? ",readonly" : ""}${mount.noCopy ? ",volume-nocopy" : ""}`]),
           ...labelArgs(spec.labels), ...SANDBOX_PROXY_ENV_NAMES.flatMap((name) => ["--env", name]),
@@ -737,7 +741,8 @@ export function sandboxResourceOperations(engine: DockerEngine): SandboxResource
       const before = await required(receipt);
       check(before.spec.kind === "container" && before.state?.restart === "no");
       if (!before.state.running) return before;
-      return mutate(before, ["stop", "--time", "10", before.id], (after) => after.state?.running === false && after.state.restart === "no");
+      return mutate(before, ["stop", ...(before.spec.role === "service" ? [] : ["--time", "10"]), before.id],
+        (after) => after.state?.running === false && after.state.restart === "no");
     },
     async setRestart(receipt, restart) {
       check(restart === "no" || restart === "unless-stopped");

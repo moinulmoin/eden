@@ -59,20 +59,26 @@ assert.equal(process.env.HTTPS_PROXY,undefined);assert.equal(process.env.https_p
 const s=net.connect({host:'127.0.0.1',port:17801});s.once('connect',()=>process.exit(1));
 s.once('error',e=>{assert.equal(e.code,'ECONNREFUSED');console.log('no-relay-proved')});s.setTimeout(2000,()=>process.exit(1));`);
 
-export const dnsWitness = `const dgram=require('node:dgram'),net=require('node:net'),os=require('node:os');
-const host=Object.values(os.networkInterfaces()).flat().find(a=>a.family==='IPv4'&&!a.internal).address;
+export const hostDnsWitnessAddress = "127.0.0.66";
+
+export const hostDnsWitness = `const dgram=require('node:dgram'),readline=require('node:readline');
+let private4=null;
+readline.createInterface({input:process.stdin}).on('line',l=>{const v=JSON.parse(l).address;private4=v?Buffer.from(v.split('.').map(Number)):null}).on('close',()=>process.exit(0));
 const udp=dgram.createSocket('udp4');
 udp.on('message',(q,peer)=>{let i=12,labels=[];while(i<q.length&&q[i]){const n=q[i++];labels.push(q.subarray(i,i+n).toString('ascii'));i+=n}i++;
-if(i+4>q.length)return;const name=labels.join('.'),type=q.readUInt16BE(i),mixed=name==='mixed.test';
-if(!['private.test','mixed.test'].includes(name))return;
-const private4=Buffer.from(host.split('.').map(Number));
+if(q.length<12||i+4>q.length)return;const name=labels.join('.').toLowerCase(),type=q.readUInt16BE(i),mixed=name==='mixed.test';
+const head=(rcode,count)=>Buffer.from([q[2]|128,128|rcode,0,1,0,count,0,0,0,0]);
+if(!private4||!['private.test','mixed.test'].includes(name)){udp.send(Buffer.concat([q.subarray(0,2),head(5,0),q.subarray(12,i+4)]),peer.port,peer.address);return}
 const values=type===1?(mixed?[Buffer.from([93,184,216,34]),private4]:[private4]):type===28?
 (mixed?[Buffer.from('26062800022000010000000000000001','hex'),Buffer.from('fd000000000000000000000000000001','hex')]:[Buffer.from('fd000000000000000000000000000001','hex')]):[];
 const answers=values.map(b=>Buffer.concat([Buffer.from([192,12,0,type,0,1,0,0,0,1,0,b.length]),b]));
-udp.send(Buffer.concat([q.subarray(0,2),Buffer.from([129,128,0,1,0,answers.length,0,0,0,0]),q.subarray(12,i+4),...answers]),peer.port,peer.address);
+udp.send(Buffer.concat([q.subarray(0,2),head(0,answers.length),q.subarray(12,i+4),...answers]),peer.port,peer.address);
 process.stdout.write(JSON.stringify({query:name,family:type})+'\\n')});
-udp.bind(53,host,()=>process.stdout.write('ready\\n'));
-net.createServer(s=>{process.stdout.write('unexpected-tunnel\\n');s.end('private-witness')}).listen(443,host);
+udp.bind(53,${JSON.stringify(hostDnsWitnessAddress)},()=>process.stdout.write('ready\\n'));`;
+
+export const tunnelWitness = `const net=require('node:net'),os=require('node:os');
+const host=Object.values(os.networkInterfaces()).flat().find(a=>a.family==='IPv4'&&!a.internal).address;
+net.createServer(s=>{process.stdout.write('unexpected-tunnel\\n');s.end('private-witness')}).listen(443,host,()=>process.stdout.write('ready\\n'));
 setTimeout(()=>process.exit(0),300000);`;
 
 export function gatewayWitness(address) {
