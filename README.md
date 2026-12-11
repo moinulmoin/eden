@@ -82,9 +82,13 @@ loopback port:
 docker run -d --name my-agent-postgres \
   --env-file ~/.config/my-agent/postgres.env \
   --restart unless-stopped \
+  --stop-signal SIGTERM --stop-timeout 60 \
   --volume my-agent-pgdata:/var/lib/postgresql/data \
   --publish 127.0.0.1:32797:5432 postgres:16
 ```
+
+`--stop-signal SIGTERM` makes Postgres wait for the agent to disconnect when
+the Docker engine stops, so the agent can release its open session first.
 
 In a private `~/.config/my-agent/docker.env` file outside the project, set
 these values for the OrbStack example with a Vercel AI Gateway model:
