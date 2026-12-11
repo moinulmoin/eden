@@ -157,7 +157,7 @@ See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/t
 
 These are what preflight checks most often. Fix them before the first run to
 save a build. For a fresh `eve init` project, run
-`npm install just-bash @moinulmoin/eden-world-cloudflare`, then make the
+`npm install just-bash@3.6.4 @moinulmoin/eden-world-cloudflare`, then make the
 sandbox, channel auth, and durable state edits below.
 
 - **Eve floor.** `preflight` and `deploy` require Eve `>=0.91.0`; older
@@ -168,7 +168,7 @@ sandbox, channel auth, and durable state edits below.
   Upgrading Eve instead may strand Postgres-World sessions; see
   [session_stranded](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade).
   The latest tested public-target pair is Eve `1.10.0` with Postgres World
-  `5.5.3` and `just-bash` `3.6.2`. Eve `1.8.0` and `1.9.0` are accepted
+  `5.5.3` and `just-bash` `3.6.4`. Eve `1.8.0` and `1.9.0` are accepted
   on the same Workflow core `5.9.0` / World `5.4.2` line. The in-development
   Docker Linux sandbox stays on its own Eve `1.7.0` / Postgres World `5.5.2`
   pair.

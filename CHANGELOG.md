@@ -23,6 +23,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Changed
 
+- Test `just-bash` `3.6.4` with Eve `1.10.0`. The `eden skill` setup and the
+  Cloudflare live check now install that version instead of the newest
+  release on npm.
 - The internal AWS provider can reconcile proved interrupted deployments
   and destroys without replaying writes, and can deploy a new instance of
   a destroyed target without reusing retained resources.
@@ -46,11 +49,6 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
-- **Release pipeline:** Publish retries a failed `npm publish` twice, 60
-  seconds apart. Before each attempt it skips a package whose version is
-  already on npm with the same bytes, so a retry after a partial publish is
-  safe. Before, npm's transparency log answering 502 ended the run at once
-  and the release needed a manual rerun.
 - AWS no longer stays unable to quiesce, deploy or destroy after an ECS
   deployment fails. The drain check needs zero tasks and no deployment in
   progress; activation still needs a successful deployment.
