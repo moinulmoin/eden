@@ -62,14 +62,15 @@ const usage = [
   "  --help                Show this help",
 ].join("\n");
 
-function fixtureEve(name) {
-  return JSON.parse(readFileSync(join(repoRoot, "validation/eve-compat", name, "package.json"), "utf8")).dependencies.eve;
+function fixturePin(name, dependency) {
+  return JSON.parse(readFileSync(join(repoRoot, "validation/eve-compat", name, "package.json"), "utf8")).dependencies[dependency];
 }
 
 function parseArguments(argv) {
   const options = {
-    eve: fixtureEve("floor"),
-    upgradeTo: fixtureEve("latest"),
+    eve: fixturePin("floor", "eve"),
+    upgradeTo: fixturePin("latest", "eve"),
+    justBash: fixturePin("latest", "just-bash"),
     world: "workspace",
     model: undefined,
     sleepAfter: "90s",
@@ -313,7 +314,8 @@ async function createProject() {
     writeFileSync(join(project, "pnpm-workspace.yaml"), readFileSync(join(repoRoot, "validation/eve-compat/floor/pnpm-workspace.yaml"), "utf8") + "minimumReleaseAge: 0\n");
   }
   await runOrThrow("npm pkg set", "npm", ["pkg", "set", ...sets], { cwd: project });
-  await install("just-bash", worldTarball?.hostUrl ?? WORLD + "@" + options.world);
+  // The version the gate tests, not the newest release on npm.
+  await install("just-bash@" + options.justBash, worldTarball?.hostUrl ?? WORLD + "@" + options.world);
   writeFileSync(join(project, "agent/sandbox.ts"), [
     "import { defineSandbox } from 'eve/sandbox';",
     "import { JustBashSandbox } from 'eve/sandbox/just-bash';",
@@ -390,7 +392,9 @@ async function createProject() {
   const eve = installedVersion("eve");
   if (eve !== options.eve) throw new Error("Expected Eve " + options.eve + " but found " + eve + " installed.");
   summary.world = installedVersion(WORLD);
-  return "Eve " + eve + ", Cloudflare World " + summary.world + " from " + (worldTarball === undefined ? "npm" : "this workspace, pnpm project") + ", just-bash " + installedVersion("just-bash");
+  const justBash = installedVersion("just-bash");
+  if (justBash !== options.justBash) throw new Error("Expected just-bash " + options.justBash + " but found " + justBash + " installed.");
+  return "Eve " + eve + ", Cloudflare World " + summary.world + " from " + (worldTarball === undefined ? "npm" : "this workspace, pnpm project") + ", just-bash " + justBash;
 }
 
 async function upgradeEve() {

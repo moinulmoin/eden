@@ -42,6 +42,7 @@ fixture.
 | A failure or warning code, or its remediation | Its entry in `docs/troubleshooting.md`; `skills/eden/SKILL.md` if agents hit it often |
 | A command, flag, environment variable, or JSON output field | `docs/reference.md`, `skills/eden/SKILL.md`, and the help text in `packages/cli/src/eve.ts` |
 | The supported Eve or World versions | The table in `docs/eve-compatibility.md`, the fixtures in `validation/eve-compat/`, the `EVE_VERSION_UNSUPPORTED` and `EVE_WORLD_PAIRING` checks, the README's fresh-project steps, and the versions named in `docs/validation.md`, `docs/deploy.md`, and `docs/troubleshooting.md` |
+| The `just-bash` version the latest fixture pins | The README's fresh-project steps, the install line in `skills/eden/SKILL.md`, and the versions named in `docs/eve-compatibility.md` and `docs/validation.md` |
 | Deploy, update, destroy, runtime, or World behavior | Run the live check on Cloudflare before release (`pnpm run check:live`, see `docs/validation.md`); update `docs/how-it-works.md` |
 | Anything about secrets, auth, or what Eden can change | `docs/security.md` |
 | Anything a user can notice | `CHANGELOG.md` |

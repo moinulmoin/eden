@@ -8,7 +8,7 @@ This is the maintainer runbook. First-time users should start with
 
 The gate tests two frozen fixtures: `validation/eve-compat/floor/` pins Eve
 0.91.0 and `@workflow/world-postgres` 5.0.5; `validation/eve-compat/latest/`
-pins Eve 1.10.0, Postgres World 5.5.3, and just-bash 3.6.2. Renovate updates
+pins Eve 1.10.0, Postgres World 5.5.3, and just-bash 3.6.4. Renovate updates
 only the latest fixture's exact pins, in separate pull requests without
 automerge, once a release is one day old; the floor stays frozen.
 
@@ -221,11 +221,12 @@ What it does, in order:
 
 1. Builds the local CLI.
 2. Makes a fresh project with `npx eve@<version> init` and the steps from
-   `eden skill`: `just-bash`, the sandbox module, a bearer-token authenticator, and
-   the Cloudflare World. The World is packed from `packages/world-cloudflare`
-   and served over local HTTP until the run ends, as in the gate's Eden leg,
-   so the run checks the World in this checkout, published or not. This
-   makes the project a pnpm project; see Safety below.
+   `eden skill`: `just-bash` at the latest fixture's version, the sandbox
+   module, a bearer-token authenticator, and the Cloudflare World. The World
+   is packed from `packages/world-cloudflare` and served over local HTTP
+   until the run ends, as in the gate's Eden leg, so the run checks the World
+   in this checkout, published or not. This makes the project a pnpm project;
+   see Safety below.
 3. Runs `eden preflight`, then `eden deploy`, and waits for health. This
    first deploy is interrupted on purpose. A local proxy in front of
    `cf deploy` refuses the read of the Worker version it just uploaded, so
@@ -290,6 +291,9 @@ Defaults and options:
 | `--skip-sleep` | off | Skip step 9 and leave `EDEN_EVE_CONTAINER_SLEEP_AFTER` unchanged (1 hour if unset) |
 | `--keep-work` | off | Keep the temporary project folder; the target is still destroyed |
 | `--help`, `-h` | off | Print help |
+
+The run takes its Eve versions and its `just-bash` version from the
+compatibility fixtures, so it runs the versions the gate tests.
 
 Safety:
 

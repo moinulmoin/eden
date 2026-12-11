@@ -23,6 +23,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Changed
 
+- Test `just-bash` `3.6.4` with Eve `1.10.0`. The `eden skill` setup and the
+  Cloudflare live check now install that version instead of the newest
+  release on npm.
 - The internal AWS provider can reconcile proved interrupted deployments
   and destroys without replaying writes, and can deploy a new instance of
   a destroyed target without reusing retained resources.
