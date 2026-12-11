@@ -550,6 +550,8 @@ about 8 minutes". See
 ### Docker Linux sandbox build contract (internal)
 
 The Docker Linux sandbox is in development and is not available in a released Eden yet.
+Its internal compiled-root canary resolves an omitted sandbox export name
+as `default`, matching Eve's compiler and runtime.
 
 The internal Docker build path checks Eve 1.7.0 and Postgres World 5.5.2
 against their installed packages. It checks the sandbox provider's exact
@@ -786,6 +788,96 @@ again with a newly pinned instance. The new instance has a distinct log
 group, ECS cluster, service and task families. The former log group and
 file system are retained, not adopted by the new stack. Destroy checks
 the retained log group's identity, not its current log retention setting.
+
+The internal transaction uses a separate version 2 deployment record. It
+does not mount the JustBash sessions volume. Eve joins the app bridge and
+an internal control bridge. Only the broker joins control with Eve. The
+broker owns the ledger and the daemon socket. HTTPS modes add a separate
+egress bridge, proxy and IPC volume; `none` creates none of those three.
+Helpers and workers use the daemon's architecture. The existing Eve image
+remains Linux/amd64, including on an arm64 engine with emulation.
+
+The immutable build materializes the compiler-selected root sandbox
+binding. A disposable production runtime dry-loads that binding without
+opening a sandbox or reaching the real database. After migration, the
+same helper runs inside the exact serving Eve container. It uses two
+authorized identities to check files, commands, session ownership and
+network isolation. Live positive controls surround the raw-network
+refusals. Both canaries must end, with independent worker and workspace
+absence checks, before `CURRENT` can change. Only hashes and fixed
+verdicts enter deployment evidence.
+
+An update keeps the instance, origin, database, app/control bridges,
+ledger and non-canary workspaces. It stages images and checks capacity,
+source, env and database access before fencing the predecessor. It then
+disables restart, stops old writers, captures the ledger and retires the
+old IPC birth. A replacement uses a fresh bearer and, for HTTPS, a fresh
+IPC volume. It reconciles while fenced before migration and canaries.
+Broker startup has one ten-second deadline, including the first status
+call and its Docker inspections. Only an absent listener is retried.
+An answered broker failure ends the wait.
+Admission opens only after the new `CURRENT` is proved. A cleanup failure
+after that point retains the deployed result and reports failure.
+If the pointer mutation may have succeeded but history cannot be read
+back, or the directory sync after the rename fails, Eden preserves the
+fenced candidate unchanged and returns `DEPLOY_INDETERMINATE`. A visible
+`CURRENT` is not proof of a durable one, so nothing is admitted. It does
+not stop a possibly promoted service. A reservation that cannot be released
+at that point keeps the same result and names both recovery actions.
+
+A refusal before predecessor quiescence leaves the previous service and
+`CURRENT` unchanged. Once quiescence begins, Eden never restarts the old
+service automatically; migration may already have advanced the schema.
+An uncertain create is not adopted, and an uncertain operation is not
+replayed. A later command either proves a safe result from exact receipts
+or refuses with the next action. Locks and reservations are never stolen.
+Internal preflight uses the same project lock. Later commands check its
+preparation journals too. Exact scratch-helper and volume receipts let
+destroy remove interrupted capacity probes; an unreceipted birth still
+refuses instead of being adopted.
+
+Internal destroy needs no env file, source build or database access. It
+stops restart-disabled writers, reads the ledger through an exact
+socket-free read-only helper, and seals a private complete snapshot and
+finite removal inventory. Each worker, workspace and fixed object needs
+its own absence proof. The helper is removed before deletion; the ledger
+is last. Only then can destroy clear the matching `CURRENT`. Tombstones
+are retained for the entire lifetime of an attachable ledger; there is no
+age- or count-based collection. Sealed session rows are validated against
+the egress of the generation whose ledger the inventory reads, so a history
+that mixes modes across destroyed and fresh instances is never read through
+its oldest record.
+The JSON writer and reader share a 1 MiB evidence bound. Destroy reserves
+room for the entire finite removal set before stopping writers. An update
+first checks that the history it would leave still fits that bound, and
+refuses before writing anything when it does not. A capacity refusal leaves
+the serving target and journal unchanged. This bound does not limit the
+streamed tombstone snapshot.
+Repeating destroy proves the target absent again and retires any remaining
+receipted images. Shared or disputed images stay in `retainedImages`.
+After exact target absence, a retry may clear only the original matching
+local pointer. It does not replay Docker execution. A completed destroy
+tail is sealed from its own snapshot, receipts and fresh absence checks;
+it never borrows resources or clears `CURRENT` from a later instance.
+Before accepting an earlier pointer-clear proof, the retry checks its
+original pointer, inventory digest and intent, then synchronizes the proof
+file and its directory. A failed final pointer read after a clear returns
+`DEPLOY_INDETERMINATE`.
+A partial fresh instance that never created a ledger can remove its
+receipted fixed resources after proving its planned ledger absent. A
+historical instance's ledger receipt is not authority for that cleanup.
+
+Only the repository validation driver supplies the internal policy. From
+the Eden checkout, build it first, then use the interrupted target's
+original project, environment and name:
+
+```sh
+pnpm run build
+node validation/docker-sandbox/transaction-driver.mjs destroy --project <original-project> --environment <original-environment> --name <original-name>
+```
+
+Resolve any exact lock, reservation or ownership dispute first. This is
+not a public sandbox flag or a released provider selection path.
 
 ## Limits
 

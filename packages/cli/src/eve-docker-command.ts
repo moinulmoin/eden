@@ -14,6 +14,7 @@ import {
 import { allChecksClear, check, safeText } from "./eve-checks.js";
 import type { EvePreflightCandidate, EvePreflightCheck, EvePreflightWarning } from "./eve-control-plane.js";
 import { DOCKER_IMAGE_ID, directPostgresUrl, dockerFailure, unproven } from "./eve-docker-engine.js";
+import type { EveSandboxBuildPolicy } from "./eve-docker-sandbox-build.js";
 import { allocateEveDockerLoopbackPort, verifyEveDockerPostgres, withEveDockerPostgresProbe } from "./eve-docker-postgres.js";
 import { dockerProvider, dockerRunFailure, type DockerCandidateResult, type DockerDestroyResult } from "./eve-docker-provider.js";
 import { dockerGenerationWriter, dockerLayout, dockerProjectId, nonce, verifyDockerLayout, writeDockerMutationIntent } from "./eve-docker-state.js";
@@ -27,7 +28,7 @@ import { deriveEveTargetName, type EveCliCommand, type EveCliError, type EveCliE
 
 const OPTIONS = { runtimeConfigLoader: (path: string, cwd: string) => readEveRuntimeConfig(path, { cwd }) };
 
-async function dockerRequest(invocation: EveCliInvocation, cwd: string): Promise<EveCliExecutionRequest> {
+export async function dockerRequest(invocation: EveCliInvocation, cwd: string): Promise<EveCliExecutionRequest> {
   const lexical = resolve(cwd, invocation.projectRoot);
   const details = await lstat(lexical).catch(() => undefined);
   const projectRoot = await realpath(lexical).catch(() => undefined);
@@ -89,7 +90,12 @@ export async function runEveDockerCommand(
   cwd: string,
   stdout: (line: string) => void,
   stderr: (line: string) => void,
+  options?: { readonly sandboxPolicy: EveSandboxBuildPolicy },
 ): Promise<{ error: EveCliError | undefined; resolved: { eveVersion?: string; world?: string } }> {
+  if (options !== undefined) {
+    const { runEveDockerSandboxCommand } = await import("./eve-docker-sandbox-command.js");
+    return runEveDockerSandboxCommand(invocation, cwd, stdout, stderr, options.sandboxPolicy);
+  }
   const { command, json } = invocation;
   let request: EveCliExecutionRequest | undefined;
   let lock: EveTargetLock | undefined;

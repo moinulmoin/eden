@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readFile,
   readdir,
+  realpath,
   rm,
   symlink,
   writeFile,
@@ -29,6 +30,7 @@ import {
   type EveRuntimeImageRequest,
 } from "../src/eve-runtime-image.js";
 import type { EveRuntimeInjection } from "../src/eve-runtime-config.js";
+import { writeCanaryMetadata } from "./eve-docker-sandbox-canary-fixture.js";
 
 const roots: string[] = [];
 
@@ -233,6 +235,8 @@ async function writeFakeDocker(root: string, options: {
   readonly suppressImageIdentity?: boolean;
   readonly healthReady?: boolean;
   readonly captureContextFile?: string;
+  readonly containerId?: string;
+  readonly changeContextFile?: string;
 } = {}): Promise<{ readonly command: string; readonly log: string }> {
   const command = join(root, "fake-docker.cjs");
   const log = join(root, "docker-args.jsonl");
@@ -246,6 +250,7 @@ const args = process.argv.slice(2);
 const log = ${JSON.stringify(log)};
 fs.appendFileSync(log, JSON.stringify(args) + "\\n");
 const imageId = ${JSON.stringify(imageId)};
+const containerId = ${JSON.stringify(options.containerId ?? "boot-container-1")};
 const suppressImageIdentity = ${JSON.stringify(options.suppressImageIdentity ?? false)};
 const removedImage = ${JSON.stringify(`${log}.image-removed`)};
 const removedContainer = ${JSON.stringify(`${log}.container-removed`)};
@@ -257,6 +262,8 @@ if (args[0] === "version") {
   if (captureContextFile !== null) {
     fs.copyFileSync(path.join(args.at(-1), captureContextFile), log + ".context-file");
   }
+  const changeContextFile = ${JSON.stringify(options.changeContextFile ?? null)};
+  if (changeContextFile !== null) fs.appendFileSync(path.join(args.at(-1), changeContextFile), "\\n");
   if (!suppressImageIdentity && iidfile !== undefined) {
     fs.writeFileSync(iidfile, imageId + "\\n");
   }
@@ -284,7 +291,7 @@ if (args[0] === "version") {
 } else if (args[0] === "image" && args[1] === "rm") {
   fs.writeFileSync(removedImage, "removed\\n");
 } else if (args[0] === "create") {
-  process.stdout.write("boot-container-1\\n");
+  process.stdout.write(containerId + "\\n");
 } else if (args[0] === "port") {
   process.stdout.write("127.0.0.1:49321\\n");
 } else if (args[0] === "inspect") {
@@ -302,7 +309,7 @@ if (args[0] === "version") {
   } else if (format.includes(".Config.Labels")) {
     process.stdout.write("generation-one\\n");
   } else {
-    process.stdout.write("boot-container-1\\n");
+    process.stdout.write(containerId + "\\n");
   }
 } else if (args[0] === "top") {
   process.stdout.write("PID COMMAND\\n1 ./node_modules/.bin/eve start --host 0.0.0.0 --port 8080\\n");
@@ -314,11 +321,11 @@ if (args[0] === "version") {
   const destination = args[2];
   if (destination !== undefined) fs.mkdirSync(destination, { recursive: true });
 } else if (args[0] === "stop") {
-  process.stdout.write("boot-container-1\\n");
+  process.stdout.write(containerId + "\\n");
 } else if (args[0] === "rm") {
   fs.writeFileSync(removedContainer, "removed\\n");
 } else if (args[0] === "container" && args[1] === "inspect") {
-  if (!fs.existsSync(removedContainer)) process.stdout.write("boot-container-1\\n");
+  if (!fs.existsSync(removedContainer)) process.stdout.write(containerId + "\\n");
   else {
     process.stderr.write("No such object: container\\n");
     process.exitCode = 1;
@@ -892,6 +899,80 @@ describe("Eve runtime image boundary", () => {
           error: { remediation: expect.any(String) },
         });
         await expect(readFile(fakeDocker.log)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    },
+  );
+
+  test.each(["unchanged", "snapshot-source", "context-source"] as const)(
+    "assembles the compiled canary only with its captured authored source (%s)", async (mode) => {
+      const root = await realpath(await createRoot("eden-eve-runtime-compiled-canary-"));
+      const snapshotRoot = join(root, "generation/container/snapshot");
+      const sourcePath = "agent/compiler-selected.ts";
+      const source = 'export const environment = {};\nexport default {};\n';
+      const key = "a".repeat(64);
+      const descriptorPath = `.eve/sandbox-cache/eden-docker/templates/${key}/descriptor.json`;
+      const descriptor = JSON.stringify({ provider: "eden-docker", version: 1, templateKey: key, egress: "none", seeds: [] });
+      const sha256 = createHash("sha256").update(descriptor).digest("hex");
+      const byteLength = Buffer.byteLength(descriptor);
+      const compile = ".output/.eve/compile";
+      const files = {
+        [sourcePath]: source,
+        [descriptorPath]: descriptor,
+        [`${compile}/compiled-agent-manifest.json`]: JSON.stringify({
+          appRoot: "/workspace", version: 57,
+          bindings: { captured: { backing: { kind: "filesystem", sourcePath: `/workspace/${sourcePath}` } } },
+          sandbox: {
+            sourceId: "captured", providerName: "eden-docker", environmentExportName: "environment",
+            revisionHash: createHash("sha256").update("sandbox-source\0").update(source).digest("hex"),
+          },
+        }),
+        [`${compile}/sandbox-prepared-artifacts.json`]: JSON.stringify({
+          kind: "eve-sandbox-prepared-artifacts", version: 2,
+          entries: [{ nodeId: "__root__", providerName: "eden-docker", artifact: JSON.parse(descriptor) }],
+        }),
+      };
+      for (const [path, bytes] of Object.entries(files)) {
+        await mkdir(dirname(join(snapshotRoot, path)), { recursive: true });
+        await writeFile(join(snapshotRoot, path), bytes);
+      }
+      const canary = await writeCanaryMetadata(snapshotRoot, { egress: "none", providerVersion: "0.17.1" });
+      const candidate: EveRuntimeImageRequest["candidate"] = {
+        ...await writeCandidate(root, {}, { sandboxCache: false }),
+        dockerSandbox: { provider: "eden-docker", protocol: 1, egress: "none", templateKeys: [key], canary },
+        sandboxCache: {
+          present: true, root: ".eve/sandbox-cache", fileCount: 1, totalBytes: byteLength,
+          outputDigest: createHash("sha256").update(`${JSON.stringify([{ relativePath: descriptorPath, sha256, byteLength }])}\n`).digest("hex"),
+        },
+      };
+      if (mode === "snapshot-source") await writeFile(join(snapshotRoot, sourcePath), `${source}\n`);
+      const fakeDocker = await writeFakeDocker(root, {
+        containerId: "c".repeat(64), captureContextFile: sourcePath,
+        ...(mode === "context-source" ? { changeContextFile: sourcePath } : {}),
+      });
+      const result = await buildEveRuntimeImage({
+        candidate, target: "docker",
+        nodeImage: { reference: "node:24.17.0-bookworm-slim", digest: `sha256:${"0".repeat(64)}` },
+        dockerCommand: fakeDocker.command, retainImage: false,
+        sandboxCanaryExec: async () => ({
+          stdout: '{"version":1,"ok":true,"code":"EVE_DOCKER_SANDBOX_CANARY_READY","stage":"complete","cleanup":"not-opened"}\n',
+          exitCode: 0,
+        }),
+        fetchHealth: async () => Response.json({ status: "ready" }),
+        hostRequirements: {
+          architecture: "linux/amd64", world: "supported", sandbox: "supported", privileged: false,
+          devices: "none", kernel: "supported", network: "supported", durableLocalFilesystem: false,
+        },
+      });
+      if (mode === "unchanged") {
+        expect(result).toMatchObject({ status: "ready", deployable: true, returnCode: "EVE_PACKAGE_READY" });
+        expect(await readFile(`${fakeDocker.log}.context-file`, "utf8")).toBe(source);
+        expect(await readFile(result.image!.dockerfilePath, "utf8")).toContain('COPY --from=candidate ["/candidate/agent","/workspace/agent"]');
+      } else {
+        expect(result).toMatchObject({
+          deployable: false, image: null, returnCode: "EVE_DOCKER_SANDBOX_POLICY", error: { remediation: expect.any(String) },
+        });
+        if (mode === "snapshot-source") await expect(readFile(fakeDocker.log)).rejects.toMatchObject({ code: "ENOENT" });
+        else expect(await readFile(`${fakeDocker.log}.context-file`, "utf8")).toBe(source);
       }
     },
   );

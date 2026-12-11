@@ -28,6 +28,13 @@ const DOCKER_REMEDIATIONS: Readonly<Record<string, string>> = {
   EVE_DOCKER_PORT_UNAVAILABLE: "Free the recorded loopback port and retry; Eden won't change the origin.",
   EVE_DOCKER_OWNERSHIP_UNPROVEN: "Preserve the local evidence and inspect the exact Docker resources before retrying.",
   EVE_DOCKER_IMAGES_RETAINED: "Inspect the listed image IDs and remove them only if they are no longer needed.",
+  EVE_DOCKER_SANDBOX_SWITCH: "Use a fresh --name and a dedicated Postgres database; live sandbox or egress changes are not supported.",
+  EVE_DOCKER_SANDBOX_POLICY: "Restore the supported literal sandbox module, exact provider pin, Eve 1.7.0 and Postgres World 5.5.2, then rerun the internal preflight.",
+  EVE_DOCKER_SANDBOX_PROBE: "Restore the exact broker and compiled sandbox image. Resolve the retained transaction evidence, then rerun the internal deploy or exact destroy.",
+  EVE_DOCKER_SANDBOX_ISOLATION: "Correct the recorded topology and engine, then rerun the isolation proof. Use a fresh target if changing egress.",
+  EVE_DOCKER_SANDBOX_LIMIT: "End unused sessions or reduce sandbox work, then rerun the internal deploy.",
+  EVE_DOCKER_SANDBOX_DISK: "Free storage on the selected Docker engine, then rerun the internal preflight.",
+  EVE_DOCKER_SANDBOX_NO_QUOTA: "Use a dedicated capacity-limited Docker disk when exhaustion must be bounded; low-water checks are not disk quotas.",
   EVE_EXECUTION_FAILED: "Run eden preflight --target docker with the same selectors and resolve any failed checks before retrying.",
   EVE_PREFLIGHT_FAILED: "Fix each failed check using its remediation, then rerun eden preflight --target docker with the same selectors.",
 };
@@ -55,11 +62,13 @@ async function command(
   socket: string | undefined,
   args: readonly string[],
   values?: Readonly<Record<string, string>>,
+  signal?: AbortSignal,
 ): Promise<string> {
   const result = await exec("docker", [...(socket === undefined ? [] : ["--host", socket]), ...args], {
     cwd,
     env: { ...values, ...clientEnv(socket !== undefined) },
     timeout: 60_000,
+    signal,
     maxBuffer: 4 * 1024 * 1024,
   });
   return result.stdout.trim();
@@ -71,8 +80,8 @@ function commandError(error: unknown): string {
     : "";
 }
 
-async function engineInfo(cwd: string, socket: string): Promise<string> {
-  const value = await command(cwd, socket, ["info", "--format", "{{.OSType}} {{.ID}} {{.ServerVersion}}"]).catch(() => "");
+async function engineInfo(cwd: string, socket: string, signal?: AbortSignal): Promise<string> {
+  const value = await command(cwd, socket, ["info", "--format", "{{.OSType}} {{.ID}} {{.ServerVersion}}"], undefined, signal).catch(() => "");
   const details = /^linux ([a-zA-Z0-9:_-]{8,128}) ([^\s]+)$/u.exec(value);
   const id = details?.[1];
   const version = details?.[2];
@@ -90,10 +99,10 @@ async function engineInfo(cwd: string, socket: string): Promise<string> {
 export interface DockerEngine {
   readonly socket: string;
   readonly id: string;
-  assertPinned(): Promise<void>;
-  read(args: readonly string[]): Promise<string>;
+  assertPinned(signal?: AbortSignal): Promise<void>;
+  read(args: readonly string[], signal?: AbortSignal): Promise<string>;
   mutate(args: readonly string[], values?: Readonly<Record<string, string>>): Promise<string>;
-  inspect<T>(kind: "container" | "network" | "volume" | "image", identifier: string, fields: readonly string[]): Promise<T | undefined>;
+  inspect<T>(kind: "container" | "network" | "volume" | "image", identifier: string, fields: readonly string[], signal?: AbortSignal): Promise<T | undefined>;
 }
 
 export async function selectDockerEngine(cwd: string): Promise<DockerEngine> {
@@ -114,8 +123,8 @@ export async function selectDockerEngine(cwd: string): Promise<DockerEngine> {
     throw dockerFailure("EVE_DOCKER_DAEMON_UNAVAILABLE", "The selected Docker context is not an accessible local Unix socket.");
   }
   const id = await engineInfo(cwd, socket);
-  const assertPinned = async () => {
-    if (await engineInfo(cwd, socket) !== id) {
+  const assertPinned = async (signal?: AbortSignal) => {
+    if (await engineInfo(cwd, socket, signal) !== id) {
       throw dockerFailure("EVE_DOCKER_ENGINE_MISMATCH", "The selected socket no longer identifies the pinned Docker engine.");
     }
   };
@@ -123,9 +132,9 @@ export async function selectDockerEngine(cwd: string): Promise<DockerEngine> {
     socket,
     id,
     assertPinned,
-    async read(args) {
+    async read(args, signal) {
       try {
-        return await command(cwd, socket, args);
+        return await command(cwd, socket, args, undefined, signal);
       } catch {
         throw dockerFailure("DEPLOY_INDETERMINATE", "Docker did not return a complete resource inventory.");
       }
@@ -147,14 +156,14 @@ export async function selectDockerEngine(cwd: string): Promise<DockerEngine> {
         throw dockerFailure("DEPLOY_INDETERMINATE", "Docker did not confirm the exact requested mutation.");
       }
     },
-    async inspect<T>(kind: "container" | "network" | "volume" | "image", identifier: string, fields: readonly string[]): Promise<T | undefined> {
+    async inspect<T>(kind: "container" | "network" | "volume" | "image", identifier: string, fields: readonly string[], signal?: AbortSignal): Promise<T | undefined> {
       const format = `[${fields.map((field) => `{{json .${field}}}`).join(",")}]`;
       let text: string;
       try {
-        text = await command(cwd, socket, [kind, "inspect", "--format", format, identifier]);
+        text = await command(cwd, socket, [kind, "inspect", "--format", format, identifier], undefined, signal);
       } catch (error: unknown) {
         if (dockerInspectAbsent(error, kind, identifier)) {
-          await assertPinned();
+          await assertPinned(signal);
           return undefined;
         }
         throw dockerFailure("DEPLOY_INDETERMINATE", "Docker did not prove the identity or absence of an exact resource.");

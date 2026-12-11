@@ -7,6 +7,9 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { buildEveProjectSnapshot, type EveProjectSnapshotOptions } from "../src/eve-packaging.js";
 import { runEdenCli } from "../src/index.js";
+import { revalidateEveRuntimeCandidate } from "../src/eve-runtime-image.js";
+import { DOCKER_SANDBOX_CANARY_METADATA } from "../src/eve-docker-sandbox-canary.js";
+import { writeCanaryMetadata } from "./eve-docker-sandbox-canary-fixture.js";
 
 const PACKAGE = "@moinulmoin/eden-sandbox-docker";
 const VERSION = "0.17.1";
@@ -22,8 +25,25 @@ const ARTIFACT = ".output/.eve/compile/sandbox-prepared-artifacts.json";
 const MANIFEST = ".output/.eve/compile/compiled-agent-manifest.json";
 const INTEGRITY = `sha512-${Buffer.alloc(64).toString("base64")}`;
 const roots: string[] = [];
+const beforeStat = vi.hoisted(() => new Map<string, () => Promise<void>>());
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    lstat: new Proxy(fs.lstat, {
+      async apply(stat, receiver, args) {
+        const fault = beforeStat.get(String(args[0]));
+        beforeStat.delete(String(args[0]));
+        await fault?.();
+        return Reflect.apply(stat, receiver, args);
+      },
+    }),
+  };
+});
 
 afterEach(async () => {
+  beforeStat.clear();
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 
@@ -139,6 +159,45 @@ describe("Eve Docker Linux sandbox packaging", () => {
     } });
     const captured = await readFile(join(result.candidate!.snapshotRoot, TEMPLATE, "descriptor.json"), "utf8");
     expect(JSON.parse(captured)).toEqual(descriptor());
+  });
+
+  test("counts a materialized canary descriptor once and carries its exact bytes into runtime validation", async () => {
+    const result = await buildEveProjectSnapshot({
+      ...await setup(), sandboxPolicy: POLICY,
+      builder: builder(async (root) => { await writeCanaryMetadata(root, { providerVersion: VERSION, egress: "registries" }); }),
+    });
+    expect(result).toMatchObject({ deployable: true, candidate: { dockerSandbox: { canary: { metadata: { nodeId: "__root__" } } } } });
+    const candidate = result.candidate!;
+    const bytes = await readFile(join(candidate.snapshotRoot, TEMPLATE, "descriptor.json"));
+    const files = [{
+      relativePath: `${TEMPLATE}/descriptor.json`, sha256: createHash("sha256").update(bytes).digest("hex"), byteLength: bytes.length,
+    }];
+    expect(candidate.sandboxCache).toEqual({
+      present: true, root: ".eve/sandbox-cache", fileCount: 1, totalBytes: bytes.length,
+      outputDigest: createHash("sha256").update(`${JSON.stringify(files)}\n`).digest("hex"),
+    });
+    await expect(revalidateEveRuntimeCandidate(candidate)).resolves.toMatchObject({
+      sandboxTemplate: { root: "/workspace/.eve/sandbox-cache" },
+    });
+  });
+
+  test.each(["size", "digest"] as const)("refuses a descriptor whose %s changes between template and canary capture", async (change) => {
+    const result = await buildEveProjectSnapshot({
+      ...await setup(), sandboxPolicy: POLICY,
+      builder: builder(async (root) => {
+        await writeCanaryMetadata(root, { providerVersion: VERSION, egress: "registries" });
+        beforeStat.set(join(root, DOCKER_SANDBOX_CANARY_METADATA), async () => {
+          const path = join(root, TEMPLATE, "descriptor.json");
+          const bytes = await readFile(path, "utf8");
+          await writeFile(path, change === "size" ? `${bytes}\n` : bytes.replace('"provider":"eden-docker","version":1', '"version":1,"provider":"eden-docker"'));
+          await writeCanaryMetadata(root, { providerVersion: VERSION, egress: "registries" });
+        });
+      }),
+    });
+    expect(result).toMatchObject({
+      deployable: false, candidate: null, returnCode: "EVE_DOCKER_SANDBOX_POLICY",
+      error: { remediation: expect.stringContaining("rerun the internal Docker snapshot build") },
+    });
   });
 
   test.each([undefined, { target: "docker" }, { ...POLICY, target: "cloudflare" }] as const)(

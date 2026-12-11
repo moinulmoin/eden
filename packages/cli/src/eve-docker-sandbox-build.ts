@@ -3,6 +3,7 @@ import { lstat, readdir, realpath } from "node:fs/promises";
 import { join, posix, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { EveCliTarget } from "./eve.js";
+import { DOCKER_SANDBOX_CANARY_METADATA, readDockerSandboxCanaryBuild, type DockerSandboxCanaryBuild } from "./eve-docker-sandbox-canary.js";
 
 export const DOCKER_SANDBOX_PACKAGE = "@moinulmoin/eden-sandbox-docker";
 export const DOCKER_SANDBOX_POLICY_CODE = "EVE_DOCKER_SANDBOX_POLICY";
@@ -34,6 +35,7 @@ export type DockerSandboxBuild = {
   readonly protocol: 1;
   readonly egress: Egress;
   readonly templateKeys: readonly string[];
+  readonly canary?: DockerSandboxCanaryBuild;
 };
 
 type Reader = (path: string, maxBytes: number) => Promise<Buffer>;
@@ -256,7 +258,11 @@ export async function verifyDockerSandboxBuild(
         refuse("The cached Docker Linux sandbox descriptor does not match the compiled Eve artifact.");
       }
     }
-    return { provider: PROVIDER, protocol: 1, egress: selection.egress, templateKeys };
+    const canary = await lstat(join(root, DOCKER_SANDBOX_CANARY_METADATA)).then(
+      () => readDockerSandboxCanaryBuild(root, selection, read),
+      (error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; return undefined; },
+    );
+    return { provider: PROVIDER, protocol: 1, egress: selection.egress, templateKeys, ...(canary === undefined ? {} : { canary }) };
   } catch (error: unknown) {
     if (error instanceof DockerSandboxPolicyError) throw error;
     refuse("The Docker Linux sandbox build evidence could not be read as regular files inside the immutable snapshot.");

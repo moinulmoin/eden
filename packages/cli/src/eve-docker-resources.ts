@@ -415,7 +415,7 @@ export interface DockerRetainedImage {
   readonly reason: "shared" | "in-use" | "ownership-unproven" | "removal-unverified";
 }
 
-export async function retireDockerImage(engine: DockerEngine, record: DockerRecord, remove = true): Promise<DockerRetainedImage | undefined> {
+export async function retireDockerImage(engine: DockerEngine, record: { readonly intent: Pick<DockerIntent, "imageId" | "generationId"> }, remove = true): Promise<DockerRetainedImage | undefined> {
   const { imageId, generationId } = record.intent;
   const inspect = () => engine.inspect<[string, Labels | null, string[] | null, string[] | null]>(
     "image", imageId, ["Id", "Config.Labels", "RepoTags", "RepoDigests"],

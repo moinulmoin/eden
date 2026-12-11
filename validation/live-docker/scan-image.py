@@ -4,7 +4,7 @@ import tarfile
 
 
 with open(sys.argv[1], "rb") as file:
-    needles = file.read().splitlines()
+    needles = file.read().removesuffix(b"\n").split(b"\n")
 overlap = max(map(len, needles)) - 1
 found = False
 

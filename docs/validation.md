@@ -200,6 +200,63 @@ cleanup after ending or killing a waiting worker.
 The separate `sandbox-measure` suite uses a temporary direct bridge for
 tool timings. It does not prove proxy policy.
 
+The internal transaction proof uses `sandbox-transaction` in the same
+workflow, with the exact commit SHA as `ref`. It runs lifecycle and
+deploy/update/destroy crash lanes on disposable Linux amd64 and arm64
+runners with Engine 28 and cgroup v2. Native helper images use the runner's
+architecture. The existing amd64 Eve image uses pinned emulation on arm64.
+The workflow accepts only a full 40-character SHA and selects it once
+before expanding the matrix.
+The fixture resolves exact platform manifests from the pinned Node index.
+It pulls and verifies amd64 before its emulation control, then pulls and
+verifies the separate native helper manifest on arm64.
+Only a sanitized summary is retained. Failures retain stable CLI codes,
+failed check IDs and fixed child-operation diagnostics, not raw child
+arguments or output.
+Worker failures name the failed turn or raw-network check. Raw-network
+checks retain only a fixed check name, pass/fail and an exit code.
+Loopback controls and each external connection attempt are separate.
+Only `ENETUNREACH` and `EHOSTUNREACH` pass a raw-network negative;
+connection refusal, other errors and timeouts still fail.
+The loopback connect control sends no payload before the client closes.
+The turn reader follows Eve's stream contract: it counts the stored
+lines it consumed, reconnects with `startIndex` at that count after each
+`stream.lease-ended` record, and reads interleaved `progress` lines, so a
+turn that outlives the 60-second lease still settles within the same turn
+timeout. A stream that ends without a settled turn fails with a fixed
+`turn-stream-*` check and records whether the delivery's `turn.started`
+was seen; one that closes first also names which fixed fact type came
+last. After the engine restart the proof reconciles and admits the
+broker, then sends the marker turn as a plain message, with no prewarm,
+with a 300-second budget within what Eve's own spawn call allows. If
+that turn times out, the proof also records fixed
+`stall-*` categories: broker admission open or not, reconciled or not,
+active command count zero or not, exactly one running session worker or
+not, and the service container running or not. They retain no epoch,
+count or status value.
+Workspace snapshots use the pinned native Node reader, not a candidate
+worker image that may have been retired.
+File-checkpoint IDs replace per-run 32- and 64-character hex identities
+with a fixed name. Before/after faults still select each occurrence by
+its ordinal. Missing reader images have a fixed `image-not-found`
+child-failure reason without retaining the image reference.
+Build failures also retain fixed failing-step and cause categories, plus
+a fixed canary verdict when one was emitted. Earlier cached steps do not
+decide the failing-step category.
+Postgres readiness uses an authenticated TCP query against the final
+server. Writer observations surround each invocation, rerun and lifecycle
+mutation. Successful destroy reruns independently prove `CURRENT` and
+target inventories absent before cleanup. An unreadable trace fails the
+audit instead of becoming an empty trace.
+
+The proof stages the exact packed CLI and unpublished provider in a
+private offline npm cache. The project still uses the exact public
+registry-shaped provider pin and unchanged frozen installs. It exercises
+the internal policy argument; it does not enable a public selector.
+Staging primes the global npm bootstrap and verifies a fresh global
+installation offline before the image builds.
+Do not run this fault harness against the shared Mac engine.
+
 ## Live check on Cloudflare
 
 Run this before a release that changes deploy, update, destroy, runtime, or

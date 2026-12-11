@@ -16,6 +16,11 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - Use the packed relay for broker-created workers in HTTPS modes. Workers
   retry relay startup refusals and keep their workspace if the proxy stays
   unavailable. The `none` mode still has no relay or network route.
+- Add an internal sandbox deployment transaction and a canary loaded from
+  Eve's compiled root binding. Updates retain workspaces, the database and
+  origin. Exact receipts fence interrupted work; offline destroy removes
+  the ledger last. Public CLI selection is still disabled.
+
 - Add a dispatch-only AWS Emulator check for the internal AWS provider. It
   runs the identity pin, network reads, names-free inspection, deploy up to
   the connectivity job, and destroy against a pinned AWS Emulator in Docker,
@@ -62,6 +67,26 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- Name failed worker and raw-network checks in the internal transaction
+  proof without retaining worker output or private target details.
+- Keep the proof's loopback control payload-free, use an independent
+  workspace reader, and keep crash checkpoint names stable across runs.
+- Follow Eve's session-stream lease in the internal proof so a turn that
+  outlives the 60-second lease still settles instead of failing as an
+  unexplained stream close.
+- Bound the replacement broker's first status call and all its Docker
+  inspections by the ten-second startup deadline. Retry only an absent
+  listener, never an answered broker failure.
+- Validate and synchronize a saved destroy pointer-clear proof before
+  accepting it on retry. A failed final pointer read after the clear is
+  indeterminate, not a completed destroy.
+- Let the isolated transaction proof check legacy predecessors without
+  requiring a sandbox broker. Keep session-only evidence collection and
+  binary image scanning valid when the random marker contains CR bytes.
+  Build diagnostics no longer classify echoed source as a child error.
+- Resolve the internal compiled-root canary's omitted default export name
+  using Eve's compiler rule.
+
 - AWS no longer stays unable to quiesce, deploy or destroy after an ECS
   deployment fails. The drain check needs zero tasks and no deployment in
   progress; activation still needs a successful deployment.
@@ -99,6 +124,47 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   the wait before it can hand out a stale worker.
 - Keep quiet commands connected in the internal Docker Linux sandbox until
   they exit or reach the deadline.
+- Keep internal transaction proof failures diagnosable without child
+  output or fixture credentials. Verify the requested image architecture
+  before the arm64 emulation control.
+- Prime and verify the proof's global npm bootstrap offline. Pull separate
+  platform manifests from the pinned Node index for native and emulated images.
+- Validate compiled-root canaries after copying authored source. Count
+  artifact paths once, reject changed rereads and avoid seeded marker paths.
+- Preserve a fenced candidate when promotion readback is unavailable.
+  Recover the exact local destroy pointer clear and completed destroy tails.
+  Check reservation and inventory capacity before opening a destroy journal.
+- Destroy partial fresh-instance resources from their own receipts, without
+  requiring the ledger of an already destroyed instance.
+- Keep a promotion indeterminate when the directory sync after the rename
+  fails, even if `CURRENT` is visible, and when the reservation cannot be
+  released afterwards. Refuse an update before predecessor quiescence when
+  its history would leave no bounded destroy inventory. Read `CURRENT` strictly:
+  only a missing entry is absence. Validate sealed destroy rows by the egress
+  of the ledger's own generation across mixed-mode histories.
+- Name an unreadable internal sandbox `CURRENT` pointer in its refusal and
+  require pointer repair before the exact internal destroy retry.
+- Evaluate the internal sandbox container verification and engine capability
+  check against Docker's typed inspect documents. Both templates named JSON
+  keys that are not Go fields (`Id`, `NanoCpus`, `CpuCfsQuota`), so the
+  verification fell back to the raw document, where the daemon's omitted
+  zero-valued keys are errors, and the capability check failed outright.
+  Every internal Docker deploy and preflight therefore refused. The image,
+  network and remaining container templates named the JSON key `Id` as well,
+  which sent them to the raw document, where an image's omitted `Volumes`
+  and `ExposedPorts` are errors. Every internal inspect template now names
+  Go fields.
+- Read a reservation's forwarded proxy entries as the Docker CLI writes them.
+  `--env NAME` for an unset variable stays a bare `NAME`, which the internal
+  verification took for a forwarded value. Prove an absent image by the
+  daemon's wording: a missing image named without a tag is reported with its
+  default `:latest` tag.
+- Pin one immutable transaction proof head. Check writer transitions across
+  retries and target absence before cleanup. Wait for authenticated TCP
+  Postgres, not its temporary initialization server.
+- On file systems with stable device and inode numbers, Eden refuses to copy
+  the explicit `--env-file` from another included source path on any target.
+
 - AWS recovery polls for an exact stopped job and exit code without sending
   it again. An update rechecks the ACM certificate before stopping the service.
 - AWS keeps the primary staging error and reports cleanup failures in text and
