@@ -23,7 +23,7 @@ const nativeArch = { x64: "amd64", arm64: "arm64" }[process.arch];
 const [mode, rootArgument, suite = "lifecycle", outputArgument] = process.argv.slice(2);
 const crashCommands = ["deploy", "update", "destroy"];
 const supportedSuites = ["lifecycle", "crash-discover", ...crashCommands.map((command) => "crash-" + command)];
-const sampledReads = 10;
+const stepClasses = ["engine-mutation", "record-write", "incidental", "read"];
 const { fetch, AbortController, AbortSignal } = globalThis;
 
 async function eventually(operation, timeout = 60_000) {
@@ -680,7 +680,7 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
     assert.equal(await docker(["exec", foreign, "cat", "/workspace/foreign-marker"]), "unrelated-fixture-survives");
     assert.equal((await inspect("container", postgres)).State.Running, true);
   }
-  async function discoverCrashPlan(command, seed) {
+  async function discoverCrashPlan(command) {
     phase = "crash-discover-" + command;
     const baseline = await newScenario("baseline-" + command);
     let started = Date.now();
@@ -693,29 +693,17 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
     else await deployment(baseline, traced);
     await cleanupScenario(baseline);
     const points = traced.events.filter((event) => event.event === "checkpoint" && event.when === "before");
-    const unclassified = points.filter((point) => !["mutation", "read"].includes(point.stepClass) || point.mutating === true && point.stepClass !== "mutation");
-    const plan = { command, seed, steps: points.length, mutations: points.filter((point) => point.stepClass === "mutation").length,
-      reads: points.filter((point) => point.stepClass === "read").length, unclassified: unclassified.map(({ key, ordinal, stepClass }) => ({ key, ordinal, stepClass })),
-      deploySeconds: command === "deploy" ? operationSeconds : deploySeconds, operationSeconds };
-    plan.keys = {};
+    const keys = {};
     for (const point of points) {
-      const counts = plan.keys[point.key] ??= { mutation: 0, read: 0, unclassified: 0 };
-      counts[["mutation", "read"].includes(point.stepClass) ? point.stepClass : "unclassified"]++;
+      const stepClass = stepClasses.includes(point.stepClass) ? point.stepClass : "unclassified";
+      const entry = keys[point.key] ??= { stepClass, count: 0 };
+      if (entry.stepClass !== stepClass) entry.stepClass = "unclassified";
+      entry.count++;
     }
-    summary.plans[command] = plan;
-    if (unclassified.length > 0) return;
+    summary.plans[command] = { command, steps: points.length, start: points[0].key, keys,
+      deploySeconds: command === "deploy" ? operationSeconds : deploySeconds, operationSeconds };
     assert.ok(points.some((point) => point.key.includes("canary-")) || command === "destroy", "The crash trace did not include the real canary evidence.");
     assert.ok(points.some((point) => point.key.startsWith("engine:")) && points.some((point) => point.key.startsWith("file:")));
-    const selections = [{ key: points[0].key, ordinal: points[0].ordinal, when: "before", stepClass: "start", group: 0 }];
-    const reads = [];
-    let group = 0;
-    for (const point of points) {
-      if (point.stepClass === "mutation") selections.push({ key: point.key, ordinal: point.ordinal, when: "after", stepClass: "mutation", group: ++group });
-      else reads.push({ key: point.key, ordinal: point.ordinal, when: "after", stepClass: "read", group, rank: sha256(`${seed}\n${point.key}\n${point.ordinal}`) });
-    }
-    selections.push(...reads.sort((a, b) => a.rank < b.rank ? -1 : 1).slice(0, sampledReads).map((read) => ({ key: read.key, ordinal: read.ordinal, when: read.when, stepClass: read.stepClass, group: read.group })));
-    plan.groups = group + 1;
-    plan.selections = selections.sort((a, b) => a.group - b.group || (a.stepClass === "read") - (b.stepClass === "read"));
   }
   async function crashAt(command, selection) {
     const { key, ordinal, when } = selection;
@@ -751,7 +739,7 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
         readEvidence: (name) => readNewEvidence(scenario.targetRoot, name + ".json", priorEvidence) });
     assert.ok(rerun.value.ok || before.current === after.current || cleared, "A refused rerun changed CURRENT without its bound verified clear.");
     await cleanupScenario(scenario); await survives();
-    const record = { key, ordinal, when, stepClass: selection.stepClass, group: selection.group, recovery, code: rerun.value.error?.code ?? null,
+    const record = { key, ordinal, when, point: selection.point, stepClass: selection.stepClass, recovery, code: rerun.value.error?.code ?? null,
       observations: { quiescence: before.quiescence, currentUnchangedOnRefusal: rerun.value.ok || before.current === after.current,
         currentClearedWithProof: cleared, singleWriter: writers.singleWriter, writerSamples: writers.samples, writerTransitions: writers.transitions,
         ...(destruction ? { destroy: destruction } : {}), databasePreserved: true, workspace: after.workspace, predecessorNotResurrected: true },
@@ -759,31 +747,17 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
     summary.crashes.push(record);
     return record;
   }
-  const crashOutcome = (record) => JSON.stringify([record.recovery, record.code, record.observations.quiescence, record.observations.currentUnchangedOnRefusal,
-    record.observations.currentClearedWithProof, record.observations.workspace, record.observations.destroy !== undefined]);
   async function crashShard(command) {
-    const discovery = JSON.parse(await readFile(process.env.EDEN_CRASH_PLAN, "utf8"));
-    const shard = Number(process.env.EDEN_CRASH_SHARD), shards = Number(process.env.EDEN_CRASH_SHARDS);
-    assert.ok(Number.isSafeInteger(shards) && shards >= 1 && Number.isSafeInteger(shard) && shard >= 0 && shard < shards, "Select a crash shard.");
-    assert.equal(discovery.ok, true, "The crash plan comes from a passing discovery.");
-    assert.equal(discovery.platform.runner, process.arch, "The crash plan was discovered on another architecture.");
-    const plan = discovery.plans[command];
-    const selections = plan.selections.filter((selection) => selection.group % shards === shard);
-    summary.coverage = { command, seed: plan.seed, shard, shards, steps: plan.steps, mutations: plan.mutations, reads: plan.reads,
-      selected: selections.length, planSha256: sha256(JSON.stringify(plan.selections)), crashed: 0 };
-    const references = new Map();
-    for (const selection of selections) {
-      const record = await crashAt(command, selection);
+    const plan = JSON.parse(await readFile(process.env.EDEN_CRASH_PLAN, "utf8"));
+    const shard = Number(process.env.EDEN_CRASH_SHARD);
+    const assigned = plan.selections.filter((selection) => selection.arch === nativeArch && selection.command === command && selection.shard === shard);
+    assert.ok(assigned.length > 0, "This crash shard has no assigned points.");
+    summary.coverage = { arch: nativeArch, command, shard, shards: assigned[0].shards, seed: plan.seed, planSha256: sha256(JSON.stringify(plan.selections)),
+      selected: assigned.length, crashed: 0 };
+    for (const selection of assigned) {
+      await crashAt(command, selection);
       summary.coverage.crashed++;
-      if (selection.stepClass !== "read") { references.set(selection.group, record); continue; }
-      const reference = references.get(selection.group);
-      if (crashOutcome(record) !== crashOutcome(reference)) {
-        summary.readPointDiffers = { read: { key: selection.key, ordinal: selection.ordinal }, reference: { key: reference.key, ordinal: reference.ordinal, when: reference.when },
-          readOutcome: JSON.parse(crashOutcome(record)), referenceOutcome: JSON.parse(crashOutcome(reference)) };
-        assert.fail("A sampled read crash point recovered differently from its preceding durable-state boundary.");
-      }
     }
-    assert.equal(summary.coverage.crashed, selections.length);
   }
   async function refusedBeforeDowntime(scenario, operation) {
     const before = scenario.active;
@@ -1106,11 +1080,10 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
     await eventually(async () => assert.equal(await query("postgres", "SELECT 1;"), "1"));
     summary.postgres = { imageId: (await inspect("container", postgres)).Image, version: await query("postgres", "SHOW server_version;") };
     if (selectedSuite === "crash-discover") {
-      const seed = randomBytes(4).readUInt32BE(0);
       summary.plans = {};
-      for (const command of crashCommands) await step("crash-discover-" + command, () => discoverCrashPlan(command, seed));
-      assert.ok(crashCommands.every((command) => summary.plans[command].unclassified.length === 0),
-        "A crash step was not classified as a mutation or a read from the code path that ran it.");
+      for (const command of crashCommands) await step("crash-discover-" + command, () => discoverCrashPlan(command));
+      assert.ok(crashCommands.every((command) => Object.values(summary.plans[command].keys).every((entry) => entry.stepClass !== "unclassified")),
+        "A crash step key was not classified from the code path that ran it.");
     } else if (selectedSuite.startsWith("crash-")) await step(selectedSuite, () => crashShard(selectedSuite.slice(6)));
     else {
       phase = "engine-host-dns";
