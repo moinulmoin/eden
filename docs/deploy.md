@@ -509,11 +509,11 @@ easy to miss; `eden preflight` warns when it sees a pooled URL.
 
 Use the tested pairs below. Eden checks the installed World after the
 packaging build, before booting the runtime image.
-Eve `1.10.0`, `1.9.0`, and `1.8.0` bundle Workflow core `5.9.0` and
-`@workflow/world` `5.4.2`:
+Eve `1.11.0`, `1.10.0`, `1.9.0`, and `1.8.0` bundle Workflow core `5.9.0`
+and `@workflow/world` `5.4.2`:
 
 ```sh
-npm add @workflow/world-postgres@5.5.3
+npm add @workflow/world-postgres@5.6.3
 ```
 
 Eve `1.0.0-rc.6` and later refuse to start a session unless the World creates the

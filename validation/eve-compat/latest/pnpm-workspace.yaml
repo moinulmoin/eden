@@ -4,4 +4,8 @@ ignoredOptionalDependencies:
 allowBuilds:
   cbor-extract: false
 minimumReleaseAgeExclude:
-  - eve@1.10.0
+  - eve@1.11.0
+  - "@workflow/world-postgres@5.6.3"
+  - '@workflow/errors@5.2.5'
+  - '@workflow/world-local@5.6.6'
+  - '@workflow/world@5.4.5'

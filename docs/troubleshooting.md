@@ -611,8 +611,8 @@ Postgres-World sessions; read
 [session_stranded](#old-sessions-return-session_stranded-after-an-eve-upgrade)
 before upgrading.
 
-The latest tested pair is Eve `1.10.0` with Postgres World `5.5.3`.
-Eve `1.8.0` and `1.9.0` are still accepted; the CI gate tests only the floor
+The latest tested pair is Eve `1.11.0` with Postgres World `5.6.3`.
+Eve `1.8.0`, `1.9.0`, and `1.10.0` are still accepted; the CI gate tests only the floor
 and latest.
 
 Existing older deployments keep running, and `eden destroy` still works.
@@ -1505,9 +1505,9 @@ transaction-mode pooled URL breaks live session streaming.
 This check runs after the packaging build and before the runtime boot check.
 It checks the two known durable Worlds. Match the World's `@workflow/core`
 or `@workflow/world` dependency to Eve's `@workflow/core` major and, if both
-declare one, prerelease family. For Eve `1.10.0`, `1.9.0`, and `1.8.0`, which
-bundle `@workflow/core` `5.9.0` and `@workflow/world` `5.4.2`, use
-`@workflow/world-postgres@5.5.3`; for Eve `0.91.0`, which bundles
+declare one, prerelease family. For Eve `1.11.0`, `1.10.0`, `1.9.0`, and
+`1.8.0`, which bundle `@workflow/core` `5.9.0` and `@workflow/world` `5.4.2`,
+use `@workflow/world-postgres@5.6.3`; for Eve `0.91.0`, which bundles
 `@workflow/world` `5.0.5`, it is `@workflow/world-postgres@5.0.5`.
 
 The Cloudflare World must also declare `eden.capabilities.worldRpcAuth`.
@@ -2126,7 +2126,8 @@ return HTTP 202 and run when the session resumes. An idle session holds no
 lock after those 5 seconds. `@workflow/world-postgres` 5.1.0 and later hold
 a lock the process could not release until it has gone unrenewed for 300
 seconds. On World 5.0.5, the floor pairing for Eve 0.91.0, Graphile Worker
-releases it after four hours. The measurements used World 5.5.3. See
+releases it after four hours. The measurements used World 5.5.3; World
+5.6.x keeps the same 300-second default and was not measured. See
 [Recovery after an engine restart or crash](./how-it-works.md#recovery-after-an-engine-restart-or-crash).
 
 If Postgres runs in a container on the same engine, start it with
