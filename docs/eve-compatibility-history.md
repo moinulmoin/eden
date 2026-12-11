@@ -16,7 +16,7 @@ launch and 11.7 GiB (12,251,956 KiB) at exit. The run started on Eve
 `0.91.0`, upgraded to `1.10.0`, and used Cloudflare World `0.17.3` packed
 from this workspace with `just-bash` `3.6.4`. The step that installs
 `just-bash` names no version, so npm resolved the newest release that day.
-The gate's fixtures pin `3.6.2`.
+The gate's floor fixture pins `3.6.0` and its latest fixture `3.6.2`.
 
 | Step | Seconds | Result |
 | --- | ---: | --- |
@@ -34,7 +34,7 @@ The gate's fixtures pin `3.6.2`.
 | Eve-upgrade deploy | 169.9 | Passed; `EVE_UPDATE_IN_FLIGHT` |
 | Same session after upgrade | 14.5 | Earlier turns and file intact |
 | New session on Eve 1.10.0 | 6.3 | Bash ran |
-| No queueAuthMode warning | 5.9 | Passed |
+| No queueAuthMode warning | 5.9 | Passed; the server process's output, watched from 0.8 s after start, had no `queueAuthMode` line |
 | Sleep and wake | 183.5 | 165 s idle with a 90 s window; health after wake in 4.3 s; server restarted; session and file intact |
 | Destroy | 35.0 | Passed; 12 registry objects reported as kept |
 | Verify cleanup | 31.6 | Public URL returned 404 after 0.2 s; no Worker, secrets, or Container application; only the 12 reported objects remained in the registry listing |

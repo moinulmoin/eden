@@ -97,13 +97,14 @@ Docker sessions that continue at once after an engine restart or a clean stop.
 ### Changed
 
 - An open session continues at once after a Docker engine restart when its
-  Postgres container runs with `--stop-signal SIGTERM --stop-timeout 60`.
-  The Docker setup's Postgres command now includes both flags. With the
-  image's default stop, an engine restart ends the agent's database
-  connections before it can release the session's lock, and the next turn
-  waits minutes. In one measured job, three restarts with the flags started
-  the next turn after 0.2 seconds each; one restart without them waited
-  400.3 seconds.
+  Postgres container runs with `--stop-signal SIGTERM --stop-timeout 60`
+  and the Eve service stops cleanly. The Docker setup's Postgres command
+  now includes both flags. With the image's default stop, an engine
+  restart ends the agent's database connections before it can release the
+  session's lock, and the next turn waits minutes. In one measured job,
+  which also had this release's service stop timeout, three restarts with
+  the flags started the next turn after 0.2 seconds each; one restart
+  without them waited 400.3 seconds.
 - An existing Postgres container keeps its old stop signal, because
   `docker update` cannot change it. Recreate the container and keep its
   volume; Troubleshooting has the steps under
@@ -119,7 +120,8 @@ Docker sessions that continue at once after an engine restart or a clean stop.
   seconds after one, that messages sent meanwhile run then, and that a
   clean `docker stop` is followed by the next turn at once. They also
   describe `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS`, which shortens the
-  wait at the cost of a step possibly running twice.
+  wait on World 5.1.0 or later at the cost of a step possibly running
+  twice.
 
 ### Docs
 
