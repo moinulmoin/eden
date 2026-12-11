@@ -19,6 +19,11 @@ on:
           - sandbox-relay
           - sandbox-measure
           - sandbox-transaction
+      approved_job_hours:
+        description: Transaction crash-shard job-hours per architecture approved above the default 16
+        type: string
+        required: false
+        default: '16'
 
 permissions:
   contents: read
@@ -29,6 +34,7 @@ jobs:
     uses: ./.github/workflows/docker-sandbox-transaction.yml
     with:
       ref: ${{ inputs.ref || github.sha }}
+      approved_job_hours: ${{ inputs.approved_job_hours }}
 
   docker-live-latest:
     if: ${{ inputs.suite == 'live' || inputs.suite == '' }}

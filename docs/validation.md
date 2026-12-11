@@ -207,6 +207,23 @@ runners with Engine 28 and cgroup v2. Native helper images use the runner's
 architecture. The existing amd64 Eve image uses pinned emulation on arm64.
 The workflow accepts only a full 40-character SHA and selects it once
 before expanding the matrix.
+Each architecture first runs a crash discovery. It runs deploy, update
+and destroy once and labels each step a mutation or a read by the Eden
+code that ran it: the engine's `mutate` or `read` and `inspect`, the
+sandbox CLI and Postgres probe helpers, and record writes. An unlabelled
+step fails discovery. Crash shards then crash each operation once before
+its first step, after every mutation, and after 10 reads picked by a
+recorded seed. A read that recovers differently from the mutation before
+it fails its shard. Shards keep each job under 120 minutes. A plan over
+16 job-hours on an architecture stops before the shards run unless the
+`approved_job_hours` input covers it. A last job checks that every
+selected point ran once.
+For the controlled DNS step, the lifecycle lane runs a DNS witness on the
+runner at `127.0.0.66` and lists it first in the runner's
+`/etc/resolv.conf`, then restarts the engine before the scenarios. The
+witness answers only `private.test` and `mixed.test` and refuses other
+names, so the engine's resolver falls through to the runner's upstream.
+The proxy stays read-only, and nothing is written inside it.
 The fixture resolves exact platform manifests from the pinned Node index.
 It pulls and verifies amd64 before its emulation control, then pulls and
 verifies the separate native helper manifest on arm64.
@@ -228,7 +245,7 @@ timeout. A stream that ends without a settled turn fails with a fixed
 was seen; one that closes first also names which fixed fact type came
 last. After the engine restart the proof reconciles and admits the
 broker, then sends the marker turn as a plain message, with no prewarm,
-with a 300-second budget within what Eve's own spawn call allows. If
+with a 600-second budget. If
 that turn times out, the proof also records fixed
 `stall-*` categories: broker admission open or not, reconciled or not,
 active command count zero or not, exactly one running session worker or

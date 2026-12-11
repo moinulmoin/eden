@@ -171,7 +171,8 @@ const writerAction = ["service", "broker"].includes(role) &&
   ["create", "run", "start", "restart", "stop", "kill", "rm", "update", "pause", "unpause"].includes(containerAction) ? containerAction : undefined;
 const key = `engine:${operation}:${role}`;
 const reference = /^(?:sha256:)?[a-f0-9]{64}$/u.test(subject) || /^eden-/u.test(subject) ? subject : undefined;
-const point = mutating || command === "info" || command === "exec" || command === "wait" || ["network", "volume", "image", "container"].includes(command) && verb === "inspect" ? state.before(key, { role, mutating, ...(helper ? { helper } : {}),
+const point = mutating || command === "info" || command === "exec" || command === "wait" || ["network", "volume", "image", "container"].includes(command) && verb === "inspect" ? state.before(key, { role, mutating, stepClass: ["mutation", "read"].includes(process.env.EDEN_TRANSACTION_STEP_CLASS) ? process.env.EDEN_TRANSACTION_STEP_CLASS : "unclassified",
+  ...(helper ? { helper } : {}),
   ...(writerAction ? { writerAction } : {}),
   ...(kindName() ? { name: kindName() } : {}),
   ...(reference ? { ref: reference } : {}) }) : undefined;

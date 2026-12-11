@@ -8,6 +8,11 @@ on:
         type: string
         required: false
         default: ''
+      approved_job_hours:
+        description: Crash-shard job-hours per architecture approved above the default 16
+        type: string
+        required: false
+        default: '16'
   workflow_dispatch:
     inputs:
       ref:
@@ -15,6 +20,11 @@ on:
         type: string
         required: false
         default: ''
+      approved_job_hours:
+        description: Crash-shard job-hours per architecture approved above the default 16
+        type: string
+        required: false
+        default: '16'
 
 permissions:
   contents: read
@@ -45,13 +55,12 @@ jobs:
     needs: select-ref
     name: Transaction ${{ matrix.suite }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 360
+    timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 4
       matrix:
         arch: [amd64, arm64]
-        suite: [lifecycle, crash-deploy, crash-update, crash-destroy]
+        suite: [lifecycle]
         include:
           - arch: amd64
             runner: ubuntu-24.04
@@ -64,50 +73,9 @@ jobs:
           ref: ${{ needs.select-ref.outputs.sha }}
           persist-credentials: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: ./.github/actions/docker-sandbox-runner
         with:
-          node-version: '24.22.3'
-
-      - name: Install Engine 28 on this disposable runner only
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(uname -s)" = Linux
-          test "${RUNNER_ENVIRONMENT}" = github-hosted
-          sudo install -m 0755 -d /etc/apt/keyrings
-          curl --fail --silent --show-error --location https://download.docker.com/linux/ubuntu/gpg -o "$RUNNER_TEMP/docker.asc"
-          test "$(gpg --show-keys --with-colons "$RUNNER_TEMP/docker.asc" | awk -F: '$1 == "fpr" { print $10; exit }')" = 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
-          sudo install -m 0644 "$RUNNER_TEMP/docker.asc" /etc/apt/keyrings/eden-docker.asc
-          printf 'deb [arch=%s signed-by=/etc/apt/keyrings/eden-docker.asc] https://download.docker.com/linux/ubuntu noble stable\n' "$(dpkg --print-architecture)" | sudo tee /etc/apt/sources.list.d/eden-docker.list >/dev/null
-          sudo rm -f /etc/apt/sources.list.d/docker.list /etc/apt/sources.list.d/docker.sources
-          sudo apt-get update -qq
-          version='5:28.0.4-1~ubuntu.24.04~noble'
-          sudo apt-get install --yes --allow-downgrades "docker-ce=$version" "docker-ce-cli=$version" docker-buildx-plugin
-          sudo systemctl restart docker
-          test "$(docker version --format '{{.Server.Version}}')" = 28.0.4
-          test "$(docker info --format '{{.CgroupVersion}}')" = 2
-          docker version
-
-      - name: Register pinned amd64 emulation for the existing Eve runtime
-        if: matrix.arch == 'arm64'
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
-        with:
-          image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
-          platforms: amd64
-          cache-image: false
-
-      - name: Install and build the selected head
-        run: |
-          corepack enable
-          git rev-parse HEAD
-          pnpm install --frozen-lockfile
-          pnpm run build
-
-      - name: Check the validation driver's output and staging contract
-        run: node --test validation/docker-sandbox/transaction-check.test.mjs
-
-      - name: Stage exact packed packages and the isolated offline npm cache
-        run: node validation/docker-sandbox/transaction.mjs stage "$RUNNER_TEMP/eden-transaction"
+          arch: ${{ matrix.arch }}
 
       - name: Prove the real immutable candidate and transaction
         env:
@@ -123,3 +91,145 @@ jobs:
           path: ${{ runner.temp }}/transaction-summary.json
           if-no-files-found: warn
           retention-days: 14
+
+  crash-discover:
+    needs: select-ref
+    name: Discover crash points (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out the exact implementation and proof
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.select-ref.outputs.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/docker-sandbox-runner
+        with:
+          arch: ${{ matrix.arch }}
+
+      - name: Trace deploy, update and destroy, and classify every step
+        env:
+          EDEN_TRANSACTION_ISOLATED_RUNNER: '1'
+          PROOF_SUITE: crash-discover
+        run: node validation/docker-sandbox/transaction.mjs run "$RUNNER_TEMP/eden-transaction" "$PROOF_SUITE" "$RUNNER_TEMP/transaction-summary.json"
+
+      - name: Retain only the secret-free proof summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docker-transaction-${{ matrix.arch }}-crash-discover-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transaction-summary.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  crash-plan:
+    needs: [select-ref, crash-discover]
+    if: ${{ !cancelled() }}
+    name: Shard the crash points
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Check out the exact implementation and proof
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.select-ref.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: docker-transaction-*-crash-discover-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/discoveries
+
+      - name: Split the discovered durable-state boundaries into jobs under 120 minutes
+        id: plan
+        env:
+          APPROVED_JOB_HOURS: ${{ inputs.approved_job_hours }}
+        run: node validation/docker-sandbox/crash-plan.mjs matrix "$RUNNER_TEMP/discoveries"
+
+  crash:
+    needs: [select-ref, crash-plan]
+    name: Crash ${{ matrix.command }} ${{ matrix.shard }}/${{ matrix.shards }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix: ${{ fromJSON(needs.crash-plan.outputs.matrix) }}
+    steps:
+      - name: Check out the exact implementation and proof
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.select-ref.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: docker-transaction-${{ matrix.arch }}-crash-discover-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/discovery
+
+      - uses: ./.github/actions/docker-sandbox-runner
+        with:
+          arch: ${{ matrix.arch }}
+
+      - name: Crash at this shard's durable-state boundaries
+        env:
+          EDEN_TRANSACTION_ISOLATED_RUNNER: '1'
+          EDEN_CRASH_SHARD: ${{ matrix.shard }}
+          EDEN_CRASH_SHARDS: ${{ matrix.shards }}
+          PROOF_SUITE: crash-${{ matrix.command }}
+        run: EDEN_CRASH_PLAN="$RUNNER_TEMP/discovery/transaction-summary.json" node validation/docker-sandbox/transaction.mjs run "$RUNNER_TEMP/eden-transaction" "$PROOF_SUITE" "$RUNNER_TEMP/transaction-summary.json"
+
+      - name: Retain only the secret-free proof summary
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docker-transaction-${{ matrix.arch }}-crash-${{ matrix.command }}-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transaction-summary.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  crash-coverage:
+    needs: [select-ref, crash]
+    if: ${{ !cancelled() }}
+    name: Every selected crash point ran once
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact implementation and proof
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.select-ref.outputs.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.3'
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: docker-transaction-*-crash-discover-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/discoveries
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: docker-transaction-*-crash-*-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/shards
+
+      - name: Compare the shards with the discovered plan
+        run: node validation/docker-sandbox/crash-plan.mjs coverage "$RUNNER_TEMP/discoveries" "$RUNNER_TEMP/shards"

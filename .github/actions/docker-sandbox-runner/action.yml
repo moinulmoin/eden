@@ -1,0 +1,58 @@
+name: Docker sandbox proof runner
+description: Install Engine 28 on a disposable runner, then build and stage the selected head for the transaction proof.
+
+inputs:
+  arch:
+    description: amd64 or arm64
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: '24.22.3'
+
+    - name: Install Engine 28 on this disposable runner only
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$(uname -s)" = Linux
+        test "${RUNNER_ENVIRONMENT}" = github-hosted
+        sudo install -m 0755 -d /etc/apt/keyrings
+        curl --fail --silent --show-error --location https://download.docker.com/linux/ubuntu/gpg -o "$RUNNER_TEMP/docker.asc"
+        test "$(gpg --show-keys --with-colons "$RUNNER_TEMP/docker.asc" | awk -F: '$1 == "fpr" { print $10; exit }')" = 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+        sudo install -m 0644 "$RUNNER_TEMP/docker.asc" /etc/apt/keyrings/eden-docker.asc
+        printf 'deb [arch=%s signed-by=/etc/apt/keyrings/eden-docker.asc] https://download.docker.com/linux/ubuntu noble stable\n' "$(dpkg --print-architecture)" | sudo tee /etc/apt/sources.list.d/eden-docker.list >/dev/null
+        sudo rm -f /etc/apt/sources.list.d/docker.list /etc/apt/sources.list.d/docker.sources
+        sudo apt-get update -qq
+        version='5:28.0.4-1~ubuntu.24.04~noble'
+        sudo apt-get install --yes --allow-downgrades "docker-ce=$version" "docker-ce-cli=$version" docker-buildx-plugin
+        sudo systemctl restart docker
+        test "$(docker version --format '{{.Server.Version}}')" = 28.0.4
+        test "$(docker info --format '{{.CgroupVersion}}')" = 2
+        docker version
+
+    - name: Register pinned amd64 emulation for the existing Eve runtime
+      if: inputs.arch == 'arm64'
+      uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      with:
+        image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+        platforms: amd64
+        cache-image: false
+
+    - name: Install and build the selected head
+      shell: bash
+      run: |
+        corepack enable
+        git rev-parse HEAD
+        pnpm install --frozen-lockfile
+        pnpm run build
+
+    - name: Check the validation driver's output and staging contract
+      shell: bash
+      run: node --test validation/docker-sandbox/transaction-check.test.mjs
+
+    - name: Stage exact packed packages and the isolated offline npm cache
+      shell: bash
+      run: node validation/docker-sandbox/transaction.mjs stage "$RUNNER_TEMP/eden-transaction"

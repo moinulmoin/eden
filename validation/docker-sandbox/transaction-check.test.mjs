@@ -13,6 +13,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
 import { Script } from "node:vm";
 import { assertLedgerLast, normalizedEvidence, recoveryResult } from "./transaction-control.mjs";
+import { crashCoverage, crashMatrix } from "./crash-plan.mjs";
 import { driverArguments, driverSites } from "./transaction-driver.mjs";
 import { assertCleanRecords } from "../live-docker/secrets.mjs";
 import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, followSessionStream, installedContext, integrity, markerBytes, prewarmSession, stallObservation, turnStreamFailure, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, streamTurnWatcher, traceTail, workerChecks, workspaceReaderArgs } from "./transaction-fixture.mjs";
@@ -1839,4 +1840,70 @@ test("the proxy and the crash preload load their scripts from a checkout path wi
   await writeFile(configPath, JSON.stringify({ plan: join(scratch, "plan.json"), fired: join(scratch, "fired.json"), journal: join(scratch, "events.ndjson") }));
   const child = await run(process.execPath, ["--import", join(spaced, "transaction-crash.mjs"), program], { env: { ...process.env, EDEN_TRANSACTION_CONTROL: configPath } });
   assert.equal(child.exit, 0, child.stderr); assert.equal(await readFile(join(scratch, "out.txt"), "utf8"), "ran");
+});
+
+test("the crash preload labels each Docker call by the Eden engine method that ran it", async (t) => {
+  const scratch = await realpath(await mkdtemp(join(tmpdir(), "eden-step-class-")));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  await mkdir(join(scratch, "bin"));
+  await writeFile(join(scratch, "bin", "docker"), `#!${process.execPath}\nprocess.stdout.write(process.env.EDEN_TRANSACTION_STEP_CLASS ?? "missing");\n`, { mode: 0o700 });
+  await writeFile(join(scratch, "package.json"), '{"type":"module"}\n');
+  await writeFile(join(scratch, "eve-docker-engine.js"), `import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const exec = promisify(execFile);
+async function command() { return (await exec("docker", ["info"], { env: { PATH: process.env.PATH } })).stdout; }
+async function engineInfo() { return command(); }
+export const engine = { async read() { return command(); }, async mutate() { await engineInfo(); return command(); },
+  async inspect() { return command(); }, async other() { return command(); } };
+`);
+  await writeFile(join(scratch, "eve-docker-sandbox-exec.js"), `import { spawn } from "node:child_process";
+export function runSandboxDockerCli() { return new Promise((resolve) => { let out = ""; const child = spawn("docker", ["exec"], { env: { PATH: process.env.PATH } });
+  child.stdout.on("data", (chunk) => { out += chunk; }); child.on("close", () => resolve(out)); }); }
+`);
+  await writeFile(join(scratch, "elsewhere.js"), `import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+export const elsewhere = async () => (await promisify(execFile)("docker", ["ps"], { env: { PATH: process.env.PATH } })).stdout;
+`);
+  await writeFile(join(scratch, "child.js"), `import { engine } from "./eve-docker-engine.js";
+import { runSandboxDockerCli } from "./eve-docker-sandbox-exec.js";
+import { elsewhere } from "./elsewhere.js";
+console.log(JSON.stringify([await engine.read(), await engine.mutate(), await engine.inspect(), await engine.other(), await runSandboxDockerCli(), await elsewhere()]));
+`);
+  const configPath = join(scratch, "config.json");
+  await writeFile(configPath, JSON.stringify({ plan: join(scratch, "plan.json"), fired: join(scratch, "fired.json"), journal: join(scratch, "events.ndjson") }));
+  const child = await run(process.execPath, ["--import", fileURLToPath(new URL("./transaction-crash.mjs", import.meta.url)), join(scratch, "child.js")],
+    { env: { ...process.env, PATH: join(scratch, "bin") + ":" + process.env.PATH, EDEN_TRANSACTION_CONTROL: configPath } });
+  assert.equal(child.exit, 0, child.stderr);
+  assert.deepEqual(JSON.parse(child.stdout), ["read", "mutation", "read", "unclassified", "mutation", "unclassified"]);
+});
+
+test("crash shards stay under the job budget, need approval past 16 job-hours, and must cover every selected point", () => {
+  const selections = (groups, reads) => [{ key: "file:writeFile:lock", ordinal: 1, when: "before", stepClass: "start", group: 0 },
+    ...Array.from({ length: groups }, (_, index) => ({ key: "engine:create:service", ordinal: index + 1, when: "after", stepClass: "mutation", group: index + 1 })),
+    ...Array.from({ length: reads }, (_, index) => ({ key: "engine:info:other", ordinal: index + 1, when: "after", stepClass: "read", group: index % groups }))];
+  const plan = (command, groups) => ({ command, steps: groups * 2, mutations: groups, reads: groups, deploySeconds: 120, operationSeconds: 60, selections: selections(groups, 10) });
+  const discovery = (runner, groups) => ({ ok: true, suite: "crash-discover", platform: { runner },
+    plans: { deploy: plan("deploy", groups), update: plan("update", groups), destroy: plan("destroy", groups) } });
+  const small = [discovery("x64", 20), discovery("arm64", 20)];
+  const { include, estimate, approved } = crashMatrix(small, 16);
+  assert.equal(approved, true);
+  for (const arch of ["amd64", "arm64"]) for (const command of ["deploy", "update", "destroy"]) {
+    const entry = estimate[arch].commands[command];
+    assert.equal(entry.pointSeconds, 300);
+    assert.ok(include.filter((item) => item.arch === arch && item.command === command).length === entry.shards);
+    assert.ok(Math.max(...Array.from({ length: entry.shards }, (_, shard) => small[0].plans[command].selections.filter((item) => item.group % entry.shards === shard).length)) * 300 + 1200 <= 110 * 60);
+  }
+  const large = [discovery("x64", 200), discovery("arm64", 200)];
+  assert.equal(crashMatrix(large, 16).approved, false);
+  assert.equal(crashMatrix(large, 1000).approved, true);
+  const shardsFor = (item, drop) => crashMatrix(small, 16).include.map(({ arch, command, shard, shards }) => {
+    const source = small.find((value) => ({ x64: "amd64", arm64: "arm64" })[value.platform.runner] === arch).plans[command];
+    const mine = source.selections.filter((selection) => selection.group % shards === shard).slice(drop && shard === 0 && command === "update" ? 1 : 0);
+    return { ok: true, suite: "crash-" + command, platform: { runner: arch === "amd64" ? "x64" : "arm64" },
+      coverage: { shards, planSha256: createHash("sha256").update(JSON.stringify(source.selections)).digest("hex") }, crashes: mine };
+  });
+  assert.deepEqual(crashCoverage(small, shardsFor(small, false)), []);
+  assert.deepEqual(crashCoverage(small, shardsFor(small, true)).map((failure) => [failure.arch, failure.command, failure.reason]),
+    [["amd64", "update", "selection-not-covered"], ["arm64", "update", "selection-not-covered"]]);
+  assert.deepEqual(crashCoverage(small, shardsFor(small, false).slice(1)).map((failure) => failure.reason), ["missing-shards"]);
 });

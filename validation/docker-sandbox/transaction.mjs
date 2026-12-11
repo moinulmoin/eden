@@ -20,7 +20,9 @@ const here = fileURLToPath(new URL(".", import.meta.url));
 const proofKey = "io.eden.validation.transaction";
 const nativeArch = { x64: "amd64", arm64: "arm64" }[process.arch];
 const [mode, rootArgument, suite = "lifecycle", outputArgument] = process.argv.slice(2);
-const supportedSuites = ["lifecycle", "crash-deploy", "crash-update", "crash-destroy"];
+const crashCommands = ["deploy", "update", "destroy"];
+const supportedSuites = ["lifecycle", "crash-discover", ...crashCommands.map((command) => "crash-" + command)];
+const sampledReads = 10;
 const { fetch, AbortController, AbortSignal } = globalThis;
 
 async function eventually(operation, timeout = 60_000) {
@@ -677,56 +679,105 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
     assert.equal(await docker(["exec", foreign, "cat", "/workspace/foreign-marker"]), "unrelated-fixture-survives");
     assert.equal((await inspect("container", postgres)).State.Running, true);
   }
-  async function crashSweep(command) {
+  async function discoverCrashPlan(command, seed) {
+    phase = "crash-discover-" + command;
     const baseline = await newScenario("baseline-" + command);
+    let started = Date.now();
     if (command !== "deploy") { await deployment(baseline, await invoke(baseline, "deploy")); await marker(baseline, true); }
+    const deploySeconds = seconds(started);
+    started = Date.now();
     const traced = await invoke(baseline, command === "update" ? "deploy" : command);
+    const operationSeconds = seconds(started);
     if (command === "destroy") { assert.equal(traced.value.ok, true); await destroyed(baseline); }
     else await deployment(baseline, traced);
-    const points = traced.events.filter((event) => event.event === "checkpoint" && event.when === "before" &&
-      (!event.key.startsWith("engine:") || event.mutating));
+    await cleanupScenario(baseline);
+    const points = traced.events.filter((event) => event.event === "checkpoint" && event.when === "before");
+    const unclassified = points.filter((point) => !["mutation", "read"].includes(point.stepClass) || point.mutating === true && point.stepClass !== "mutation");
+    const plan = { command, seed, steps: points.length, mutations: points.filter((point) => point.stepClass === "mutation").length,
+      reads: points.filter((point) => point.stepClass === "read").length, unclassified: unclassified.map(({ key, ordinal, stepClass }) => ({ key, ordinal, stepClass })),
+      deploySeconds: command === "deploy" ? operationSeconds : deploySeconds, operationSeconds };
+    summary.plans[command] = plan;
+    assert.equal(unclassified.length, 0, "A crash step was not classified as a mutation or a read from the code path that ran it.");
     assert.ok(points.some((point) => point.key.includes("canary-")) || command === "destroy", "The crash trace did not include the real canary evidence.");
     assert.ok(points.some((point) => point.key.startsWith("engine:")) && points.some((point) => point.key.startsWith("file:")));
-    await cleanupScenario(baseline);
-    summary.coverage = { command, discoveredSteps: points.length, beforeCrashes: 0, afterCrashes: 0 };
+    const selections = [{ key: points[0].key, ordinal: points[0].ordinal, when: "before", stepClass: "start", group: 0 }];
+    const reads = [];
+    let group = 0;
     for (const point of points) {
-      for (const when of ["before", "after"]) {
-        phase = `crash-${command}-${point.key}-${point.ordinal}-${when}`;
-        const scenario = await newScenario(phase);
-        if (command !== "deploy") { await deployment(scenario, await invoke(scenario, "deploy")); await marker(scenario, true); }
-        const prior = scenario.active;
-        const priorEvidence = await filesBelow(scenario.targetRoot);
-        const interrupted = await invoke(scenario, command === "update" ? "deploy" : command, { fault: { key: point.key, ordinal: point.ordinal, when, action: "crash" }, expectCrash: true });
-        const before = await snapshot(scenario, command !== "destroy", priorEvidence);
-        const rerun = await invoke(scenario, command === "update" ? "deploy" : command);
-        const recovery = recoveryResult(rerun.value);
-        const after = await snapshot(scenario, command !== "destroy", priorEvidence);
-        const writers = proveSingleWriter([...interrupted.events, ...rerun.events]);
-        const destruction = rerun.value.ok && command === "destroy" ? await destroyed(scenario) : undefined;
-        if (prior) {
-          const previous = before.containers.find((item) => item.id === prior.service.Id);
-          const later = after.containers.find((item) => item.id === prior.service.Id);
-          if (command === "update" && !before.quiescence) {
-            assert.equal(previous?.running, true, "A pre-quiescence failure stopped the predecessor.");
-            if (!rerun.value.ok) assert.equal(later?.running, true);
-          }
-          if (previous && !previous.running) assert.ok(!later?.running, "A rerun resurrected the predecessor after quiescence.");
-          if (before.quiescence && previous && !previous.running) assert.equal(previous.restart, "no");
-        }
-        if (rerun.value.ok && command !== "destroy") await deployment(scenario, rerun);
-        const cleared = !rerun.value.ok && command === "destroy" && before.current !== null && after.current === null &&
-          await provedCurrentClear({ events: rerun.events, call: rerun.call, pointer: before.current,
-            readEvidence: (name) => readNewEvidence(scenario.targetRoot, name + ".json", priorEvidence) });
-        assert.ok(rerun.value.ok || before.current === after.current || cleared, "A refused rerun changed CURRENT without its bound verified clear.");
-        summary.crashes.push({ key: point.key, ordinal: point.ordinal, when, recovery, code: rerun.value.error?.code ?? null,
-          observations: { quiescence: before.quiescence, currentUnchangedOnRefusal: rerun.value.ok || before.current === after.current,
-            currentClearedWithProof: cleared, singleWriter: writers.singleWriter, writerSamples: writers.samples, writerTransitions: writers.transitions,
-            ...(destruction ? { destroy: destruction } : {}), databasePreserved: true, workspace: after.workspace, predecessorNotResurrected: true } });
-        summary.coverage[when + "Crashes"]++;
-        await cleanupScenario(scenario); await survives();
+      if (point.stepClass === "mutation") selections.push({ key: point.key, ordinal: point.ordinal, when: "after", stepClass: "mutation", group: ++group });
+      else reads.push({ key: point.key, ordinal: point.ordinal, when: "after", stepClass: "read", group, rank: sha256(`${seed}\n${point.key}\n${point.ordinal}`) });
+    }
+    selections.push(...reads.sort((a, b) => a.rank < b.rank ? -1 : 1).slice(0, sampledReads).map((read) => ({ key: read.key, ordinal: read.ordinal, when: read.when, stepClass: read.stepClass, group: read.group })));
+    plan.groups = group + 1;
+    plan.selections = selections.sort((a, b) => a.group - b.group || (a.stepClass === "read") - (b.stepClass === "read"));
+  }
+  async function crashAt(command, selection) {
+    const { key, ordinal, when } = selection;
+    phase = `crash-${command}-${key}-${ordinal}-${when}`;
+    const started = Date.now();
+    const scenario = await newScenario(phase);
+    if (command !== "deploy") { await deployment(scenario, await invoke(scenario, "deploy")); await marker(scenario, true); }
+    const setupSeconds = seconds(started);
+    const prior = scenario.active;
+    const priorEvidence = await filesBelow(scenario.targetRoot);
+    const interrupted = await invoke(scenario, command === "update" ? "deploy" : command, { fault: { key, ordinal, when, action: "crash" }, expectCrash: true });
+    const before = await snapshot(scenario, command !== "destroy", priorEvidence);
+    const rerunStarted = Date.now();
+    const rerun = await invoke(scenario, command === "update" ? "deploy" : command);
+    const rerunSeconds = seconds(rerunStarted);
+    const recovery = recoveryResult(rerun.value);
+    const after = await snapshot(scenario, command !== "destroy", priorEvidence);
+    const writers = proveSingleWriter([...interrupted.events, ...rerun.events]);
+    const destruction = rerun.value.ok && command === "destroy" ? await destroyed(scenario) : undefined;
+    if (prior) {
+      const previous = before.containers.find((item) => item.id === prior.service.Id);
+      const later = after.containers.find((item) => item.id === prior.service.Id);
+      if (command === "update" && !before.quiescence) {
+        assert.equal(previous?.running, true, "A pre-quiescence failure stopped the predecessor.");
+        if (!rerun.value.ok) assert.equal(later?.running, true);
+      }
+      if (previous && !previous.running) assert.ok(!later?.running, "A rerun resurrected the predecessor after quiescence.");
+      if (before.quiescence && previous && !previous.running) assert.equal(previous.restart, "no");
+    }
+    if (rerun.value.ok && command !== "destroy") await deployment(scenario, rerun);
+    const cleared = !rerun.value.ok && command === "destroy" && before.current !== null && after.current === null &&
+      await provedCurrentClear({ events: rerun.events, call: rerun.call, pointer: before.current,
+        readEvidence: (name) => readNewEvidence(scenario.targetRoot, name + ".json", priorEvidence) });
+    assert.ok(rerun.value.ok || before.current === after.current || cleared, "A refused rerun changed CURRENT without its bound verified clear.");
+    await cleanupScenario(scenario); await survives();
+    const record = { key, ordinal, when, stepClass: selection.stepClass, group: selection.group, recovery, code: rerun.value.error?.code ?? null,
+      observations: { quiescence: before.quiescence, currentUnchangedOnRefusal: rerun.value.ok || before.current === after.current,
+        currentClearedWithProof: cleared, singleWriter: writers.singleWriter, writerSamples: writers.samples, writerTransitions: writers.transitions,
+        ...(destruction ? { destroy: destruction } : {}), databasePreserved: true, workspace: after.workspace, predecessorNotResurrected: true },
+      seconds: { setup: setupSeconds, rerun: rerunSeconds, total: seconds(started) } };
+    summary.crashes.push(record);
+    return record;
+  }
+  const crashOutcome = (record) => JSON.stringify([record.recovery, record.code, record.observations.quiescence, record.observations.currentUnchangedOnRefusal,
+    record.observations.currentClearedWithProof, record.observations.workspace, record.observations.destroy !== undefined]);
+  async function crashShard(command) {
+    const discovery = JSON.parse(await readFile(process.env.EDEN_CRASH_PLAN, "utf8"));
+    const shard = Number(process.env.EDEN_CRASH_SHARD), shards = Number(process.env.EDEN_CRASH_SHARDS);
+    assert.ok(Number.isSafeInteger(shards) && shards >= 1 && Number.isSafeInteger(shard) && shard >= 0 && shard < shards, "Select a crash shard.");
+    assert.equal(discovery.ok, true, "The crash plan comes from a passing discovery.");
+    assert.equal(discovery.platform.runner, process.arch, "The crash plan was discovered on another architecture.");
+    const plan = discovery.plans[command];
+    const selections = plan.selections.filter((selection) => selection.group % shards === shard);
+    summary.coverage = { command, seed: plan.seed, shard, shards, steps: plan.steps, mutations: plan.mutations, reads: plan.reads,
+      selected: selections.length, planSha256: sha256(JSON.stringify(plan.selections)), crashed: 0 };
+    const references = new Map();
+    for (const selection of selections) {
+      const record = await crashAt(command, selection);
+      summary.coverage.crashed++;
+      if (selection.stepClass !== "read") { references.set(selection.group, record); continue; }
+      const reference = references.get(selection.group);
+      if (crashOutcome(record) !== crashOutcome(reference)) {
+        summary.readPointDiffers = { read: { key: selection.key, ordinal: selection.ordinal }, reference: { key: reference.key, ordinal: reference.ordinal, when: reference.when },
+          readOutcome: JSON.parse(crashOutcome(record)), referenceOutcome: JSON.parse(crashOutcome(reference)) };
+        assert.fail("A sampled read crash point recovered differently from its preceding durable-state boundary.");
       }
     }
-    assert.equal(summary.coverage.beforeCrashes, points.length); assert.equal(summary.coverage.afterCrashes, points.length);
+    assert.equal(summary.coverage.crashed, selections.length);
   }
   async function refusedBeforeDowntime(scenario, operation) {
     const before = scenario.active;
@@ -1040,7 +1091,11 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
     await docker(["start", postgres]);
     await eventually(async () => assert.equal(await query("postgres", "SELECT 1;"), "1"));
     summary.postgres = { imageId: (await inspect("container", postgres)).Image, version: await query("postgres", "SHOW server_version;") };
-    if (selectedSuite.startsWith("crash-")) await step(selectedSuite, () => crashSweep(selectedSuite.slice(6)));
+    if (selectedSuite === "crash-discover") {
+      const seed = randomBytes(4).readUInt32BE(0);
+      summary.plans = {};
+      for (const command of crashCommands) await step("crash-discover-" + command, () => discoverCrashPlan(command, seed));
+    } else if (selectedSuite.startsWith("crash-")) await step(selectedSuite, () => crashShard(selectedSuite.slice(6)));
     else {
       phase = "engine-host-dns";
       hostDns = await startHostDns();

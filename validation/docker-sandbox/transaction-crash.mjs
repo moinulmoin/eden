@@ -1,7 +1,9 @@
+import childProcess from "node:child_process";
 import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import process from "node:process";
+import { promisify } from "node:util";
 import { fileURLToPath, URL } from "node:url";
 import { control, normalizedEvidence } from "./transaction-control.mjs";
 
@@ -21,7 +23,7 @@ if (state) {
     fs[operation] = async (...args) => {
       const name = identify(args);
       if (!name) return original(...args);
-      const point = state.before(`file:${operation}:${name}`);
+      const point = state.before(`file:${operation}:${name}`, { stepClass: "mutation" });
       inject(point, "before");
       const result = await original(...args);
       state.after(point);
@@ -40,7 +42,7 @@ if (state) {
       for (const operation of writable ? ["writeFile", "sync"] : ["sync"]) {
         const original = handle[operation].bind(handle);
         handle[operation] = async (...values) => {
-          const point = state.before(`file:${operation}:${name}`);
+          const point = state.before(`file:${operation}:${name}`, { stepClass: "mutation" });
           inject(point, "before");
           const result = await original(...values);
           state.after(point);
@@ -51,5 +53,32 @@ if (state) {
     }
     return handle;
   };
+  function stepClass() {
+    const limit = Error.stackTraceLimit;
+    Error.stackTraceLimit = 40;
+    const frames = new Error().stack.split("\n").slice(1);
+    Error.stackTraceLimit = limit;
+    for (const frame of frames) {
+      if (/[/\\]eve-docker-sandbox-exec\.js:/u.test(frame) || /[/\\]eve-docker-postgres\.js:/u.test(frame)) return "mutation";
+      if (!/[/\\]eve-docker-engine\.js:/u.test(frame)) continue;
+      const name = /^\s*at (?:async )?(?:Object\.)?([\w$]+) /u.exec(frame)?.[1];
+      if (name === "command") continue;
+      if (name === "mutate") return "mutation";
+      if (["read", "inspect", "engineInfo", "selectDockerEngine"].includes(name)) return "read";
+      return "unclassified";
+    }
+    return "unclassified";
+  }
+  const classified = (file, options) => file === "docker"
+    ? { ...options, env: { ...(options?.env ?? process.env), EDEN_TRANSACTION_STEP_CLASS: stepClass() } } : options;
+  const originalExecFile = childProcess.execFile, originalSpawn = childProcess.spawn;
+  const execFile = function (file, args, options, callback) {
+    return typeof options === "function" || options === undefined
+      ? originalExecFile.call(this, file, args, classified(file, {}), options)
+      : originalExecFile.call(this, file, args, classified(file, options), callback);
+  };
+  execFile[promisify.custom] = (file, args, options) => originalExecFile[promisify.custom](file, args, classified(file, options ?? {}));
+  childProcess.execFile = execFile;
+  childProcess.spawn = function (file, args, options) { return originalSpawn.call(this, file, args, classified(file, options ?? {})); };
   syncBuiltinESMExports();
 }
