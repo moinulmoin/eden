@@ -612,7 +612,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
   ];
   const stepKind = (name) => /idle/iu.test(name ?? "") ? "idle" : /sandbox/iu.test(name ?? "") ? "sandbox" : /bash|tool|call/iu.test(name ?? "") ? "tool" :
     /turn|model|agent|session/iu.test(name ?? "") ? "turn" : "other";
-  const jobKind = (name) => /flows_executor$/u.test(name) ? "executor" : /flows$/u.test(name) ? "step" : name ? "other" : null;
+  const jobKind = (name) => /flows_executor$/u.test(name) ? "flows_executor" : /flows$/u.test(name) ? "flows" : name ? "other" : null;
   async function leaseState(scenario, strict = false) {
     let rows;
     try {
@@ -1008,7 +1008,7 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
     phase = "engine-postgres";
     const postgresVolume = await own("volume", ["volume", "create", "--label", `${proofKey}=${nonce}`, `${prefix}-postgres`]);
     postgres = await own("container", ["create", "--name", `${prefix}-postgres`, "--label", `${proofKey}=${nonce}`, "--restart", "unless-stopped",
-      "--publish", `${gateway}:55458:5432`, "--env", "POSTGRES_PASSWORD", "--env", "POSTGRES_INITDB_ARGS",
+      "--stop-signal", "SIGTERM", "--stop-timeout", "60", "--publish", `${gateway}:55458:5432`, "--env", "POSTGRES_PASSWORD", "--env", "POSTGRES_INITDB_ARGS",
       "--mount", `type=volume,source=${postgresVolume},target=/var/lib/postgresql/data`,
       "postgres:16"], { env: { ...baseEnv, POSTGRES_PASSWORD: password, POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256" } });
     await docker(["start", postgres]);
@@ -1124,7 +1124,8 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
           const exitCodes = deaths.filter((item) => item.role === "service").map((item) => item.exitCode);
           const serviceDied = deaths.find((item) => item.role === "service")?.at, postgresDied = deaths.find((item) => item.role === "postgres")?.at;
           const clean = exitCodes.length > 0 && exitCodes.every((code) => code === 0) && shutdown;
-          summary.phases.push({ id: "engine-restart-recovery", ok: true, case: clean ? "clean-stop" : "killed-or-unknown",
+          const lease = beforeRestart.lease !== "present" ? "not-held" : afterRestart.lease === "missing" ? "released" : "held-after-restart";
+          summary.phases.push({ id: "engine-restart-recovery", ok: true, case: clean ? "clean-stop" : "killed-or-unknown", lease,
             serviceExitCodes: exitCodes, postgresExitCodes: deaths.filter((item) => item.role === "postgres").map((item) => item.exitCode),
             serviceDiedAfterPostgresSeconds: serviceDied && postgresDied ? Number(serviceDied - postgresDied) / 1e9 : null,
             gracefulShutdownLogged: shutdown, markers, restartSeconds, beforeRestart, afterRestart, afterRestartSeconds,
