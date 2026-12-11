@@ -4,7 +4,7 @@
 
 [Run 48688398125](https://github.com/moinulmoin/eden/actions/runs/48688398125)
 measured the public Docker target on `main` at
-`83f1368a1ef9b07f6d63a0afcf6a5a37b3e5f9d0`, with the service's
+`83f1368ad1026592b0ef14cd9ed96ec45c3fa263`, with the service's
 30-second stop timeout. It ran on GitHub's ubuntu-24.04 runner with Docker
 `28.0.4`, the `latest` fixture (Eve `1.10.0`, `@workflow/world-postgres`
 `5.5.3`, JustBash) and a mock model that runs one bash call. Postgres 16 ran
