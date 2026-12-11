@@ -213,7 +213,8 @@ code that ran it. A class is an engine object change, a record write, an
 incidental step (file sync, packaging and Postgres probes, read-only
 admin) or a read. A record's family is an intent, a verified record, a
 pointer or lock write, a broker ledger write, a preparation record or
-another generation record. An unclassified key fails discovery. On amd64
+another generation record. A key with several call sites takes its strongest class and the report
+lists every class seen. An unclassified call fails discovery. On amd64
 each operation crashes before its first step, after every pointer, lock
 and broker ledger write, and after one engine key per verb and resource
 kind (service, then broker, then proxy). After each intent record that

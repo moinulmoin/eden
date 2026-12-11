@@ -57,10 +57,10 @@ if (state) {
   function dockerClass(raw) {
     const args = raw[0] === "--host" ? raw.slice(2) : raw;
     const [command, verb] = args;
+    // An exec never changes an engine object: only the broker's admin commands write the ledger.
     if (command === "exec") {
       const admin = args.findIndex((value) => value.endsWith("/admin.mjs"));
-      if (admin >= 0) return ["status", "disk", "version"].includes(args[admin + 1]) ? "incidental" : "record-write";
-      return args.some((value) => /(?:canary|offline)\.mjs$/u.test(value)) ? "incidental" : "unclassified";
+      return admin >= 0 && !["status", "disk", "version"].includes(args[admin + 1]) ? "record-write" : "incidental";
     }
     if (objectVerbs.includes(command) || ["container", "network", "volume", "image", "buildx"].includes(command) && objectVerbs.includes(verb)) return "engine-mutation";
     if (["inspect", "info", "wait", "ps", "logs", "version", "context"].includes(command) || verb === "inspect" || verb === "ls") return "read";

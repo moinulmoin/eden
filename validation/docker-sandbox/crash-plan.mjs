@@ -56,15 +56,20 @@ export function familyOf(key, stepClass) {
   return "generation";
 }
 
+const classStrength = ["read", "incidental", "record-write", "engine-mutation"];
+
 export function crashKeys(points, stepClasses) {
   const keys = {}, intents = {};
   let lastIntent = null;
   for (const point of points) {
     const stepClass = stepClasses.includes(point.stepClass) ? point.stepClass : "unclassified";
-    const family = familyOf(point.key, stepClass);
-    const entry = keys[point.key] ??= { stepClass, family, count: 0 };
-    if (entry.stepClass !== stepClass) entry.stepClass = "unclassified";
+    const entry = keys[point.key] ??= { stepClass, family: familyOf(point.key, stepClass), classes: [stepClass], count: 0 };
     entry.count++;
+    // One key can have several call sites. The strongest class decides, and the report lists every class seen.
+    if (!entry.classes.includes(stepClass)) entry.classes.push(stepClass);
+    entry.stepClass = entry.classes.includes("unclassified") ? "unclassified"
+      : [...entry.classes].sort((a, b) => classStrength.indexOf(b) - classStrength.indexOf(a))[0];
+    entry.family = familyOf(point.key, entry.stepClass);
     if (stepClass === "engine-mutation" && !(point.key in intents)) intents[point.key] = lastIntent;
     if (/-intent\.json$/u.test(point.key)) lastIntent = point.key;
   }
@@ -147,7 +152,8 @@ export function crashCoverage(discovery, plan, shards) {
   const done = new Set(shards.filter((item) => item.ok && item.coverage?.planSha256 === sha256(JSON.stringify(plan.selections)))
     .flatMap((item) => item.crashes.map((record) => [item.coverage.arch, item.coverage.command, record.key, record.ordinal, record.when].join("\n"))));
   for (const [command, discovered] of Object.entries(discovery.plans)) {
-    keys[command] = Object.fromEntries(Object.entries(discovered.keys).map(([key, entry]) => [key, { family: familyOf(key, entry.stepClass), stepClass: entry.stepClass, count: entry.count, amd64: [], arm64: [] }]));
+    keys[command] = Object.fromEntries(Object.entries(discovered.keys).map(([key, entry]) => [key, { family: familyOf(key, entry.stepClass), stepClass: entry.stepClass,
+      classes: entry.classes ?? [entry.stepClass], count: entry.count, amd64: [], arm64: [] }]));
   }
   for (const selection of plan.selections) {
     const ran = done.has([selection.arch, selection.command, selection.key, selection.ordinal, selection.when].join("\n"));

@@ -1886,6 +1886,7 @@ test("crash points follow the Captain's final cut: the intent before each picked
   const count = 5;
   const steps = [
     ["file:writeFile:lock", "record-write"], ["engine:info:other", "read"], ["file:writeFile:preparations/p-intent.json", "record-write"],
+    ["engine:exec:health:service", "incidental"],
     ["file:writeFile:preparations/p.json", "record-write"], ["file:sync:generation/x.json", "incidental"],
     ...Array.from({ length: count }, (_, index) => [`engine:create:probe-${index}`, "engine-mutation"]),
     ["file:writeFile:generation/a-intent.json", "record-write"],
@@ -1900,12 +1901,19 @@ test("crash points follow the Captain's final cut: the intent before each picked
     ["engine:build:worker-image", "engine-mutation"], ["engine:build:broker-image", "engine-mutation"], ["engine:image:rm:worker-image", "engine-mutation"],
     ["file:writeFile:generation/manifest.json", "record-write"], ["engine:update:service", "engine-mutation"], ["engine:update:service", "engine-mutation"],
     ...Array.from({ length: count * 2 }, (_, index) => [`engine:inspect-read-${index}`, index % 2 ? "read" : "incidental"]),
+    ["engine:info:other", "incidental"], ["engine:exec:health:service", "unclassified"],
   ];
   const discovery = (extra) => ({ ok: true, suite: "crash-discover", platform: { runner: "x64" }, plans: Object.fromEntries(["deploy", "update", "destroy"].map((command) => {
     const points = [...steps, ...Array.from({ length: extra }, (_, index) => [`engine:exec:admin-extra${index}:broker`, "record-write"])]
       .map(([key, stepClass], ordinal) => ({ key, stepClass, ordinal, when: "before" }));
     return [command, { command, steps: points.length, start: points[0].key, ...crashKeys(points, ["engine-mutation", "record-write", "incidental", "read"]), deploySeconds: 60, operationSeconds: 30 }];
   })) });
+  const shared = crashKeys([{ key: "engine:info:shared", stepClass: "read" }, { key: "engine:info:shared", stepClass: "incidental" },
+    { key: "engine:create:shared", stepClass: "incidental" }, { key: "engine:create:shared", stepClass: "engine-mutation" },
+    { key: "engine:rm:shared", stepClass: "read" }, { key: "engine:rm:shared", stepClass: "unclassified" }], ["engine-mutation", "record-write", "incidental", "read"]).keys;
+  assert.deepEqual(shared["engine:info:shared"], { stepClass: "incidental", family: "incidental", classes: ["read", "incidental"], count: 2 });
+  assert.deepEqual(shared["engine:create:shared"], { stepClass: "engine-mutation", family: "engine-mutation", classes: ["incidental", "engine-mutation"], count: 2 });
+  assert.equal(shared["engine:rm:shared"].stepClass, "unclassified");
   const plan = crashPlan(discovery(0), 7);
   assert.equal(plan.approved, true); assert.equal(plan.recordSampleDropped, false);
   assert.deepEqual(plan.budget, { amd64: 30, arm64: 16 });
@@ -1948,13 +1956,15 @@ test("crash points follow the Captain's final cut: the intent before each picked
   const full = crashCoverage(discovery(0), plan, shardsFrom(plan.selections));
   assert.deepEqual(full.failures, []);
   const onArm64 = (key, when) => arm64.filter((item) => item.key === key && item.when === when).map((item) => item.point);
-  assert.deepEqual(full.keys.deploy["engine:create:service"], { family: "engine-mutation", stepClass: "engine-mutation", count: 1, amd64: ["engine-mutation"], arm64: onArm64("engine:create:service", "after") });
-  assert.deepEqual(full.keys.deploy["engine:volume:create:probe"], { family: "engine-mutation", stepClass: "engine-mutation", count: 1, amd64: [], arm64: [] });
-  assert.deepEqual(full.keys.deploy["engine:update:service"], { family: "engine-mutation", stepClass: "engine-mutation", count: 2, amd64: [], arm64: [] });
-  assert.deepEqual(full.keys.deploy["file:writeFile:lock"], { family: "pointer", stepClass: "record-write", count: 1, amd64: ["start", "pointer"],
+  assert.deepEqual(full.keys.deploy["engine:info:other"], { family: "incidental", stepClass: "incidental", classes: ["read", "incidental"], count: 2,
+    amd64: onArm64 === undefined ? [] : plan.selections.filter((item) => item.arch === "amd64" && item.command === "deploy" && item.key === "engine:info:other").map((item) => item.point), arm64: onArm64("engine:info:other", "after") });
+  assert.deepEqual(full.keys.deploy["engine:create:service"], { family: "engine-mutation", stepClass: "engine-mutation", classes: ["engine-mutation"], count: 1, amd64: ["engine-mutation"], arm64: onArm64("engine:create:service", "after") });
+  assert.deepEqual(full.keys.deploy["engine:volume:create:probe"], { family: "engine-mutation", stepClass: "engine-mutation", classes: ["engine-mutation"], count: 1, amd64: [], arm64: [] });
+  assert.deepEqual(full.keys.deploy["engine:update:service"], { family: "engine-mutation", stepClass: "engine-mutation", classes: ["engine-mutation"], count: 2, amd64: [], arm64: [] });
+  assert.deepEqual(full.keys.deploy["file:writeFile:lock"], { family: "pointer", stepClass: "record-write", classes: ["record-write"], count: 1, amd64: ["start", "pointer"],
     arm64: [...onArm64("file:writeFile:lock", "before"), ...onArm64("file:writeFile:lock", "after")] });
-  assert.deepEqual(full.keys.deploy["file:writeFile:generation/a-verified.json"], { family: "verified", stepClass: "record-write", count: 1, amd64: [], arm64: [] });
-  assert.deepEqual(full.keys.deploy["file:writeFile:preparations/p.json"], { family: "preparation", stepClass: "record-write", count: 1,
+  assert.deepEqual(full.keys.deploy["file:writeFile:generation/a-verified.json"], { family: "verified", stepClass: "record-write", classes: ["record-write"], count: 1, amd64: [], arm64: [] });
+  assert.deepEqual(full.keys.deploy["file:writeFile:preparations/p.json"], { family: "preparation", stepClass: "record-write", classes: ["record-write"], count: 1,
     amd64: ofKind("record-sample").includes("file:writeFile:preparations/p.json") ? ["record-sample"] : [], arm64: onArm64("file:writeFile:preparations/p.json", "after") });
   assert.equal(Object.keys(full.keys.update).length, Object.keys(discovery(0).plans.update.keys).length);
   const missing = crashCoverage(discovery(0), plan, shardsFrom(plan.selections.slice(1)));
