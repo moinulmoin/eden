@@ -1867,7 +1867,7 @@ export const elsewhere = async () => (await promisify(execFile)("docker", ["ps"]
   await writeFile(join(scratch, "child.js"), `import { engine } from "./eve-docker-engine.js";
 import { runSandboxDockerCli } from "./eve-docker-sandbox-exec.js";
 import { elsewhere } from "./elsewhere.js";
-console.log(JSON.stringify([await engine.read(), await engine.mutate(["create", "--name", "x", "image"]), await engine.mutate(["network", "connect", "n", "x"]),
+console.log(JSON.stringify([await engine.read(), await engine.mutate(["create", "--name", "x", "image"]), await engine.mutate(["network", "connect", "n", "x"]), await engine.mutate(["update", "--restart", "no", "x"]),
   await engine.mutate(["info"]), await engine.inspect(), await engine.other(), await runSandboxDockerCli(), await elsewhere()]));
 `);
   const configPath = join(scratch, "config.json");
@@ -1875,7 +1875,7 @@ console.log(JSON.stringify([await engine.read(), await engine.mutate(["create", 
   const child = await run(process.execPath, ["--import", fileURLToPath(new URL("./transaction-crash.mjs", import.meta.url)), join(scratch, "child.js"), "status"],
     { env: { ...process.env, PATH: join(scratch, "bin") + ":" + process.env.PATH, EDEN_TRANSACTION_CONTROL: configPath } });
   assert.equal(child.exit, 0, child.stderr);
-  assert.deepEqual(JSON.parse(child.stdout), ["read", "engine-mutation", "engine-mutation", "unclassified", "read", "unclassified", "incidental", "unclassified"]);
+  assert.deepEqual(JSON.parse(child.stdout), ["read", "engine-mutation", "engine-mutation", "engine-mutation", "unclassified", "read", "unclassified", "incidental", "unclassified"]);
   const admit = await run(process.execPath, ["--import", fileURLToPath(new URL("./transaction-crash.mjs", import.meta.url)), "-e",
     `import(${JSON.stringify(pathToFileURL(join(scratch, "eve-docker-sandbox-exec.js")).href)}).then(async (m) => console.log(await m.runSandboxDockerCli()))`, "admit"],
     { env: { ...process.env, PATH: join(scratch, "bin") + ":" + process.env.PATH, EDEN_TRANSACTION_CONTROL: configPath } });
