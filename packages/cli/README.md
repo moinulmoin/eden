@@ -144,10 +144,10 @@ Linux/amd64 support. No Cloudflare login or `cf` is needed.
 For a fresh project, scaffold Eve and install the paired Postgres World:
 
 ```sh
-npx eve@1.10.0 init my-agent --non-interactive
+npx eve@1.11.0 init my-agent --non-interactive
 cd my-agent
-npm pkg set dependencies.eve="1.10.0"
-npm install just-bash@3.6.4 @workflow/world-postgres@5.5.3
+npm pkg set dependencies.eve="1.11.0"
+npm install just-bash@3.6.4 @workflow/world-postgres@5.6.3
 ```
 
 Copy the sandbox and channel auth examples (steps 1 and 2 of the

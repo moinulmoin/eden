@@ -22,14 +22,33 @@ for what happens to running sessions.
 | Eve | Postgres World | Cloudflare World | Tested |
 | --- | --- | --- | --- |
 | `0.91.0`, the oldest supported | `@workflow/world-postgres` `5.0.5` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
-| `1.10.0`, the latest tested | `@workflow/world-postgres` `5.5.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
-| `1.8.0` and `1.9.0`, accepted between the endpoints | `@workflow/world-postgres` `5.5.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Preflight version/pairing tests; not separate CI fixtures |
+| `1.11.0`, the latest tested | `@workflow/world-postgres` `5.6.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
+| `1.8.0`, `1.9.0` and `1.10.0`, accepted between the endpoints | `@workflow/world-postgres` `5.5.3` or `5.6.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Preflight version/pairing tests; not separate CI fixtures |
 
 Versions between the floor and latest, such as `1.5.0`, are still accepted by
 `eden preflight` and `eden deploy`, but the gate no longer tests them.
-Eve `1.8.0`, `1.9.0`, and `1.10.0` bundle Workflow core `5.9.0` and
-`@workflow/world` `5.4.2`. Postgres World `5.5.3` uses that same World
-version and reports lost database connections as retryable transport errors.
+Eve `1.8.0`, `1.9.0`, `1.10.0`, and `1.11.0` bundle Workflow core `5.9.0`
+and `@workflow/world` `5.4.2`. Postgres World `5.6.3` depends on
+`@workflow/world` `5.4.5`, on the same major line, so it pairs with them.
+
+Postgres World `5.6.0` to `5.6.3` add two database migrations, which the
+World's `bootstrap` applies when `eden deploy` runs it. Migration `0035`
+adds a nullable `app_prefix` column, a `workflow_swept_runs` table and two
+partial indexes on `workflow_runs`; building the indexes blocks writes to
+that table until they finish, and on a large table upstream says to build
+them first with `CREATE INDEX CONCURRENTLY`. Migration `0036` adds a nullable
+column to `workflow_events`. Both give up after a 10-second lock wait and
+can be retried. The World also adds opt-in end-to-end encryption
+(`WORKFLOW_POSTGRES_ENCRYPTION_KEYS`) and opt-in retention of finished runs;
+both are off unless the env file sets them. `5.6.1` retries a delivery that
+lost its database connection instead of leaving it to the stale-lock
+window, and `5.6.2` acknowledges a delivery only while it holds the job's
+lock. The default 300-second stale window and
+`WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS` are unchanged.
+
+Eve `1.11.0` changes nothing in Eden's setup. Its release notes add, among
+other things, `Session.reply()`, custom data events, and the retirement of
+idle subagent tasks when a session moves to a new deployment.
 
 Eve `1.10.0` limits channel sessions to their members by default. If an
 authenticated teammate or service needs to use another caller's session,

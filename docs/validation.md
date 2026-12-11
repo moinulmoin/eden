@@ -8,7 +8,7 @@ This is the maintainer runbook. First-time users should start with
 
 The gate tests two frozen fixtures: `validation/eve-compat/floor/` pins Eve
 0.91.0 and `@workflow/world-postgres` 5.0.5; `validation/eve-compat/latest/`
-pins Eve 1.10.0, Postgres World 5.5.3, and just-bash 3.6.4. Renovate updates
+pins Eve 1.11.0, Postgres World 5.6.3, and just-bash 3.6.4. Renovate updates
 only the latest fixture's exact pins, in separate pull requests without
 automerge, once a release is one day old; the floor stays frozen.
 

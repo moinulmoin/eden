@@ -3970,9 +3970,11 @@ export default eveChannel({
     { eveVersion: "1.8.0", world: "@workflow/world-postgres", worldVersion: "5.5.3", worldRange: "5.4.2" },
     { eveVersion: "1.9.0", world: "@workflow/world-postgres", worldVersion: "5.5.3", worldRange: "5.4.2" },
     { eveVersion: "1.10.0", world: "@workflow/world-postgres", worldVersion: "5.5.3", worldRange: "5.4.2" },
+    { eveVersion: "1.11.0", world: "@workflow/world-postgres", worldVersion: "5.6.3", worldRange: "5.4.5" },
     { eveVersion: "1.8.0", world: "@moinulmoin/eden-world-cloudflare", worldVersion: "0.17.1", worldRange: "5.1.0" },
     { eveVersion: "1.9.0", world: "@moinulmoin/eden-world-cloudflare", worldVersion: "0.17.1", worldRange: "5.1.0" },
     { eveVersion: "1.10.0", world: "@moinulmoin/eden-world-cloudflare", worldVersion: "0.17.1", worldRange: "5.1.0" },
+    { eveVersion: "1.11.0", world: "@moinulmoin/eden-world-cloudflare", worldVersion: "0.17.3", worldRange: "5.1.0" },
   ])("accepts Eve $eveVersion with $world $worldVersion", async ({ eveVersion, world, worldVersion, worldRange }) => {
     const root = await createRoot();
     await writeFixtureProject(root);

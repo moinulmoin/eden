@@ -23,6 +23,12 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Changed
 
+- Test Eve `1.11.0` with Postgres World `5.6.3`. Eve `1.10.0` stays
+  accepted. World `5.6` adds two database migrations that `eden deploy`
+  applies through the World's `bootstrap`; on a large `workflow_runs` table,
+  read the migration note in `docs/eve-compatibility.md` first. The
+  in-development Docker Linux sandbox keeps its Eve `1.7.0` / Postgres World
+  `5.5.2` pair.
 - Test `just-bash` `3.6.4` with Eve `1.10.0`. The `eden skill` setup and the
   Cloudflare live check now install that version instead of the newest
   release on npm.

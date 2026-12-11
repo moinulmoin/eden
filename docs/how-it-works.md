@@ -500,7 +500,7 @@ The Postgres World locks a session only while a delivery drives it: during
 a turn, and for about 5 seconds after it, while the delivery lingers for
 more events. The 5 seconds is the default `WORKFLOW_ORCHESTRATOR_LINGER_MS`
 and `WORKFLOW_ORCHESTRATOR_HOOK_LINGER_MS` in the workflow runtime bundled
-with Eve 1.7.0 and 1.10.0. An idle session holds no lock after that. In the
+with Eve 1.7.0 and 1.10.0; Eve 1.11.0 bundles the same runtime. An idle session holds no lock after that. In the
 measurements below, the lock was still held 5 seconds after a message and
 was gone about two minutes after a turn.
 
@@ -511,7 +511,8 @@ lock until it has gone unrenewed for 300 seconds, so the next turn waits
 about five to eight minutes. World 5.0.5, the floor pairing for Eve 0.91.0,
 has no such window: Graphile Worker releases the lock after four hours.
 Meanwhile Eve still accepts messages with HTTP 202 and runs them once the
-lock is released. The measurements below used World 5.5.3.
+lock is released. The measurements below used World 5.5.3. World 5.6.x
+keeps the same 300-second default; its restart behavior was not measured.
 
 An engine restart or a host reboot stops every container at once. The
 official Postgres image stops on `SIGINT`, a fast shutdown that ends client

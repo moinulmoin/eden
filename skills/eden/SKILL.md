@@ -167,8 +167,8 @@ sandbox, channel auth, and durable state edits below.
   `--name`, and `.eden` folder. That CLI is frozen and unmaintained.
   Upgrading Eve instead may strand Postgres-World sessions; see
   [session_stranded](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade).
-  The latest tested public-target pair is Eve `1.10.0` with Postgres World
-  `5.5.3` and `just-bash` `3.6.4`. Eve `1.8.0` and `1.9.0` are accepted
+  The latest tested public-target pair is Eve `1.11.0` with Postgres World
+  `5.6.3` and `just-bash` `3.6.4`. Eve `1.8.0`, `1.9.0` and `1.10.0` are accepted
   on the same Workflow core `5.9.0` / World `5.4.2` line. The in-development
   Docker Linux sandbox stays on its own Eve `1.7.0` / Postgres World `5.5.2`
   pair.
