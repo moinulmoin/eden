@@ -1,5 +1,37 @@
 # Eve compatibility history
 
+## Docker restart recovery with Postgres smart shutdown (2026-12-11)
+
+[Run 48688398125](https://github.com/moinulmoin/eden/actions/runs/48688398125)
+measured the public Docker target on `main` at
+`83f1368ad1026592b0ef14cd9ed96ec45c3fa263`, with the service's
+30-second stop timeout. It ran on GitHub's ubuntu-24.04 runner with Docker
+`28.0.4`, the `latest` fixture (Eve `1.10.0`, `@workflow/world-postgres`
+`5.5.3`, JustBash) and a mock model that runs one bash call. Postgres 16 ran
+on the same engine with a named volume and `--restart unless-stopped`.
+
+Each round completed a fresh turn, confirmed the session's delivery lease
+was held by a locked `workflow_flows` job, ran `sudo systemctl restart
+docker`, and sent one message once the service was healthy. The first three
+rounds used Postgres with `--stop-signal SIGTERM --stop-timeout 60`. Then the
+job recreated Postgres on the same volume with the image's default stop and
+ran a control round.
+
+| Round | Postgres stop | Postgres log | Lease after restart | Service log | Turn started | Turn completed |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| 1 | `SIGTERM`, 60 s | smart shutdown | released | graceful shutdown complete | 0.2 s | 0.3 s |
+| 2 | `SIGTERM`, 60 s | smart shutdown | released | graceful shutdown complete | 0.2 s | 0.3 s |
+| 3 | `SIGTERM`, 60 s | smart shutdown | released | graceful shutdown complete | 0.2 s | 0.3 s |
+| Control | default `SIGINT` | fast shutdown | held | `Failed to release job`, connections ended by Postgres | 400.3 s | 400.3 s |
+
+Both containers exited 0 in every round. Postgres finished 0.3 seconds
+before the service in the smart rounds and 1.0 second before it in the
+control. In every round, the lease was held by a locked job 5 seconds after
+the message. In
+[run 48687278575](https://github.com/moinulmoin/eden/actions/runs/48687278575),
+the lease was gone about two minutes after a turn. The run was not
+repeated.
+
 ## Docker restart recovery measurement (2026-12-10)
 
 [Run 48646040045](https://github.com/moinulmoin/eden/actions/runs/48646040045)

@@ -23,6 +23,14 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Changed
 
+- The Docker setup's Postgres command adds `--stop-signal SIGTERM
+  --stop-timeout 60`. With the image's default fast shutdown, an engine
+  restart ended the agent's connections before it could release a session's
+  lock, and the next turn waited about five minutes; with the flags it
+  started after 0.2 seconds. Troubleshooting shows how to recreate an
+  existing Postgres container and keep its volume. The docs now say the wait
+  applies only when the process stops during a turn or within about 5
+  seconds after one.
 - The Docker target creates the Eve service container with a 30-second
   stop timeout instead of Docker's default 10 seconds, and Eden's own stop
   uses it. Eve waits 25 seconds for its server to close, so a slow clean
