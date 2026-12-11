@@ -23,19 +23,6 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Changed
 
-- The Docker setup's Postgres command adds `--stop-signal SIGTERM
-  --stop-timeout 60`. With the image's default fast shutdown, an engine
-  restart ended the agent's connections before it could release a session's
-  lock, and the next turn waited about five minutes; with the flags it
-  started after 0.2 seconds. Troubleshooting shows how to recreate an
-  existing Postgres container and keep its volume. The docs now say the wait
-  applies only when the process stops during a turn or within about 5
-  seconds after one.
-- The Docker target creates the Eve service container with a 30-second
-  stop timeout instead of Docker's default 10 seconds, and Eden's own stop
-  uses it. Eve waits 25 seconds for its server to close, so a slow clean
-  stop now releases the session's lock instead of being killed and leaving
-  the session to wait about five minutes.
 - The internal AWS provider can reconcile proved interrupted deployments
   and destroys without replaying writes, and can deploy a new instance of
   a destroyed target without reusing retained resources.
@@ -103,14 +90,41 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   network or deletion evidence and reports retained log groups without
   claiming their current retention setting.
 
+## 0.17.3 — 2026-12-11
+
+Docker sessions that continue at once after an engine restart or a clean stop.
+
+### Changed
+
+- An open session continues at once after a Docker engine restart when its
+  Postgres container runs with `--stop-signal SIGTERM --stop-timeout 60`.
+  The Docker setup's Postgres command now includes both flags. With the
+  image's default stop, an engine restart ends the agent's database
+  connections before it can release the session's lock, and the next turn
+  waits minutes. In one measured job, three restarts with the flags started
+  the next turn after 0.2 seconds each; one restart without them waited
+  400.3 seconds.
+- An existing Postgres container keeps its old stop signal, because
+  `docker update` cannot change it. Recreate the container and keep its
+  volume; Troubleshooting has the steps under
+  [Sessions wait minutes after a restart](docs/troubleshooting.md#sessions-wait-minutes-after-a-restart).
+- Eden creates the Eve service container with a 30-second stop timeout
+  instead of Docker's default 10 seconds, and its own stop uses it. Eve
+  waits 25 seconds for its server to close, so a slow clean stop now
+  releases the session's lock instead of being killed and leaving the
+  session to wait about five minutes. A service created by an earlier Eden
+  keeps the default until the next deploy replaces it.
+- The Docker docs now say that an open session waits about five to eight
+  minutes only when the service stops during a turn or within about 5
+  seconds after one, that messages sent meanwhile run then, and that a
+  clean `docker stop` is followed by the next turn at once. They also
+  describe `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS`, which shortens the
+  wait at the cost of a step possibly running twice.
+
 ### Docs
 
-- The Docker docs say that an open session can take about five to eight
-  minutes to run its next turn after an engine restart, host reboot or
-  service crash, and that messages sent meanwhile run then. After a clean
-  `docker stop`, the next turn starts at once. They describe
-  `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS`, which shortens the wait at the
-  cost of a step possibly running twice.
+- Command help says that with `--json` you check `ok` and the exit code as
+  well as any proved result.
 
 ## 0.17.2 — 2026-12-08
 
