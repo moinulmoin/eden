@@ -208,18 +208,24 @@ architecture. The existing amd64 Eve image uses pinned emulation on arm64.
 The workflow accepts only a full 40-character SHA and selects it once
 before expanding the matrix.
 Crash lanes start with one discovery on amd64. It runs deploy, update and
-destroy once and gives each step key a class from the Eden code that ran
-it: an engine object change, a record write, an incidental step (file
-sync, packaging and Postgres probes, read-only admin), or a read. An
-unclassified key fails discovery. On amd64 each operation crashes before
-its first step, after every record-write key, after one engine key per
-verb and resource kind (service, then broker, then proxy), and after 5
-incidental or read keys picked by a recorded seed. arm64 crashes at 10 of
-those points per operation, also picked by the seed. Shards keep each job
-under 120 minutes. A plan over 16 job-hours on an architecture stops
-before the shards run unless the `approved_job_hours` input covers it. A
-last job checks that every chosen point ran and lists every key with its
-class and the points crashed.
+destroy once and gives each step key a class and a family from the Eden
+code that ran it. A class is an engine object change, a record write, an
+incidental step (file sync, packaging and Postgres probes, read-only
+admin) or a read. A record's family is an intent, a verified record, a
+pointer or lock write, a broker ledger write, a preparation record or
+another generation record. An unclassified key fails discovery. On amd64
+each operation crashes before its first step, after every pointer, lock
+and broker ledger write, and after one engine key per verb and resource
+kind (service, then broker, then proxy). After each intent record that
+directly precedes a chosen engine key, it crashes once more, because the
+action may or may not have happened. It also crashes after 2 seeded
+preparation or generation records and 5 seeded incidental or read keys.
+arm64 crashes at 10 seeded points per operation. Shards keep each job
+under 120 minutes. A plan over 30 job-hours on amd64 drops its 2 seeded
+record points, and one still over 30 on amd64 or 16 on arm64 stops before
+the shards run unless the `approved_job_hours` input covers it. A last
+job checks that every chosen point ran and lists every key with its class,
+family and the points crashed.
 For the controlled DNS step, the lifecycle lane runs a DNS witness on the
 runner at `127.0.0.66` and lists it first in the runner's
 `/etc/resolv.conf`, then restarts the engine before the scenarios. The

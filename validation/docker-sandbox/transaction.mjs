@@ -12,6 +12,7 @@ import { clearTimeout, setTimeout } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
+import { crashKeys } from "./crash-plan.mjs";
 import { assertLedgerLast, control, recoveryResult } from "./transaction-control.mjs";
 import { absentResult, absenceArgs, assertCleanBinaryRecords, assertTurnResult, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, followSessionStream, markerBytes, stallObservation, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, streamTurnWatcher, traceTail, turnStreamFailure, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveDestroyed, provedCurrentClear, proveServingPredecessor, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
@@ -711,14 +712,8 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
     else await deployment(baseline, traced);
     await cleanupScenario(baseline);
     const points = traced.events.filter((event) => event.event === "checkpoint" && event.when === "before");
-    const keys = {};
-    for (const point of points) {
-      const stepClass = stepClasses.includes(point.stepClass) ? point.stepClass : "unclassified";
-      const entry = keys[point.key] ??= { stepClass, count: 0 };
-      if (entry.stepClass !== stepClass) entry.stepClass = "unclassified";
-      entry.count++;
-    }
-    summary.plans[command] = { command, steps: points.length, start: points[0].key, keys,
+    const { keys, intents } = crashKeys(points, stepClasses);
+    summary.plans[command] = { command, steps: points.length, start: points[0].key, keys, intents,
       deploySeconds: command === "deploy" ? operationSeconds : deploySeconds, operationSeconds };
     assert.ok(points.some((point) => point.key.includes("canary-")) || command === "destroy", "The crash trace did not include the real canary evidence.");
     assert.ok(points.some((point) => point.key.startsWith("engine:")) && points.some((point) => point.key.startsWith("file:")));
