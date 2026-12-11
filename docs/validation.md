@@ -212,14 +212,14 @@ destroy once and gives each step key a class from the Eden code that ran
 it: an engine object change, a record write, an incidental step (file
 sync, packaging and Postgres probes, read-only admin), or a read. An
 unclassified key fails discovery. On amd64 each operation crashes before
-its first step, after the first occurrence of every object-change and
-record-write key, after the last occurrence of a key that repeats, and
-after 10 incidental or read keys picked by a recorded seed. arm64 crashes
-at 15 of those points per operation, also picked by the seed. Shards keep
-each job under 120 minutes. A plan over 16 job-hours on an architecture
-stops before the shards run unless the `approved_job_hours` input covers
-it. A last job checks that every chosen point ran and lists every key with
-its class and the points crashed.
+its first step, after every record-write key, after one engine key per
+verb and resource kind (service, then broker, then proxy), and after 5
+incidental or read keys picked by a recorded seed. arm64 crashes at 10 of
+those points per operation, also picked by the seed. Shards keep each job
+under 120 minutes. A plan over 16 job-hours on an architecture stops
+before the shards run unless the `approved_job_hours` input covers it. A
+last job checks that every chosen point ran and lists every key with its
+class and the points crashed.
 For the controlled DNS step, the lifecycle lane runs a DNS witness on the
 runner at `127.0.0.66` and lists it first in the runner's
 `/etc/resolv.conf`, then restarts the engine before the scenarios. The

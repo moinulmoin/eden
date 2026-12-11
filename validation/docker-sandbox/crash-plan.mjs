@@ -7,8 +7,10 @@ import { fileURLToPath } from "node:url";
 
 const runners = { amd64: "ubuntu-24.04", arm64: "ubuntu-24.04-arm" };
 const archOf = { x64: "amd64", arm64: "arm64" };
-const crashClasses = ["engine-mutation", "record-write"];
-const sampledPerOperation = { amd64: 10, arm64: 15 };
+// Captain's cut of 2026-12-11: every record-write key, one engine key per verb and kind, a few seeded samples.
+const engineVerbs = { create: "create", build: "create", start: "start", stop: "stop", rename: "rename", rm: "remove", remove: "remove", connect: "connect" };
+const enginePaths = ["service", "broker", "proxy"];
+const sampledPerOperation = { amd64: 5, arm64: 10 };
 const jobBudgetSeconds = 110 * 60;
 // A proof job reaches its run step about 2 to 3 minutes after it starts (gate 48727923875 logs).
 const jobSetupSeconds = 8 * 60;
@@ -31,21 +33,46 @@ function pointSeconds(plan, arch) {
   return Math.round(arch === "arm64" ? amd64 * arm64CostFactor : amd64);
 }
 
+function enginePoint(key) {
+  const tokens = key.slice("engine:".length).split(":");
+  const scoped = ["container", "network", "volume", "image", "buildx"].includes(tokens[0]);
+  const kind = scoped ? ["buildx", "image"].includes(tokens[0]) ? "image" : tokens[0] : tokens[0] === "build" ? "image" : "container";
+  const verb = engineVerbs[scoped ? tokens[1] : tokens[0]];
+  return verb === undefined ? undefined : { id: verb + "/" + kind, path: enginePaths.find((role) => tokens.at(-1).includes(role)) };
+}
+
+export function amd64Points(plan, seed) {
+  const keys = Object.entries(plan.keys);
+  const order = new Map(keys.map(([key], index) => [key, index]));
+  const chosen = [{ key: plan.start, ordinal: 1, when: "before", point: "start", stepClass: plan.keys[plan.start].stepClass }];
+  const groups = new Map();
+  for (const [key, entry] of keys) {
+    if (entry.stepClass === "record-write") chosen.push({ key, ordinal: 1, when: "after", point: "record-write", stepClass: entry.stepClass });
+    else if (entry.stepClass === "engine-mutation") {
+      const point = enginePoint(key);
+      if (point === undefined) continue;
+      const group = groups.get(point.id) ?? { first: key, byPath: {} };
+      if (point.path !== undefined && group.byPath[point.path] === undefined) group.byPath[point.path] = key;
+      groups.set(point.id, group);
+    }
+  }
+  for (const group of groups.values()) {
+    const byPath = enginePaths.map((role) => group.byPath[role]).filter(Boolean);
+    for (const key of byPath.length > 0 ? byPath : [group.first]) chosen.push({ key, ordinal: 1, when: "after", point: "engine-mutation", stepClass: "engine-mutation" });
+  }
+  chosen.push(...keys.filter(([key, entry]) => !["engine-mutation", "record-write"].includes(entry.stepClass) && key !== plan.start)
+    .sort(([a], [b]) => rank(seed, plan.command, a) < rank(seed, plan.command, b) ? -1 : 1).slice(0, sampledPerOperation.amd64)
+    .map(([key, entry]) => ({ key, ordinal: 1, when: "after", point: "sample", stepClass: entry.stepClass })));
+  return chosen.sort((a, b) => order.get(a.key) - order.get(b.key));
+}
+
 export function crashPlan(discovery, seed, approvedJobHours = 16) {
   assert.equal(discovery.ok, true, "Crash discovery must pass before shards run.");
   assert.equal(archOf[discovery.platform.runner], "amd64", "Crash points are discovered on amd64.");
   const selections = [], estimate = { amd64: { jobHours: 0, commands: {} }, arm64: { jobHours: 0, commands: {} } };
   for (const plan of Object.values(discovery.plans)) {
-    const keys = Object.entries(plan.keys);
-    const amd64 = [{ key: plan.start, ordinal: 1, when: "before", point: "start", stepClass: plan.keys[plan.start].stepClass }];
-    for (const [key, entry] of keys.filter(([, entry]) => crashClasses.includes(entry.stepClass))) {
-      amd64.push({ key, ordinal: 1, when: "after", point: "first", stepClass: entry.stepClass });
-      if (entry.count > 1) amd64.push({ key, ordinal: entry.count, when: "after", point: "last", stepClass: entry.stepClass });
-    }
-    amd64.push(...keys.filter(([, entry]) => !crashClasses.includes(entry.stepClass))
-      .sort(([a], [b]) => rank(seed, plan.command, a) < rank(seed, plan.command, b) ? -1 : 1).slice(0, sampledPerOperation.amd64)
-      .map(([key, entry]) => ({ key, ordinal: 1, when: "after", point: "sample", stepClass: entry.stepClass })));
-    const arm64 = amd64.filter((selection) => selection.point !== "last")
+    const amd64 = amd64Points(plan, seed);
+    const arm64 = [...amd64]
       .sort((a, b) => rank(seed, "arm64", plan.command, a.key, a.when) < rank(seed, "arm64", plan.command, b.key, b.when) ? -1 : 1)
       .slice(0, sampledPerOperation.arm64);
     for (const [arch, chosen] of [["amd64", amd64], ["arm64", arm64]]) {
@@ -55,7 +82,9 @@ export function crashPlan(discovery, seed, approvedJobHours = 16) {
       chosen.forEach((selection, index) => selections.push({ arch, command: plan.command, ...selection, shard: index % shards, shards }));
       const jobHours = Array.from({ length: shards }, (_, shard) => chosen.filter((_, index) => index % shards === shard).length)
         .reduce((total, count) => total + (jobSetupSeconds + count * perPoint) / 3600, 0);
-      estimate[arch].commands[plan.command] = { points: chosen.length, pointSeconds: perPoint, shards, jobHours: Math.round(jobHours * 10) / 10 };
+      const classes = {};
+      for (const selection of chosen) classes[selection.point] = (classes[selection.point] ?? 0) + 1;
+      estimate[arch].commands[plan.command] = { points: chosen.length, classes, pointSeconds: perPoint, shards, jobHours: Math.round(jobHours * 10) / 10 };
       estimate[arch].jobHours = Math.round((estimate[arch].jobHours + jobHours) * 10) / 10;
     }
   }
