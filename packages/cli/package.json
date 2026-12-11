@@ -36,6 +36,18 @@
     "NOTICE"
   ],
   "dependencies": {
+    "@moinulmoin/eden-runtime-cloudflare": "0.17.2",
+    "cf": "1.0.0-rc.9"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "postbuild": "chmod 755 dist/index.js && cp ../../skills/eden/SKILL.md dist/SKILL.md && mkdir -p dist/docker-sandbox-egress && cp docker-sandbox-egress/*.mjs docker-sandbox-egress/Dockerfile dist/docker-sandbox-egress/ && mkdir -p dist/sandbox-docker && cp sandbox-docker/*.mjs sandbox-docker/*.Dockerfile sandbox-docker/worker-init.c docker-sandbox-egress/relay.mjs docker-sandbox-egress/sockets.mjs dist/sandbox-docker/",
+    "prepack": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && pnpm run build",
+    "typecheck": "tsc -b --pretty false",
+    "lint": "eslint src --max-warnings 0",
+    "test": "pnpm --dir ../.. exec vitest run packages/cli/test --passWithNoTests --maxWorkers=1"
+  },
+  "devDependencies": {
     "@aws-sdk/client-acm": "3.1183.0",
     "@aws-sdk/client-application-auto-scaling": "3.1183.0",
     "@aws-sdk/client-cloudformation": "3.1183.0",
@@ -50,18 +62,6 @@
     "@aws-sdk/client-sts": "3.1183.0",
     "@aws-sdk/credential-provider-ini": "3.973.33",
     "@aws-sdk/credential-provider-node": "3.972.100",
-    "@moinulmoin/eden-runtime-cloudflare": "0.17.2",
-    "cf": "1.0.0-rc.9"
-  },
-  "scripts": {
-    "build": "tsc -b",
-    "postbuild": "chmod 755 dist/index.js && cp ../../skills/eden/SKILL.md dist/SKILL.md && mkdir -p dist/docker-sandbox-egress && cp docker-sandbox-egress/*.mjs docker-sandbox-egress/Dockerfile dist/docker-sandbox-egress/ && mkdir -p dist/sandbox-docker && cp sandbox-docker/*.mjs sandbox-docker/*.Dockerfile sandbox-docker/worker-init.c docker-sandbox-egress/relay.mjs docker-sandbox-egress/sockets.mjs dist/sandbox-docker/",
-    "prepack": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && pnpm run build",
-    "typecheck": "tsc -b --pretty false",
-    "lint": "eslint src --max-warnings 0",
-    "test": "pnpm --dir ../.. exec vitest run packages/cli/test --passWithNoTests --maxWorkers=1"
-  },
-  "devDependencies": {
     "@types/node": "24.0.0"
   },
   "repository": {

@@ -322,7 +322,7 @@ async function destroy(config, selector) {
 const selectorFor = (name) => ({ projectRoot: work, environment: "preview", name });
 const outcome = (result) => result.outcome === "stopped" ? `${result.error.code}: ${result.error.message}` : JSON.stringify(result.proof ?? "promoted");
 const between = (from, action) => log.slice(from).filter((entry) => entry.kind === action).map((entry) => entry.action.replace(/^client-[^/]+\//u, ""));
-const summary = { emulator: settings.EDEN_AWS_EMULATOR_VERSION, engine: settings.EDEN_AWS_EMULATOR_ENGINE, region, egressViolations: violations.length };
+const summary = { emulator: settings.EDEN_AWS_EMULATOR_VERSION, engine: settings.EDEN_AWS_EMULATOR_ENGINE, imageId: "not read", region, egressViolations: violations.length };
 
 process.stdout.write("| Step | Verdict | Detail |\n| --- | --- | --- |\n");
 try {
@@ -364,6 +364,7 @@ try {
   const faked = [...new Set(translated.map((entry) => entry.phase))];
   process.stdout.write(`\nEmulator fidelity adaptations: ${translated.length} field(s) in ${faked.length === 0 ? "no" : faked.join(", ")} phase(s).\n`);
   process.stdout.write(`Refused for reasons other than absence: ${refused.length}.\nEgress violations: ${violations.length}.\n`);
+  process.stdout.write(`${summary.engine}. Image ID: ${summary.imageId}.\n`);
   for (const entry of refused) process.stdout.write(`REFUSED ${entry.phase} ${entry.action}: ${entry.error.name} ${entry.error.message ?? ""}\n`);
   for (const violation of violations) process.stdout.write(`EGRESS ${violation.where} ${violation.target}\n`);
   process.stdout.write(`${JSON.stringify(summary)}\n`);

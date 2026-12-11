@@ -38,6 +38,13 @@ importers:
 
   packages/cli:
     dependencies:
+      '@moinulmoin/eden-runtime-cloudflare':
+        specifier: 0.17.2
+        version: link:../runtime-cloudflare
+      cf:
+        specifier: 1.0.0-rc.9
+        version: 1.0.0-rc.9(@types/node@24.0.0)
+    devDependencies:
       '@aws-sdk/client-acm':
         specifier: 3.1183.0
         version: 3.1183.0
@@ -80,13 +87,6 @@ importers:
       '@aws-sdk/credential-provider-node':
         specifier: 3.972.100
         version: 3.972.100
-      '@moinulmoin/eden-runtime-cloudflare':
-        specifier: 0.17.2
-        version: link:../runtime-cloudflare
-      cf:
-        specifier: 1.0.0-rc.9
-        version: 1.0.0-rc.9(@types/node@24.0.0)
-    devDependencies:
       '@types/node':
         specifier: 24.0.0
         version: 24.0.0
