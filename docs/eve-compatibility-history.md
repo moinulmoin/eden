@@ -1,5 +1,63 @@
 # Eve compatibility history
 
+## Eden 0.17.3 release checks (2026-12-11)
+
+One run of `pnpm run check:live -- --env-file ~/.config/eden/eve-compat.env`
+passed **18 of 18 steps**, exit 0, on final release code commit
+`a4460d987e0525be4ba01e68b3d0bbf44584c5fa`. It started at
+`2026-12-11T13:09:09.445Z` and finished at `2026-12-11T13:23:27.245Z`
+(14 minutes 17.800 seconds). The target was `eden-live-20261211-b4d04686`.
+
+The run used macOS, Node `24.22.3`, pnpm `11.21.0`, Docker `29.8.2`, and
+`cf` `1.0.0-rc.9`. `cf auth whoami` confirmed the maintainer's OAuth login;
+`CLOUDFLARE_API_TOKEN` was unset and Eden telemetry was off. No other live
+check was running. The internal disk had 13 GiB free (13,622,632 KiB) at
+launch and 11.7 GiB (12,251,956 KiB) at exit. The run started on Eve
+`0.91.0`, upgraded to `1.10.0`, and used Cloudflare World `0.17.3` packed
+from this workspace with `just-bash` `3.6.4`. The step that installs
+`just-bash` names no version, so npm resolved the newest release that day.
+The gate's floor fixture pins `3.6.0` and its latest fixture `3.6.2`.
+
+| Step | Seconds | Result |
+| --- | ---: | --- |
+| Build the local CLI | 7.9 | Passed |
+| Create a fresh Eve 0.91.0 project | 28.9 | Passed |
+| Preflight | 86.1 | 14 checks passed, no warnings |
+| Fresh deploy, with cf interrupted after upload | 173.3 | cf exited 1 after 6 injected refused version reads; Eden finished with `containers applications create` and `workers triggers deploy`, both exit 0 |
+| Unauthenticated session | 0.2 | HTTP 401 |
+| Public workflow queue routes | 0.4 | Both POST routes returned HTTP 404 with the bearer token |
+| Session runs bash and writes a file | 5.1 | Passed |
+| Same-Eve update | 94.3 | Passed; `EVE_UPDATE_IN_FLIGHT`; superseded image deleted by tag |
+| Same session after update | 4.8 | Earlier turn and file intact |
+| New session after update | 3.5 | Bash ran on Eve 0.91.0 |
+| Upgrade project to Eve 1.10.0 | 2.0 | Passed |
+| Eve-upgrade deploy | 169.9 | Passed; `EVE_UPDATE_IN_FLIGHT` |
+| Same session after upgrade | 14.5 | Earlier turns and file intact |
+| New session on Eve 1.10.0 | 6.3 | Bash ran |
+| No queueAuthMode warning | 5.9 | Passed; the server process's output, watched from 0.8 s after start, had no `queueAuthMode` line |
+| Sleep and wake | 183.5 | 165 s idle with a 90 s window; health after wake in 4.3 s; server restarted; session and file intact |
+| Destroy | 35.0 | Passed; 12 registry objects reported as kept |
+| Verify cleanup | 31.6 | Public URL returned 404 after 0.2 s; no Worker, secrets, or Container application; only the 12 reported objects remained in the registry listing |
+
+The 12 objects were 9 `refused-snapshot` objects and 3
+`refused-singleton-artifact` objects: 6 tags and 6 digests in total. None
+were `accepted-still-listed`, and no unexpected registry entries remained.
+The harness removed its temporary project. No local container, image,
+network, or volume matched the target name afterward. The run was not
+repeated.
+
+[Docker live validation 48787522838](https://github.com/moinulmoin/eden/actions/runs/48787522838)
+passed on the same release code commit. It was dispatched from `main` at
+`d653406f025593d900059e02485ef0561f92d40e` with `ref=a4460d987e0525be4ba01e68b3d0bbf44584c5fa`; the install/build log
+printed that exact checkout SHA, and `pnpm install --frozen-lockfile`
+passed there. The runner had Docker Engine `29.4.2`. The latest fixture
+passed all 17 steps and cleanup. The separate real-engine suite passed all
+seven cases in 2,227.11 seconds: ownership refusal and repeated destroy,
+database environment isolation, foreign packaging receipts, changed volume
+birth, changed env file and failed readiness, interrupted create, and
+interrupted update. The job ran from `12:59:09Z` to `13:42:42Z`. It was
+not repeated.
+
 ## Docker restart recovery with Postgres smart shutdown (2026-12-11)
 
 [Run 48688398125](https://github.com/moinulmoin/eden/actions/runs/48688398125)
