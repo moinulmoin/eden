@@ -60,7 +60,7 @@ if (state) {
     if (command === "exec") {
       const admin = args.findIndex((value) => value.endsWith("/admin.mjs"));
       if (admin >= 0) return ["status", "disk", "version"].includes(args[admin + 1]) ? "incidental" : "record-write";
-      return args.some((value) => /\/(?:canary|offline)\.mjs$/u.test(value)) ? "incidental" : "unclassified";
+      return args.some((value) => /(?:canary|offline)\.mjs$/u.test(value)) ? "incidental" : "unclassified";
     }
     if (objectVerbs.includes(command) || ["container", "network", "volume", "image", "buildx"].includes(command) && objectVerbs.includes(verb)) return "engine-mutation";
     if (["inspect", "info", "wait", "ps", "logs", "version", "context"].includes(command) || verb === "inspect" || verb === "ls") return "read";
@@ -73,6 +73,7 @@ if (state) {
     Error.stackTraceLimit = limit;
     for (const frame of frames) {
       if (/[/\\]eve-docker-postgres\.js:/u.test(frame)) return "incidental";
+      if (/[/\\]eve-runtime-image\.js:/u.test(frame)) return dockerClass(args) === "unclassified" && args.includes("exec") ? "incidental" : dockerClass(args);
       if (/[/\\](?:eve-docker-sandbox-exec|eve-packaging)\.js:/u.test(frame)) return dockerClass(args);
       if (!/[/\\]eve-docker-engine\.js:/u.test(frame)) continue;
       const name = /^\s*at (?:async )?(?:Object\.)?([\w$]+) /u.exec(frame)?.[1];
