@@ -841,11 +841,10 @@ at that point keeps the same result and names both recovery actions.
 A refusal before predecessor quiescence leaves the previous service and
 `CURRENT` unchanged. Once quiescence begins, Eden never restarts the old
 service automatically; migration may already have advanced the schema.
-A failure after that point keeps its code and says that the previous
-release is stopped and the target is not serving. When the candidate was
-contained, its broker is fenced, drained and removed through a journaled
-step, so a rerun of the same deploy can complete after a migration or
-canary failure. Other failures name the exact destroy.
+A failure after that point keeps its code, says that the previous
+release is stopped and the target is not serving, and names the cause's
+fix and then the exact destroy. A rerun of deploy is refused while the
+failed generation is recorded.
 An uncertain create is not adopted, and an uncertain operation is not
 replayed. A later command either proves a safe result from exact receipts
 or refuses with the next action. Locks and reservations are never stolen.

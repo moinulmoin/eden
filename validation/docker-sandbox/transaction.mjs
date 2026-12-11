@@ -197,10 +197,10 @@ async function prove(staged, selectedSuite, output) {
     scenarios.push(scenario);
     return scenario;
   }
-  async function invoke(scenario, command, { fault, faults, expectCrash = false, withEnv = command !== "destroy", validationMode = "real" } = {}) {
+  async function invoke(scenario, command, { fault, expectCrash = false, withEnv = command !== "destroy", validationMode = "real" } = {}) {
     const call = `${++scenario.call}-${command}`;
-    await rm(scenario.fired, { force: true }); await rm(scenario.fired + ".1", { force: true });
-    await writeFile(scenario.plan, JSON.stringify({ call, name: scenario.name, command, fault, faults, validationMode }) + "\n", { mode: 0o600 });
+    await rm(scenario.fired, { force: true });
+    await writeFile(scenario.plan, JSON.stringify({ call, name: scenario.name, command, fault, validationMode }) + "\n", { mode: 0o600 });
     const observe = (when) => observeWriters(docker, scenario.name, control(scenario.configPath).record, { when });
     await observe("invoke-before");
     const result = await run(process.execPath, ["--import", join(here, "transaction-crash.mjs"), join(here, "transaction-driver.mjs"), command,
@@ -826,14 +826,8 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
       for (const item of (await targetInventory(scenario)).containers.filter((item) => item.Config.Labels["dev.eden.role"] === "broker" && item.State.Running)) {
         assert.equal(JSON.parse(await docker(["exec", item.Id, "node", "/opt/eden-sandbox/admin.mjs", "status"])).admission, "fenced");
       }
-      const rerunNamed = failed.value.error.remediation.includes("transaction-driver.mjs deploy");
-      if (rerunNamed) {
-        const rerun = await invoke(scenario, "deploy");
-        assert.equal(rerun.value.ok, true, "A remediation that names the rerun must name one that completes.");
-        await deployment(scenario, rerun);
-      }
       summary.faults.push({ id: "failed-real-canary-" + action, ok: true, noPromotion: true, databasePreserved: true, workspacePreserved: true, predecessorNotResurrected: true,
-        rerun: rerunNamed ? "completed" : "not-advised", ...(action === "broker-down" ? { brokerDownHealthGreen: true } : {}) });
+        ...(action === "broker-down" ? { brokerDownHealthGreen: true } : {}) });
       await destroy(scenario); await cleanupScenario(scenario);
     }
     const quiesce = update.events.findIndex((event) => event.when === "after" && /quiesce-intent\.json/u.test(event.key ?? ""));
@@ -853,9 +847,6 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
         if (observed.current !== prior.generation) assert.equal(failed.value.deployment?.status, "deployed", "A post-promotion error must retain its proved deployment.");
       }
       const rerun = await invoke(scenario, "deploy"), recovery = recoveryResult(rerun.value);
-      if (!failed.value.ok && failed.value.error.remediation.includes("transaction-driver.mjs deploy")) {
-        assert.equal(rerun.value.ok, true, "A remediation that names the rerun must name one that completes.");
-      }
       const later = await snapshot(scenario);
       const old = observed.containers.find((item) => item.id === prior.service.Id);
       if (!old?.running) assert.ok(!later.containers.find((item) => item.id === prior.service.Id)?.running);
@@ -866,27 +857,6 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
         assert.equal(attempts.length, 1, "A lost start reply must not cause a second execution of the same helper.");
       }
       summary.faults.push({ id: "lost-reply-" + point.key, ordinal: point.ordinal, ok: true, recovery, databasePreserved: true, workspacePreserved: true, predecessorNotResurrected: true });
-      await cleanupScenario(scenario);
-    }
-    const probe = losses.find((point) => point.key === "engine:start:probe");
-    assert.ok(probe, "The update trace must start the migration probe after quiescence.");
-    const probeIndex = update.events.indexOf(probe);
-    const brokerRemove = { key: "engine:rm:broker", when: "before", action: "crash", ordinal: 1 + update.events.filter((event, index) =>
-      index < probeIndex && event.event === "checkpoint" && event.when === "before" && event.key === "engine:rm:broker").length };
-    {
-      const scenario = await newScenario("crash-failed-candidate-broker-remove", "registries");
-      await deployment(scenario, await invoke(scenario, "deploy")); await marker(scenario, true);
-      const prior = scenario.active;
-      await invoke(scenario, "deploy", { faults: [brokerRemove, { key: probe.key, ordinal: probe.ordinal, when: "after", action: "lost-reply" }], expectCrash: true });
-      const observed = await snapshot(scenario);
-      assert.equal(observed.current, prior.generation, "A crash in the failed candidate's cleanup must not promote CURRENT.");
-      assert.ok(!observed.containers.find((item) => item.id === prior.service.Id)?.running);
-      const rerun = await invoke(scenario, "deploy"), recovery = recoveryResult(rerun.value);
-      assert.ok(!(await snapshot(scenario)).containers.find((item) => item.id === prior.service.Id)?.running);
-      if (rerun.value.ok) await deployment(scenario, rerun);
-      else assert.equal(await current(scenario), prior.generation, "A refused rerun must leave CURRENT unchanged.");
-      summary.faults.push({ id: "crash-failed-candidate-broker-remove", key: brokerRemove.key, ordinal: brokerRemove.ordinal, ok: true, recovery,
-        code: rerun.value.error?.code ?? null, databasePreserved: true, workspacePreserved: true, predecessorNotResurrected: true });
       await cleanupScenario(scenario);
     }
     for (const [action, key] of [

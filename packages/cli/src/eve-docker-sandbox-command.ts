@@ -33,16 +33,19 @@ export function sandboxDestroyCommand(request: Pick<EveCliExecutionRequest, "env
   return `node validation/docker-sandbox/transaction-driver.mjs destroy --project . --environment ${request.environment} --name ${request.name}`;
 }
 
-export function sandboxDeployCommand(request: Pick<EveCliExecutionRequest, "environment" | "name">): string {
-  return `node validation/docker-sandbox/transaction-driver.mjs deploy --project . --environment ${request.environment} --name ${request.name} --env-file <the same env file>`;
-}
+const STOPPED_TARGET_FIXES: Readonly<Record<string, string>> = {
+  WORLD_MIGRATION_FAILED: "Check that WORKFLOW_POSTGRES_URL is direct, reachable, and has schema migration privileges.",
+  EVE_DOCKER_SANDBOX_PROBE: "Restore the exact broker and compiled sandbox image, and inspect the compiled-root canary failure.",
+  EVE_DOCKER_SANDBOX_ISOLATION: "Inspect the exact engine, network, mounts and proxy; do not bypass the canary.",
+  EVE_DOCKER_SANDBOX_LIMIT: "End unused sessions or reduce sandbox work.",
+  EVE_DOCKER_SANDBOX_DISK: "Free storage on the selected Docker engine.",
+};
 
-export function stoppedPredecessorFailure(request: Pick<EveCliExecutionRequest, "environment" | "name">, cause: EveCliError, rerun: boolean): EveCliError {
+export function stoppedPredecessorFailure(request: Pick<EveCliExecutionRequest, "environment" | "name">, cause: EveCliError): EveCliError {
   const destroy = sandboxDestroyCommand(request);
-  const exit = `run ${destroy} to remove the target.`;
-  const next = rerun ? `rerun the same internal deploy: ${sandboxDeployCommand(request)}. If it still fails, ${exit}` : exit;
+  const fix = STOPPED_TARGET_FIXES[cause.code] ?? "Preserve the exact evidence and inspect the recorded Docker resources.";
   const remediation = cause.remediation.includes(destroy) ? cause.remediation
-    : cause.remediation === "" ? next[0]!.toUpperCase() + next.slice(1) : `${cause.remediation} Then ${next}`;
+    : `${fix} The failed deploy is retained, so a rerun is refused. Run ${destroy} to remove the stopped target before deploying again.`;
   return dockerFailure(cause.code, `${cause.message} The previous release is stopped and the target is not serving.`, remediation);
 }
 

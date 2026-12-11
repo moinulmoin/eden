@@ -26,8 +26,7 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   with `EVE_DOCKER_SANDBOX_FENCED`.
 - An internal sandbox deploy that fails after stopping the previous
   release keeps its code, says the target is not serving, and names the
-  cause's fix, then a rerun where one completes, then the exact destroy.
-  A contained failed candidate's broker is removed so that rerun works.
+  cause's fix and then the exact destroy.
 
 - Add a dispatch-only AWS Emulator check for the internal AWS provider. It
   runs the identity pin, network reads, names-free inspection, deploy up to

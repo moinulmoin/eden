@@ -12,7 +12,7 @@ import type { DockerEngine } from "../src/eve-docker-engine.js";
 import {
   createSandboxJournal, MAX_SANDBOX_EVIDENCE_BYTES, readSandboxEvidence, sandboxEvidence, sandboxGenerationWriter, sandboxJournalEntries,
 } from "../src/eve-docker-sandbox-journal.js";
-import { applySandboxTarget, checkSandboxPreparations, destroySandboxTarget } from "../src/eve-docker-sandbox-provider.js";
+import { applySandboxTarget, checkSandboxPreparations, destroySandboxTarget, inspectSandboxTarget } from "../src/eve-docker-sandbox-provider.js";
 import {
   buildSandboxImage, sandboxImageSpecs, sandboxOfflineHelperSpec, sandboxReservationSpec, sandboxResourceOperations, sandboxSpecDigest, sandboxVolumeSpec,
   type SandboxImageReceipt, type SandboxImageSpec, type SandboxResourceReceipt,
@@ -699,8 +699,8 @@ describe("integrated Docker sandbox provider transaction", () => {
 
   test.each([
     ["migration", "WORLD_MIGRATION_FAILED", "WORKFLOW_POSTGRES_URL"],
-    ["canary", "EVE_DOCKER_SANDBOX_PROBE", "compiled sandbox image"],
-  ] as const)("reports a failed %s after quiescence with its code, a stopped target, and the fix, rerun and destroy in order, and the rerun deploys", async (stage, code, fix) => {
+    ["canary", "EVE_DOCKER_SANDBOX_PROBE", "compiled-root canary failure"],
+  ] as const)("reports a failed %s after quiescence with its code, a stopped target, its fix and then the exact destroy", async (stage, code, fix) => {
     const fixture = await setup();
     expect((await apply(fixture)).failure).toBeUndefined();
     const predecessor = (await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current!;
@@ -714,19 +714,14 @@ describe("integrated Docker sandbox provider transaction", () => {
     const output = JSON.parse(lines[0]!) as { ok: boolean; error: { code: string; message: string; remediation: string } };
     expect(output).toMatchObject({ ok: false, error: { code } });
     expect(output.error.message).toContain("The previous release is stopped and the target is not serving.");
-    const steps = [fix, "transaction-driver.mjs deploy --project . --environment preview --name provider-fixture",
-      "transaction-driver.mjs destroy --project . --environment preview --name provider-fixture"].map((step) => output.error.remediation.indexOf(step));
-    expect(steps.every((index) => index >= 0)).toBe(true);
-    expect(steps).toEqual([...steps].sort((a, b) => a - b));
-    expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current?.intent.generationId).toBe(GENERATION);
+    const destroyAt = output.error.remediation.indexOf("transaction-driver.mjs destroy --project . --environment preview --name provider-fixture");
+    expect(output.error.remediation.indexOf(fix)).toBeGreaterThanOrEqual(0);
+    expect(output.error.remediation.indexOf(fix)).toBeLessThan(destroyAt);
+    expect(output.error.remediation).not.toContain("transaction-driver.mjs deploy");
+    const history = await readSandboxHistory(fixture.layout, fixture.request, ENGINE);
+    expect(history.current?.intent.generationId).toBe(GENERATION);
+    await expect(inspectSandboxTarget(fixture.engine, history)).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE" });
     expect(fixture.find("container", predecessor.service!.id)).toMatchObject({ State: { Running: false }, HostConfig: { RestartPolicy: { Name: "no" } } });
-    expect([...fixture.objects.container.values()].filter((container) => container.Config.Labels["dev.eden.role"] === "broker")).toEqual([]);
-    seams.migrationRefused = false;
-    seams.canaryRefused = false;
-    const rerun = `docker-${"c".repeat(32)}`;
-    await nextGeneration(fixture, rerun);
-    expect((await apply(fixture)).failure).toBeUndefined();
-    expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current?.intent.generationId).toBe(rerun);
     expect(await destroy(fixture)).toMatchObject({ ok: true, status: "destroyed" });
   }, 30_000);
 

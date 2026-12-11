@@ -15,12 +15,9 @@ export function control(path) {
   }
   const after = (point, details = {}) => record({ event: "checkpoint", when: "after", ...point, ...details });
   function claim(point, when) {
-    const selected = plan();
-    const faults = selected.faults ?? (selected.fault ? [selected.fault] : []);
-    const index = faults.findIndex((fault) => fault.key === point.key && fault.ordinal === point.ordinal && fault.when === when);
-    const fault = faults[index], fired = index === 0 ? config.fired : config.fired + "." + index;
-    if (!fault || existsSync(fired)) return undefined;
-    try { writeFileSync(fired, JSON.stringify({ ...point, when, action: fault.action }) + "\n", { flag: "wx", mode: 0o600 }); }
+    const fault = plan().fault;
+    if (!fault || fault.key !== point.key || fault.ordinal !== point.ordinal || fault.when !== when || existsSync(config.fired)) return undefined;
+    try { writeFileSync(config.fired, JSON.stringify({ ...point, when, action: fault.action }) + "\n", { flag: "wx", mode: 0o600 }); }
     catch (error) { if (error.code === "EEXIST") return undefined; throw error; }
     record({ event: "fault", ...point, when, action: fault.action });
     return fault;

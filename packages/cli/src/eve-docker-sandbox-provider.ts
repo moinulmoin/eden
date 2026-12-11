@@ -562,8 +562,6 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
   let failure: EveCliError | undefined;
   let uncertainPromotion = false;
   let predecessorStopped = false;
-  let quiesced = false;
-  let rerunnable = false;
   try {
     const locked = await readSandboxHistory(layout, request, engine.id);
     if (!sameHistory(history, { ...locked, records: locked.records.filter((value) => value.root !== record.root) })) unproven("The sandbox history changed before reservation.");
@@ -586,7 +584,6 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
         "Preserve the running target and private evidence. Resolve the journal capacity with the maintainer before retrying; do not delete history or ledger entries.");
     }
     const retainedSessions = previous === undefined ? [] : await quiescePredecessor(ctx, previous, () => { predecessorStopped = true; });
-    quiesced = previous !== undefined;
     for (const role of ["app", "control", "ledger", "egress", "proxy-ipc"] as const) {
       const plan = intent.resources[role];
       if (plan === undefined || plan.inherited !== null) continue;
@@ -706,12 +703,9 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
             await adminChange(ctx, record.resources.broker, "failed-broker-drain", "drain");
           } catch { cleanupFailed = true; }
         }
-        if (record.resources.broker !== undefined) {
-          await (cleanupFailed ? stopResource : removeResource)(ctx, "failed-broker", record.resources.broker).catch(() => { cleanupFailed = true; });
-        }
+        if (record.resources.broker !== undefined) await stopResource(ctx, "failed-broker", record.resources.broker).catch(() => { cleanupFailed = true; });
         if (record.resources.proxy !== undefined) await stopResource(ctx, "failed-proxy", record.resources.proxy).catch(() => { cleanupFailed = true; });
         if (cleanupFailed) interrupted(request);
-        rerunnable = quiesced && (["WORLD_MIGRATION_FAILED", "EVE_DOCKER_SANDBOX_PROBE"] as const).some((code) => code === failure?.code);
       } catch { failure = dockerFailure("DEPLOY_INDETERMINATE", "The unpromoted sandbox candidate could not be proved contained.",
         `Preserve the evidence, resolve exact ownership and locks, then run ${sandboxDestroyCommand(request)}.`); }
     } else if (promoted !== undefined) failure = dockerFailure("CLEANUP_UNVERIFIED", "The sandbox was promoted, but admission, restart or predecessor cleanup is unverified.",
@@ -732,7 +726,7 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
   }
   if (promoted === undefined) {
     const unpromoted = failure ?? dockerFailure("EVE_DEPLOYMENT_FAILED", "The sandbox candidate was not promoted.");
-    throw predecessorStopped && !uncertainPromotion ? stoppedPredecessorFailure(request, unpromoted, rerunnable) : unpromoted;
+    throw predecessorStopped && !uncertainPromotion ? stoppedPredecessorFailure(request, unpromoted) : unpromoted;
   }
   return { result: promoted, ...(failure === undefined ? {} : { failure }) };
 }
