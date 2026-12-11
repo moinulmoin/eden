@@ -15,8 +15,9 @@ check was running. The internal disk had 13 GiB free (13,622,632 KiB) at
 launch and 11.7 GiB (12,251,956 KiB) at exit. The run started on Eve
 `0.91.0`, upgraded to `1.10.0`, and used Cloudflare World `0.17.3` packed
 from this workspace with `just-bash` `3.6.4`. The step that installs
-`just-bash` names no version, so npm resolved the newest release that day.
-The gate's floor fixture pins `3.6.0` and its latest fixture `3.6.2`.
+`just-bash` named no version then, so npm resolved the newest release that
+day. The gate's floor fixture pins `3.6.0`, and its latest fixture pinned
+`3.6.2` at the time.
 
 | Step | Seconds | Result |
 | --- | ---: | --- |

@@ -292,8 +292,9 @@ Defaults and options:
 | `--keep-work` | off | Keep the temporary project folder; the target is still destroyed |
 | `--help`, `-h` | off | Print help |
 
-The run takes its Eve versions and its `just-bash` version from the
-compatibility fixtures, so it runs the versions the gate tests.
+The run always takes its `just-bash` version, and by default its Eve
+versions, from the compatibility fixtures. A run without `--eve` or
+`--upgrade-to` therefore uses the versions the gate tests.
 
 Safety:
 

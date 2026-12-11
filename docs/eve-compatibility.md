@@ -50,9 +50,9 @@ The latest fixture also pins `just-bash` `3.6.4`. `3.6.3` caps a compiled
 regex pattern at 16 KiB and makes glob-to-regex scanning linear. `3.6.4`
 synchronizes reads of the simulated filesystem with overlapping writes and
 checks `mv` symlink targets before renaming. Their release notes name no
-change to the sandbox interface. `eden skill` and the Cloudflare live check
-install this same version. The in-development Docker Linux sandbox has its
-own reviewed Eve `1.7.0` / Postgres World `5.5.2` pair; its socket-free
+change to the sandbox interface. The `eden skill` setup and the Cloudflare
+live check install this same version. The in-development Docker Linux sandbox
+has its own reviewed Eve `1.7.0` / Postgres World `5.5.2` pair; its socket-free
 build proof does not follow the latest compatibility fixture.
 
 Projects that use Eve's experimental MCP event subscriptions need to switch
