@@ -59,7 +59,7 @@ if (state) {
     const frames = new Error().stack.split("\n").slice(1);
     Error.stackTraceLimit = limit;
     for (const frame of frames) {
-      if (/[/\\]eve-docker-sandbox-exec\.js:/u.test(frame) || /[/\\]eve-docker-postgres\.js:/u.test(frame)) return "mutation";
+      if (/[/\\](?:eve-docker-sandbox-exec|eve-docker-postgres|eve-packaging)\.js:/u.test(frame)) return "mutation";
       if (!/[/\\]eve-docker-engine\.js:/u.test(frame)) continue;
       const name = /^\s*at (?:async )?(?:Object\.)?([\w$]+) /u.exec(frame)?.[1];
       if (name === "command") continue;

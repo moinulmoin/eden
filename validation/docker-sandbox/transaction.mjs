@@ -696,8 +696,13 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
     const plan = { command, seed, steps: points.length, mutations: points.filter((point) => point.stepClass === "mutation").length,
       reads: points.filter((point) => point.stepClass === "read").length, unclassified: unclassified.map(({ key, ordinal, stepClass }) => ({ key, ordinal, stepClass })),
       deploySeconds: command === "deploy" ? operationSeconds : deploySeconds, operationSeconds };
+    plan.keys = {};
+    for (const point of points) {
+      const counts = plan.keys[point.key] ??= { mutation: 0, read: 0, unclassified: 0 };
+      counts[["mutation", "read"].includes(point.stepClass) ? point.stepClass : "unclassified"]++;
+    }
     summary.plans[command] = plan;
-    assert.equal(unclassified.length, 0, "A crash step was not classified as a mutation or a read from the code path that ran it.");
+    if (unclassified.length > 0) return;
     assert.ok(points.some((point) => point.key.includes("canary-")) || command === "destroy", "The crash trace did not include the real canary evidence.");
     assert.ok(points.some((point) => point.key.startsWith("engine:")) && points.some((point) => point.key.startsWith("file:")));
     const selections = [{ key: points[0].key, ordinal: points[0].ordinal, when: "before", stepClass: "start", group: 0 }];
@@ -1095,6 +1100,8 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
       const seed = randomBytes(4).readUInt32BE(0);
       summary.plans = {};
       for (const command of crashCommands) await step("crash-discover-" + command, () => discoverCrashPlan(command, seed));
+      assert.ok(crashCommands.every((command) => summary.plans[command].unclassified.length === 0),
+        "A crash step was not classified as a mutation or a read from the code path that ran it.");
     } else if (selectedSuite.startsWith("crash-")) await step(selectedSuite, () => crashShard(selectedSuite.slice(6)));
     else {
       phase = "engine-host-dns";
