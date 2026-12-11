@@ -1064,12 +1064,24 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
             serviceExitCodes: exitCodes, gracefulShutdownLogged: shutdown, restartSeconds, turnStartSeconds: startedSeconds, turnSettledSeconds: settledSeconds });
         });
         await step("end-and-tombstone-retention-" + egress, async () => {
-          for (let count = 0; count < 2; count++) {
+          const end = async () => {
             const response = await fetch(scenario.active.d.origin + "/eve/v1/session/" + scenario.session + "/end", {
               method: "POST", headers: { authorization: "Bearer " + auth, "content-type": "application/json" }, body: "{}", signal: AbortSignal.timeout(10_000),
             });
-            assert.ok([200, 202].includes(response.status));
+            const body = await response.json().catch(() => null);
+            return { status: response.status, code: typeof body?.code === "string" && /^[a-z_]{1,40}$/u.test(body.code) ? body.code : null };
+          };
+          const ends = [];
+          for (let attempt = 0; attempt < 30; attempt++) {
+            ends.push(await end());
+            if (ends.at(-1).status !== 409 || ends.at(-1).code !== "session_not_ready") break;
+            await delay(2000);
           }
+          ends.push(await end());
+          summary.phases.push({ id: "session-end-" + egress, ends });
+          assert.equal(ends.at(-2).status, 202, "Ending the session must be accepted.");
+          assert.ok(ends.at(-1).status === 202 || ends.at(-1).status === 409 && ends.at(-1).code === "session_not_active",
+            "Ending an ended session must be accepted again or refused as no longer active.");
           await eventually(async () => {
             const row = JSON.parse(await docker(["exec", scenario.active.broker.Id, "cat", `/var/lib/eden-sandbox/session-${scenario.hash}.json`]));
             assert.equal(row.phase, "ended"); assert.equal(row.volume, "removed"); assert.equal(row.worker.stage, "removed");
