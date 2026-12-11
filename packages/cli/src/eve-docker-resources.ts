@@ -354,7 +354,7 @@ export async function createDockerService(
     unproven("The replacement container name or network was not available for an exact create.");
   }
   const id = await engine.mutate([
-    "create", "--platform", "linux/amd64", "--name", intent.containerName, "--restart", "no",
+    "create", "--platform", "linux/amd64", "--name", intent.containerName, "--restart", "no", "--stop-timeout", "30",
     "--network", networkId, "--add-host", EVE_DOCKER_HOST_GATEWAY,
     "--publish", `127.0.0.1:${intent.requestedPort}:8080`,
     "--mount", `type=volume,src=${intent.volumeName},dst=${DOCKER_SESSIONS}`,
@@ -379,7 +379,7 @@ export async function stopDockerService(engine: DockerEngine, record: DockerReco
   if (disabled === undefined || !["no", ""].includes(disabled.restart)) {
     unproven("Docker did not prove that the exact service cannot restart automatically.");
   }
-  if (disabled.running) await engine.mutate(["stop", "--time", "10", disabled.id]);
+  if (disabled.running) await engine.mutate(["stop", disabled.id]);
   const stopped = await inspectService(engine, record);
   if (stopped === undefined || stopped.running || !["no", ""].includes(stopped.restart)) {
     unproven("Docker did not prove that the exact service stopped with automatic restart disabled.");
