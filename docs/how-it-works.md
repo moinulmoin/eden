@@ -493,6 +493,60 @@ verifies the exact owned resources and their absence before clearing the
 current deployment. It deletes the conversation volume and its files but
 does not read an env file or connect to Postgres.
 
+### Recovery after an engine restart or crash
+
+An open session resumes by itself after the engine or the service restarts.
+The Postgres World locks a session only while a delivery drives it: during
+a turn, and for about 5 seconds after it, while the delivery lingers for
+more events. The 5 seconds is the default `WORKFLOW_ORCHESTRATOR_LINGER_MS`
+and `WORKFLOW_ORCHESTRATOR_HOOK_LINGER_MS` in the workflow runtime bundled
+with Eve 1.7.0 and 1.10.0. An idle session holds no lock after that. In the
+measurements below, the lock was still held 5 seconds after a message and
+was gone about two minutes after a turn.
+
+When the service shuts down cleanly, the World releases the lock and the
+next turn starts at once. When the process stops while it holds the lock
+and can't release it, `@workflow/world-postgres` 5.1.0 and later keep the
+lock until it has gone unrenewed for 300 seconds, so the next turn waits
+about five to eight minutes. World 5.0.5, the floor pairing for Eve 0.91.0,
+has no such window: Graphile Worker releases the lock after four hours.
+Meanwhile Eve still accepts messages with HTTP 202 and runs them once the
+lock is released. The measurements below used World 5.5.3.
+
+An engine restart or a host reboot stops every container at once. The
+official Postgres image stops on `SIGINT`, a fast shutdown that ends client
+connections at once. The World's Graphile worker waits up to 5 seconds for
+its running delivery before it releases the lock, so by then Postgres is
+gone, the release fails, and the session waits for the 300-second window.
+Started with `--stop-signal SIGTERM`, Postgres does a smart shutdown: it
+waits for the agent to disconnect, so the release succeeds.
+`--stop-timeout 60` gives it that time before Docker kills it.
+
+Eden creates the service container with a 30-second stop timeout, and its
+own update and destroy use it. Docker sends `SIGTERM`, then `SIGKILL` once
+the timeout passes. Docker 28's daemon applies the same per-container
+timeout when the engine shuts down. Eve gives its server 25 seconds to close
+before it kills it, so a slow clean stop is not cut short at Docker's default
+10 seconds. A service created by an earlier Eden keeps the default until
+the next deploy replaces it.
+
+Measured on Docker 28.0.4, with Postgres on the same engine and a message
+sent as soon as the service was healthy again:
+
+- After `docker stop` and `docker start`, the turn started after 0.3
+  seconds.
+- After `systemctl restart docker` with the session's lock held, three
+  restarts with Postgres on `--stop-signal SIGTERM --stop-timeout 60` each
+  started the turn after 0.2 seconds. In the same job, a restart with the
+  image's default `SIGINT` started it after 400.3 seconds. Its log showed
+  the failed release and Postgres ending the agent's connections.
+- Two earlier engine restarts with the default Postgres stop started the turn
+  after 305.5 seconds and after 0.4 seconds.
+
+The World's README says a process killed mid-delivery continues "within
+about 8 minutes". See
+[Sessions wait minutes after a restart](./troubleshooting.md#sessions-wait-minutes-after-a-restart).
+
 ### Docker Linux sandbox build contract (internal)
 
 The Docker Linux sandbox is in development and is not available in a released Eden yet.

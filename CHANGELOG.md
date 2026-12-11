@@ -32,6 +32,19 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Changed
 
+- The Docker setup's Postgres command adds `--stop-signal SIGTERM
+  --stop-timeout 60`. With the image's default fast shutdown, an engine
+  restart ended the agent's connections before it could release a session's
+  lock, and the next turn waited about five minutes; with the flags it
+  started after 0.2 seconds. Troubleshooting shows how to recreate an
+  existing Postgres container and keep its volume. The docs now say the wait
+  applies only when the process stops during a turn or within about 5
+  seconds after one.
+- The Docker target creates the Eve service container with a 30-second
+  stop timeout instead of Docker's default 10 seconds, and Eden's own stop
+  uses it. Eve waits 25 seconds for its server to close, so a slow clean
+  stop now releases the session's lock instead of being killed and leaving
+  the session to wait about five minutes.
 - Eden installs the pinned AWS provider dependencies, adding about 40 MiB to
   a fresh npm install on macOS. Cloudflare and Docker don't load them. The
   public CLI doesn't expose the AWS target yet.
@@ -162,6 +175,15 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   JSON. It distinguishes AWS scope and read permission failures from invalid
   network or deletion evidence and reports retained log groups without
   claiming their current retention setting.
+
+### Docs
+
+- The Docker docs say that an open session can take about five to eight
+  minutes to run its next turn after an engine restart, host reboot or
+  service crash, and that messages sent meanwhile run then. After a clean
+  `docker stop`, the next turn starts at once. They describe
+  `WORKFLOW_POSTGRES_JOB_LOCK_STALE_SECONDS`, which shortens the wait at the
+  cost of a step possibly running twice.
 
 ## 0.17.2 — 2026-12-08
 
