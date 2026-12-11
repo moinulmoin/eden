@@ -10,9 +10,11 @@ const archOf = { x64: "amd64", arm64: "arm64" };
 const crashClasses = ["engine-mutation", "record-write"];
 const sampledPerOperation = { amd64: 10, arm64: 15 };
 const jobBudgetSeconds = 110 * 60;
-const jobSetupSeconds = 20 * 60;
-// Gate 48727923875: one deploy took 248.3 s on amd64 and 539 s on arm64.
-export const arm64CostFactor = 539 / 248.3;
+// A proof job reaches its run step about 2 to 3 minutes after it starts (gate 48727923875 logs).
+const jobSetupSeconds = 8 * 60;
+// Gate 48746548467, one head: amd64 discovery took 376.6 s per deploy and 439.3 s per update. The arm64 lifecycle
+// took 370 to 419 s per deploy and 483 to 567 s per update including its turn. The margin covers that spread.
+export const arm64CostFactor = 1.3;
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const rank = (seed, ...parts) => sha256([seed, ...parts].join("\n"));
 

@@ -578,7 +578,7 @@ test("driver refusal diagnostics preserve stable codes and failed checks without
     { event: "inspect-inconclusive", kind: "container", command: "container", verb: "inspect", ref: "name", exit: 1, stdout: "array", stderr: "absent-shape" },
     { event: "proxy-failure", name: "AssertionError", site: "transaction-proxy.mjs:123:5", message: "The helper source tar differs from its exact installed assets.", command: "build", dispatched: false },
     { event: nonce, when: nonce, key: "engine:" + nonce, kind: nonce, message: nonce, site: nonce, command: nonce, exit: 1.5, dispatched: "yes" },
-    ...Array.from({ length: 40 }, () => ({ event: "checkpoint", key: "engine:rm:other", when: "before" })),
+    ...Array.from({ length: 90 }, () => ({ event: "checkpoint", key: "engine:rm:other", when: "before" })),
   ]), [nonce, secret]));
   assert.equal(boundedTrace.length, 72); assert.ok(boundedTrace.every((event) => event.event === "checkpoint" && event.key === "engine:rm:other"));
   const reduced = traceTail([
