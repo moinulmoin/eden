@@ -36,9 +36,6 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   uses it. Eve waits 25 seconds for its server to close, so a slow clean
   stop now releases the session's lock instead of being killed and leaving
   the session to wait about five minutes.
-- Eden installs the pinned AWS provider dependencies, adding about 40 MiB to
-  a fresh npm install on macOS. Cloudflare and Docker don't load them. The
-  public CLI doesn't expose the AWS target yet.
 - The internal AWS provider can reconcile proved interrupted deployments
   and destroys without replaying writes, and can deploy a new instance of
   a destroyed target without reusing retained resources.
