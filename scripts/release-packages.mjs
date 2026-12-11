@@ -44,21 +44,23 @@ function run(executable, args, options = {}) {
   });
   if (result.error !== undefined) throw result.error;
   if (result.status !== 0 && !options.allowFailure) {
-    fail(
-      [
-        `${executable} ${args.join(" ")} exited ${String(result.status)}`,
-        result.stdout,
-        result.stderr,
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    );
+    fail(commandFailure(executable, args, result));
   }
   if (options.echo) {
     process.stdout.write(result.stdout);
     process.stderr.write(result.stderr);
   }
   return result;
+}
+
+function commandFailure(executable, args, result) {
+  return [
+    `${executable} ${args.join(" ")} exited ${String(result.status)}`,
+    result.stdout,
+    result.stderr,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 function insideRepository(path, label) {
@@ -252,25 +254,43 @@ async function waitForRegistry(record, version) {
   fail(`${record.name}@${version} did not become visible on npm`);
 }
 
+// npm's registry and transparency log sometimes answer 5xx: the first publish
+// of 0.17.3 failed with TLOG_CREATE_ENTRY_ERROR. Every attempt reads the
+// registry first, so a package that an earlier attempt landed is skipped, not
+// sent again.
+const PUBLISH_ATTEMPTS = 3;
+const PUBLISH_RETRY_DELAY_MS = 60_000;
+
 async function publish(manifestPath) {
   const manifest = await loadManifest(manifestPath);
   let oidcChecked = false;
   for (const record of manifest.packages) {
-    const publishedIntegrity = registryIntegrity(record.name, manifest.version);
-    if (publishedIntegrity === record.integrity) {
-      console.log(`Verified existing ${record.name}@${manifest.version}; skipping publish`);
-      continue;
+    const args = ["publish", record.absoluteTarball, "--access", "public"];
+    for (let attempt = 1; attempt <= PUBLISH_ATTEMPTS; attempt += 1) {
+      const publishedIntegrity = registryIntegrity(record.name, manifest.version);
+      if (publishedIntegrity === record.integrity) {
+        console.log(`Verified existing ${record.name}@${manifest.version}; skipping publish`);
+        break;
+      }
+      if (publishedIntegrity !== undefined) {
+        fail(`${record.name}@${manifest.version} exists with different bytes`);
+      }
+      if (!oidcChecked) {
+        requireOidc();
+        oidcChecked = true;
+      }
+      const result = run("npm", args, { echo: true, allowFailure: true });
+      if (result.status === 0) {
+        await waitForRegistry(record, manifest.version);
+        console.log(`Published ${record.name}@${manifest.version}`);
+        break;
+      }
+      if (attempt === PUBLISH_ATTEMPTS) fail(commandFailure("npm", args, result));
+      console.log(
+        `npm publish for ${record.name}@${manifest.version} failed (attempt ${attempt} of ${PUBLISH_ATTEMPTS}); retrying in ${PUBLISH_RETRY_DELAY_MS / 1000} seconds`,
+      );
+      await delay(PUBLISH_RETRY_DELAY_MS);
     }
-    if (publishedIntegrity !== undefined) {
-      fail(`${record.name}@${manifest.version} exists with different bytes`);
-    }
-    if (!oidcChecked) {
-      requireOidc();
-      oidcChecked = true;
-    }
-    run("npm", ["publish", record.absoluteTarball, "--access", "public"], { echo: true });
-    await waitForRegistry(record, manifest.version);
-    console.log(`Published ${record.name}@${manifest.version}`);
   }
 }
 
