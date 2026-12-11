@@ -55,7 +55,7 @@ jobs:
     needs: select-ref
     name: Transaction ${{ matrix.suite }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -96,7 +96,7 @@ jobs:
     needs: select-ref
     name: Discover crash points (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:

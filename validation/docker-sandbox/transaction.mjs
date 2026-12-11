@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { chmod, lstat, mkdir, readFile, readdir, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
@@ -1047,6 +1048,14 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
       await cleanupScenario(scenario);
     }
   }
+  const privateValues = () => [...values, nonce, engineId, bridgeGateway,
+    ...scenarios.flatMap((scenario) => [scenario.session, scenario.databaseMarker, scenario.marker.toString("base64")])];
+  const interrupted = () => {
+    summary.error = { code: "DOCKER_TRANSACTION_PROOF_INTERRUPTED", phase,
+      remediation: "The job was cancelled or reached its time limit in the named phase. Inspect that phase's timeouts before rerunning." };
+    try { if (output) writeFileSync(output, publicSummary(summary, privateValues()) + "\n", { mode: 0o600 }); } finally { process.exit(1); }
+  };
+  process.once("SIGINT", interrupted); process.once("SIGTERM", interrupted);
   try {
     secretScanner = await secretCollector(secretSocket, values);
     summary.head = await checked("git", ["rev-parse", "HEAD"], { cwd: repository });
@@ -1299,8 +1308,8 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
     summary.cleanup = { ok: clean, builtImages: built.size, retainedImages, failures };
     summary.ok &&= clean;
     if (secretScanner) await new Promise((resolvePromise) => secretScanner.close(resolvePromise));
-    const text = publicSummary(summary, [...values, nonce, engineId, bridgeGateway,
-      ...scenarios.flatMap((scenario) => [scenario.session, scenario.databaseMarker, scenario.marker.toString("base64")])]);
+    process.off("SIGINT", interrupted); process.off("SIGTERM", interrupted);
+    const text = publicSummary(summary, privateValues());
     if (output) await writeFile(output, text + "\n", { mode: 0o600 });
     process.stdout.write(text + "\n");
     process.exitCode = summary.ok ? 0 : 1;
