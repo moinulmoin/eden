@@ -364,6 +364,7 @@ try {
   const faked = [...new Set(translated.map((entry) => entry.phase))];
   process.stdout.write(`\nEmulator fidelity adaptations: ${translated.length} field(s) in ${faked.length === 0 ? "no" : faked.join(", ")} phase(s).\n`);
   process.stdout.write(`Refused for reasons other than absence: ${refused.length}.\nEgress violations: ${violations.length}.\n`);
+  process.stdout.write(`${summary.engine}. Image ID: ${summary.imageId ?? "not read"}.\n`);
   for (const entry of refused) process.stdout.write(`REFUSED ${entry.phase} ${entry.action}: ${entry.error.name} ${entry.error.message ?? ""}\n`);
   for (const violation of violations) process.stdout.write(`EGRESS ${violation.where} ${violation.target}\n`);
   process.stdout.write(`${JSON.stringify(summary)}\n`);
