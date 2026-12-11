@@ -60,7 +60,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        suite: [lifecycle]
+        suite: [lifecycle, failures]
         include:
           - arch: amd64
             runner: ubuntu-24.04

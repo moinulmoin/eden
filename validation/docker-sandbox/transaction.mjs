@@ -23,7 +23,7 @@ const proofKey = "io.eden.validation.transaction";
 const nativeArch = { x64: "amd64", arm64: "arm64" }[process.arch];
 const [mode, rootArgument, suite = "lifecycle", outputArgument] = process.argv.slice(2);
 const crashCommands = ["deploy", "update", "destroy"];
-const supportedSuites = ["lifecycle", "crash-discover", ...crashCommands.map((command) => "crash-" + command)];
+const supportedSuites = ["lifecycle", "failures", "crash-discover", ...crashCommands.map((command) => "crash-" + command)];
 const stepClasses = ["engine-mutation", "record-write", "incidental", "read"];
 const { fetch, AbortController, AbortSignal } = globalThis;
 
@@ -91,9 +91,27 @@ async function prove(staged, selectedSuite, output) {
       "--filter", `label=dev.eden.name=${name}`])).split("\n").filter(Boolean);
   }
   const diskBuckets = ["8g-plus", "4g-8g", "2g-4g", "1g-2g", "under-1g"];
+  // Built images and their build cache are removed after each scenario, so a long lane cannot fill the runner's disk.
+  const imageFailures = [];
+  async function removeBuiltImages(journals) {
+    const audited = await auditTraces(journals);
+    let built = 0;
+    for (const event of audited.events.filter((item) => item.event === "image-built")) {
+      built++;
+      try {
+        if (!await absent("image", event.id)) {
+          assertNoSecrets(JSON.stringify(await inspect("image", event.id)) + await docker(["history", "--no-trunc", event.id]), values, "image metadata");
+          await cleanImage(executable, socket, event.id, imageNeedles(), baseEnv);
+          await docker(["image", "rm", event.id]);
+        }
+        assert.ok(await absent("image", event.id));
+      } catch (error) { imageFailures.push({ id: event.id, ...failureSummary(error) }); }
+    }
+    return { audited, built };
+  }
   async function diskBucket() {
-    const output = await run("df", ["-Pk", "--output=avail", root], { env: baseEnv }).catch(() => null);
-    const kilobytes = Number(output?.stdout.split("\n")[1]);
+    const output = await run("df", ["-Pk", root], { env: baseEnv }).catch(() => null);
+    const kilobytes = Number(output?.stdout.trimEnd().split("\n").at(-1)?.split(/\s+/u)[3]);
     return Number.isFinite(kilobytes) && kilobytes >= 0 ? diskBuckets.find((_, index) => kilobytes >= [8, 4, 2, 1, 0][index] * 1024 * 1024) : "unknown";
   }
   async function retainedRuntimeContexts() {
@@ -490,6 +508,9 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     }
     await query("postgres", `DROP DATABASE ${scenario.database} WITH (FORCE);`);
     scenario.destroyed = true;
+    await removeBuiltImages([scenario.journal]);
+    // Without --all the CLI adds a 24-hour floor, so the window is passed with --all.
+    await docker(["builder", "prune", "--force", "--all", "--filter", "until=15m"], { timeout: 300_000 });
   }
   async function destroy(scenario) {
     await rm(scenario.envFile, { force: true });
@@ -1102,7 +1123,8 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
       phase = "engine-host-dns";
       hostDns = await startHostDns();
       await eventually(async () => { assert.equal(await query("postgres", "SELECT 1;"), "1"); await survives(); }, 120_000);
-      for (const egress of ["none", "registries", "public"]) {
+      if (selectedSuite === "failures") await step("transaction-failures-and-surviving-evidence", negativeTransactions);
+      else for (const egress of ["none", "registries", "public"]) {
         const scenario = await newScenario("lifecycle-" + egress, egress);
         await step("preflight-" + egress, async () => {
           const result = await invoke(scenario, "preflight");
@@ -1257,7 +1279,6 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
         await step("destroy-twice-ledger-last-" + egress, () => destroy(scenario));
         await cleanupScenario(scenario); await survives();
       }
-      await step("transaction-failures-and-surviving-evidence", negativeTransactions);
     }
     summary.ok = true;
   } catch (error) {
@@ -1282,21 +1303,11 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
       try { await remove(receipt); } catch (error) { clean = false; failures.push({ operation: receipt.kind, ...failureSummary(error) }); }
     }
     if (hostDns) try { await hostDns.stop(); } catch (error) { clean = false; failures.push({ operation: "host-dns", ...failureSummary(error) }); }
-    const audited = await auditTraces(scenarios.map((scenario) => scenario.journal));
+    const { audited, built: builtCount } = await removeBuiltImages(scenarios.map((scenario) => scenario.journal));
     if (audited.failures.length) { clean = false; failures.push(...audited.failures); }
-    const built = new Set(audited.events.filter((event) => event.event === "image-built").map((event) => event.id));
-    const retainedImages = [];
-    for (const id of built) {
-      try {
-        if (!await absent("image", id)) {
-          assertNoSecrets(JSON.stringify(await inspect("image", id)) + await docker(["history", "--no-trunc", id]), values, "final image metadata");
-          await cleanImage(executable, socket, id, imageNeedles(), baseEnv);
-          await docker(["image", "rm", id]);
-        }
-        assert.ok(await absent("image", id));
-      } catch (error) { retainedImages.push(id); clean = false; failures.push({ operation: "image", ...failureSummary(error) }); }
-    }
-    summary.cleanup = { ok: clean, builtImages: built.size, retainedImages, failures };
+    if (imageFailures.length) { clean = false; failures.push(...imageFailures); }
+    const retainedImages = imageFailures.map((failure) => failure.id).filter(Boolean);
+    summary.cleanup = { ok: clean, builtImages: builtCount, retainedImages, failures };
     summary.ok &&= clean;
     if (secretScanner) await new Promise((resolvePromise) => secretScanner.close(resolvePromise));
     process.off("SIGINT", interrupted); process.off("SIGTERM", interrupted);

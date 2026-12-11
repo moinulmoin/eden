@@ -223,6 +223,18 @@ test("a failed production build retains only allowlisted child diagnostics in th
   assert.equal(JSON.parse(publicSummary(failure, [secret])).reason, "offline-cache-miss");
 });
 
+test("a build that runs out of disk retains a fixed no-space reason and nothing else", async (t) => {
+  const secret = "private-build-path-and-argument";
+  const fixture = await fixtureEngine(t, { buildExit: 1, buildStderr: "failed to solve: write /var/lib/docker/tmp/" + secret + ": no space left on device" });
+  const result = await fixture.invoke(["build", "--quiet", "--file", "fixture.Dockerfile", ".", "--label", "private=" + secret]);
+  assert.equal(result.exit, 1);
+  const text = await readFile(fixture.config.journal, "utf8");
+  const failure = text.trim().split("\n").map(JSON.parse).find((event) => event.event === "child-failure");
+  assert.deepEqual(failure, { call: "fixture", event: "child-failure", command: "child", operation: "child", exit: 1, signal: null, reason: "no-space",
+    build: { phase: "unknown", reason: "space", canary: null } });
+  assert.ok(!text.includes(secret));
+});
+
 test("failed Buildx output retains only fixed failing-step diagnostics and canary verdicts", async (t) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "eden-transaction-build-diagnostic-")));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -201,7 +201,8 @@ The separate `sandbox-measure` suite uses a temporary direct bridge for
 tool timings. It does not prove proxy policy.
 
 The internal transaction proof uses `sandbox-transaction` in the same
-workflow, with the exact commit SHA as `ref`. It runs lifecycle and
+workflow, with the exact commit SHA as `ref`. It runs a lifecycle lane, a
+fault lane (failed and interrupted transactions) and sharded
 deploy/update/destroy crash lanes on disposable Linux amd64 and arm64
 runners with Engine 28 and cgroup v2. Native helper images use the runner's
 architecture. The existing amd64 Eve image uses pinned emulation on arm64.
@@ -227,6 +228,10 @@ record points, and one still over 30 on amd64 or 16 on arm64 stops before
 the shards run unless the `approved_job_hours` input covers it. A last
 job checks that every chosen point ran and lists every key with its class,
 family and the points crashed.
+After each scenario the lane removes the images that scenario built, after
+scanning them, and prunes build cache unused for 15 minutes, so a long lane
+cannot fill the runner's disk. It records the lowest free-disk bucket seen,
+and the bucket and the number of retained runtime contexts at a failure.
 For the controlled DNS step, the lifecycle lane runs a DNS witness on the
 runner at `127.0.0.66` and lists it first in the runner's
 `/etc/resolv.conf`, then restarts the engine before the scenarios. The

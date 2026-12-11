@@ -71,6 +71,7 @@ export function childFailure(file, args, result) {
   const build = argv[0] === "build" || argv[0] === "buildx" && argv[1] === "build";
   const diagnostics = build ? buildDiagnostics(result.stderr ?? "").output : result.stderr;
   const reason = [
+    ["no-space", /no space left on device|ENOSPC|disk quota exceeded/iu],
     ["offline-cache-miss", /ENOTCACHED|cache mode is ['"]?only-if-cached/iu],
     ["rate-limited", /too many requests|rate.?limit|toomanyrequests/iu],
     ["permission", /permission denied|operation not permitted|access denied/iu],
