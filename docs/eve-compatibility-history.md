@@ -1,5 +1,28 @@
 # Eve compatibility history
 
+## just-bash 3.6.4 in the latest fixture (2026-12-11)
+
+The latest fixture moved from `just-bash` `3.6.2` to `3.6.4`, and the
+Cloudflare live check and the `eden skill` setup now install that version
+instead of the newest release on npm.
+
+[Docker live validation 48823231348](https://github.com/moinulmoin/eden/actions/runs/48823231348)
+passed on code commit `5d79988d228a391425d5a0217b6c652ef024b224`. It was
+dispatched from `main` at `4409318c367bc0a1ef211b644ba83c86df9d62ea` with
+`ref=5d79988d228a391425d5a0217b6c652ef024b224`, and the checkout log
+printed that exact SHA. The runner had Docker Engine `29.4.2` (API 1.54,
+linux/amd64). The latest fixture passed all 17 steps and cleanup, from
+`16:17:48Z` to `16:22:10Z`: deploy 135.9 seconds, update 89.6 seconds,
+destroy 13.6 seconds. The separate real-engine suite passed all seven cases
+in 1,621.95 seconds. The job ran from `16:17:24Z` to `16:49:15Z`. It was not
+repeated.
+
+The Cloudflare live check was not run for this change. The Eden `0.17.3`
+release check below already ran on `just-bash` `3.6.4`, because npm
+resolved the newest release that day: target `eden-live-20261211-b4d04686`,
+18 of 18 steps, on code commit
+`a4460d987e0525be4ba01e68b3d0bbf44584c5fa`.
+
 ## Eden 0.17.3 release checks (2026-12-11)
 
 One run of `pnpm run check:live -- --env-file ~/.config/eden/eve-compat.env`
