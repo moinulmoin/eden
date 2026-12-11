@@ -460,7 +460,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     }
     const unique = [...new Map(receipts.map((receipt) => [receipt.kind + receipt.id, receipt])).values()];
     for (const kind of ["container", "network", "volume"]) {
-      const selected = unique.filter((receipt) => receipt.kind === kind).sort((a, b) => Number(a.role === "ledger") - Number(b.role === "ledger"));
+      const selected = unique.filter((receipt) => receipt.kind === kind).reverse().sort((a, b) => Number(a.role === "ledger") - Number(b.role === "ledger"));
       for (const receipt of selected) await remove(receipt);
       assert.equal((await list(kind, scenario.name)).length, 0, "Scoped cleanup left an unknown target resource; it was not adopted.");
     }
