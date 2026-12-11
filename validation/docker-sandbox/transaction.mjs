@@ -89,9 +89,27 @@ async function prove(staged, selectedSuite, output) {
     return (await docker([kind, "ls", ...(kind === "container" ? ["--all"] : []), "--quiet", ...(kind !== "volume" ? ["--no-trunc"] : []),
       "--filter", `label=dev.eden.name=${name}`])).split("\n").filter(Boolean);
   }
+  const diskBuckets = ["8g-plus", "4g-8g", "2g-4g", "1g-2g", "under-1g"];
+  async function diskBucket() {
+    const output = await run("df", ["-Pk", "--output=avail", root], { env: baseEnv }).catch(() => null);
+    const kilobytes = Number(output?.stdout.split("\n")[1]);
+    return Number.isFinite(kilobytes) && kilobytes >= 0 ? diskBuckets.find((_, index) => kilobytes >= [8, 4, 2, 1, 0][index] * 1024 * 1024) : "unknown";
+  }
+  async function retainedRuntimeContexts() {
+    let count = 0;
+    for (const scenario of scenarios) {
+      const generations = join(scenario.targetRoot, "generations");
+      for (const entry of await readdir(generations).catch(() => [])) {
+        if (await lstat(join(generations, entry, "container", "runtime-context")).then(() => true, () => false)) count++;
+      }
+    }
+    return count;
+  }
   async function step(id, operation) {
     phase = id;
     const start = Date.now();
+    const disk = await diskBucket();
+    if (diskBuckets.indexOf(disk) > diskBuckets.indexOf(summary.disk?.lowest ?? diskBuckets[0])) summary.disk = { lowest: disk, phase: id };
     await operation();
     summary.phases.push({ id, ok: true, durationMs: Date.now() - start });
   }
@@ -1150,7 +1168,11 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
           }
           assert.ok(await absent("container", firstWorker.Id));
           assert.ok(await absent("container", first.service.Id));
-          await marker(scenario); assert.notEqual(scenario.worker.Id, firstWorker.Id);
+          const sentAt = Date.now();
+          let turnStartSeconds = null;
+          await marker(scenario, false, { started: () => { turnStartSeconds = seconds(sentAt); } });
+          summary.phases.push({ id: "update-turn-" + egress, turnStartSeconds, turnSettledSeconds: seconds(sentAt) });
+          assert.notEqual(scenario.worker.Id, firstWorker.Id);
           await snapshot(scenario);
         });
         if (egress === "none") await step("isolated-engine-restart-self-admits", async () => {
@@ -1253,6 +1275,7 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
       driverFailure: scenarios.at(-1)?.lastDriverFailure ?? null,
       inspect: scenarios.at(-1)?.lastInspectInconclusive ?? null,
       trace: scenarios.at(-1)?.lastTrace ?? null,
+      disk: await diskBucket().catch(() => "unknown"), retainedRuntimeContexts: await retainedRuntimeContexts().catch(() => null),
       remediation: "Inspect the fixed assertion at the named proof phase. Resolve exact lock/reservation evidence before using node validation/docker-sandbox/transaction-driver.mjs destroy --project <path> --environment preview --name <name>." };
   } finally {
     let clean = true;

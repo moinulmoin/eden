@@ -347,13 +347,32 @@ const failureCategories = [
   ["candidate-uncontained", "The unpromoted sandbox candidate could not be proved contained."],
   ["reservation-unreleased", "The exact sandbox reservation could not be proved released. The fenced candidate was preserved; CURRENT is unreadable or its durability is unproved."],
   ["promotion-cleanup-unverified", "The sandbox was promoted, but admission, restart or predecessor cleanup is unverified."],
+  ["runtime-probe-unverified", "The disposable sandbox runtime did not prove its compiled binding, boot, health and cleanup."],
+  ["runtime-resources-unverified", "Owned runtime-image resources could not be verified absent."],
+  ["boot-container-cleanup-unverified", "The owned Eve boot container could not be stopped and verified absent."],
+  ["runtime-image-cleanup-unverified", "The disposable Eve runtime image could not be removed and verified absent."],
+  ["runtime-context-cleanup-unverified", "The owned runtime context could not be removed with exact containment proof."],
+  ["runtime-image-discard-unverified", "The exact disposable sandbox runtime image was not proved absent."],
+  ["postgres-probe-cleanup-unverified", "The Docker probe evidence did not identify its preparation or engine."],
+  ["candidate-build-failed", "The immutable internal sandbox candidate could not be built."],
+  ["build-cleanup-unverified", "Owned Docker cleanup could not be verified after the Eve build attempt."],
+  ["intermediate-image-unverified", "The exact disposable Docker image was not verified absent."],
+  ["capacity-image-retained", "The exact disposable capacity-check image was retained."],
+  ["reservation-cleanup-unverified", "The exact Docker mutation reservation was not verified absent."],
+  ["service-cleanup-unverified", "The recorded Docker service was not verified absent."],
+  ["destroy-reservation-unverified", "The exact Docker destroy reservation could not be proved absent."],
+  ["reservation-release-unverified", "The exact Docker reservation could not be released; preserve its evidence and do not steal it."],
+  ["predecessor-cleanup-unverified", "The replacement was promoted, but its restart policy or predecessor cleanup is unverified."],
+  ["sandbox-resource-cleanup-unverified", "The exact sandbox resource was not verified absent after removal."],
+  ["worker-cleanup-unverified", "The recorded sandbox worker was not verified absent after removal."],
+  ["workspace-cleanup-unverified", "The recorded sandbox workspace was not verified absent after removal."],
 ];
 
 export function failureCategory(message) {
   return failureCategories.find(([, fixed]) => fixed === message)?.[0] ?? "unknown";
 }
 
-const TRACE_EVENTS = 24;
+const TRACE_EVENTS = 72;
 const TRACE_FIELDS = [
   ["when", /^(?:before|after|invoke-before|invoke-after)$/u], ["key", /^(?:engine|file):[A-Za-z0-9.:/_-]{1,96}$/u], ["kind", /^[a-z]+$/u],
   ["action", /^[a-z-]{1,24}$/u], ["site", /^transaction-proxy\.mjs:\d+:\d+$/u], ["category", /^[a-z-]{1,48}$/u], ["name", /^[A-Za-z]{1,40}$/u],

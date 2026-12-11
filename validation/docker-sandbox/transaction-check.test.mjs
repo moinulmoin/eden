@@ -580,7 +580,7 @@ test("driver refusal diagnostics preserve stable codes and failed checks without
     { event: nonce, when: nonce, key: "engine:" + nonce, kind: nonce, message: nonce, site: nonce, command: nonce, exit: 1.5, dispatched: "yes" },
     ...Array.from({ length: 40 }, () => ({ event: "checkpoint", key: "engine:rm:other", when: "before" })),
   ]), [nonce, secret]));
-  assert.equal(boundedTrace.length, 24); assert.ok(boundedTrace.every((event) => event.event === "checkpoint" && event.key === "engine:rm:other"));
+  assert.equal(boundedTrace.length, 72); assert.ok(boundedTrace.every((event) => event.event === "checkpoint" && event.key === "engine:rm:other"));
   const reduced = traceTail([
     { event: "checkpoint", when: "before", key: "engine:create:reservation", role: "reservation" },
     { event: "inspect-inconclusive", kind: "container", command: "container", verb: "inspect", ref: "name", exit: 1, stdout: "array", stderr: "absent-shape" },
