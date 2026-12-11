@@ -53,7 +53,8 @@ if (state) {
     }
     return handle;
   };
-  const objectVerbs = ["create", "run", "start", "stop", "kill", "restart", "rename", "rm", "connect", "disconnect", "build", "tag", "update"];
+  // Every command the proxy records as a mutation changes an engine object. Crash-point selection uses a narrower verb list.
+  const objectVerbs = ["create", "run", "start", "stop", "kill", "restart", "rename", "rm", "connect", "disconnect", "build", "tag", "update", "pause", "unpause"];
   function dockerClass(raw) {
     const args = raw[0] === "--host" ? raw.slice(2) : raw;
     const [command, verb] = args;
