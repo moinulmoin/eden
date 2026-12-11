@@ -327,7 +327,7 @@ async function prove(staged, selectedSuite, output) {
       const codes = new Set();
       return await followSessionStream(scenario.active.d.origin + "/eve/v1/session/" + scenario.session + "/stream", headers, controller.signal, watch, (fact, data) => {
         if (first) { first = false; started?.(); }
-        for (const [code] of JSON.stringify(data).matchAll(/EVE_DOCKER_SANDBOX_[A-Z_]+/gu)) codes.add(code);
+        if (fact.type === "call.settled") for (const [code] of JSON.stringify(data).matchAll(/EVE_DOCKER_SANDBOX_[A-Z_]+/gu)) codes.add(code);
         if (fact.type === "call.settled" && data.output && typeof data.output.exitCode === "number") call = data.output;
         if (fact.type === "turn.settled") outcome = data.outcome;
         if (outcome === undefined) return undefined;
@@ -584,6 +584,41 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     const receipt = JSON.parse(await docker(["exec", id, "cat", "/var/lib/eden-sandbox/boot.json"]));
     assert.equal(receipt.version, 1); assert.equal(receipt.admission, "open"); assert.equal(receipt.epoch, status.epoch);
     return status;
+  }
+  const restartMarkers = [
+    ["graphile-graceful-start", /attempting global graceful shutdown/u],
+    ["graphile-graceful-complete", /Global graceful shutdown complete/u],
+    ["graphile-forceful", /attempting global forceful shutdown/u],
+    ["graphile-shutdown-error", /Error occurred during graceful shutdown/u],
+    ["graphile-release-failed", /Failed to release job|failed to release/iu],
+    ["world-lost-lock", /\[world-postgres\] Lost the lock/u],
+    ["world-released", /\[world-postgres\] Released \d+ Graphile job/u],
+    ["postgres-admin-shutdown", /terminating connection due to administrator command|57P01/u],
+    ["postgres-refused", /ECONNREFUSED/u],
+    ["postgres-connection-ended", /Connection terminated|connection terminated unexpectedly/iu],
+    ["srvx-closed", /Server closed successfully/u],
+    ["child-exited", /Built server process exited/u],
+  ];
+  const jobKind = (name) => /flows_executor$/u.test(name) ? "executor" : /flows$/u.test(name) ? "step" : name ? "other" : null;
+  async function leaseState(scenario, strict = false) {
+    let rows;
+    try {
+      rows = (await query(scenario.database, `select 'lease', count(*)::text, '' from workflow.workflow_run_delivery_leases where run_id = '${scenario.session}'
+union all select 'owner', case when j.locked_at is null then 'free' else 'held' end, t.identifier from workflow.workflow_run_delivery_leases l
+  join graphile_worker._private_jobs j on j.id = l.owner_job_id join graphile_worker._private_tasks t on t.id = j.task_id where l.run_id = '${scenario.session}'
+union all select 'locked', count(*)::text, t.identifier from graphile_worker._private_jobs j join graphile_worker._private_tasks t on t.id = j.task_id
+  where j.locked_at is not null group by t.identifier;`)).split("\n").filter(Boolean).map((line) => line.split("|"));
+    } catch (error) {
+      if (strict) throw error;
+      return { lease: "unknown" };
+    }
+    const count = rows.find(([kind]) => kind === "lease")?.[1];
+    const owner = rows.find(([kind]) => kind === "owner");
+    const locked = {};
+    for (const [kind, value, name] of rows) if (kind === "locked" && /^\d{1,6}$/u.test(value)) locked[jobKind(name)] = (locked[jobKind(name)] ?? 0) + Number(value);
+    return { lease: count === "0" ? "missing" : count === "1" ? "present" : "unknown",
+      ownerLock: owner ? (["held", "free"].includes(owner[1]) ? owner[1] : "unknown") : count === "1" ? "gone" : null,
+      ownerKind: owner ? jobKind(owner[2]) : null, lockedJobs: locked };
   }
   async function sessionWorkers(scenario) {
     const hash = sha256(JSON.stringify([scenario.active.config.instance, "eden-docker", scenario.session]));
@@ -990,7 +1025,7 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
           await eventually(async () => assert.deepEqual(await brokerStatus(first.broker.Id), { admission: "fenced", reconciled: false, active: 0 }));
           const workers = await sessionWorkers(scenario);
           const refused = await turn(scenario, "printf fenced-must-not-run", { success: false, timeout: 600_000 });
-          assert.ok(refused.codes.includes("EVE_DOCKER_SANDBOX_FENCED"), "A fenced message must settle with the stable fenced code.");
+          assert.ok(refused.codes.includes("EVE_DOCKER_SANDBOX_FENCED"), "A fenced message's sandbox call must fail with the stable fenced code.");
           assert.notEqual(refused.call?.status, "completed");
           assert.deepEqual(await sessionWorkers(scenario), workers, "A fenced message must not start a worker.");
           summary.phases.push({ id: "fenced-message-" + egress, ok: true, outcome: ["completed", "failed"].includes(refused.outcome) ? refused.outcome : "other",
@@ -1028,21 +1063,26 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
         });
         if (egress === "none") await step("isolated-engine-restart-self-admits", async () => {
           const service = scenario.active.service.Id;
+          const beforeRestart = await leaseState(scenario);
           const since = Math.floor(Date.now() / 1000) - 1;
-          const died = run(executable, ["--host", socket, "events", "--filter", "container=" + service, "--filter", "event=die",
-            "--format", "{{json .Actor.Attributes.exitCode}}", "--since", String(since), "--until", String(since + 120)], { env: baseEnv, timeout: 180_000 })
+          const died = run(executable, ["--host", socket, "events", "--filter", "container=" + service, "--filter", "container=" + postgres, "--filter", "event=die",
+            "--format", "{{json .ID}} {{json .Actor.Attributes.exitCode}} {{json .TimeNano}}", "--since", String(since), "--until", String(since + 120)], { env: baseEnv, timeout: 180_000 })
             .then((result) => String(result.stdout), () => "");
           const restartAt = Date.now();
           await checked("sudo", ["systemctl", "restart", "docker"], { env: baseEnv, timeout: 90_000 });
           const restartSeconds = seconds(restartAt);
           await eventually(() => docker(["info", "--format", "{{.ID}}"]));
           assert.equal((JSON.parse(await docker(["info", "--format", "{{json .}}"]))).ID, engineId);
+          const afterRestart = await eventually(() => leaseState(scenario, true), 180_000);
+          const afterRestartSeconds = seconds(restartAt);
           await bootAdmitted(scenario.active.broker.Id, 180_000);
           await eventually(() => health(scenario.active.d.origin), 180_000); await survives();
           const logs = await run(executable, ["--host", socket, "logs", "--since", String(since), service], { env: baseEnv, timeout: 60_000 })
             .catch(() => ({ stdout: "", stderr: "" }));
           const shutdown = /Global graceful shutdown complete/u.test(logs.stdout + logs.stderr);
+          const markers = restartMarkers.filter(([, pattern]) => pattern.test(logs.stdout + logs.stderr)).map(([id]) => id);
           const sentAt = Date.now();
+          const fiveSecondsAfterMessage = delay(5000).then(() => leaseState(scenario)).catch(() => ({ lease: "unknown" }));
           let startedSeconds = null;
           await marker(scenario, false, { timeout: 600_000, started: () => { startedSeconds = seconds(sentAt); }, stall: async () => {
             let status, serviceRunning = null; const workers = { total: 0, running: 0 };
@@ -1057,11 +1097,19 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
           } });
           const settledSeconds = seconds(sentAt);
           assert.equal((await sessionWorkers(scenario)).length, 1, "Exactly one worker must run the session after the restart.");
-          const exitCodes = (await died).trim().split("\n").filter(Boolean)
-            .map((line) => /^"\d{1,3}"$/u.test(line) ? Number(JSON.parse(line)) : null);
+          const deaths = (await died).trim().split("\n").filter(Boolean).map((line) => {
+            const [id, code, time] = line.split(" ").map((value) => { try { return JSON.parse(value); } catch { return null; } });
+            return { role: id === service ? "service" : id === postgres ? "postgres" : "other",
+              exitCode: /^\d{1,3}$/u.test(code ?? "") ? Number(code) : null, at: /^\d{1,20}$/u.test(String(time)) ? BigInt(time) : null };
+          });
+          const exitCodes = deaths.filter((item) => item.role === "service").map((item) => item.exitCode);
+          const serviceDied = deaths.find((item) => item.role === "service")?.at, postgresDied = deaths.find((item) => item.role === "postgres")?.at;
           const clean = exitCodes.length > 0 && exitCodes.every((code) => code === 0) && shutdown;
           summary.phases.push({ id: "engine-restart-recovery", ok: true, case: clean ? "clean-stop" : "killed-or-unknown",
-            serviceExitCodes: exitCodes, gracefulShutdownLogged: shutdown, restartSeconds, turnStartSeconds: startedSeconds, turnSettledSeconds: settledSeconds });
+            serviceExitCodes: exitCodes, postgresExitCodes: deaths.filter((item) => item.role === "postgres").map((item) => item.exitCode),
+            serviceDiedAfterPostgresSeconds: serviceDied && postgresDied ? Number(serviceDied - postgresDied) / 1e9 : null,
+            gracefulShutdownLogged: shutdown, markers, restartSeconds, beforeRestart, afterRestart, afterRestartSeconds,
+            fiveSecondsAfterMessage: await fiveSecondsAfterMessage, turnStartSeconds: startedSeconds, turnSettledSeconds: settledSeconds });
         });
         await step("end-and-tombstone-retention-" + egress, async () => {
           const end = async () => {
