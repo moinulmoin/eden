@@ -17,7 +17,7 @@ import { driverArguments, driverSites } from "./transaction-driver.mjs";
 import { assertCleanRecords } from "../live-docker/secrets.mjs";
 import { absenceArgs, assertCleanBinaryRecords, assertTurnResult, cachedDockerfile, inspectAbsent, absentResult, canaryBinding, canaryCheckpoint, canaryHelper, canonicalProvider, canonicalSocket, canonicalTar, checked, cleanImage, driverSummary, dryLoadImportFault, emptyLedgerProgram, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, followSessionStream, installedContext, integrity, markerBytes, prewarmSession, stallObservation, turnStreamFailure, mockAgent, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, providerName, publicSummary, queryPostgres, registryLock, repository, run, sandboxSource, secretCollector, sha256, stageNpmToolchain, streamTurnWatcher, traceTail, workerChecks, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveSingleWriter, provedCurrentClear, proveServingPredecessor, readEvents } from "./transaction-observation.mjs";
-import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, workerState } from "./transaction-probes.mjs";
+import { connectPolicy, gatewayWitness, hostDnsWitness, positiveControls, rawWorkerProbe, relayAbsent, tunnelWitness, workerState } from "./transaction-probes.mjs";
 
 const version = "0.17.1", bytes = Buffer.from("exact unpublished provider bytes");
 const productionRoot = process.env.EDEN_TRANSACTION_PRODUCTION_ROOT ?? repository;
@@ -816,7 +816,7 @@ test("file crashes discovered under one reservation or session identity also fir
 });
 
 test("embedded effective-state, DNS, and raw-network programs parse before a real engine run", () => {
-  for (const source of [workerState, dnsWitness, gatewayWitness("172.18.0.1"), positiveControls([{ host: "172.18.0.2", port: 8080 }])]) new Script(source);
+  for (const source of [workerState, hostDnsWitness, tunnelWitness, gatewayWitness("172.18.0.1"), positiveControls([{ host: "172.18.0.2", port: 8080 }])]) new Script(source);
   for (const command of [connectPolicy(["private.test:443"], [403]), rawWorkerProbe([{ host: "172.18.0.2", port: 8080, kind: "app" }]), relayAbsent]) {
     assert.match(command, /^node -e '/u);
     new Script(command.slice(9, -1).replaceAll("'\\''", "'"));

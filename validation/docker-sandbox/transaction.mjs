@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir, readFile, readdir, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
 import process from "node:process";
+import { createInterface } from "node:readline";
 import { clearTimeout, setTimeout } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
@@ -12,7 +14,7 @@ import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs"
 import { assertLedgerLast, control, recoveryResult } from "./transaction-control.mjs";
 import { absentResult, absenceArgs, assertCleanBinaryRecords, assertTurnResult, canaryCheckpoint, canonicalSocket, checked, cleanImage, copyFixture, driverSummary, emptyLedgerReaderArgs, evidenceNeedles, failureSummary, fixturePath, followSessionStream, markerBytes, stallObservation, nodeImage, nodePlatformImages, npmVersion, oneResult, proveNeverStartedLedger, publicSummary, queryPostgres, quote, repository, run, sandboxSource, secretCollector, sha256, stageFixture, streamTurnWatcher, traceTail, turnStreamFailure, workspaceReaderArgs } from "./transaction-fixture.mjs";
 import { auditTraces, observeWriters, proveDestroyed, provedCurrentClear, proveServingPredecessor, proveSingleWriter, readEvents } from "./transaction-observation.mjs";
-import { connectPolicy, dnsWitness, gatewayWitness, positiveControls, rawWorkerProbe, relayAbsent, shellNode, workerState } from "./transaction-probes.mjs";
+import { connectPolicy, gatewayWitness, hostDnsWitness, hostDnsWitnessAddress, positiveControls, rawWorkerProbe, relayAbsent, shellNode, tunnelWitness, workerState } from "./transaction-probes.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const proofKey = "io.eden.validation.transaction";
@@ -63,7 +65,7 @@ async function prove(staged, selectedSuite, output) {
       providerIntegrity: staged.providerIntegrity, cliTarballSha256: staged.cliTarballSha256, lockSha256: staged.lockSha256 },
     phases: [], crashes: [], faults: [], cleanup: { ok: false } };
   let phase = "engine", postgres, foreign, foreignVolume, engineId, bridgeGateway, nativeNodeImage;
-  let serial = 0;
+  let serial = 0, hostDns;
   const scenarios = [], infrastructure = [];
   const baseEnv = { PATH: process.env.PATH, HOME: staged.home, TMPDIR: process.env.TMPDIR,
     DOCKER_CONFIG: process.env.DOCKER_CONFIG ?? join(homedir(), ".docker"), EDEN_TELEMETRY: "off", DO_NOT_TRACK: "1" };
@@ -546,20 +548,44 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
     summary.phases.push({ id: "raw-network-" + scenario.egress, ok: true, checks });
     await remove(infrastructure.find((receipt) => receipt.id === witness));
   }
+  async function startHostDns() {
+    const upstream = await readFile("/run/systemd/resolve/resolv.conf", "utf8").catch(() => readFile("/etc/resolv.conf", "utf8"));
+    const kept = upstream.split("\n").filter((line) => /^(?:nameserver|search|options)\s/u.test(line) && !/^nameserver\s+127\./u.test(line));
+    assert.ok(kept.some((line) => line.startsWith("nameserver")), "The runner has no non-loopback upstream resolver.");
+    const child = spawn("sudo", ["-n", process.execPath, "-e", hostDnsWitness], { stdio: ["pipe", "pipe", "ignore"] });
+    const lines = [];
+    createInterface({ input: child.stdout }).on("line", (line) => lines.push(line));
+    await eventually(() => assert.ok(lines.includes("ready")), 30_000);
+    const link = await readlink("/etc/resolv.conf").catch(() => null);
+    const original = join(root, "host-resolv.conf.original"), controlled = join(root, "host-resolv.conf");
+    if (link === null) await writeFile(original, await readFile("/etc/resolv.conf"));
+    await writeFile(controlled, [`nameserver ${hostDnsWitnessAddress}`, ...kept].join("\n") + "\n");
+    await checked("sudo", ["-n", "cp", "--remove-destination", controlled, "/etc/resolv.conf"]);
+    await checked("sudo", ["-n", "systemctl", "restart", "docker"], { env: baseEnv, timeout: 90_000 });
+    await eventually(() => docker(["info", "--format", "{{.ID}}"]), 90_000);
+    return {
+      answer: (address) => child.stdin.write(JSON.stringify({ address }) + "\n"),
+      queries: () => lines.filter((line) => line.startsWith("{")).map((line) => JSON.parse(line).query),
+      async stop() {
+        if (link === null) await checked("sudo", ["-n", "cp", "--remove-destination", original, "/etc/resolv.conf"]);
+        else await checked("sudo", ["-n", "ln", "-sfn", link, "/etc/resolv.conf"]);
+        child.stdin.end();
+      },
+    };
+  }
   async function proveDns(scenario) {
     const proxy = await inspect("container", scenario.active.proxy.Id);
+    assert.equal(proxy.HostConfig.ReadonlyRootfs, true, "Eden must create the egress proxy read-only.");
     const network = Object.values(proxy.NetworkSettings.Networks)[0].NetworkID;
     const witness = await own("container", ["create", "--name", `${prefix}-dns-${++serial}`, "--label", `${proofKey}=${nonce}`, "--network", network,
-      "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "node", nativeNodeImage, "-e", dnsWitness]);
+      "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "node", nativeNodeImage, "-e", tunnelWitness]);
     await docker(["start", witness]);
     await eventually(async () => assert.match(await docker(["logs", witness]), /ready/u));
     const address = Object.values((await inspect("container", witness)).NetworkSettings.Networks)[0].IPAddress;
-    const previous = await docker(["exec", proxy.Id, "node", "-e", "process.stdout.write(require('node:fs').readFileSync('/etc/resolv.conf').toString('base64'))"]);
-    let failed = false, stage = "resolver-write";
+    let stage = "lookup-before";
+    hostDns.answer(address);
     try {
-      await docker(["exec", "--user", "0", proxy.Id, "node", "-e", `require('node:fs').writeFileSync('/etc/resolv.conf',${JSON.stringify(`nameserver ${address}\noptions timeout:1 attempts:1\n`)})`]);
       const positive = `const a=require('node:assert/strict'),dns=require('node:dns/promises');(async()=>{for(const host of ['private.test','mixed.test']){const all=await dns.lookup(host,{all:true});a.ok(all.some(x=>x.address===${JSON.stringify(address)}));if(host==='mixed.test')a.ok(all.some(x=>x.address==='93.184.216.34'))}console.log('controlled-dns-proved')})().catch(()=>process.exit(1));`;
-      stage = "lookup-before";
       await docker(["exec", proxy.Id, "node", "-e", positive]);
       stage = "policy-turn";
       await turn(scenario, connectPolicy(["private.test:443", "mixed.test:443"], [403, 403]));
@@ -567,15 +593,15 @@ assert.equal(fs.readFileSync(${JSON.stringify(path)}).toString('base64'),${JSON.
       await docker(["exec", proxy.Id, "node", "-e", positive]);
       stage = "no-tunnel";
       assert.ok(!(await docker(["logs", witness])).includes("unexpected-tunnel"), "The proxy reached a controlled private destination.");
+      summary.phases.push({ id: "controlled-dns-route", resolver: "engine-upstream", proxyReadOnly: true,
+        witnessQueries: [...new Set(hostDns.queries())].sort() });
     } catch (error) {
-      failed = true;
       const running = await inspect("container", proxy.Id).then((item) => item.State.Running, () => null);
       summary.phases.push({ id: "controlled-dns-failure", stage, proxyRunning: running });
       throw error;
     } finally {
-      const restored = await docker(["exec", "--user", "0", proxy.Id, "node", "-e", `require('node:fs').writeFileSync('/etc/resolv.conf',Buffer.from(${JSON.stringify(previous)},'base64'))`])
-        .then(() => true, (error) => { if (!failed) throw error; return false; });
-      if (restored) await remove(infrastructure.find((receipt) => receipt.id === witness));
+      hostDns.answer(null);
+      await remove(infrastructure.find((receipt) => receipt.id === witness));
     }
   }
   const seconds = (from) => Math.round((Date.now() - from) / 100) / 10;
@@ -1016,6 +1042,9 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
     summary.postgres = { imageId: (await inspect("container", postgres)).Image, version: await query("postgres", "SHOW server_version;") };
     if (selectedSuite.startsWith("crash-")) await step(selectedSuite, () => crashSweep(selectedSuite.slice(6)));
     else {
+      phase = "engine-host-dns";
+      hostDns = await startHostDns();
+      await eventually(async () => { assert.equal(await query("postgres", "SELECT 1;"), "1"); await survives(); }, 120_000);
       for (const egress of ["none", "registries", "public"]) {
         const scenario = await newScenario("lifecycle-" + egress, egress);
         await step("preflight-" + egress, async () => {
@@ -1190,6 +1219,7 @@ union all select 'running-step', count(*)::text, step_name from workflow.workflo
     for (const receipt of [...infrastructure.filter((item) => item.kind === "container").reverse(), ...infrastructure.filter((item) => item.kind === "volume").reverse()]) {
       try { await remove(receipt); } catch (error) { clean = false; failures.push({ operation: receipt.kind, ...failureSummary(error) }); }
     }
+    if (hostDns) try { await hostDns.stop(); } catch (error) { clean = false; failures.push({ operation: "host-dns", ...failureSummary(error) }); }
     const audited = await auditTraces(scenarios.map((scenario) => scenario.journal));
     if (audited.failures.length) { clean = false; failures.push(...audited.failures); }
     const built = new Set(audited.events.filter((event) => event.event === "image-built").map((event) => event.id));
