@@ -33,6 +33,19 @@ export function sandboxDestroyCommand(request: Pick<EveCliExecutionRequest, "env
   return `node validation/docker-sandbox/transaction-driver.mjs destroy --project . --environment ${request.environment} --name ${request.name}`;
 }
 
+export function sandboxDeployCommand(request: Pick<EveCliExecutionRequest, "environment" | "name">): string {
+  return `node validation/docker-sandbox/transaction-driver.mjs deploy --project . --environment ${request.environment} --name ${request.name} --env-file <the same env file>`;
+}
+
+export function stoppedPredecessorFailure(request: Pick<EveCliExecutionRequest, "environment" | "name">, cause: EveCliError, rerun: boolean): EveCliError {
+  const destroy = sandboxDestroyCommand(request);
+  const exit = `run ${destroy} to remove the target.`;
+  const next = rerun ? `rerun the same internal deploy: ${sandboxDeployCommand(request)}. If it still fails, ${exit}` : exit;
+  const remediation = cause.remediation.includes(destroy) ? cause.remediation
+    : cause.remediation === "" ? next[0]!.toUpperCase() + next.slice(1) : `${cause.remediation} Then ${next}`;
+  return dockerFailure(cause.code, `${cause.message} The previous release is stopped and the target is not serving.`, remediation);
+}
+
 export async function runEveDockerSandboxCommand(
   invocation: EveCliInvocation,
   cwd: string,
@@ -186,9 +199,10 @@ export async function runEveDockerSandboxCommand(
   }
   if (error === undefined && result === undefined) error = dockerFailure("EVE_EXECUTION_FAILED", "No internal sandbox outcome was proved.");
   if (error !== undefined && /^EVE_DOCKER_SANDBOX_(?:BUSY|FENCED|OWNERSHIP|INDETERMINATE|INCOMPLETE|IO|TIMEOUT)$/u.test(error.code)) {
+    const stopped = request !== undefined && error.remediation.includes(sandboxDestroyCommand(request));
     error = dockerFailure(error.code === "EVE_DOCKER_SANDBOX_OWNERSHIP" ? "EVE_DOCKER_OWNERSHIP_UNPROVEN" : "DEPLOY_INDETERMINATE",
-      "The sandbox broker refused a safe transaction proof; the exact resources and receipts are retained.",
-      request === undefined ? "Preserve the exact Docker sandbox evidence and resolve ownership before retrying the internal command." :
+      stopped ? error.message : "The sandbox broker refused a safe transaction proof; the exact resources and receipts are retained.",
+      stopped ? error.remediation : request === undefined ? "Preserve the exact Docker sandbox evidence and resolve ownership before retrying the internal command." :
         `Resolve the recorded ownership and locks, then run ${sandboxDestroyCommand(request)} from the checkout with --project set to the selected project. Do not restart the predecessor.`);
   }
   if (error !== undefined && request !== undefined && ["DEPLOY_INDETERMINATE", "EVE_DOCKER_OWNERSHIP_UNPROVEN", "CLEANUP_UNVERIFIED",

@@ -21,7 +21,7 @@ import { readSandboxHistory } from "../src/eve-docker-sandbox-state.js";
 import { dockerLayout, dockerProjectId } from "../src/eve-docker-state.js";
 import type { EveProjectBuildCandidate } from "../src/eve-packaging.js";
 import { readEveRuntimeConfig } from "../src/eve-runtime-config.js";
-import type { EveCliExecutionRequest } from "../src/eve.js";
+import type { EveCliError, EveCliExecutionRequest } from "../src/eve.js";
 
 const seams = vi.hoisted(() => ({
   buildImage: vi.fn<(engine: DockerEngine, spec: SandboxImageSpec) => Promise<SandboxImageReceipt>>(),
@@ -39,6 +39,8 @@ const seams = vi.hoisted(() => ({
   unreceiptedLedger: false,
   reservationReleaseRefused: false,
   pointerReadErrorCode: "",
+  migrationRefused: false,
+  canaryRefused: false,
   retainedWorkspaces: [] as { birth: string; key: string }[],
 }));
 
@@ -91,10 +93,16 @@ vi.mock("../src/eve-docker-sandbox-resources.js", async (original) => ({
   ...await original<typeof import("../src/eve-docker-sandbox-resources.js")>(),
   buildSandboxImage: (engine: DockerEngine, spec: SandboxImageSpec) => seams.buildImage(engine, spec),
 }));
-vi.mock("../src/eve-docker-postgres.js", async (original) => ({
-  ...await original<typeof import("../src/eve-docker-postgres.js")>(),
-  verifyEveDockerPostgres: async () => {}, bootstrapEveDockerPostgres: async () => {},
-}));
+vi.mock("../src/eve-docker-postgres.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-docker-postgres.js")>();
+  return {
+    ...actual,
+    verifyEveDockerPostgres: async () => {},
+    bootstrapEveDockerPostgres: async () => {
+      if (seams.migrationRefused) throw new actual.EveDockerPostgresError("WORLD_MIGRATION_FAILED", "The Postgres World schema bootstrap did not complete inside the immutable Eve image.");
+    },
+  };
+});
 vi.mock("../src/eve-docker-resources.js", async (original) => {
   const actual = await original<typeof import("../src/eve-docker-resources.js")>();
   return {
@@ -114,7 +122,9 @@ vi.mock("../src/eve-runtime-image.js", async (original) => ({
 }));
 vi.mock("../src/eve-docker-sandbox-canary.js", async (original) => ({
   ...await original<typeof import("../src/eve-docker-sandbox-canary.js")>(),
-  runDockerSandboxCanary: async () => ({ version: 1, ok: true, stage: "complete", code: "EVE_DOCKER_SANDBOX_CANARY_READY", cleanup: "ended" }),
+  runDockerSandboxCanary: async () => seams.canaryRefused
+    ? { version: 1, ok: false, stage: "complete", code: "EVE_DOCKER_SANDBOX_PROBE", cleanup: "ended" }
+    : { version: 1, ok: true, stage: "complete", code: "EVE_DOCKER_SANDBOX_CANARY_READY", cleanup: "ended" },
 }));
 
 const ENGINE = "eden-provider-fixture-engine";
@@ -168,6 +178,8 @@ afterEach(async () => {
   seams.helperCreateRefused = false;
   seams.helperVolumeRemoveRefused = false;
   seams.ledgerCreateRefused = false;
+  seams.migrationRefused = false;
+  seams.canaryRefused = false;
   seams.unreceiptedLedger = false;
   seams.reservationReleaseRefused = false;
   seams.pointerReadErrorCode = "";
@@ -685,13 +697,49 @@ describe("integrated Docker sandbox provider transaction", () => {
     expect(await destroy(fixture)).toMatchObject({ ok: true, status: "absent" });
   }, 30_000);
 
+  test.each([
+    ["migration", "WORLD_MIGRATION_FAILED", "WORKFLOW_POSTGRES_URL"],
+    ["canary", "EVE_DOCKER_SANDBOX_PROBE", "compiled sandbox image"],
+  ] as const)("reports a failed %s after quiescence with its code, a stopped target, and the fix, rerun and destroy in order, and the rerun deploys", async (stage, code, fix) => {
+    const fixture = await setup();
+    expect((await apply(fixture)).failure).toBeUndefined();
+    const predecessor = (await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current!;
+    await nextGeneration(fixture, `docker-${"b".repeat(32)}`);
+    seams.migrationRefused = stage === "migration";
+    seams.canaryRefused = stage === "canary";
+    const failure = await apply(fixture).then(() => undefined, (error: EveCliError) => error);
+    const lines: string[] = [];
+    writeEveDockerResult("deploy", true, (line) => lines.push(line), () => {}, { selectors: fixture.request, error: failure });
+    expect(lines).toHaveLength(1);
+    const output = JSON.parse(lines[0]!) as { ok: boolean; error: { code: string; message: string; remediation: string } };
+    expect(output).toMatchObject({ ok: false, error: { code } });
+    expect(output.error.message).toContain("The previous release is stopped and the target is not serving.");
+    const steps = [fix, "transaction-driver.mjs deploy --project . --environment preview --name provider-fixture",
+      "transaction-driver.mjs destroy --project . --environment preview --name provider-fixture"].map((step) => output.error.remediation.indexOf(step));
+    expect(steps.every((index) => index >= 0)).toBe(true);
+    expect(steps).toEqual([...steps].sort((a, b) => a - b));
+    expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current?.intent.generationId).toBe(GENERATION);
+    expect(fixture.find("container", predecessor.service!.id)).toMatchObject({ State: { Running: false }, HostConfig: { RestartPolicy: { Name: "no" } } });
+    expect([...fixture.objects.container.values()].filter((container) => container.Config.Labels["dev.eden.role"] === "broker")).toEqual([]);
+    seams.migrationRefused = false;
+    seams.canaryRefused = false;
+    const rerun = `docker-${"c".repeat(32)}`;
+    await nextGeneration(fixture, rerun);
+    expect((await apply(fixture)).failure).toBeUndefined();
+    expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current?.intent.generationId).toBe(rerun);
+    expect(await destroy(fixture)).toMatchObject({ ok: true, status: "destroyed" });
+  }, 30_000);
+
   test("does not retry an answered broker status failure or promote its candidate", async () => {
     const fixture = await setup();
     expect((await apply(fixture)).failure).toBeUndefined();
     const predecessor = (await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current!;
     await nextGeneration(fixture, `docker-${"b".repeat(32)}`);
     await delayBrokerAdmin(fixture, 1, 1);
-    await expect(apply(fixture)).rejects.toMatchObject({ code: "EVE_DOCKER_SANDBOX_INDETERMINATE" });
+    const failure = await apply(fixture).then(() => undefined, (error: EveCliError) => error);
+    expect(failure).toMatchObject({ code: "EVE_DOCKER_SANDBOX_INDETERMINATE", message: expect.stringContaining("The previous release is stopped and the target is not serving."),
+      remediation: expect.stringContaining("transaction-driver.mjs destroy --project . --environment preview --name provider-fixture") });
+    expect(failure?.remediation).not.toContain("transaction-driver.mjs deploy");
     expect(JSON.parse(readFileSync(fixture.brokerPath, "utf8")).readyAttempts).toBe(1);
     expect((await readSandboxHistory(fixture.layout, fixture.request, ENGINE)).current?.intent.generationId).toBe(GENERATION);
     expect(fixture.find("container", predecessor.service!.id)).toMatchObject({ State: { Running: false }, HostConfig: { RestartPolicy: { Name: "no" } } });

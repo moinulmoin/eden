@@ -13,7 +13,7 @@ import { directPostgresUrl, dockerDatabaseFingerprint, dockerFailure, unproven, 
 import { bootstrapEveDockerPostgres, verifyEveDockerPostgres } from "./eve-docker-postgres.js";
 import { dockerRunFailure, type DockerCandidateResult, type DockerDestroyResult } from "./eve-docker-provider.js";
 import { proveDockerDatabaseAvailable, proveDockerHealth, retireDockerImage, type DockerRetainedImage } from "./eve-docker-resources.js";
-import { sandboxDestroyCommand } from "./eve-docker-sandbox-command.js";
+import { sandboxDestroyCommand, stoppedPredecessorFailure } from "./eve-docker-sandbox-command.js";
 import {
   createSandboxJournal, MAX_SANDBOX_EVIDENCE_BYTES, readSandboxEvidence, sandboxEvidence, sandboxGenerationWriter, sandboxJournalEntries, syncSandboxDirectory,
 } from "./eve-docker-sandbox-journal.js";
@@ -561,6 +561,9 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
   const retainedImages: DockerRetainedImage[] = [];
   let failure: EveCliError | undefined;
   let uncertainPromotion = false;
+  let predecessorStopped = false;
+  let quiesced = false;
+  let rerunnable = false;
   try {
     const locked = await readSandboxHistory(layout, request, engine.id);
     if (!sameHistory(history, { ...locked, records: locked.records.filter((value) => value.root !== record.root) })) unproven("The sandbox history changed before reservation.");
@@ -582,7 +585,8 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
       throw dockerFailure("EVE_DOCKER_SANDBOX_LIMIT", "The sandbox history no longer leaves bounded destroy inventory capacity; no writer was stopped.",
         "Preserve the running target and private evidence. Resolve the journal capacity with the maintainer before retrying; do not delete history or ledger entries.");
     }
-    const retainedSessions = previous === undefined ? [] : await quiescePredecessor(ctx, previous);
+    const retainedSessions = previous === undefined ? [] : await quiescePredecessor(ctx, previous, () => { predecessorStopped = true; });
+    quiesced = previous !== undefined;
     for (const role of ["app", "control", "ledger", "egress", "proxy-ipc"] as const) {
       const plan = intent.resources[role];
       if (plan === undefined || plan.inherited !== null) continue;
@@ -702,9 +706,12 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
             await adminChange(ctx, record.resources.broker, "failed-broker-drain", "drain");
           } catch { cleanupFailed = true; }
         }
-        if (record.resources.broker !== undefined) await stopResource(ctx, "failed-broker", record.resources.broker).catch(() => { cleanupFailed = true; });
+        if (record.resources.broker !== undefined) {
+          await (cleanupFailed ? stopResource : removeResource)(ctx, "failed-broker", record.resources.broker).catch(() => { cleanupFailed = true; });
+        }
         if (record.resources.proxy !== undefined) await stopResource(ctx, "failed-proxy", record.resources.proxy).catch(() => { cleanupFailed = true; });
         if (cleanupFailed) interrupted(request);
+        rerunnable = quiesced && (["WORLD_MIGRATION_FAILED", "EVE_DOCKER_SANDBOX_PROBE"] as const).some((code) => code === failure?.code);
       } catch { failure = dockerFailure("DEPLOY_INDETERMINATE", "The unpromoted sandbox candidate could not be proved contained.",
         `Preserve the evidence, resolve exact ownership and locks, then run ${sandboxDestroyCommand(request)}.`); }
     } else if (promoted !== undefined) failure = dockerFailure("CLEANUP_UNVERIFIED", "The sandbox was promoted, but admission, restart or predecessor cleanup is unverified.",
@@ -723,7 +730,10 @@ async function applySandboxTransaction(input: SandboxApplyInput): Promise<{ resu
           `Preserve the reservation evidence; ${resolveReservation} before running ${sandboxDestroyCommand(request)}.`);
     }
   }
-  if (promoted === undefined) throw failure ?? dockerFailure("EVE_DEPLOYMENT_FAILED", "The sandbox candidate was not promoted.");
+  if (promoted === undefined) {
+    const unpromoted = failure ?? dockerFailure("EVE_DEPLOYMENT_FAILED", "The sandbox candidate was not promoted.");
+    throw predecessorStopped && !uncertainPromotion ? stoppedPredecessorFailure(request, unpromoted, rerunnable) : unpromoted;
+  }
   return { result: promoted, ...(failure === undefined ? {} : { failure }) };
 }
 
@@ -769,7 +779,7 @@ async function checkTransactionDisk(ctx: JournalContext, identity: DockerIdentit
   }
 }
 
-async function quiescePredecessor(ctx: JournalContext, previous: SandboxRecord): Promise<readonly SandboxSessionRow[]> {
+async function quiescePredecessor(ctx: JournalContext, previous: SandboxRecord, stopped: () => void): Promise<readonly SandboxSessionRow[]> {
   const { engine } = ctx;
   const ops = sandboxResourceOperations(engine);
   const broker = previous.resources.broker;
@@ -778,6 +788,7 @@ async function quiescePredecessor(ctx: JournalContext, previous: SandboxRecord):
   const runningBroker = broker !== undefined && (await ops.inspect(broker))?.state?.running === true;
   if (runningBroker && broker !== undefined) await adminChange(ctx, broker, "predecessor-fence", "fence");
   if (previous.service !== undefined) await stopResource(ctx, "predecessor-service", previous.service);
+  stopped();
   if (runningBroker && broker !== undefined) {
     const deadline = performance.now() + 10_000;
     while ((await sandboxAdmin(engine, broker, "status")).active !== 0 && performance.now() < deadline) await delay(250);

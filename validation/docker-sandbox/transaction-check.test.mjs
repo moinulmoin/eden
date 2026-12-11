@@ -79,11 +79,11 @@ const item=c.containers[ref]??c.item;if(op==='kill')item.State.Running=false;els
     plan: join(root, "plan.json"), fired: join(root, "fired.json"), journal: join(root, "events.ndjson") };
   const configPath = join(root, "config.json");
   await writeFile(configPath, JSON.stringify(config)); await writeFile(config.fixture, JSON.stringify({ dist: join(root, "dist") }));
-  const invoke = async (args, input, fault, { host = config.socket, validationMode = "real", env = {}, call = "fixture" } = {}) => {
-    await rm(config.fired, { force: true });
-    await writeFile(config.plan, JSON.stringify({ call, name: "example", fault, validationMode }));
+  const invoke = async (args, input, fault, { host = config.socket, validationMode = "real", env = {}, call = "fixture", faults } = {}) => {
+    await rm(config.fired, { force: true }); await rm(config.fired + ".1", { force: true });
+    await writeFile(config.plan, JSON.stringify({ call, name: "example", fault, faults, validationMode }));
     const selectors = [proxy, configPath, ...(host === null ? [] : ["--host", host]), ...args];
-    return run(process.execPath, [...(fault?.action === "crash" ? ["-e", 'require("node:child_process").spawnSync(process.execPath,process.argv.slice(1),{stdio:"inherit"})'] : []), ...selectors], {
+    return run(process.execPath, [...([fault, ...(faults ?? [])].some((value) => value?.action === "crash") ? ["-e", 'process.exit(require("node:child_process").spawnSync(process.execPath,process.argv.slice(1),{stdio:"inherit"}).status??1)'] : []), ...selectors], {
       env: { PATH: process.env.PATH, EDEN_SANDBOX_BROKER_TOKEN: "private-synthetic-wrapper-scan-needle", ...env }, input });
   };
   return { root, state, statePath, config, configPath, id, calls, received, execReceived, createReceived, buildReceived, invoke };
@@ -402,6 +402,25 @@ test("a writer mutation that reached the engine but lost its completion record f
   assert.ok(events.filter((event) => event.event === "writers").every((sample) => sample.writers.filter((writer) => writer.running).length === 1));
   assert.ok(!events.some((event) => event.when === "after" && event.key === "engine:start:broker"));
   assert.throws(() => proveSingleWriter(events), /neither a completion observation nor an explicit not-dispatched record/u);
+});
+
+test("one call fires a lost start reply and then a crash before the same broker's removal, each at its exact point", async (t) => {
+  const fixture = await fixtureEngine(t), broker = "e".repeat(64);
+  fixture.state.containers = { [broker]: { Id: broker, Config: { Labels: { "dev.eden.role": "broker", "dev.eden.name": "example" } },
+    State: { Running: false, Restarting: false }, HostConfig: { RestartPolicy: { Name: "no" } } } };
+  await writeFile(fixture.statePath, JSON.stringify(fixture.state));
+  const faults = [{ key: "engine:rm:broker", ordinal: 1, when: "before", action: "crash" }, { key: "engine:start:broker", ordinal: 1, when: "after", action: "lost-reply" }];
+  const started = await fixture.invoke(["start", broker], undefined, undefined, { call: "two-faults", faults });
+  assert.deepEqual({ signal: started.signal, exit: started.exit }, { signal: null, exit: 92 });
+  assert.equal(JSON.parse(await readFile(fixture.statePath, "utf8")).containers[broker].State.Running, true);
+  const removed = await fixture.invoke(["rm", broker], undefined, undefined, { call: "two-faults", faults });
+  assert.equal(removed.signal, "SIGKILL");
+  assert.ok(JSON.parse(await readFile(fixture.statePath, "utf8")).containers[broker], "A crash before removal must not reach the engine.");
+  const fired = (await readEvents(fixture.config.journal)).filter((event) => ["fault", "not-dispatched"].includes(event.event))
+    .map(({ event, key, ordinal, when, action }) => ({ event, key, ordinal, when, action }));
+  assert.deepEqual(fired, [{ event: "fault", key: "engine:start:broker", ordinal: 1, when: "after", action: "lost-reply" },
+    { event: "fault", key: "engine:rm:broker", ordinal: 1, when: "before", action: "crash" },
+    { event: "not-dispatched", key: "engine:rm:broker", ordinal: 1, when: "before", action: "crash" }]);
 });
 
 test("a withheld writer dispatch passes the proof only through its explicit exact-point record, never through the before-only shape", async (t) => {

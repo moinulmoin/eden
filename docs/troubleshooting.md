@@ -720,10 +720,29 @@ engine evidence when a mutation is uncertain. A failure before predecessor
 quiescence leaves the old service serving. After that boundary it stays
 stopped; do not restart it or infer a database rollback.
 
+Once the old service is stopped, a failed deploy keeps its own code and
+its message ends with "The previous release is stopped and the target is
+not serving." The remediation names the fix for the cause first. For
+`WORLD_MIGRATION_FAILED` and `EVE_DOCKER_SANDBOX_PROBE` after a fully
+contained failure, it then names a rerun of the same internal deploy, and
+then the exact destroy as the way out. For every other code it names the
+exact destroy only, because a rerun is refused there:
+
+```sh
+node validation/docker-sandbox/transaction-driver.mjs deploy --project . --environment <environment> --name <name> --env-file <the same env file>
+node validation/docker-sandbox/transaction-driver.mjs destroy --project . --environment <environment> --name <name>
+```
+
+A failed candidate's broker is removed only after its service stopped and
+the broker was fenced and drained. If the fence or drain fails, the broker
+stays stopped and the deploy returns `DEPLOY_INDETERMINATE` with destroy as
+the only next action.
+
 | Code | Next action |
 | --- | --- |
 | `EVE_DOCKER_SANDBOX_SWITCH` | Use a fresh `--name` and dedicated database. A live target cannot change sandbox mode, egress, provider pin or database, even while stopped. |
-| `EVE_DOCKER_SANDBOX_PROBE` | Restore the exact supported production build and inspect the compiled-root canary failure. Keep an unpromoted candidate fenced. Use exact destroy before a fresh deployment if quiescence began. |
+| `EVE_DOCKER_SANDBOX_PROBE` | Restore the exact supported production build and inspect the compiled-root canary failure. Keep an unpromoted candidate fenced. If quiescence began, rerun the same internal deploy; if it still fails, run the exact destroy. |
+| `WORLD_MIGRATION_FAILED` | Check that the env file's `WORKFLOW_POSTGRES_URL` is direct, reachable and has schema migration privileges. If the old service was stopped, rerun the same internal deploy; if it still fails, run the exact destroy. |
 | `EVE_DOCKER_SANDBOX_ISOLATION` | Keep the candidate fenced and stopped. Inspect the exact engine, network, mounts and proxy; do not promote by bypassing the canary. |
 | `EVE_DOCKER_SANDBOX_DISK` | Free engine storage, then rerun the internal preflight. On the Mac keep at least 8 GiB free on `/System/Volumes/Data` before builds. Never prune or restart the shared engine. |
 | `EVE_DOCKER_SANDBOX_LIMIT` | End unused sessions or reduce work and transfer size, then rerun the internal preflight. An update or destroy refuses before predecessor quiescence when its history would leave no bounded destroy inventory; preparation evidence or built images may already exist. Preserve the running target and ask the maintainer to resolve journal capacity before retrying. Do not delete history or ledger entries. |
