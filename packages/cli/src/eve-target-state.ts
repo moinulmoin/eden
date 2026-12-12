@@ -27,6 +27,17 @@ export interface EveTargetStateWriter {
   clear(pointer: string | undefined, namedByPointer: boolean): Promise<"changed" | "uncleared" | "ok">;
 }
 
+export class EveTargetPointerReadError extends EveCliError {
+  constructor() {
+    super({
+      code: "EVE_DOCKER_OWNERSHIP_UNPROVEN",
+      message: "The Docker sandbox CURRENT pointer could not be read; absence is unproved.",
+      source: "docker",
+      remediation: "Preserve the target evidence and inspect or repair its CURRENT entry and parent-directory read permissions before retrying the internal command.",
+    });
+  }
+}
+
 export function eveGenerationStateWriter(
   layout: EveTargetStateLayout,
   generationRoot: string,
@@ -164,10 +175,31 @@ async function writeExclusiveEvidence(path: string, contents: string): Promise<v
  * the same file.
  */
 export async function readEveTargetPointer(targetRoot: string): Promise<string | undefined> {
+  return readEveTargetPointerLenient(targetRoot);
+}
+
+async function readEveTargetPointerLenient(targetRoot: string): Promise<string | undefined> {
   const path = join(targetRoot, "CURRENT");
   const details = await lstat(path, { bigint: true }).catch(() => undefined);
   if (details === undefined) return undefined;
   const link = details.isSymbolicLink() ? await readlink(path).catch(() => "") : "";
+  return `${details.dev}:${details.ino}:${details.ctimeNs}:${link}`;
+}
+
+/**
+ * Like readEveTargetPointer, but only an actual absence (ENOENT) reads as
+ * undefined. Any other failure to inspect or read the pointer throws, so a
+ * reader that must prove absence never mistakes an unreadable CURRENT for a
+ * missing one.
+ */
+export async function readEveTargetPointerStrict(targetRoot: string): Promise<string | undefined> {
+  const path = join(targetRoot, "CURRENT");
+  const details = await lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw new EveTargetPointerReadError();
+  });
+  if (details === undefined) return undefined;
+  const link = details.isSymbolicLink() ? await readlink(path).catch(() => { throw new EveTargetPointerReadError(); }) : "";
   return `${details.dev}:${details.ino}:${details.ctimeNs}:${link}`;
 }
 

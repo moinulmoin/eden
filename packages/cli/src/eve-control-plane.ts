@@ -108,6 +108,7 @@ export interface EvePreflightCandidate {
   readonly sourceDigest: string;
   readonly outputDigest: string;
   readonly imageDigest?: string;
+  readonly sandbox?: { readonly provider: "eden-docker"; readonly protocol: 1; readonly egress: "none" | "registries" | "public" };
 }
 
 export interface EvePreflightWarning {

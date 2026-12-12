@@ -671,6 +671,65 @@ An unresolved create remains an intent in the offline snapshot.
 The offline reader refuses staged ledger writes. A restarting broker
 preserves them and starts fenced from the validated committed records.
 
+The internal deployer stores a separate version 2 journal. It authorizes
+mutation from full local creation receipts and exact name, ID,
+configuration and consumer checks, not labels. A missing create receipt
+quarantines the object. The deployer does not use the broker's own create
+recovery path to adopt a fixed resource. The local mutation lock and the
+stopped daemon reservation are never reclaimed automatically.
+Journal categories must be real directories within the target. Their
+parent entries are synchronized before the journal can authorize work.
+JSON writes and reads use the same 1 MiB bound. Destroy reserves room for
+all 66 retained resource rows before quiescence. Complete tombstone
+snapshots remain streamed, without an age or record-count collection rule.
+
+Eve has no sandbox data or IPC mount and no daemon socket. Only the
+broker has the daemon socket and the read-write ledger. The proxy is the
+only IPC writer; workers mount that exact birth read-only with NoCopy.
+Updates stop old writers before attaching a new broker or rotating IPC.
+The replacement's startup wait retries only a listener that has not
+accepted a connection. An answered broker failure is not retried.
+The standalone preflight creates only scoped disposable helpers and never
+admits a production broker or migrates the real database.
+It holds the project lock while preparing. An interrupted capacity helper
+or scratch volume blocks later preparation; destroy uses its exact saved
+receipt, including the volume birth, or refuses when ownership is unknown.
+
+The compiled-root canary runs in the exact serving Eve container. Its two
+random session identities and witness nonces stay in memory and stdin.
+The journal contains their hashes, candidate digests, epochs and fixed
+verdicts, not session IDs, state, file bytes, endpoints or credentials.
+Canary markers use fresh paths outside every seed path and its ancestors
+and descendants. Authored source is copied before the runtime closure is
+validated; rereading an artifact checks its bytes without counting it twice.
+The gateway positive-control helper uses host networking only to bind a
+specific numeric bridge address. It has no mounts, daemon socket or app
+environment and is removed before promotion. Workers never receive this
+exception.
+
+Runtime env files cannot supply `EDEN_SANDBOX_*` or `EVE_DEV` in this mode.
+The deployer injects the broker URL and fresh generation bearer after the
+build. The builder gets neither. Cloudflare and the public JustBash path
+keep their existing env handling.
+
+Destroy seals a complete, permission-restricted ledger snapshot before
+session deletion. It cross-checks the finite removal set with immutable
+creation receipts and snapshot rows. Opaque workspace births are private
+evidence, not public output. Pending ledger writes, unknown consumers or
+unproved births block deletion. Tombstones survive until every other
+owned object is absent and the ledger itself can be removed last. No
+automatic rollback follows quiescence or migration.
+Destroy retries validate and synchronize the original pointer-clear
+evidence before accepting it. A saved proof for one instance cannot
+authorize clearing a later instance's pointer.
+
+The isolated validation harness reads only identity fields when checking
+absence. It does not read the Postgres fixture's environment for that
+check. Public failure summaries exclude raw child arguments, output and
+CLI failure messages.
+Raw-network diagnostics retain only fixed check names, pass/fail and exit
+codes. They do not retain addresses, ports, socket errors or worker output.
+
 ## AWS template security boundary (internal)
 
 The AWS target is in development and is not available in a released Eden yet.

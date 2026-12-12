@@ -9,7 +9,7 @@ on:
         required: false
         default: ''
       suite:
-        description: Live deploy, offline sandbox proof, packed relay proof, or sandbox tool timings
+        description: Live deploy, sandbox proof, packed relay proof, tool timings, or transaction proof
         type: choice
         required: false
         default: live
@@ -18,11 +18,18 @@ on:
           - sandbox
           - sandbox-relay
           - sandbox-measure
+          - sandbox-transaction
 
 permissions:
   contents: read
 
 jobs:
+  docker-sandbox-transaction:
+    if: ${{ inputs.suite == 'sandbox-transaction' }}
+    uses: ./.github/workflows/docker-sandbox-transaction.yml
+    with:
+      ref: ${{ inputs.ref || github.sha }}
+
   docker-live-latest:
     if: ${{ inputs.suite == 'live' || inputs.suite == '' }}
     runs-on: ubuntu-latest
