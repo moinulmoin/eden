@@ -124,6 +124,24 @@ test("a load balancer whose node interfaces never attach still ends with the sta
   expect(phases(txn)).not.toContain("candidate");
 });
 
+test.each([
+  ["attached to a foreign owner while another node interface covers its subnet", { Attachment: { InstanceOwnerId: "amazon-eks", Status: "attached" }, Status: "in-use" }],
+  ["attached but not in use", { Attachment: { InstanceOwnerId: "amazon-elb", Status: "attached" }, Status: "attaching" }],
+  ["outside the configured subnets", { SubnetId: "subnet-99998888" }],
+])("a load balancer node interface that is %s refuses at once", async (_case, patch) => {
+  const txn = await transaction();
+  txn.aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (action !== "DescribeNetworkInterfaces") return reply;
+    const rows = (reply as { NetworkInterfaces: AwsData[] }).NetworkInterfaces;
+    const alb = rows.filter((eni) => typeof eni.Description === "string" && eni.Description.startsWith("ELB "));
+    return { NetworkInterfaces: rows.map((eni) => eni === alb[0] ? { ...eni, ...patch } : eni) };
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_DRIFT" } });
+  expect(phases(txn)).not.toContain("candidate");
+});
+
 test("a load balancer node interface that is wrong refuses at once rather than after the deadline", async () => {
   const txn = await transaction();
   txn.aws.control.readback = async (action, _request, original) => {

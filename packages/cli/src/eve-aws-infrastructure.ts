@@ -688,9 +688,15 @@ async function verifyEnis(
       if (!config.subnets.some((expected) => expected === subnet)) drift("load balancer network interface subnet");
       equal(eniGroups, [groups.alb], "load balancer network interface security groups");
       // CloudFormation reports CREATE_COMPLETE before the load balancer's node interfaces are all created and
-      // attached; the identity checks above have proved this one is ours, so an unattached one is only not ready.
-      const attached = object(eni.Attachment)?.InstanceOwnerId === "amazon-elb" && eni.Status === "in-use";
-      if (attached) albSubnets.add(subnet);
+      // attached. Exactly one state is still pending: available with no attachment. Anything attached must be
+      // the load balancer's and in use, or it is drift at once as before.
+      const attachment = object(eni.Attachment);
+      if (attachment !== undefined && (attachment.InstanceOwnerId !== "amazon-elb" || eni.Status !== "in-use")) {
+        drift("security group network interface dependencies");
+      }
+      if (attachment === undefined && eni.Status === "available") continue;
+      if (eni.Status !== "in-use") drift("security group network interface dependencies");
+      albSubnets.add(subnet);
     }
   }
   if (mounts.some(({ eni }) => !eniRows.has(eni))) inconsistent("EFS and load balancer network interface membership");
