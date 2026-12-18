@@ -1436,8 +1436,12 @@ awake:
 > time zone Cloudflare wake triggers cannot evaluate, so it only fires while
 > the Container is already awake.
 
-Rewrite the schedule with a standard 5-field expression, without a time
-zone, for anything that must fire while the Container sleeps.
+Rewrite the schedule with a standard 5-field expression in UTC for anything
+that must fire while the Container sleeps. Moving a 09:00 New York schedule
+to UTC means 14:00 or 13:00 UTC depending on the date, and one UTC time does
+not follow daylight-saving changes. When the local time must stay exact, keep
+the time zone and wake the Container another way, for example with a request
+from an external scheduler.
 
 **Cloudflare has not started delivering the Cron Trigger yet.** After a
 deploy, Cloudflare can take up to ~17 minutes to start delivering the Cron

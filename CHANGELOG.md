@@ -68,6 +68,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - A schedule with a `timezone` now warns `EVE_SCHEDULE_UNSUPPORTED`. Eden's
   wake check evaluates UTC, so it woke the Container at the wrong minute
   without saying so.
+- `eden preflight`, `eden deploy` and `eden destroy` print their warnings in
+  human output on the Docker and AWS targets too, as the Cloudflare target
+  already did. Before, only `--json` listed them there.
 - AWS no longer stays unable to quiesce, deploy or destroy after an ECS
   deployment fails. The drain check needs zero tasks and no deployment in
   progress; activation still needs a successful deployment.

@@ -41,6 +41,20 @@ const deployment: AwsDeployment = {
   imageDigest: `sha256:${"d".repeat(64)}`,
 };
 
+test("prints each warning in human output", async () => {
+  const { settings } = await fixture();
+  const flags = Object.entries(settings).filter(([key]) => key !== "envFile").map(([, flag]) => flag);
+  const provider = fakeProvider({
+    async destroy(request, _options, checks, _state, emit) {
+      emit({ command: "eden destroy", target: "aws", ok: true, environment: request.environment, name: request.name,
+        status: "destroyed", retained, checks, warnings: [{ id: "EVE_AWS_DATA_RETAINED", message: "Eden retained storage.", remediation: "Delete it by hand." }] });
+    },
+  });
+  const outcome = await invoke(["destroy", ...flags], provider);
+  expect(outcome.code).toBe(0);
+  expect(outcome.stdout.join("")).toContain("! EVE_AWS_DATA_RETAINED — Eden retained storage.\n  → Delete it by hand.");
+});
+
 test.each((["destroyed", "absent"] as const).flatMap((status) => (["JSON", "text"] as const).map((format) => [status, format] as const)))(
   "keeps proved destroy status %s after cleanup fails in %s", async (status, format) => {
     const { settings } = await fixture();

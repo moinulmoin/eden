@@ -40,6 +40,7 @@ import type { EveProjectBuilderRequest } from "../src/eve-packaging.js";
 import type { EveProjectBuilder } from "../src/eve-packaging.js";
 import { EVE_LATEST_TESTED_VERSION } from "../src/eve-packaging.js";
 import { exactTargetContainerEntries } from "../src/eve-control-plane.js";
+import { writeEveDockerResult } from "../src/eve-docker-command.js";
 
 const roots: string[] = [];
 
@@ -4168,6 +4169,7 @@ export default eveChannel({
 
   test.each([
     { label: "no manifest and no entry", options: { entry: null }, reason: "Eden found neither a compiled manifest nor a compiled agent entry." },
+    { label: "a manifest schedule without a cron", options: { manifest: JSON.stringify({ config: {}, schedules: [{ name: "digest" }] }) }, reason: "Eden cannot read the compiled manifest." },
     { label: "an entry without a binding Eden knows", options: { entry: "export const agentEntry = makeEntry();\n" }, reason: "Eden cannot read a JSON literal in the compiled agent entry." },
     { label: "a literal that is not JSON", options: { entry: "export const bundleFormatVersion = 1;\nexport const agentEntryData = {hostMetadata: make()};\n" }, reason: "Eden cannot read a JSON literal in the compiled agent entry." },
     { label: "bundle format 2", options: { format: 2 }, reason: "Eden does not know compiled bundle format 2." },
@@ -4288,6 +4290,21 @@ export default eveChannel({
       id: "EVE_SCHEDULE_UNSUPPORTED",
       message: expect.stringContaining("Schedule zoned uses a cron expression or a time zone"),
     })]);
+  });
+
+  test("the Docker target prints each warning in human output", () => {
+    const lines: string[] = [];
+    const errors: string[] = [];
+    writeEveDockerResult("preflight", false, (line) => lines.push(line), (line) => errors.push(line), {
+      selectors: { environment: "preview", name: "eve-docker-warn" }, candidate: null, result: undefined, error: undefined, checks: [],
+      warnings: [{ id: "EVE_VERSION_UNTESTED", message: "Eve 1.21.0 is newer than Eve 1.20.0.", remediation: "Pin Eve to 1.20.0." }],
+    });
+    expect(lines).toEqual([
+      "eden preflight: Docker target eve-docker-warn completed.",
+      "! EVE_VERSION_UNTESTED — Eve 1.21.0 is newer than Eve 1.20.0.",
+      "  → Pin Eve to 1.20.0.",
+    ]);
+    expect(errors).toEqual([]);
   });
 
   test("the newest tested Eve is the one the latest fixture pins", async () => {

@@ -251,9 +251,8 @@ export async function readCompiledAgent(
     return {
       world: typeof world === "string" ? world : undefined,
       gatewaySource: gatewaySource(optional(config.model).routing, sourcePath(config.source, "agent/agent.ts")),
-      schedules: Array.isArray(manifest.schedules)
-        ? manifest.schedules.flatMap((schedule) => compiledSchedule(schedule) ?? [])
-        : [],
+      schedules: ((manifest.schedules ?? []) as unknown[]).flatMap((schedule) =>
+        compiledSchedule(schedule) ?? refuse(unreadable)),
     };
   }
 

@@ -423,7 +423,10 @@ export async function runEveAwsCli(
     else {
       const deployment = output.deployment;
       const detail = deployment === undefined ? destroyStatus ?? "ready" : deployment.origin;
-      const notices = (output.retained ?? []).map(({ id, reason }) => `Retained ${id}: ${reason}`);
+      const notices = output.warnings.flatMap(({ id, message, remediation }) => [
+        `! ${id} — ${message}`,
+        ...(remediation === undefined ? [] : [`  → ${remediation}`]),
+      ]).concat((output.retained ?? []).map(({ id, reason }) => `Retained ${id}: ${reason}`));
       if (deployment?.dns.status === "pending") {
         notices.unshift(`Set the DNS-only CNAME ${deployment.dns.record.name} to ${deployment.dns.record.value}.`);
       }

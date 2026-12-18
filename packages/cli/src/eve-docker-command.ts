@@ -296,9 +296,15 @@ export function writeEveDockerResult(
       },
     }),
   };
+  const warningLines = output.warnings.flatMap(({ id, message, remediation }) => [
+    `! ${id} — ${message}`,
+    ...(remediation === undefined ? [] : [`  → ${remediation}`]),
+  ]);
   if (json) stdout(JSON.stringify(output));
-  else if (error === undefined) stdout(`${output.command}: Docker target ${output.name} completed.`);
-  else {
+  else if (error === undefined) {
+    stdout(`${output.command}: Docker target ${output.name} completed.`);
+    for (const line of warningLines) stdout(line);
+  } else {
     if (command !== "destroy") {
       for (const { id, status, message, remediation } of output.checks) {
         if (status !== "failed" && status !== "blocked") continue;
@@ -306,6 +312,7 @@ export function writeEveDockerResult(
         if (remediation !== undefined) stderr(`  → ${remediation}`);
       }
     }
+    for (const line of warningLines) stderr(line);
     stderr(`${error.code}: ${safeText(error.message)}\n  → ${safeText(error.remediation)}`);
   }
 }
