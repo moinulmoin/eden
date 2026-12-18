@@ -7,7 +7,7 @@ import { verifyAwsRoles } from "./eve-aws-roles.js";
 import { readAwsSecret } from "./eve-aws-secret.js";
 import { awsArn, type AwsStack, proveStackOwner, readAwsStackMembers, readAwsTemplate, sameTags } from "./eve-aws-stack.js";
 import type { AwsNativeIdentity } from "./eve-aws-state.js";
-import { type AwsStackInput, type AwsCfnTemplate, awsStackProtection } from "./eve-aws-template.js";
+import { type AwsStackInput, type AwsCfnTemplate, awsProtectedLogicalIds, awsStackProtection } from "./eve-aws-template.js";
 import { type AwsTaskExpectation, proveAwsTask } from "./eve-aws-serving.js";
 
 export type AwsTaskResolver = (task: AwsData, definitions: Readonly<Record<string, string>>) => AwsTaskExpectation;
@@ -34,7 +34,7 @@ export async function verifyAwsStackPolicy(read: AwsRead, stack: AwsStack, templ
   } catch {
     ownership("CloudFormation returned an unreadable protection policy.");
   }
-  if (awsCanonical(policy) !== awsCanonical(awsStackProtection(template.Resources))) {
+  if (awsCanonical(policy) !== awsCanonical(awsStackProtection(awsProtectedLogicalIds(template)))) {
     throw awsFailure("EVE_AWS_DRIFT", "The live CloudFormation replacement protection has changed.");
   }
 }

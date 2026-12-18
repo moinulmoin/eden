@@ -394,16 +394,20 @@ function candidateResources(input: AwsStackInput, candidate: AwsCandidateInput) 
   };
 }
 
-export function awsStackProtection(resources: AwsCfnTemplate["Resources"]): CfnObject {
+const TASK_DEFINITION_IDS = ["ServiceDefinition", "ConnectivityDefinition", "MigrationDefinition"];
+
+export function awsStackProtection(logicalIds: readonly string[]): CfnObject {
   return {
     Statement: [
       { Effect: "Allow", Action: ["Update:Modify", "Update:Replace", "Update:Delete"], Principal: "*", Resource: "*" },
-      {
-        Effect: "Deny", Action: ["Update:Replace", "Update:Delete"], Principal: "*",
-        Resource: Object.keys(resources).map((id) => `LogicalResourceId/${id}`),
-      },
+      { Effect: "Deny", Action: ["Update:Replace", "Update:Delete"], Principal: "*", Resource: logicalIds.map((id) => `LogicalResourceId/${id}`) },
     ],
   };
+}
+
+export function awsProtectedLogicalIds(template: AwsCfnTemplate): readonly string[] {
+  const ids = Object.keys(template.Resources);
+  return ids.includes("Service") ? ids.filter((id) => !TASK_DEFINITION_IDS.includes(id)) : ids;
 }
 
 export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase): AwsStackChange {
@@ -427,7 +431,7 @@ export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase):
       parameters: changeParameters,
       disableRollback: true,
       tags: cfnTags(input, "stack"),
-      stackPolicy: awsStackProtection(base.resources),
+      stackPolicy: awsStackProtection(Object.keys(base.resources)),
       template: inline({
         AWSTemplateFormatVersion: "2010-09-09",
         Description: "Eden AWS target foundation",
@@ -456,7 +460,7 @@ export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase):
     phase: "candidate",
     parameters: changeParameters,
     disableRollback: true,
-    stackPolicy: awsStackProtection(candidate.Resources),
+    stackPolicy: awsStackProtection(awsProtectedLogicalIds(candidate)),
     template: candidate,
   };
 }
