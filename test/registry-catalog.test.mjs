@@ -10,11 +10,11 @@ const followingRepository = "unrelated";
 const digest = "sha256:" + "a".repeat(64);
 const credential = { account_id: account, registry_host: "registry.cloudflare.com", username: "fixture", password: "" };
 const page = (repositories) => JSON.stringify({ repositories });
-const key = (name, entry) => `${account}/${account}/${name}/manifests/${entry}`;
+const key = (name, entry) => `${account}/${name}/${entry}`;
 
 test("reads catalog pages through an empty page and returns only the target's entries", async () => {
   const pages = new Map([
-    [`${account}/${account}/${repositoryPrefix}`, page({ [`${account}/${repository}`]: ["candidate"] })],
+    [`${account}/${repositoryPrefix}`, page({ [`${account}/${repository}`]: ["candidate"] })],
     [key(repository, "candidate"), page({ [`${account}/${repository}`]: [digest], [`${account}/${nextRepository}`]: ["latest"] })],
     [key(nextRepository, "latest"), page({ [`${account}/${followingRepository}`]: ["latest"] })],
     [key(followingRepository, "latest"), page({})],
@@ -34,6 +34,25 @@ test("reads catalog pages through an empty page and returns only the target's en
   });
   expect(visited).toEqual([...pages.keys()]);
   expect(refs).toEqual([`${repository}:candidate`, `${repository}@${digest}`, `${nextRepository}:latest`]);
+});
+
+test("reads a page that ends inside a repository to the rest of it", async () => {
+  const pages = new Map([
+    [`${account}/${repositoryPrefix}`, page({ [`${account}/${repository}`]: ["t1"] })],
+    [key(repository, "t1"), page({ [`${account}/${repository}`]: ["t2"] })],
+    [key(repository, "t2"), page({})],
+  ]);
+  const visited = [];
+  const refs = await registryCatalogRefs({
+    account, repositoryPrefix, credential,
+    get: async (path) => {
+      const cursor = new URL(path, "https://registry.cloudflare.com").searchParams.get("last");
+      visited.push(cursor);
+      return pages.get(cursor);
+    },
+  });
+  expect(visited).toEqual([...pages.keys()]);
+  expect(refs).toEqual([`${repository}:t1`, `${repository}:t2`]);
 });
 
 test.each([

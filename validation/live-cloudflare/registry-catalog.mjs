@@ -58,15 +58,31 @@ function registryGet(path, authorization) {
  * `repository:tag` and `repository@sha256:…`. `credential` is the JSON that
  * `wrangler containers registries credentials` printed.
  *
- * The catalog is read as Cloudflare's registry served it on 2026-11-18. A
- * page holds a fixed number of entries, in the order of the
- * registry's keys, `<account>/<account>/<repository>/…`, and starts after
- * the key in `last`; a repository can go on from one page to the next.
- * On 2026-12-03 Cloudflare omitted Link on the last page with entries and
- * returned an empty page when asked after its last entry. Derive the next
- * key as `<account>/<account>/<repository>/manifests/<entry>` and require
- * an empty page. Start just before this run's repositories and return
- * only their entries.
+ * A page holds up to `n` entries, in the order of the registry's keys,
+ * `<account>/<repository>/<entry>`, and lists the entries after `last`;
+ * `last` names a repository or exactly one entry. Measured on 2026-12-18
+ * against a repository holding `t1` and `t2`: with `n=1` the catalog
+ * answered `{"repositories":{"<account>/<repository>":["t1"]}}`, then
+ * `["t2"]` for `last=<account>/<repository>/t1`, then no repositories for
+ * `last=<account>/<repository>/t2`. So `n` counts entries and a page can
+ * end inside a repository, and the cursor of the entry that ends it reads
+ * on with the entries the repository still has. A page that reaches the
+ * end of the catalog names no repository, as on 2026-12-03.
+ *
+ * Derive the next key as `<account>/<repository>/<entry>` from the name and
+ * entry the page lists, and require that empty page. Start just before this
+ * run's repositories and return only their entries.
+ *
+ * On 2026-11-18 the Link header's cursor was
+ * `<account>/<account>/<repository>/<entry>`, with the account twice. That
+ * is the registry's own index key: the `page_token` of a Link read on
+ * 2026-12-18 decodes to `afterKey: "v1:index:tag:<account>/<account>/<repository>/<entry>"`.
+ * As a `last` it is not a cursor the catalog takes — read on 2026-12-18 it
+ * sorts before every key, so a page asked for after it lists the first page
+ * again. Build keys from the name the page names, which carries the account
+ * once, and leave out any `manifests` segment: `manifests` sorts as an entry
+ * name of its own, so a repository whose next entry begins before `m`
+ * (`candidate`, say) would go unlisted.
  *
  * The registry also answered HTTP 500, or nothing, for a page it served
  * seconds later, so each page gets four tries. It throws unless the
@@ -82,7 +98,7 @@ export async function registryCatalogRefs({ account, repositoryPrefix, credentia
   ) throw new Error("the registry credential is not for this run's account on " + REGISTRY_HOST);
   const authorization = "Basic " + Buffer.from(credential.username + ":" + credential.password).toString("base64");
   const refs = [];
-  let last = account + "/" + account + "/" + repositoryPrefix;
+  let last = account + "/" + repositoryPrefix;
   for (let page = 0; page < 50; page += 1) {
     const path = "/v2/_catalog?tags=true&n=" + PAGE_ENTRIES + "&last=" + encodeURIComponent(last);
     let answer;
@@ -116,7 +132,7 @@ export async function registryCatalogRefs({ account, repositoryPrefix, credentia
       }
       for (const entry of entries) {
         if (typeof entry !== "string" || !ENTRY.test(entry)) throw new Error("the registry catalog has an invalid entry");
-        const key = account + "/" + name + "/manifests/" + entry;
+        const key = name + "/" + entry;
         if (key <= next) throw new Error("the registry catalog's entries are not strictly ascending after the cursor");
         next = key;
         if (repository.startsWith(repositoryPrefix)) {
