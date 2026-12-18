@@ -1,7 +1,7 @@
 import { isIPv4 } from "node:net";
 
 import {
-  awsBirth, awsCanonical, awsConfiguration, object, ownership, pages, rows as awsRows, type AwsData, type AwsEvidenceCheck, type AwsRead, withAwsEvidence,
+  awsBirth, awsCanonical, awsConfiguration, notSettled, object, ownership, pages, rows as awsRows, type AwsData, type AwsEvidenceCheck, type AwsRead, withAwsEvidence,
 } from "./eve-aws-api.js";
 import { awsPartition } from "./eve-aws-config.js";
 import { AWS_UUID, awsFailure } from "./eve-aws-contract.js";
@@ -684,15 +684,18 @@ async function verifyEnis(
       taskIps.add(ip);
     } else {
       if (eni.Description !== `ELB ${albPath}` || eni.RequesterManaged !== true || eni.RequesterId !== "amazon-elb" ||
-          object(eni.Attachment)?.InstanceOwnerId !== "amazon-elb" || eni.Status !== "in-use" ||
           (eni.InterfaceType !== "interface" && eni.InterfaceType !== "load_balancer")) drift("security group network interface dependencies");
       if (!config.subnets.some((expected) => expected === subnet)) drift("load balancer network interface subnet");
       equal(eniGroups, [groups.alb], "load balancer network interface security groups");
-      albSubnets.add(subnet);
+      // CloudFormation reports CREATE_COMPLETE before the load balancer's node interfaces are all created and
+      // attached; the identity checks above have proved this one is ours, so an unattached one is only not ready.
+      const attached = object(eni.Attachment)?.InstanceOwnerId === "amazon-elb" && eni.Status === "in-use";
+      if (attached) albSubnets.add(subnet);
     }
   }
-  if (mounts.some(({ eni }) => !eniRows.has(eni)) || config.subnets.some((subnet) => !albSubnets.has(subnet))) {
-    inconsistent("EFS and load balancer network interface membership");
+  if (mounts.some(({ eni }) => !eniRows.has(eni))) inconsistent("EFS and load balancer network interface membership");
+  if (config.subnets.some((subnet) => !albSubnets.has(subnet))) {
+    notSettled("The load balancer network interfaces are not all attached yet.");
   }
   return { attachedTaskEnis: attachedTaskEnis.sort(), taskIps };
 }

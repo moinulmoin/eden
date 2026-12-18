@@ -100,6 +100,43 @@ test("a failed exact migration stays at zero and never restarts the old release"
   expect(await readlink(txn.current)).not.toBe(previous);
 });
 
+test("deploys while the load balancer's second node interface appears and attaches after CREATE_COMPLETE", async () => {
+  const txn = await transaction();
+  const seen: string[] = [];
+  txn.aws.control.albEniSettle = () => {
+    const next = seen.length === 0 ? "missing" : seen.length === 1 ? "available" : "attached";
+    seen.push(next);
+    return next as "missing" | "available" | "attached";
+  };
+  const first = await txn.invoke("deploy");
+  expect(first.result.ok, first.serialized).toBe(true);
+  expect(seen.slice(0, 3)).toEqual(["missing", "available", "attached"]);
+  expect(txn.aws.fixtureErrors).toEqual([]);
+  const stackReads = txn.aws.reads.filter(({ action }) => action === "DescribeNetworkInterfaces").length;
+  expect(stackReads).toBeGreaterThanOrEqual(3);
+});
+
+test("a load balancer whose node interfaces never attach still ends with the stable code after the deadline", async () => {
+  const txn = await transaction();
+  txn.aws.control.albEniSettle = () => "missing";
+  const first = await txn.invoke("deploy");
+  expect(first.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(phases(txn)).not.toContain("candidate");
+});
+
+test("a load balancer node interface that is wrong refuses at once rather than after the deadline", async () => {
+  const txn = await transaction();
+  txn.aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (action !== "DescribeNetworkInterfaces") return reply;
+    const rows = (reply as { NetworkInterfaces: AwsData[] }).NetworkInterfaces;
+    return { NetworkInterfaces: rows.map((eni) => typeof eni.Description === "string" && eni.Description.startsWith("ELB ")
+      ? { ...eni, RequesterId: "amazon-eks" } : eni) };
+  };
+  const first = await txn.invoke("deploy");
+  expect(first.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_DRIFT" } });
+});
+
 test.each(["stale-nonce", "foreign-reference", "changed-policy"] as const)("refuses a recorded deployment with %s before quiescing", async (mode) => {
   const txn = await transaction();
   const first = await txn.invoke("deploy");
