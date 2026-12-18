@@ -639,7 +639,7 @@ async function writeBuild(snapshotRoot: string): Promise<void> {
     "node_modules/eve/package.json": JSON.stringify({ name: "eve", version: "0.91.0", bin: "bin/eve.js" }),
     "node_modules/eve/bin/eve.js": "#!/usr/bin/env node\n",
     ".output/server/index.mjs": "export default {};\n",
-    ".output/.eve/compile/compiled-agent-manifest.json": JSON.stringify({ kind: "eve-agent-compiled-manifest", version: 55, config: {} }),
+    ".output/.eve/compile/compiled-agent-manifest.json": JSON.stringify({ kind: "eve-agent-compiled-manifest", version: 55, config: {}, schedules: [] }),
     [".eve/sandbox-cache/just-bash/templates/" + templateKey + "/metadata.json"]: JSON.stringify({ templateKey }),
     ".output/.eve/compile/sandbox-prepared-artifacts.json": JSON.stringify({
       entries: [{

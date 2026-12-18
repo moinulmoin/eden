@@ -169,7 +169,8 @@ sandbox, channel auth, and durable state edits below.
   [session_stranded](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade).
   The latest tested public-target pair is Eve `1.20.0` with Postgres World
   `5.8.0`, `ai` `7.1.4` and `just-bash` `3.6.5`. Eve `1.11.0` to `1.19.0`
-  are accepted; Eve `1.14.0` to `1.16.0` need Postgres World `5.6.3`. An Eve
+  are accepted; Eve `1.14.0` to `1.16.0` need Postgres World `5.6.3`, and
+`5.7.0` or later fail `EVE_WORLD_PAIRING` there. An Eve
   newer than `1.20.0` warns `EVE_VERSION_UNTESTED`. When Eden cannot read
   what Eve built, it fails with `EVE_COMPILED_AGENT_UNREADABLE` and never
   assumes a local World or no schedules: pin Eve to `1.20.0` or update Eden.

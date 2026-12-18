@@ -1543,11 +1543,18 @@ bundle `@workflow/core` `5.9.0` and `@workflow/world` `5.4.2`, use
 `@workflow/world-postgres@5.5.3`; for Eve `0.91.0`, which bundles
 `@workflow/world` `5.0.5`, it is `@workflow/world-postgres@5.0.5`.
 
-The check compares major lines only. Postgres World `5.7.0` and `5.8.0`
-declare Workflow spec 11, which Eve `1.14.0` to `1.16.0` support only up to
-10. Such a pair passes this check and then fails the boot check with Eve's
-own error, "this Workflow runtime supports Worlds with spec version 6 through
-10". Use the Postgres World the
+The check also refuses a pair that Eve's own start rejects. Postgres World
+`5.7.0` and later declare Workflow spec 11, which Eve `1.14.0` to `1.16.0`
+support only up to 10, so every start fails with Eve's error, "this Workflow
+runtime supports Worlds with spec version 6 through 10". With that pair the
+check fails:
+
+> The installed @workflow/world-postgres 5.7.0 needs Eve 1.17.0 or later; Eve
+> 1.15.0 does not run the Workflow spec this World declares, so every start
+> fails with Eve's own error.
+
+Install `@workflow/world-postgres@5.6.3`, or upgrade Eve to `1.17.0` or
+later. Use the Postgres World the
 [compatibility table](./eve-compatibility.md#supported-versions) names for
 the installed Eve.
 

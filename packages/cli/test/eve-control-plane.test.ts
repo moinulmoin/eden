@@ -432,7 +432,7 @@ async function writeSuccessfulBuild(
   await writeFile(
     join(request.snapshotRoot, ".output/.eve/compile/compiled-agent-manifest.json"),
     // What Eve 0.91.0 writes for a project on its default local World.
-    JSON.stringify({ kind: "eve-agent-compiled-manifest", version: 55, config: {} }),
+    JSON.stringify({ kind: "eve-agent-compiled-manifest", version: 55, config: {}, schedules: [] }),
     "utf8",
   );
   await writeFile(
@@ -3461,7 +3461,7 @@ describe("Workflow World warnings", () => {
     const builder = fakeBuilder(async (request) => {
       await writeFile(
         join(request.snapshotRoot, ".output/.eve/compile/compiled-agent-manifest.json"),
-        JSON.stringify({ config: { experimental: { workflow: { world: "@workflow/world-postgres" } } } }),
+        JSON.stringify({ schedules: [], config: { experimental: { workflow: { world: "@workflow/world-postgres" } } } }),
         "utf8",
       );
     });
@@ -3687,6 +3687,7 @@ export default eveChannel({
                   ".output/.eve/compile/compiled-agent-manifest.json",
                 ),
                 JSON.stringify({
+                  schedules: [],
                   config: {
                     experimental: {
                       workflow: { world: "@workflow/world-postgres" },
@@ -3822,6 +3823,7 @@ export default eveChannel({
                   ".output/.eve/compile/compiled-agent-manifest.json",
                 ),
                 JSON.stringify({
+                  schedules: [],
                   config: {
                     experimental: {
                       workflow: { world: "@workflow/world-postgres" },
@@ -3909,6 +3911,7 @@ export default eveChannel({
           ".output/.eve/compile/compiled-agent-manifest.json",
         ),
         JSON.stringify({
+          schedules: [],
           config: {
             experimental: {
               workflow: { world: options.world ?? "@workflow/world-postgres" },
@@ -4009,6 +4012,40 @@ export default eveChannel({
     });
   });
 
+  // Eve 1.14.0 to 1.16.0 run Workflow spec 6 through 10; @workflow/world-postgres
+  // 5.7.0 declares spec 11, and Eve stops at start with its own error.
+  test.each([
+    { eveVersion: "1.15.0", worldVersion: "5.7.0", worldRange: "5.5.0", exitCode: 1, status: "failed" },
+    { eveVersion: "1.16.0", worldVersion: "5.8.0", worldRange: "5.5.1", exitCode: 1, status: "failed" },
+    { eveVersion: "1.16.0", worldVersion: "5.6.3", worldRange: "5.4.5", exitCode: 0, status: "passed" },
+    { eveVersion: "1.17.0", worldVersion: "5.7.0", worldRange: "5.5.0", exitCode: 0, status: "passed" },
+  ])("on Eve $eveVersion, @workflow/world-postgres $worldVersion pre-checks $status", async ({ eveVersion, worldVersion, worldRange, exitCode, status }) => {
+    const root = await createRoot();
+    await writeFixtureProject(root);
+    const output: string[] = [];
+
+    await expect(runEdenCli(
+      ["preflight", "--project", root, "--env", "preview", "--name", "eve-world-spec", "--json"],
+      {
+        cwd: root,
+        stdout: (line) => output.push(line),
+        eveControlPlane: passingControlPlane(root, entryBuilder({ eveVersion, worldVersion, worldRange, gateway: false })),
+      },
+    )).resolves.toBe(exitCode);
+
+    const result = JSON.parse(output[0] as string) as {
+      readonly checks: readonly { readonly id: string; readonly status: string; readonly message: string; readonly remediation?: string }[];
+    };
+    const pairing = result.checks.find((value) => value.id === "EVE_WORLD_PAIRING");
+    expect(pairing?.status).toBe(status);
+    if (exitCode === 1) {
+      expect(pairing).toMatchObject({
+        message: expect.stringContaining("needs Eve 1.17.0 or later"),
+        remediation: expect.stringContaining("@workflow/world-postgres@5.6.3"),
+      });
+    }
+  });
+
   type EntrySchedule = { readonly name: string; readonly cron: string; readonly logicalPath: string; readonly timezone?: string };
 
   /**
@@ -4029,7 +4066,7 @@ export default eveChannel({
     readonly entry?: string | null;
     /** Replaces the build summary; `null` writes none. */
     readonly summary?: string | null;
-    /** Writes a manifest with this text instead of an entry. */
+    /** Writes a manifest with this text beside whatever else the options write. */
     readonly manifest?: string;
   }) {
     return fakeBuilder(async (request) => {
@@ -4063,7 +4100,6 @@ export default eveChannel({
       };
       if (options.manifest !== undefined) {
         await writeFile(join(compile, "compiled-agent-manifest.json"), options.manifest, "utf8");
-        return;
       }
       if (options.entry !== null) {
         const literal = JSON.stringify(data);
@@ -4169,12 +4205,15 @@ export default eveChannel({
 
   test.each([
     { label: "no manifest and no entry", options: { entry: null }, reason: "Eden found neither a compiled manifest nor a compiled agent entry." },
-    { label: "a manifest schedule without a cron", options: { manifest: JSON.stringify({ config: {}, schedules: [{ name: "digest" }] }) }, reason: "Eden cannot read the compiled manifest." },
+    { label: "a manifest schedule without a cron", options: { manifest: JSON.stringify({ config: {}, schedules: [{ name: "digest" }] }), entry: null }, reason: "Eden cannot read the compiled manifest." },
+    { label: "a manifest without a schedules array", options: { manifest: JSON.stringify({ config: {} }), entry: null }, reason: "Eden cannot read the compiled manifest." },
+    { label: "a manifest and an entry together", options: { manifest: JSON.stringify({ config: {}, schedules: [] }) }, reason: "Eden found both a compiled manifest and an agent entry." },
     { label: "an entry without a binding Eden knows", options: { entry: "export const agentEntry = makeEntry();\n" }, reason: "Eden cannot read a JSON literal in the compiled agent entry." },
     { label: "a literal that is not JSON", options: { entry: "export const bundleFormatVersion = 1;\nexport const agentEntryData = {hostMetadata: make()};\n" }, reason: "Eden cannot read a JSON literal in the compiled agent entry." },
     { label: "bundle format 2", options: { format: 2 }, reason: "Eden does not know compiled bundle format 2." },
     { label: "no build summary", options: { summary: null }, reason: "Eden found no build summary with the schedules." },
     { label: "a build summary that omits a schedule", options: { summary: JSON.stringify({ kind: "vercel-eve-agent-summary", schemaVersion: 5, schedules: [] }) }, reason: "Eden cannot read the cron of a schedule in Eve's build summary." },
+    { label: "a build summary row with an empty cron", options: { summary: JSON.stringify({ kind: "vercel-eve-agent-summary", schemaVersion: 5, schedules: [{ name: "probe", cron: " ", logicalPath: "schedules/probe.ts" }] }) }, reason: "Eden found a schedule without a cron in Eve's build summary." },
     { label: "a manifest Eden cannot parse", options: { manifest: "{\"config\":" }, reason: "Eden cannot read the compiled manifest." },
   ])("fails closed with EVE_COMPILED_AGENT_UNREADABLE for $label", async ({ options, reason }) => {
     const root = await createRoot();
@@ -4809,7 +4848,7 @@ describe("eden deploy in-place update", () => {
       await mkdir(join(request.snapshotRoot, ".output/.eve/compile"), { recursive: true });
       await writeFile(
         join(request.snapshotRoot, ".output/.eve/compile/compiled-agent-manifest.json"),
-        JSON.stringify({ config: { experimental: { workflow: { world: "@moinulmoin/eden-world-cloudflare" } } } }),
+        JSON.stringify({ schedules: [], config: { experimental: { workflow: { world: "@moinulmoin/eden-world-cloudflare" } } } }),
         "utf8",
       );
       const worldRoot = join(request.snapshotRoot, "node_modules/@moinulmoin/eden-world-cloudflare");
@@ -5389,7 +5428,7 @@ describe("eden deploy in-place update", () => {
                 await mkdir(join(request.snapshotRoot, ".output/.eve/compile"), { recursive: true });
                 await writeFile(
                   join(request.snapshotRoot, ".output/.eve/compile/compiled-agent-manifest.json"),
-                  JSON.stringify({ config: { experimental: { workflow: { world: "@moinulmoin/eden-world-cloudflare" } } } }),
+                  JSON.stringify({ schedules: [], config: { experimental: { workflow: { world: "@moinulmoin/eden-world-cloudflare" } } } }),
                   "utf8",
                 );
                 const worldRoot = join(request.snapshotRoot, "node_modules/@moinulmoin/eden-world-cloudflare");
@@ -5545,6 +5584,7 @@ describe("eden deploy in-place update", () => {
                   ".output/.eve/compile/compiled-agent-manifest.json",
                 ),
                 JSON.stringify({
+                  schedules: [],
                   config: {
                     experimental: {
                       workflow: {
@@ -6082,6 +6122,7 @@ describe("eden deploy in-place update", () => {
                   ".output/.eve/compile/compiled-agent-manifest.json",
                 ),
                 JSON.stringify({
+                  schedules: [],
                   config: {
                     experimental: {
                       workflow: {

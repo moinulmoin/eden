@@ -9,12 +9,25 @@ or the JSON data in `agent-entry.mjs`, and the schedules from Eve's build
 summary. The latest fixture moved from Eve `1.10.0` to `1.20.0` with
 Postgres World `5.8.0`, `ai` `7.1.4` and `just-bash` `3.6.5`.
 
-On a Linux cloud machine with Node `24.22.3` and pnpm `11.21.0`, copies of
-the previous latest fixture, each with a TypeScript schedule, a time-zoned
-TypeScript schedule and a Markdown schedule, were built with `eve build`
-and booted on a disposable Postgres 16 World. The World's `bootstrap` ran,
-`/eve/v1/health` reported ready with a `workflowId`, and `POST /eve/v1/session`
-answered 401 without a bearer token and 202 with one. No model call was made.
+On 2026-12-18, on the Linux x86_64 cloud machine of the thread that made
+this change (Node `24.22.3`, pnpm `11.21.0`, Docker Engine `29.10.2`),
+copies of the previous latest fixture, each with a TypeScript schedule, a
+time-zoned TypeScript schedule and a Markdown schedule, were built with
+`pnpm run typecheck && pnpm run build` and booted on a disposable Postgres 16
+World. Each copy had its Eve and World versions installed first. One
+`postgres:16` container held a database per boot. `node
+node_modules/@workflow/world-postgres/bin/setup.js` ran the World's
+`bootstrap`, and `node node_modules/eve/bin/eve.js start --host 127.0.0.1
+--port <port>` started Eve. "Built and booted" means `/eve/v1/health`
+reported ready with a `workflowId` and `POST /eve/v1/session` answered 401
+without a bearer token and 202 with one. No model call was made. These rows
+are local runs, not CI runs; Eve `1.8.0` and `1.9.0` were not built. CI built
+the floor fixture and the latest fixture on commit
+`fcd0f7abf04cdef52a63f308d0fed42a3a3d7b9b`: CI run
+[50335692179](https://github.com/moinulmoin/eden/actions/runs/50335692179)
+passed `eden-compat (floor)` from `16:15:03Z` to `16:17:40Z`, `eden-compat
+(latest)` from `16:15:04Z` to `16:18:15Z` and `gate`, which runs the
+Postgres leg, from `16:15:05Z` to `16:21:38Z`.
 
 | Eve | Postgres World | Result | Compiled shape |
 | --- | --- | --- | --- |
@@ -32,8 +45,9 @@ answered 401 without a bearer token and 202 with one. No model call was made.
 
 "Stopped at start" is Eve's own error: those Worlds declare Workflow spec
 11, and Eve `1.14.0` to `1.16.0` support spec 6 through 10. Eve `1.17.0` and
-later support 11. Every build with `ai` `7.0.173` on Eve `1.14.0` and later
-failed `eve build` with `MISSING_EXPORT`; `ai` `7.1.4` built everywhere.
+later support 11, and `EVE_WORLD_PAIRING` refuses those pairs in preflight
+and deploy. Every build with `ai` `7.0.173` on Eve `1.14.0` and later failed
+`eve build` with `MISSING_EXPORT`; `ai` `7.1.4` built everywhere.
 
 On a built Eve `1.20.0` project with a TypeScript schedule due every minute,
 `eve start` came up 15 seconds before a minute boundary and the schedule's
@@ -41,7 +55,34 @@ handler ran at `2026-12-18T15:28:00.003Z`. Eve evaluates the cron itself;
 Eden reads it only to wake the Container in time.
 
 The workspace Cloudflare World and Eve's default local World were compiled
-with Eve `1.20.0`, and Eden read both; neither was booted.
+with Eve `1.20.0` on the same machine, and Eden read both; neither was
+booted.
+
+Two Docker live validations ran on GitHub runners, each dispatched from
+`main` at `580caab65cb1a840e12435d2029df3f26cc86340` with the code commit in
+the `ref` input. The checkout log printed the exact SHA. The runners had
+Docker Engine `29.4.2` (API 1.54, linux/amd64), Node `v24.24.0` and pnpm
+`11.21.0`.
+
+[Docker live validation 50332692543](https://github.com/moinulmoin/eden/actions/runs/50332692543)
+passed on code commit
+`4d97f16b3bb30d48274441cf8bf795099c0180ca`. The latest fixture passed all 17
+steps and cleanup, from `15:59:56Z` to `16:06:06Z`: deploy 191.0 seconds,
+update 137.6 seconds, destroy 18.3 seconds. The separate real-engine suite
+passed all seven cases in 2,293.35 seconds, from `16:06:06Z` to `16:44:20Z`.
+The job ran from `15:59:24Z` to `16:44:23Z`.
+
+[Docker live validation 50335719952](https://github.com/moinulmoin/eden/actions/runs/50335719952)
+passed on code commit
+`fcd0f7abf04cdef52a63f308d0fed42a3a3d7b9b`. The latest fixture passed all 17
+steps and cleanup, from `16:15:43Z` to `16:20:33Z`: deploy 148.3 seconds,
+update 100.3 seconds, destroy 15.6 seconds. The separate real-engine suite
+passed all seven cases in 1,732.14 seconds, from `16:20:33Z` to `16:49:26Z`.
+The job ran from `16:15:13Z` to `16:49:29Z`. Neither run was repeated, and
+neither ran on the commit that adds the `EVE_WORLD_PAIRING` refusal.
+
+The Cloudflare live check was not run for the rows above. It runs on the
+final code commit before release.
 
 ## just-bash 3.6.4 in the latest fixture (2026-12-11)
 

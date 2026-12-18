@@ -144,7 +144,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function compiledSchedule(value: unknown): EveCompiledSchedule | undefined {
-  if (!isRecord(value) || typeof value.name !== "string" || typeof value.cron !== "string") {
+  if (!isRecord(value) || typeof value.name !== "string" || value.name.trim() === "" ||
+    typeof value.cron !== "string" || value.cron.trim() === "") {
     return undefined;
   }
   return {
@@ -246,12 +247,16 @@ export async function readCompiledAgent(
   const optional = (value: unknown): Record<string, unknown> => isRecord(value) ? value : {};
   if (manifest !== undefined) {
     const unreadable = "Eden cannot read the compiled manifest.";
+    // Eve writes one or the other, never both; a stale manifest must not win.
+    if (await stat(join(candidate.snapshotRoot, EVE_COMPILED_ENTRY_PATH)).then(() => true, () => false)) {
+      refuse("Eden found both a compiled manifest and an agent entry.");
+    }
     const config = record(record(manifest, unreadable).config, unreadable);
     const world = optional(optional(config.experimental).workflow).world;
     return {
       world: typeof world === "string" ? world : undefined,
       gatewaySource: gatewaySource(optional(config.model).routing, sourcePath(config.source, "agent/agent.ts")),
-      schedules: ((manifest.schedules ?? []) as unknown[]).flatMap((schedule) =>
+      schedules: (Array.isArray(manifest.schedules) ? manifest.schedules : refuse(unreadable)).flatMap((schedule) =>
         compiledSchedule(schedule) ?? refuse(unreadable)),
     };
   }
@@ -422,6 +427,28 @@ function worldAdmitsAtomicStartHook(
 }
 
 /**
+ * Postgres World releases that need a newer Eve than their Workflow line
+ * suggests: a World release, the first Eve that runs it, and the last World
+ * for the Eve before that. World 5.7.0 declares Workflow spec 11; Eve 1.14.0
+ * to 1.16.0 run spec 6 through 10 and stop at start with Eve's own error.
+ * Neither package declares the spec, so the pairs are listed here.
+ */
+const POSTGRES_WORLD_FIRST_EVE: ReadonlyArray<readonly [world: string, eve: string, earlierWorld: string]> = [
+  ["5.7.0", "1.17.0", "5.6.3"],
+];
+
+/** Release order on major, minor and patch; a prerelease counts as its release. */
+function releaseAtLeast(version: unknown, floor: string): boolean | undefined {
+  const found = parseEveRelease(version);
+  const minimum = parseEveRelease(floor);
+  if (found === null || minimum === null) return undefined;
+  for (const index of [0, 1, 2] as const) {
+    if (found[index] !== minimum[index]) return found[index] > minimum[index];
+  }
+  return true;
+}
+
+/**
  * Fails deploy/preflight when a known durable World would trip Eve's runtime
  * World-compatibility rejection. Unreadable manifests
  * mirror Eve's own behavior (skip); Eve is the runtime authority.
@@ -463,6 +490,22 @@ export async function checkEveWorldPairing(
       `Eve ${eveManifest?.version} needs a World with atomic start hooks, and the installed ${world} ${worldManifest.version ?? "(unknown version)"} does not have them; every new session would fail with HTTP 500.`,
       `Install ${world}@${minimum} or later; see docs/troubleshooting.md.`,
     );
+  }
+  if (world === "@workflow/world-postgres") {
+    const foundWorld = worldManifest?.version;
+    const foundEve = eveManifest?.version;
+    if (foundWorld !== undefined && foundEve !== undefined) {
+      for (const [worldFloor, eveFloor, earlierWorld] of POSTGRES_WORLD_FIRST_EVE) {
+        if (releaseAtLeast(foundWorld, worldFloor) !== true ||
+            releaseAtLeast(foundEve, eveFloor) !== false) continue;
+        return check(
+          "EVE_WORLD_PAIRING",
+          "failed",
+          `The installed ${world} ${foundWorld} needs Eve ${eveFloor} or later; Eve ${foundEve} does not run the Workflow spec this World declares, so every start fails with Eve's own error.`,
+          `Install ${world}@${earlierWorld}, or upgrade Eve to ${eveFloor} or later; see docs/troubleshooting.md.`,
+        );
+      }
+    }
   }
   const expectedRange = eveManifest === undefined
     ? undefined

@@ -27,8 +27,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   `just-bash` `3.6.5`. The `eden skill` setup and the Cloudflare live check
   install the `just-bash` version the latest fixture pins instead of the
   newest release on npm. Eve `1.11.0` to `1.19.0` are accepted; the
-  compatibility table names the Postgres World each needs. World `5.7.0` and
-  later do not start on Eve `1.14.0` to `1.16.0`.
+  compatibility table names the Postgres World each needs. `EVE_WORLD_PAIRING`
+  refuses Postgres World `5.7.0` and later on Eve `1.14.0` to `1.16.0`, which
+  do not start them.
 - The internal AWS provider can reconcile proved interrupted deployments
   and destroys without replaying writes, and can deploy a new instance of
   a destroyed target without reusing retained resources.
@@ -63,8 +64,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   bundle format `1` from `1.12.0`). It reads them as data and never imports
   them. A build whose shape Eden does not know fails with
   `EVE_COMPILED_AGENT_UNREADABLE` instead of reading as a local World or as
-  no schedules. An Eve newer than the newest tested is accepted with one
-  `EVE_VERSION_UNTESTED` warning.
+  no schedules, also when a build leaves both a manifest and an entry or a
+  manifest without its schedules array. An Eve newer than the newest tested
+  is accepted with one `EVE_VERSION_UNTESTED` warning.
 - A schedule with a `timezone` now warns `EVE_SCHEDULE_UNSUPPORTED`. Eden's
   wake check evaluates UTC, so it woke the Container at the wrong minute
   without saying so.

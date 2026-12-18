@@ -52,8 +52,9 @@ only when it cannot read what that Eve built; see
 Postgres World `5.7.0` and `5.8.0` declare Workflow spec 11. Eve `1.14.0` to
 `1.16.0` support spec 6 through 10 and stop at start with Eve's own error,
 "this Workflow runtime supports Worlds with spec version 6 through 10". Eve
-`1.17.0` and later support spec 11. `EVE_WORLD_PAIRING` compares major lines
-only, so it passes such a pair; the boot check then fails with that error.
+`1.17.0` and later support spec 11. `EVE_WORLD_PAIRING` refuses that pair in
+preflight and deploy: install `@workflow/world-postgres@5.6.3`, or upgrade
+Eve to `1.17.0` or later.
 
 Eve `1.13.0` changes the Workflow step IDs of runs Eve starts from compiled
 package files without a versioned module specifier: they become

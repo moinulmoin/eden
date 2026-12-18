@@ -521,7 +521,8 @@ npm add @workflow/world-postgres@5.8.0
 | `1.11.0` to `1.16.0` | `5.6.3` |
 | `1.8.0` to `1.10.0` | `5.5.3` |
 
-World `5.7.0` and later do not start on Eve `1.14.0` to `1.16.0`; see
+Preflight and deploy refuse World `5.7.0` and later on Eve `1.14.0` to
+`1.16.0`, which do not start them; see
 [`EVE_WORLD_PAIRING`](./troubleshooting.md#eve_world_pairing--the-world-version-does-not-pair-with-eve).
 
 Eve `1.0.0-rc.6` and later refuse to start a session unless the World creates the
