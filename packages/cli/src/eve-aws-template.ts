@@ -45,7 +45,7 @@ type StackParameter =
 
 export type AwsStackChange = (
   | { readonly phase: "foundation"; readonly template: AwsCfnTemplate; readonly stackPolicy: CfnObject; readonly tags: readonly CfnObject[] }
-  | { readonly phase: "candidate"; readonly template: AwsCfnTemplate }
+  | { readonly phase: "candidate"; readonly template: AwsCfnTemplate; readonly stackPolicy: CfnObject }
   | { readonly phase: "quiesce" | "activate"; readonly usePreviousTemplate: true }
 ) & { readonly parameters: readonly StackParameter[]; readonly disableRollback: true };
 
@@ -394,6 +394,22 @@ function candidateResources(input: AwsStackInput, candidate: AwsCandidateInput) 
   };
 }
 
+const TASK_DEFINITION_IDS = ["ServiceDefinition", "ConnectivityDefinition", "MigrationDefinition"];
+
+export function awsStackProtection(logicalIds: readonly string[]): CfnObject {
+  return {
+    Statement: [
+      { Effect: "Allow", Action: ["Update:Modify", "Update:Replace", "Update:Delete"], Principal: "*", Resource: "*" },
+      { Effect: "Deny", Action: ["Update:Replace", "Update:Delete"], Principal: "*", Resource: logicalIds.map((id) => `LogicalResourceId/${id}`) },
+    ],
+  };
+}
+
+export function awsProtectedLogicalIds(template: AwsCfnTemplate): readonly string[] {
+  const ids = Object.keys(template.Resources);
+  return ids.includes("Service") ? ids.filter((id) => !TASK_DEFINITION_IDS.includes(id)) : ids;
+}
+
 export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase): AwsStackChange {
   validateAwsHarnessOptions(input);
   if (phase.phase === "foundation" || phase.phase === "quiesce") {
@@ -415,15 +431,7 @@ export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase):
       parameters: changeParameters,
       disableRollback: true,
       tags: cfnTags(input, "stack"),
-      stackPolicy: {
-        Statement: [
-          { Effect: "Allow", Action: ["Update:Modify", "Update:Replace", "Update:Delete"], Principal: "*", Resource: "*" },
-          {
-            Effect: "Deny", Action: ["Update:Replace", "Update:Delete"], Principal: "*",
-            Resource: [...Object.keys(base.resources), "Service"].map((id) => `LogicalResourceId/${id}`),
-          },
-        ],
-      },
+      stackPolicy: awsStackProtection(Object.keys(base.resources)),
       template: inline({
         AWSTemplateFormatVersion: "2010-09-09",
         Description: "Eden AWS target foundation",
@@ -434,24 +442,26 @@ export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase):
     };
   }
   if (phase.phase !== "candidate") throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", "The AWS stack phase is not recognized.");
+  const candidate = inline({
+    AWSTemplateFormatVersion: "2010-09-09",
+    Description: "Eden AWS target and digest-pinned task definitions",
+    Parameters: parameters,
+    Mappings: { EdenEntry: { Source: { Value: phase.candidate.entrySource } } },
+    Resources: { ...base.resources, ...candidateResources(input, phase.candidate) },
+    Outputs: {
+      ...base.outputs,
+      ServiceArn: { Value: attribute("Service", "ServiceArn") },
+      ServiceTaskDefinitionArn: { Value: ref("ServiceDefinition") },
+      ConnectivityTaskDefinitionArn: { Value: ref("ConnectivityDefinition") },
+      MigrationTaskDefinitionArn: { Value: ref("MigrationDefinition") },
+    },
+  });
   return {
     phase: "candidate",
     parameters: changeParameters,
     disableRollback: true,
-    template: inline({
-      AWSTemplateFormatVersion: "2010-09-09",
-      Description: "Eden AWS target and digest-pinned task definitions",
-      Parameters: parameters,
-      Mappings: { EdenEntry: { Source: { Value: phase.candidate.entrySource } } },
-      Resources: { ...base.resources, ...candidateResources(input, phase.candidate) },
-      Outputs: {
-        ...base.outputs,
-        ServiceArn: { Value: attribute("Service", "ServiceArn") },
-        ServiceTaskDefinitionArn: { Value: ref("ServiceDefinition") },
-        ConnectivityTaskDefinitionArn: { Value: ref("ConnectivityDefinition") },
-        MigrationTaskDefinitionArn: { Value: ref("MigrationDefinition") },
-      },
-    }),
+    stackPolicy: awsStackProtection(awsProtectedLogicalIds(candidate)),
+    template: candidate,
   };
 }
 

@@ -7,7 +7,7 @@ import { verifyAwsRoles } from "./eve-aws-roles.js";
 import { readAwsSecret } from "./eve-aws-secret.js";
 import { awsArn, type AwsStack, proveStackOwner, readAwsStackMembers, readAwsTemplate, sameTags } from "./eve-aws-stack.js";
 import type { AwsNativeIdentity } from "./eve-aws-state.js";
-import { type AwsStackInput, renderAwsStackPhase } from "./eve-aws-template.js";
+import { type AwsStackInput, type AwsCfnTemplate, awsProtectedLogicalIds, awsStackProtection } from "./eve-aws-template.js";
 import { type AwsTaskExpectation, proveAwsTask } from "./eve-aws-serving.js";
 
 export type AwsTaskResolver = (task: AwsData, definitions: Readonly<Record<string, string>>) => AwsTaskExpectation;
@@ -26,9 +26,7 @@ export function compareAwsMembers(
   }
 }
 
-export async function verifyAwsStackPolicy(input: AwsStackInput, read: AwsRead, stack: AwsStack): Promise<void> {
-  const foundation = renderAwsStackPhase(input, { phase: "foundation", nonce: stack.nonce });
-  if (foundation.phase !== "foundation") ownership("The fixed protection policy could not be rendered.");
+export async function verifyAwsStackPolicy(read: AwsRead, stack: AwsStack, template: AwsCfnTemplate): Promise<void> {
   const result = await read("GetStackPolicy", { StackName: stack.id });
   let policy: unknown;
   try {
@@ -36,7 +34,7 @@ export async function verifyAwsStackPolicy(input: AwsStackInput, read: AwsRead, 
   } catch {
     ownership("CloudFormation returned an unreadable protection policy.");
   }
-  if (awsCanonical(policy) !== awsCanonical(foundation.stackPolicy)) {
+  if (awsCanonical(policy) !== awsCanonical(awsStackProtection(awsProtectedLogicalIds(template)))) {
     throw awsFailure("EVE_AWS_DRIFT", "The live CloudFormation replacement protection has changed.");
   }
 }
@@ -60,10 +58,8 @@ export async function inspectAwsNative(
 ) {
   proveStackOwner(stack, input);
   const recordedId = (logicalId: string) => recordedMembers.find((member) => member.logicalId === logicalId)?.id;
-  const [template] = await Promise.all([
-    withAwsEvidence(readAwsTemplate(read, stack.id, digest), checking, "GetTemplate", stack.id, digest),
-    withAwsEvidence(verifyAwsStackPolicy(input, read, stack), checking, "GetStackPolicy", stack.id),
-  ]);
+  const template = await withAwsEvidence(readAwsTemplate(read, stack.id, digest), checking, "GetTemplate", stack.id, digest);
+  await withAwsEvidence(verifyAwsStackPolicy(read, stack, template), checking, "GetStackPolicy", stack.id);
   checking?.("ListStackResources", stack.id);
   const members = await readAwsStackMembers(read, stack.id, template);
   const repositoryMember = members.Repository;

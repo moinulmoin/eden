@@ -8,7 +8,7 @@ import { EVE_AWS_ENTRY_SOURCE } from "../dist/eve-aws-entry.js";
 import { parseAwsConfig, readAwsConfig } from "../src/eve-aws-config.js";
 import { awsResourceNames } from "../src/eve-aws-contract.js";
 import { renderAwsDeployerPolicies, renderAwsServiceRoleBootstrap, type AwsIamStatement } from "../src/eve-aws-iam.js";
-import { awsTemplateDigest, renderAwsStackPhase, type AwsStackInput } from "../src/eve-aws-template.js";
+import { awsProtectedLogicalIds, awsStackProtection, awsTemplateDigest, renderAwsStackPhase, type AwsStackInput } from "../src/eve-aws-template.js";
 
 const config = {
   account: "123456789012",
@@ -115,6 +115,22 @@ test("renders stable, retained infrastructure and registers the candidate at zer
   const first = renderAwsStackPhase(input, { phase: "foundation", nonce });
   const candidate = renderAwsStackPhase(input, { phase: "candidate", candidate: release });
   if (first.phase !== "foundation" || candidate.phase !== "candidate") throw new Error("Unexpected AWS stack phase");
+  const protectedIds = (policy: { Statement: { Resource: string | string[] }[] }) => policy.Statement.flatMap((statement) => statement.Resource)
+    .filter((id): id is string => id.startsWith("LogicalResourceId/")).map((id) => id.slice("LogicalResourceId/".length)).sort();
+  for (const change of [first, candidate]) {
+    const known = Object.keys(change.template.Resources);
+    for (const id of protectedIds(change.stackPolicy)) expect(known, `${change.phase} stack policy names only its own template's logical ids`).toContain(id);
+    for (const id of ["ServiceDefinition", "ConnectivityDefinition", "MigrationDefinition"]) {
+      expect(protectedIds(change.stackPolicy), `${change.phase} leaves task definitions replaceable`).not.toContain(id);
+    }
+  }
+  expect(protectedIds(first.stackPolicy)).toEqual(Object.keys(first.template.Resources).sort());
+  expect(protectedIds(candidate.stackPolicy)).toEqual(Object.keys(candidate.template.Resources).filter((id) => !/Definition$/.test(id)).sort());
+  expect(protectedIds(first.stackPolicy)).not.toContain("Service");
+  expect(protectedIds(candidate.stackPolicy)).toContain("Service");
+  expect(candidate.stackPolicy).toEqual(awsStackProtection(awsProtectedLogicalIds(candidate.template)));
+  expect([...awsProtectedLogicalIds(first.template)].sort()).toEqual(protectedIds(first.stackPolicy));
+  expect([...awsProtectedLogicalIds(candidate.template)].sort()).toEqual(protectedIds(candidate.stackPolicy));
   expect(first).toMatchSnapshot("foundation");
   const { Service, ServiceDefinition, ConnectivityDefinition, MigrationDefinition, ...base } = candidate.template.Resources;
   for (const definition of [ServiceDefinition, MigrationDefinition]) {
@@ -126,6 +142,7 @@ test("renders stable, retained infrastructure and registers the candidate at zer
   expect({
     parameters: candidate.parameters, disableRollback: candidate.disableRollback, mappings: candidate.template.Mappings,
     Service, ServiceDefinition, ConnectivityDefinition, MigrationDefinition, outputs: candidate.template.Outputs,
+    stackPolicy: candidate.stackPolicy,
   }).toMatchSnapshot("candidate");
   expect(first.template.Resources.FileSystem).toMatchObject({ DeletionPolicy: "Retain", UpdateReplacePolicy: "Retain" });
   expect(first.template.Resources.LogGroup).toMatchObject({

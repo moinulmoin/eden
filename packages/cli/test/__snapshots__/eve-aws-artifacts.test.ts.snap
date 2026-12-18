@@ -3294,6 +3294,50 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
       "ParameterValue": "0",
     },
   ],
+  "stackPolicy": {
+    "Statement": [
+      {
+        "Action": [
+          "Update:Modify",
+          "Update:Replace",
+          "Update:Delete",
+        ],
+        "Effect": "Allow",
+        "Principal": "*",
+        "Resource": "*",
+      },
+      {
+        "Action": [
+          "Update:Replace",
+          "Update:Delete",
+        ],
+        "Effect": "Deny",
+        "Principal": "*",
+        "Resource": [
+          "LogicalResourceId/Repository",
+          "LogicalResourceId/Cluster",
+          "LogicalResourceId/LogGroup",
+          "LogicalResourceId/RuntimeSecret",
+          "LogicalResourceId/ExecutionRole",
+          "LogicalResourceId/TaskRole",
+          "LogicalResourceId/TaskSecurityGroup",
+          "LogicalResourceId/AlbSecurityGroup",
+          "LogicalResourceId/TaskIngress",
+          "LogicalResourceId/EfsSecurityGroup",
+          "LogicalResourceId/FileSystem",
+          "LogicalResourceId/AccessPoint",
+          "LogicalResourceId/MountA",
+          "LogicalResourceId/MountB",
+          "LogicalResourceId/TaskMountPolicy",
+          "LogicalResourceId/Alb",
+          "LogicalResourceId/TargetGroup",
+          "LogicalResourceId/Listener",
+          "LogicalResourceId/Route",
+          "LogicalResourceId/Service",
+        ],
+      },
+    ],
+  },
 }
 `;
 
@@ -3350,7 +3394,6 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
           "LogicalResourceId/TargetGroup",
           "LogicalResourceId/Listener",
           "LogicalResourceId/Route",
-          "LogicalResourceId/Service",
         ],
       },
     ],

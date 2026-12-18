@@ -403,6 +403,32 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   const retireDefinitions = () => {
     for (const id of Object.values(currentDefs)) definitions.get(id)!.native.status = "INACTIVE";
   };
+  const statementIds = (body: unknown): string[] => {
+    if (typeof body !== "string") return [];
+    return array(as(array(as(JSON.parse(body)).Statement))).flatMap((statement) => [statement.Resource].flat().map(String));
+  };
+  const checkPolicy = (body: unknown, resources: Record<string, unknown>, moment: string) => {
+    if (typeof body !== "string") return;
+    const known = new Set(Object.keys(resources));
+    for (const id of statementIds(body)) {
+      if (!id.startsWith("LogicalResourceId/") || known.has(id.slice("LogicalResourceId/".length))) continue;
+      fail("ValidationError", `Error validating stack policy to be applied after ${moment}: `
+        + `Unknown logical id '${id}' in statement {} - stack policies can only be applied to logical ids referenced in the template`);
+    }
+  };
+  const protectedIds = (body: unknown): Set<string> => {
+    const denied = new Set<string>();
+    if (typeof body !== "string") return denied;
+    for (const statement of array(as(array(as(JSON.parse(body)).Statement)))) {
+      if (statement.Effect !== "Deny") continue;
+      const actions = array(statement.Action).map(String);
+      if (!actions.some((action) => ["Update:*", "Update:Replace"].includes(action))) continue;
+      for (const id of [statement.Resource].flat().map(String)) {
+        if (id.startsWith("LogicalResourceId/") && !id.endsWith("/*")) denied.add(id.slice("LogicalResourceId/".length));
+      }
+    }
+    return denied;
+  };
   const apply = (phase: string, input: AwsData): AwsData => {
     switch (phase) {
       case "create":
@@ -438,6 +464,16 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           if (parameter.ParameterKey === "DesiredCount") desired = Number(parameter.ParameterValue);
         }
         if (typeof input.TemplateBody === "string") template = JSON.parse(input.TemplateBody) as AwsCfnTemplate;
+        if (phase === "create") checkPolicy(input.StackPolicyBody, template!.Resources, "creation");
+        else for (const body of [input.StackPolicyBody, input.StackPolicyDuringUpdateBody]) checkPolicy(body, template!.Resources, "update");
+        const effective = phase === "create" ? input.StackPolicyBody : input.StackPolicyBody ?? input.StackPolicyDuringUpdateBody ?? policy;
+        const denied = protectedIds(effective);
+        const replaced = (phase === "candidate" ? ["ServiceDefinition", "ConnectivityDefinition", "MigrationDefinition"] : [])
+          .filter((id) => denied.has(id));
+        if (replaced.length > 0) {
+          fail("AccessDenied", `Stack ${names.stack} cannot be updated: protected resources [${replaced.join(", ")}] would be replaced `
+            + `(Update:Replace denied by the stack policy)`);
+        }
         if (phase === "candidate") {
           retireDefinitions();
           revision++;
@@ -458,6 +494,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           settleAt = time + control.drainDelay;
           stopped();
         }
+        if (phase !== "create" && typeof input.StackPolicyBody === "string") policy = input.StackPolicyBody;
         infra = infrastructure(currentServiceTask !== undefined);
         enter(phase === "create" ? "CREATE_COMPLETE" : "UPDATE_COMPLETE", input);
         return { StackId: infra.stack.id };
