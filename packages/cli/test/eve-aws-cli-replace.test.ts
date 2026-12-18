@@ -127,6 +127,7 @@ test("a load balancer whose node interfaces never attach still ends with the sta
 test.each([
   ["attached to a foreign owner while another node interface covers its subnet", { Attachment: { InstanceOwnerId: "amazon-eks", Status: "attached" }, Status: "in-use" }],
   ["attached but not in use", { Attachment: { InstanceOwnerId: "amazon-elb", Status: "attached" }, Status: "attaching" }],
+  ["in use with no attachment", { Attachment: undefined }],
   ["outside the configured subnets", { SubnetId: "subnet-99998888" }],
 ])("a load balancer node interface that is %s refuses at once", async (_case, patch) => {
   const txn = await transaction();
@@ -139,6 +140,21 @@ test.each([
   };
   const result = await txn.invoke("deploy");
   expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_DRIFT" } });
+  expect(phases(txn)).not.toContain("candidate");
+});
+
+test("a pending node interface is not skipped while attached ones already cover every subnet", async () => {
+  const txn = await transaction();
+  txn.aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (action !== "DescribeNetworkInterfaces") return reply;
+    const rows = (reply as { NetworkInterfaces: AwsData[] }).NetworkInterfaces;
+    const alb = rows.find((eni) => typeof eni.Description === "string" && eni.Description.startsWith("ELB "))!;
+    return { NetworkInterfaces: [...rows, { ...alb, NetworkInterfaceId: "eni-dddd3333", PrivateIpAddress: "10.0.3.7",
+      Status: "available", Attachment: undefined }] };
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
   expect(phases(txn)).not.toContain("candidate");
 });
 

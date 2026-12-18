@@ -664,6 +664,7 @@ async function verifyEnis(
   const taskIps = new Set<string>();
   const attachedTaskEnis: string[] = [];
   const seenIps = new Set<string>();
+  let pending = false;
   for (const [id, eni] of eniRows) {
     if (eni.OwnerId !== config.account || eni.VpcId !== config.vpc) inconsistent("network interface owner and VPC");
     const subnet = text(eni.SubnetId, "network interface subnet");
@@ -688,19 +689,19 @@ async function verifyEnis(
       if (!config.subnets.some((expected) => expected === subnet)) drift("load balancer network interface subnet");
       equal(eniGroups, [groups.alb], "load balancer network interface security groups");
       // CloudFormation reports CREATE_COMPLETE before the load balancer's node interfaces are all created and
-      // attached. Exactly one state is still pending: available with no attachment. Anything attached must be
-      // the load balancer's and in use, or it is drift at once as before.
+      // attached. Exactly one state is still pending: available with no attachment. Anything else must be
+      // attached to the load balancer and in use, or it is drift at once as before.
       const attachment = object(eni.Attachment);
-      if (attachment !== undefined && (attachment.InstanceOwnerId !== "amazon-elb" || eni.Status !== "in-use")) {
-        drift("security group network interface dependencies");
+      if (attachment === undefined && eni.Status === "available") pending = true;
+      else {
+        if (attachment?.InstanceOwnerId !== "amazon-elb" || eni.Status !== "in-use") drift("security group network interface dependencies");
+        albSubnets.add(subnet);
       }
-      if (attachment === undefined && eni.Status === "available") continue;
-      if (eni.Status !== "in-use") drift("security group network interface dependencies");
-      albSubnets.add(subnet);
     }
   }
   if (mounts.some(({ eni }) => !eniRows.has(eni))) inconsistent("EFS and load balancer network interface membership");
-  if (config.subnets.some((subnet) => !albSubnets.has(subnet))) {
+  // Only after the whole inventory is validated: a wrong interface anywhere in it still refuses at once.
+  if (pending || config.subnets.some((subnet) => !albSubnets.has(subnet))) {
     notSettled("The load balancer network interfaces are not all attached yet.");
   }
   return { attachedTaskEnis: attachedTaskEnis.sort(), taskIps };
