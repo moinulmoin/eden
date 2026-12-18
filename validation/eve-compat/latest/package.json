@@ -14,11 +14,11 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "ai": "7.0.173",
-    "eve": "1.10.0",
-    "just-bash": "3.6.4",
+    "ai": "7.1.4",
+    "eve": "1.20.0",
+    "just-bash": "3.6.5",
     "zod": "4.5.4",
-    "@workflow/world-postgres": "5.5.3",
+    "@workflow/world-postgres": "5.8.0",
     "pg": "8.16.3"
   },
   "devDependencies": {

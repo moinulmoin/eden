@@ -8,8 +8,10 @@ import {
   checkEveCandidateInputs,
   DEFAULT_EVE_HOST_REQUIREMENTS,
   DEFAULT_EVE_NODE_IMAGE,
-  readCompiledWorldSpecifier,
+  EveCompiledAgentError,
+  readCompiledAgent,
   runtimeConfigExclusion,
+  untestedEveVersionWarning,
 } from "./eve-candidate.js";
 import { allChecksClear, check, safeText } from "./eve-checks.js";
 import type { EvePreflightCandidate, EvePreflightCheck, EvePreflightWarning } from "./eve-control-plane.js";
@@ -156,10 +158,19 @@ export async function runEveDockerCommand(
       }
       candidate = candidateMetadata(built, undefined);
       await scope.assertPinned();
-      const workflowWorld = await readCompiledWorldSpecifier(built);
+      let compiled;
+      try {
+        compiled = await readCompiledAgent(built);
+      } catch (error) {
+        if (!(error instanceof EveCompiledAgentError)) throw error;
+        throw dockerFailure(error.code, error.message, error.remediation);
+      }
+      const workflowWorld = compiled.world;
+      const untested = untestedEveVersionWarning(built.eveVersion);
+      if (untested !== undefined) warnings.push(untested);
       resolved = { eveVersion: built.eveVersion, world: workflowWorld ?? "local" };
       const inspection = await dockerProvider.inspectTarget(request, {}, {
-        scope, candidate: built, workflowWorld, projectId: prepared.packaging.project?.projectId, runtimeConfig, warnings,
+        scope, candidate: built, workflowWorld, compiled, projectId: prepared.packaging.project?.projectId, runtimeConfig, warnings,
       });
       checks.push(...inspection.checks);
       warnings.push(...inspection.warnings);
@@ -285,9 +296,15 @@ export function writeEveDockerResult(
       },
     }),
   };
+  const warningLines = output.warnings.flatMap(({ id, message, remediation }) => [
+    `! ${id} — ${message}`,
+    ...(remediation === undefined ? [] : [`  → ${remediation}`]),
+  ]);
   if (json) stdout(JSON.stringify(output));
-  else if (error === undefined) stdout(`${output.command}: Docker target ${output.name} completed.`);
-  else {
+  else if (error === undefined) {
+    stdout(`${output.command}: Docker target ${output.name} completed.`);
+    for (const line of warningLines) stdout(line);
+  } else {
     if (command !== "destroy") {
       for (const { id, status, message, remediation } of output.checks) {
         if (status !== "failed" && status !== "blocked") continue;
@@ -295,6 +312,7 @@ export function writeEveDockerResult(
         if (remediation !== undefined) stderr(`  → ${remediation}`);
       }
     }
+    for (const line of warningLines) stderr(line);
     stderr(`${error.code}: ${safeText(error.message)}\n  → ${safeText(error.remediation)}`);
   }
 }

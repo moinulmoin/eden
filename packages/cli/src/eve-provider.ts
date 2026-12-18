@@ -1,5 +1,6 @@
 import type { EveCliError, EveCliExecutionRequest } from "./eve.js";
 import type { EveProjectBuildCandidate } from "./eve-packaging.js";
+import type { EveCompiledAgent } from "./eve-candidate.js";
 import type { EveRuntimeConfig } from "./eve-runtime-config.js";
 import type {
   EveDestroyOutcome,
@@ -21,6 +22,8 @@ export interface EveProviderInspectionInput<Scope> {
   readonly scope: Scope;
   readonly candidate: EveProjectBuildCandidate;
   readonly workflowWorld: string | undefined;
+  /** What Eve resolved at build time; read once by the caller. */
+  readonly compiled: EveCompiledAgent;
   readonly projectId: string | undefined;
   readonly runtimeConfig: EveRuntimeConfig | undefined;
   readonly warnings: readonly EvePreflightWarning[];

@@ -115,7 +115,7 @@ beforeEach(() => {
     const generationRoot = join(generationsRoot, generationId);
     const snapshotRoot = join(generationRoot, "snapshot");
     const files = [
-      [EVE_COMPILED_MANIFEST_PATH, { config: { experimental: { workflow: { world: "@workflow/world-postgres" } } } }],
+      [EVE_COMPILED_MANIFEST_PATH, { schedules: [], config: { experimental: { workflow: { world: "@workflow/world-postgres" } } } }],
       ["node_modules/eve/package.json", { version: "1.6.1", dependencies: { "@workflow/core": "4.0.0-beta.62" } }],
       ["node_modules/@workflow/world-postgres/package.json", { version: "5.5.1", dependencies: { "@workflow/world": "4.0.0-beta.62" } }],
     ] as const;

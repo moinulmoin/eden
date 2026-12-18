@@ -23,9 +23,13 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Changed
 
-- Test `just-bash` `3.6.4` with Eve `1.10.0`. The `eden skill` setup and the
-  Cloudflare live check now install that version instead of the newest
-  release on npm.
+- Test Eve `1.20.0` with Postgres World `5.8.0`, `ai` `7.1.4` and
+  `just-bash` `3.6.5`. The `eden skill` setup and the Cloudflare live check
+  install the `just-bash` version the latest fixture pins instead of the
+  newest release on npm. Eve `1.11.0` to `1.19.0` are accepted; the
+  compatibility table names the Postgres World each needs. `EVE_WORLD_PAIRING`
+  refuses Postgres World `5.7.0` and later on Eve `1.14.0` to `1.16.0`, which
+  do not start them.
 - The internal AWS provider can reconcile proved interrupted deployments
   and destroys without replaying writes, and can deploy a new instance of
   a destroyed target without reusing retained resources.
@@ -49,6 +53,26 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- Eden works with Eve `1.11.0` and later. Eve `1.11.0` stopped writing
+  `compiled-agent-manifest.json`, which Eden read for the Workflow World, the
+  schedules and the AI Gateway routing. Released Eden took every World as
+  local (Docker refused with `EVE_DOCKER_WORLD_REQUIRED`), dropped cron
+  schedules silently and lost the AI Gateway key warning. Eden now reads the
+  World and the routing from the JSON data in `agent-entry.mjs` and the
+  schedules, with their cron, from Eve's build summary, in both shapes Eve
+  has written since (`createAgentEntry` in `1.11.0`, `agentEntryData` with
+  bundle format `1` from `1.12.0`). It reads them as data and never imports
+  them. A build whose shape Eden does not know fails with
+  `EVE_COMPILED_AGENT_UNREADABLE` instead of reading as a local World or as
+  no schedules, also when a build leaves both a manifest and an entry or a
+  manifest without its schedules array. An Eve newer than the newest tested
+  is accepted with one `EVE_VERSION_UNTESTED` warning.
+- A schedule with a `timezone` now warns `EVE_SCHEDULE_UNSUPPORTED`. Eden's
+  wake check evaluates UTC, so it woke the Container at the wrong minute
+  without saying so.
+- `eden preflight`, `eden deploy` and `eden destroy` print their warnings in
+  human output on the Docker and AWS targets too, as the Cloudflare target
+  already did. Before, only `--json` listed them there.
 - AWS no longer stays unable to quiesce, deploy or destroy after an ECS
   deployment fails. The drain check needs zero tasks and no deployment in
   progress; activation still needs a successful deployment.

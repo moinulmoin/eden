@@ -12,7 +12,7 @@ import type { createAwsProvider } from "./eve-aws-provider.js";
 import { awsLayout, verifyAwsLayout } from "./eve-aws-state.js";
 import {
   buildEveCandidate, candidateMetadata, checkEveCandidateInputs, checkEveWorldPairing,
-  DEFAULT_EVE_NODE_IMAGE, readCompiledWorldSpecifier, readInstalledManifest,
+  DEFAULT_EVE_NODE_IMAGE, EveCompiledAgentError, readCompiledAgent, readInstalledManifest, untestedEveVersionWarning,
 } from "./eve-candidate.js";
 import { allChecksClear, check, safeText } from "./eve-checks.js";
 import type { EvePreflightCheck, EvePreflightWarning } from "./eve-control-plane.js";
@@ -313,7 +313,16 @@ export async function runEveAwsCli(
         });
       }
       requireClearChecks(checks);
-      const workflowWorld = await readCompiledWorldSpecifier(built);
+      let compiled;
+      try {
+        compiled = await readCompiledAgent(built);
+      } catch (error) {
+        if (!(error instanceof EveCompiledAgentError)) throw error;
+        throw new EveCliError({ code: error.code, source: "aws", message: error.message, remediation: error.remediation });
+      }
+      const workflowWorld = compiled.world;
+      const untested = untestedEveVersionWarning(built.eveVersion);
+      if (untested !== undefined) warnings.push(untested);
       const pairing = await checkEveWorldPairing(built, workflowWorld);
       if (pairing !== undefined) checks.push(pairing);
       if (workflowWorld !== "@workflow/world-postgres" || pairing?.status !== "passed" ||
@@ -322,7 +331,7 @@ export async function runEveAwsCli(
       }
       checks.push(check(AWS_CHECK.world, "passed", "The compiled Postgres World pairs with the installed Eve build."));
       const projectId = awsProjectId(request.projectRoot);
-      const inspection = await provider.inspectTarget(request, {}, { scope: access.scope, candidate: built, workflowWorld, projectId, runtimeConfig, warnings });
+      const inspection = await provider.inspectTarget(request, {}, { scope: access.scope, candidate: built, workflowWorld, compiled, projectId, runtimeConfig, warnings });
       checks.push(...inspection.checks);
       if (inspection.warnings !== warnings) warnings.push(...inspection.warnings);
       requireClearChecks(checks);
@@ -414,7 +423,10 @@ export async function runEveAwsCli(
     else {
       const deployment = output.deployment;
       const detail = deployment === undefined ? destroyStatus ?? "ready" : deployment.origin;
-      const notices = (output.retained ?? []).map(({ id, reason }) => `Retained ${id}: ${reason}`);
+      const notices = output.warnings.flatMap(({ id, message, remediation }) => [
+        `! ${id} — ${message}`,
+        ...(remediation === undefined ? [] : [`  → ${remediation}`]),
+      ]).concat((output.retained ?? []).map(({ id, reason }) => `Retained ${id}: ${reason}`));
       if (deployment?.dns.status === "pending") {
         notices.unshift(`Set the DNS-only CNAME ${deployment.dns.record.name} to ${deployment.dns.record.value}.`);
       }

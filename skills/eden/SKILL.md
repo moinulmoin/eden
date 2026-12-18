@@ -157,7 +157,7 @@ See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/t
 
 These are what preflight checks most often. Fix them before the first run to
 save a build. For a fresh `eve init` project, run
-`npm install just-bash@3.6.4 @moinulmoin/eden-world-cloudflare`, then make the
+`npm install just-bash@3.6.5 @moinulmoin/eden-world-cloudflare`, then make the
 sandbox, channel auth, and durable state edits below.
 
 - **Eve floor.** `preflight` and `deploy` require Eve `>=0.91.0`; older
@@ -167,11 +167,15 @@ sandbox, channel auth, and durable state edits below.
   `--name`, and `.eden` folder. That CLI is frozen and unmaintained.
   Upgrading Eve instead may strand Postgres-World sessions; see
   [session_stranded](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade).
-  The latest tested public-target pair is Eve `1.10.0` with Postgres World
-  `5.5.3` and `just-bash` `3.6.4`. Eve `1.8.0` and `1.9.0` are accepted
-  on the same Workflow core `5.9.0` / World `5.4.2` line. The in-development
-  Docker Linux sandbox stays on its own Eve `1.7.0` / Postgres World `5.5.2`
-  pair.
+  The latest tested public-target pair is Eve `1.20.0` with Postgres World
+  `5.8.0`, `ai` `7.1.4` and `just-bash` `3.6.5`. Eve `1.11.0` to `1.19.0`
+  are accepted; Eve `1.14.0` to `1.16.0` need Postgres World `5.6.3`, and
+`5.7.0` or later fail `EVE_WORLD_PAIRING` there. An Eve
+  newer than `1.20.0` warns `EVE_VERSION_UNTESTED`. When Eden cannot read
+  what Eve built, it fails with `EVE_COMPILED_AGENT_UNREADABLE` and never
+  assumes a local World or no schedules: pin Eve to `1.20.0` or update Eden.
+  The in-development Docker Linux sandbox stays on its own Eve `1.7.0` /
+  Postgres World `5.5.2` pair.
 - **One lockfile.** Either a root `package-lock.json`, or an exact
   `"packageManager": "pnpm@x.y.z"` with a root `pnpm-lock.yaml`. Not both, not
   Bun. Dependency install scripts do not run.
@@ -359,8 +363,9 @@ the agent sleeps takes about 10–15 seconds.
   sqlite3, and curl work; python, git, and npm do not.
 - One container per kept version, `workers.dev` URL only, no custom domains yet.
 - The container sleeps after 1 hour idle and wakes on the next request.
-  Standard 5-field cron schedules still fire while it sleeps; other cron forms
-  only fire while it is awake (`EVE_SCHEDULE_UNSUPPORTED`).
+  Standard 5-field cron schedules in UTC still fire while it sleeps; other
+  cron forms and schedules with a time zone only fire while it is awake
+  (`EVE_SCHEDULE_UNSUPPORTED`).
 
 ## When something fails
 

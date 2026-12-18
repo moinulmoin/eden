@@ -382,6 +382,12 @@ export function parseEveRelease(version: unknown): readonly [number, number, num
 
 export const EVE_MINIMUM_VERSION = "0.91.0";
 
+/**
+ * The newest Eve the compatibility gate builds (`validation/eve-compat/latest`).
+ * A newer Eve is accepted when Eden can read what it compiled, with a warning.
+ */
+export const EVE_LATEST_TESTED_VERSION = "1.20.0";
+
 export function eveMeetsMinimumVersion(version: unknown): boolean {
   const release = parseEveRelease(version);
   if (release === null) return false;
@@ -1781,6 +1787,12 @@ COPY . ./
 RUN test -x ./node_modules/.bin/eve \\
   && ./node_modules/.bin/eve build \\
   && mkdir -p .eve/sandbox-cache
+# Eve's build summary names every schedule with its cron, the TypeScript ones
+# included; the compiled agent entry does not. It sits outside .output, so it
+# is copied beside the compiled facts for the reader. Absent on an Eve that
+# writes none, which the reader then reports.
+RUN test ! -f .eve/agent-summary.json \\
+  || { mkdir -p .output/.eve && cp .eve/agent-summary.json .output/.eve/agent-summary.json; }
 
 FROM builder AS runtime-deps
 RUN rm -rf node_modules \\
