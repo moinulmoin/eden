@@ -1,5 +1,5 @@
 import { proveAwsNamesFree, proveAwsNativeAbsence } from "./eve-aws-absence.js";
-import { type AwsApi, type AwsClock, type AwsEvidenceCheck, type AwsRead, awsCanonical, beforeDeadline, isAwsStackRefusal, ownership, pages } from "./eve-aws-api.js";
+import { type AwsApi, type AwsClock, type AwsEvidenceCheck, type AwsRead, awsCanonical, beforeDeadline, isAwsStackRefusal, ownership, pages, AwsNotSettled } from "./eve-aws-api.js";
 import { awsResourceNames } from "./eve-aws-contract.js";
 import {
   type AwsTargetInspection, awsBirthHistory, awsKnownImages, awsLatestVersion,
@@ -256,6 +256,7 @@ export async function reconcileAwsTarget(api: AwsApi, clock: AwsClock, target: A
     proof = await proveAwsRecovery(api.read, clock, target, tip!, checking);
   } catch (error: unknown) {
     if (error instanceof EveCliError && error.code === "EVE_AWS_SCOPE_MISMATCH") throw error;
+    if (error instanceof AwsNotSettled) throw awsIndeterminate(`AWS reconciliation found a committed resource still provisioning: ${error.message}`);
     throw awsIndeterminate(`AWS reconciliation could not prove ${reads} for ${[...new Set(ids)].join(", ")}.`);
   }
   await api.assertScope();

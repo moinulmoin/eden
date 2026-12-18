@@ -101,6 +101,9 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
     drainDelay: 0, provisionerRoleId: "AROA11112222333344445",
     mutation: undefined as BeforeWrite | undefined, afterWrite: undefined as AfterWrite | undefined,
     readback: undefined as ((action: string, request: AwsData, original: () => Promise<AwsData>) => Promise<AwsData>) | undefined,
+    // Like real AWS: a load balancer's node interfaces are created and attached after CREATE_COMPLETE. The hook says
+    // how the second one appears on each DescribeNetworkInterfaces read; undefined means both attached (the default).
+    albEniSettle: undefined as (() => "missing" | "available" | "attached") | undefined,
   };
 
   const selected = () => status !== "MISSING" && status !== "DELETE_COMPLETE";
@@ -385,9 +388,18 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
       }
       case "DescribeAccessPoints": return { AccessPoints: selected() ? infra.responses.DescribeAccessPoints.AccessPoints
         .filter((row) => matches(request.FileSystemId, row.FileSystemId) && matches(request.AccessPointId, row.AccessPointId)) : [] };
-      case "DescribeNetworkInterfaces": return { NetworkInterfaces: selected() ? infra.responses.DescribeNetworkInterfaces.NetworkInterfaces.filter((eni) =>
-        matches(request.NetworkInterfaceIds, eni.NetworkInterfaceId) && array(request.Filters ?? []).every(({ Name, Values }) =>
-          Name === "group-id" && eni.Groups.some(({ GroupId }) => matches(Values, GroupId)))) : [] };
+      case "DescribeNetworkInterfaces": {
+        const settle = control.albEniSettle?.();
+        const all = infra.responses.DescribeNetworkInterfaces.NetworkInterfaces;
+        const second = all.filter((eni) => typeof eni.Description === "string" && eni.Description.startsWith("ELB "))
+          .map((eni) => eni.NetworkInterfaceId)[1];
+        return { NetworkInterfaces: selected() ? all
+          .filter((eni) => !(settle === "missing" && eni.NetworkInterfaceId === second))
+          .map((eni) => (settle === "available" && eni.NetworkInterfaceId === second)
+            ? { ...eni, Status: "available", Attachment: undefined } : eni)
+          .filter((eni) => matches(request.NetworkInterfaceIds, eni.NetworkInterfaceId) && array(request.Filters ?? []).every(({ Name, Values }) =>
+            Name === "group-id" && eni.Groups.some(({ GroupId }) => matches(Values, GroupId)))) : [] };
+      }
       default: {
         const { Alb, Listener, Route, TargetGroup, MountA, MountB } = infra.ids;
         if (!selected() || !matches(request.LoadBalancerArn, Alb) || !matches(request.ListenerArn, Listener) ||

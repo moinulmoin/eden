@@ -1,7 +1,7 @@
 import { isIPv4 } from "node:net";
 
 import {
-  awsBirth, awsCanonical, awsConfiguration, object, ownership, pages, rows as awsRows, type AwsData, type AwsEvidenceCheck, type AwsRead, withAwsEvidence,
+  awsBirth, awsCanonical, awsConfiguration, notSettled, object, ownership, pages, rows as awsRows, type AwsData, type AwsEvidenceCheck, type AwsRead, withAwsEvidence,
 } from "./eve-aws-api.js";
 import { awsPartition } from "./eve-aws-config.js";
 import { AWS_UUID, awsFailure } from "./eve-aws-contract.js";
@@ -664,6 +664,7 @@ async function verifyEnis(
   const taskIps = new Set<string>();
   const attachedTaskEnis: string[] = [];
   const seenIps = new Set<string>();
+  let pending = false;
   for (const [id, eni] of eniRows) {
     if (eni.OwnerId !== config.account || eni.VpcId !== config.vpc) inconsistent("network interface owner and VPC");
     const subnet = text(eni.SubnetId, "network interface subnet");
@@ -684,15 +685,24 @@ async function verifyEnis(
       taskIps.add(ip);
     } else {
       if (eni.Description !== `ELB ${albPath}` || eni.RequesterManaged !== true || eni.RequesterId !== "amazon-elb" ||
-          object(eni.Attachment)?.InstanceOwnerId !== "amazon-elb" || eni.Status !== "in-use" ||
           (eni.InterfaceType !== "interface" && eni.InterfaceType !== "load_balancer")) drift("security group network interface dependencies");
       if (!config.subnets.some((expected) => expected === subnet)) drift("load balancer network interface subnet");
       equal(eniGroups, [groups.alb], "load balancer network interface security groups");
-      albSubnets.add(subnet);
+      // CloudFormation reports CREATE_COMPLETE before the load balancer's node interfaces are all created and
+      // attached. Exactly one state is still pending: available with no attachment. Anything else must be
+      // attached to the load balancer and in use, or it is drift at once as before.
+      const attachment = object(eni.Attachment);
+      if (attachment === undefined && eni.Status === "available") pending = true;
+      else {
+        if (attachment?.InstanceOwnerId !== "amazon-elb" || eni.Status !== "in-use") drift("security group network interface dependencies");
+        albSubnets.add(subnet);
+      }
     }
   }
-  if (mounts.some(({ eni }) => !eniRows.has(eni)) || config.subnets.some((subnet) => !albSubnets.has(subnet))) {
-    inconsistent("EFS and load balancer network interface membership");
+  if (mounts.some(({ eni }) => !eniRows.has(eni))) inconsistent("EFS and load balancer network interface membership");
+  // Only after the whole inventory is validated: a wrong interface anywhere in it still refuses at once.
+  if (pending || config.subnets.some((subnet) => !albSubnets.has(subnet))) {
+    notSettled("The load balancer network interfaces are not all attached yet.");
   }
   return { attachedTaskEnis: attachedTaskEnis.sort(), taskIps };
 }

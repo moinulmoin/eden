@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { proveAwsNamesFree } from "./eve-aws-absence.js";
-import { type AwsApi, type AwsClock, type AwsData, beforeDeadline, ownership } from "./eve-aws-api.js";
+import { AwsNotSettled, type AwsApi, type AwsClock, type AwsData, beforeDeadline, ownership } from "./eve-aws-api.js";
 import { type AwsPreparedRuntime } from "./eve-aws-build.js";
 import { EVE_AWS_CONNECTIVITY_SOURCE } from "./eve-aws-connectivity.js";
 import { AWS_DIGEST, AWS_GENERATION_ID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags, awsWithCleanupFailure } from "./eve-aws-contract.js";
@@ -122,7 +122,9 @@ export function awsStackOperation(remote: AwsRemote, input: AwsStackInput, journ
         const commit = create ? "CREATE_COMPLETE" : "UPDATE_COMPLETE";
         if (stack.nonce !== intent.operationNonce || stack.status !== commit || stack.desired !== wanted ||
             !await readAwsCommitEvents(read, stack.id, token, commit)) return undefined;
-        const result = await inspectAwsNative(input, stack, digest, read, taskResolver, drain ? [...exactTasks] : []);
+        const result = await inspectAwsNative(input, stack, digest, read, taskResolver, drain ? [...exactTasks] : [])
+          .catch((error: unknown) => { if (error instanceof AwsNotSettled) return undefined; throw error; });
+        if (result === undefined) return undefined;
         if (prior !== undefined) compareAwsMembers(prior.resources, result.resources, change.phase === "candidate");
         if (drain) {
           for (const task of result.tasks) if (task.status !== "STOPPED") exactTasks.add(task.arn);

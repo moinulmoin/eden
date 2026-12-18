@@ -100,6 +100,19 @@ export function ownership(message: string): never {
   throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", message);
 }
 
+// Thrown by an inspection that read a correct resource AWS has not finished provisioning. The mutation's
+// observe loop polls again inside its deadline; a stack that never settles ends with the stable code.
+export class AwsNotSettled extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AwsNotSettled";
+  }
+}
+
+export function notSettled(message: string): never {
+  throw new AwsNotSettled(message);
+}
+
 export function rows(value: unknown, absentMeansEmpty = false): readonly AwsData[] {
   if (value === undefined && absentMeansEmpty) return [];
   if (!Array.isArray(value) || value.some((row) => object(row) === undefined)) {
