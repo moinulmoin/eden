@@ -76,29 +76,29 @@ export function createAwsApi(config: AwsConfig): AwsApi {
   // forced check, and one failed lookup after a burst of connections ended a live deploy.
   let sts: STSClient | undefined;
   let stsCredentials: Credentials | undefined;
-  const transportKinds = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_SOCKET", "TimeoutError"]);
-  const parts = (error: unknown) => {
+  const transportKinds = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "EHOSTUNREACH", "ENETUNREACH",
+    "UND_ERR_SOCKET", "TimeoutError", "ConnectionTimeoutError", "RequestTimeoutError", "AbortError"]);
+  const throttleKinds = new Set(["Throttling", "SlowDown", "RequestLimitExceeded"]);
+  const credentialKinds = new Set(["ExpiredToken", "InvalidClientTokenId", "InvalidAccessKeyId", "SignatureDoesNotMatch", "RequestExpired", "AccessDenied"]);
+  const providerKinds = new Set(["CredentialsProviderError"]);
+  // Only these names and codes and the HTTP status reach the output. A service's or provider's message text never does.
+  const kind = (error: unknown) => {
     const data = object(error) as Record<string, unknown> | undefined;
     const meta = object(data?.$metadata) as Record<string, unknown> | undefined;
+    const raw = typeof data?.name === "string" ? data.name.replace(/Exception$/u, "") : "";
+    const code = typeof data?.code === "string" ? data.code : "";
+    const status = typeof meta?.httpStatusCode === "number" ? meta.httpStatusCode : undefined;
+    const named = [...transportKinds, ...throttleKinds, ...credentialKinds, ...providerKinds].includes(raw) ? raw : "";
     return {
-      name: typeof data?.name === "string" ? data.name : "Error",
-      code: typeof data?.code === "string" ? data.code : "",
-      status: typeof meta?.httpStatusCode === "number" ? meta.httpStatusCode : undefined,
-      message: String(data?.message ?? ""),
+      name: named || (transportKinds.has(code) ? code : "unlisted error"), status,
+      credential: credentialKinds.has(raw),
+      transient: transportKinds.has(code) || transportKinds.has(raw) || throttleKinds.has(raw) || status === 429 || (status ?? 0) >= 500,
     };
   };
-  const transient = (error: unknown): boolean => {
-    const { name, code, status, message } = parts(error);
-    return transportKinds.has(code) || transportKinds.has(name) || status === 429 || (status ?? 0) >= 500 ||
-      /throttl|slowdown|requestlimitexceeded/iu.test(`${name} ${message}`);
-  };
-  const describe = (error: unknown): string => {
-    const { name, code, status, message } = parts(error);
-    const text = message.replace(/\b[A-Za-z0-9+/=]{20,}\b/gu, (token: string) => /[A-Z0-9]/u.test(token) ? "[redacted]" : token).slice(0, 200);
-    return `${name}${code ? ` ${code}` : ""}${status === undefined ? "" : ` HTTP ${status}`}: ${text}`;
-  };
-  const accessFailure = (message: string, diagnostic: string, kind: string, remediation: string) => new EveCliError({
-    code: "EVE_AWS_ACCESS_FAILED", source: "aws", message, remediation, diagnostics: [{ code: diagnostic, message: kind, source: "aws" }],
+  const shown = ({ name, status }: { readonly name: string; readonly status: number | undefined }) =>
+    `${name}${status === undefined ? "" : ` HTTP ${status}`}`;
+  const accessFailure = (message: string, diagnostic: string, detail: string, remediation: string) => new EveCliError({
+    code: "EVE_AWS_ACCESS_FAILED", source: "aws", message, remediation, diagnostics: [{ code: diagnostic, message: detail, source: "aws" }],
   });
   let credentials: Credentials | undefined;
   let verified: Credentials | undefined;
@@ -107,8 +107,7 @@ export function createAwsApi(config: AwsConfig): AwsApi {
   const pin = async (force = false): Promise<Credentials> => {
     if (credentials === undefined || credentials.expiration !== undefined && credentials.expiration.getTime() - Date.now() < 60_000) {
       credentials = await provider().catch((error: unknown) => {
-        const kind = describe(error);
-        throw accessFailure("The selected AWS credentials are unavailable.", "AWS-CREDENTIALS-UNAVAILABLE", kind,
+        throw accessFailure("The selected AWS credentials are unavailable.", "AWS-CREDENTIALS-UNAVAILABLE", shown(kind(error)),
           "Restore the selected AWS credentials, then rerun preflight.");
       });
     }
@@ -121,21 +120,22 @@ export function createAwsApi(config: AwsConfig): AwsApi {
             stsCredentials = selected;
             sts = new STSClient({ ...clientConfig, credentials: selected });
           }
+          const deadline = AbortSignal.timeout(20_000);
           let identity: GetCallerIdentityCommandOutput | undefined;
           for (let attempt = 0; identity === undefined; attempt++) {
             if (attempt !== 0) await sleep(250);
             try {
-              identity = await sts.send(new GetCallerIdentityCommand({}), { abortSignal: AbortSignal.timeout(20_000) });
+              identity = await sts.send(new GetCallerIdentityCommand({}), { abortSignal: deadline });
             } catch (error: unknown) {
-              const kind = describe(error);
-              if (!transient(error) || attempt >= 2) {
-                const credential = /ExpiredToken|InvalidClientTokenId|InvalidAccessKeyId|SignatureDoesNotMatch|RequestExpired|AccessDenied/u.test(kind);
-                const cause = credential
-                  ? { code: "AWS-CREDENTIALS-REJECTED", message: `STS rejected the selected AWS credentials: ${kind}`,
-                    remediation: "Refresh the selected AWS credentials and allow sts:GetCallerIdentity for the principal, then rerun preflight." }
-                  : { code: "AWS-STS-UNREACHABLE", message: `STS could not be reached to verify the selected AWS credentials: ${kind}`,
+              const cause = kind(error);
+              if (cause.credential || !cause.transient || attempt >= 2) {
+                const rejected = cause.credential ? { code: "AWS-CREDENTIALS-REJECTED", message: "STS rejected the selected AWS credentials",
+                  remediation: "Refresh the selected AWS credentials and allow sts:GetCallerIdentity for the principal, then rerun preflight." }
+                  : !cause.transient ? { code: "AWS-STS-REFUSED", message: "STS refused to verify the selected AWS credentials",
+                    remediation: "Check AWS STS service health for the selected region and the account's access, then rerun preflight." }
+                  : { code: "AWS-STS-UNREACHABLE", message: "STS could not be reached to verify the selected AWS credentials",
                     remediation: "Check that this host can reach AWS STS for the selected region over HTTPS and that AWS STS is available, then rerun preflight." };
-                throw accessFailure(cause.message, cause.code, kind, cause.remediation);
+                throw accessFailure(`${rejected.message}: ${shown(cause)}`, rejected.code, shown(cause), rejected.remediation);
               }
             }
           }

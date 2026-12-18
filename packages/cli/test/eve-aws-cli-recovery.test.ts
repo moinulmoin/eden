@@ -852,9 +852,9 @@ test("preflight keeps the STS cause and stops after bounded retries when STS sta
   expect(outcome.code).toBe(1);
   expect(outcome.result).toMatchObject({ ok: false, error: {
     code: "EVE_AWS_ACCESS_FAILED",
-    message: "STS could not be reached to verify the selected AWS credentials: Error ENOTFOUND: getaddrinfo ENOTFOUND sts.us-east-1.amazonaws.com",
+    message: "STS could not be reached to verify the selected AWS credentials: ENOTFOUND",
     remediation: "Check that this host can reach AWS STS for the selected region over HTTPS and that AWS STS is available, then rerun preflight.",
-    diagnostics: [{ code: "AWS-STS-UNREACHABLE", source: "aws", message: "Error ENOTFOUND: getaddrinfo ENOTFOUND sts.us-east-1.amazonaws.com" }],
+    diagnostics: [{ code: "AWS-STS-UNREACHABLE", source: "aws", message: "ENOTFOUND" }],
   } });
   expect(sts.attempts()).toBe(3);
   expect(sts.requests).toEqual([]);
@@ -863,9 +863,10 @@ test("preflight keeps the STS cause and stops after bounded retries when STS sta
 });
 
 test.each([
-  ["ExpiredToken", "The security token included in the request is expired", "The security [redacted] in the request is expired"],
-  ["InvalidClientTokenId", "session QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo= rejected", "session [redacted]= rejected"],
-] as const)("preflight fails at once when STS rejects the selected credentials with %s", async (code, message, shown) => {
+  ["ExpiredToken", "The security token included in the request is expired"],
+  ["ExpiredToken", "Request was throttled before the token was checked"],
+  ["InvalidClientTokenId", "session QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo= rejected"],
+] as const)("preflight fails at once when STS rejects the selected credentials with %s", async (code, message) => {
   const sts = await stsEndpoint();
   sts.replies.push({ status: 400, body: stsRefusal(code, message) }, { status: 200, body: stsIdentity });
   const { settings } = await fixture();
@@ -873,14 +874,49 @@ test.each([
   expect(outcome.code).toBe(1);
   expect(outcome.result).toMatchObject({ ok: false, error: {
     code: "EVE_AWS_ACCESS_FAILED",
-    message: `STS rejected the selected AWS credentials: ${code} HTTP 400: ${shown}`,
+    message: `STS rejected the selected AWS credentials: ${code} HTTP 400`,
     remediation: "Refresh the selected AWS credentials and allow sts:GetCallerIdentity for the principal, then rerun preflight.",
-    diagnostics: [{ code: "AWS-CREDENTIALS-REJECTED", source: "aws", message: `${code} HTTP 400: ${shown}` }],
+    diagnostics: [{ code: "AWS-CREDENTIALS-REJECTED", source: "aws", message: `${code} HTTP 400` }],
   } });
   expect(sts.attempts()).toBe(1);
   expect(sts.requests).toHaveLength(1);
   expect(outcome.serialized).not.toContain("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo");
   expect(outcome.serialized).not.toContain(secretKey);
+});
+
+test("preflight prints none of the credential material or account an STS error text carries", async () => {
+  const sts = await stsEndpoint();
+  const planted = ["_AKIAIOSFODNN7EXAMPLE_", "abcdefghijklmnopqrst", "arn:aws:iam::210987654321:user/other", "210987654321",
+    secretKey, "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo="];
+  sts.replies.push({ status: 403, body: stsRefusal("AccessDenied", `rejected ${planted.join(" ")} for the caller`) },
+    { status: 200, body: stsIdentity });
+  const { settings } = await fixture();
+  const outcome = await withStaticKeys(() => jsonOutcome(["preflight", ...Object.values(settings)], stsProvider()));
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_ACCESS_FAILED",
+    message: "STS rejected the selected AWS credentials: AccessDenied HTTP 403",
+    diagnostics: [{ code: "AWS-CREDENTIALS-REJECTED", source: "aws", message: "AccessDenied HTTP 403" }],
+  } });
+  for (const value of planted) expect(outcome.serialized, value).not.toContain(value);
+  expect(outcome.serialized).not.toContain("AKIAIOSFODNN7EXAMPLE");
+});
+
+test("preflight names an STS refusal that is neither a credential nor a transport failure", async () => {
+  const sts = await stsEndpoint();
+  sts.replies.push({ status: 400, body: stsRefusal("SomethingNew", "private text that must not be printed") },
+    { status: 200, body: stsIdentity });
+  const { settings } = await fixture();
+  const outcome = await withStaticKeys(() => jsonOutcome(["preflight", ...Object.values(settings)], stsProvider()));
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_ACCESS_FAILED",
+    message: "STS refused to verify the selected AWS credentials: unlisted error HTTP 400",
+    remediation: "Check AWS STS service health for the selected region and the account's access, then rerun preflight.",
+    diagnostics: [{ code: "AWS-STS-REFUSED", source: "aws", message: "unlisted error HTTP 400" }],
+  } });
+  expect(sts.attempts()).toBe(1);
+  expect(outcome.serialized).not.toContain("private text");
 });
 
 test("preflight names the credential provider when the selected profile has no credentials", async () => {
@@ -899,9 +935,9 @@ test("preflight names the credential provider when the selected profile has no c
     expect(outcome.result).toMatchObject({ ok: false, error: {
       code: "EVE_AWS_ACCESS_FAILED", message: "The selected AWS credentials are unavailable.",
       remediation: "Restore the selected AWS credentials, then rerun preflight.",
-      diagnostics: [{ code: "AWS-CREDENTIALS-UNAVAILABLE", source: "aws",
-        message: "CredentialsProviderError: Could not resolve credentials using profile: [absent] in configuration/credentials file(s)." }],
+      diagnostics: [{ code: "AWS-CREDENTIALS-UNAVAILABLE", source: "aws", message: "CredentialsProviderError" }],
     } });
+    expect(outcome.serialized).not.toContain("absent");
   } finally {
     vi.unstubAllEnvs();
   }
