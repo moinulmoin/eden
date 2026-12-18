@@ -23,11 +23,9 @@ import {
   type EveRuntimeProtectedStore,
 } from "./eve-runtime-config.js";
 import {
-  EVE_COMPILED_MANIFEST_PATH,
-  readCompiledSchedules,
-  readCompiledWorldSpecifier,
   readInstalledManifest,
   runtimeConfigExclusion,
+  type EveCompiledAgent,
 } from "./eve-candidate.js";
 import { blockedAfterFailure, check, eveProgress, safeText } from "./eve-checks.js";
 import type {
@@ -538,29 +536,12 @@ function gatewayKeySupplied(runtimeConfig: EveRuntimeConfig | undefined): boolea
 }
 
 /** Eve persists its compile-time routing decision, including its default model. */
-async function collectEveGatewayWarnings(
-  candidate: EveProjectBuildCandidate,
+function collectEveGatewayWarnings(
+  compiled: EveCompiledAgent,
   runtimeConfig: EveRuntimeConfig | undefined,
-): Promise<EvePreflightWarning[]> {
-  if (gatewayKeySupplied(runtimeConfig)) return [];
-  try {
-    const manifest = JSON.parse(await readFile(
-      join(candidate.snapshotRoot, EVE_COMPILED_MANIFEST_PATH), "utf8",
-    )) as {
-      config?: {
-        model?: { routing?: { kind?: unknown } };
-        source?: { logicalPath?: unknown };
-      };
-    } | null;
-    if (manifest?.config?.model?.routing?.kind !== "gateway") return [];
-    const source = typeof manifest.config.source?.logicalPath === "string"
-      ? manifest.config.source.logicalPath
-      : "agent/agent.ts";
-    return [eveGatewayKeyWarning(source)];
-  } catch {
-    // Unknown or older compiled formats are not evidence of Gateway routing.
-    return [];
-  }
+): EvePreflightWarning[] {
+  if (gatewayKeySupplied(runtimeConfig) || compiled.gatewaySource === undefined) return [];
+  return [eveGatewayKeyWarning(compiled.gatewaySource)];
 }
 
 /**
@@ -673,11 +654,8 @@ async function collectEveSetupWarnings(
   return warnings;
 }
 
-async function collectEveWorldWarnings(
-  candidate: EveProjectBuildCandidate,
-): Promise<EvePreflightWarning[]> {
+function collectEveWorldWarnings(world: string | undefined): EvePreflightWarning[] {
   const warnings: EvePreflightWarning[] = [];
-  const world = await readCompiledWorldSpecifier(candidate);
   if (
     world === undefined ||
     world === "local" ||
@@ -1588,10 +1566,11 @@ async function checkCloudflareAccess(
 async function inspectCloudflareTarget(
   request: EveCliExecutionRequest,
   options: EvePreflightOptions,
-  { scope, candidate, workflowWorld, projectId, runtimeConfig, warnings: hints }: EveProviderInspectionInput<string | undefined>,
+  { scope, candidate, workflowWorld, compiled, projectId, runtimeConfig, warnings: hints }: EveProviderInspectionInput<string | undefined>,
 ): Promise<EveProviderInspection<CloudflareCheckedTarget>> {
   const checks: EvePreflightCheck[] = [];
   const warnings = [...hints];
+  const schedules = compiled.schedules;
   if (workflowWorld === "@moinulmoin/eden-world-cloudflare") {
     checks.push(check("EVE-WORLD", "passed", "world: Cloudflare Durable Object"));
   }
@@ -1600,24 +1579,23 @@ async function inspectCloudflareTarget(
     const hint = warnings.findIndex((warning) => warning.id === id);
     if (hint !== -1) warnings.splice(hint, 1);
   }
-  warnings.push(
-    ...(await collectEveWorldWarnings(candidate)),
-  );
-  warnings.push(...await collectEveGatewayWarnings(candidate, runtimeConfig));
-  const schedules = await readCompiledSchedules(candidate);
+  warnings.push(...collectEveWorldWarnings(workflowWorld));
+  warnings.push(...collectEveGatewayWarnings(compiled, runtimeConfig));
+  // The wake triggers evaluate UTC, so a schedule with a time zone only fires
+  // while the Container is awake.
   const expressible = schedules.filter(
-    (schedule) => parseEveScheduleCron(schedule.cron) !== undefined,
+    (schedule) => schedule.timezone === undefined && parseEveScheduleCron(schedule.cron) !== undefined,
   );
   const unexpressible = schedules.filter(
-    (schedule) => parseEveScheduleCron(schedule.cron) === undefined,
+    (schedule) => schedule.timezone !== undefined || parseEveScheduleCron(schedule.cron) === undefined,
   );
   if (unexpressible.length > 0) {
     warnings.push({
       id: "EVE_SCHEDULE_UNSUPPORTED",
       message:
-        `Schedule ${unexpressible.map((schedule) => schedule.name).join(", ")} uses a cron expression Cloudflare wake triggers cannot evaluate, so it only fires while the Container is already awake.`,
+        `Schedule ${unexpressible.map((schedule) => schedule.name).join(", ")} uses a cron expression or a time zone Cloudflare wake triggers cannot evaluate, so it only fires while the Container is already awake.`,
       remediation:
-        "Use a standard 5-field cron expression (minute hour day-of-month month day-of-week) for schedules that must fire while the Container sleeps.",
+        "Use a standard 5-field cron expression (minute hour day-of-month month day-of-week) in UTC for schedules that must fire while the Container sleeps.",
     });
   }
   if (expressible.length > 0) {

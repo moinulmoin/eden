@@ -611,9 +611,37 @@ Postgres-World sessions; read
 [session_stranded](#old-sessions-return-session_stranded-after-an-eve-upgrade)
 before upgrading.
 
-The latest tested pair is Eve `1.10.0` with Postgres World `5.5.3`.
-Eve `1.8.0` and `1.9.0` are still accepted; the CI gate tests only the floor
-and latest.
+The latest tested pair is Eve `1.20.0` with Postgres World `5.8.0`. Eve
+`1.8.0` to `1.19.0` are accepted; the CI gate tests only the floor and
+latest. See the [compatibility table](./eve-compatibility.md#supported-versions)
+for the Postgres World each accepted Eve needs.
+
+### `EVE_COMPILED_AGENT_UNREADABLE` — Eden cannot read what Eve built
+
+> Eden <reason> Eve <version> built it; the newest Eve Eden has tested is
+> `1.20.0`.
+
+Eden reads the World, the AI Gateway routing and the schedules from Eve's
+build: the compiled manifest up to Eve `1.10.0`, and since `1.11.0` the JSON
+data in `agent-entry.mjs` plus Eve's build summary with every schedule's
+cron. It reads them as data and never imports them. It stops with this code
+when it finds none of those files, a `bundleFormatVersion` other than `1`, a
+literal that is not JSON, or a build summary without the cron of a compiled
+schedule. It never reads an unknown build as a local World or as no
+schedules.
+
+Pin Eve to `1.20.0`, or update Eden to a release that tests the installed
+Eve. The same failure ends `eden preflight --target docker` with this code.
+
+### `EVE_VERSION_UNTESTED`
+
+> Eve <version> is newer than Eve `1.20.0`, the newest version Eden has
+> tested.
+
+This is a warning. Eden read what this Eve compiled and every check ran
+against it, but no compatibility fixture builds it. Pin Eve to `1.20.0` to
+stay on a tested version, or keep it and report anything that differs from
+[the compatibility table](./eve-compatibility.md#supported-versions).
 
 Existing older deployments keep running, and `eden destroy` still works.
 To redeploy the older project unchanged, use
@@ -1397,18 +1425,19 @@ curl -N "$DEPLOY_URL/eve/v1/session/<id>/stream"
 
 Two separate causes.
 
-**The cron expression cannot be evaluated ahead of time.** Standard 5-field
-cron expressions (`minute hour day-of-month month day-of-week`) are
-supported. Anything else — a seconds field, or an `@daily` shortcut — cannot
-be evaluated ahead of time, so Eden warns and that schedule only fires while
-the Container is already awake:
+**The cron expression or time zone cannot be evaluated ahead of time.**
+Standard 5-field cron expressions (`minute hour day-of-month month
+day-of-week`) in UTC are supported. Anything else — a seconds field, an
+`@daily` shortcut, or a `timezone` — cannot be evaluated ahead of time, so
+Eden warns and that schedule only fires while the Container is already
+awake:
 
-> `EVE_SCHEDULE_UNSUPPORTED` — Schedule <names> uses a cron expression
-> Cloudflare wake triggers cannot evaluate, so it only fires while the
-> Container is already awake.
+> `EVE_SCHEDULE_UNSUPPORTED` — Schedule <names> uses a cron expression or a
+> time zone Cloudflare wake triggers cannot evaluate, so it only fires while
+> the Container is already awake.
 
-Rewrite the schedule with a standard 5-field expression for anything that
-must fire while the Container sleeps.
+Rewrite the schedule with a standard 5-field expression, without a time
+zone, for anything that must fire while the Container sleeps.
 
 **Cloudflare has not started delivering the Cron Trigger yet.** After a
 deploy, Cloudflare can take up to ~17 minutes to start delivering the Cron
@@ -1509,6 +1538,14 @@ declare one, prerelease family. For Eve `1.10.0`, `1.9.0`, and `1.8.0`, which
 bundle `@workflow/core` `5.9.0` and `@workflow/world` `5.4.2`, use
 `@workflow/world-postgres@5.5.3`; for Eve `0.91.0`, which bundles
 `@workflow/world` `5.0.5`, it is `@workflow/world-postgres@5.0.5`.
+
+The check compares major lines only. Postgres World `5.7.0` and `5.8.0`
+declare Workflow spec 11, which Eve `1.14.0` to `1.16.0` support only up to
+10. Such a pair passes this check and then fails the boot check with Eve's
+own error, "this Workflow runtime supports Worlds with spec version 6 through
+10". Use the Postgres World the
+[compatibility table](./eve-compatibility.md#supported-versions) names for
+the installed Eve.
 
 The Cloudflare World must also declare `eden.capabilities.worldRpcAuth`.
 Without it, the agent's sandbox can read and change every session's workflow

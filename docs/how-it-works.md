@@ -208,9 +208,13 @@ running work when you upgrade, its schedules stop only after that work and
 any file transfers finish. A scheduled job can fire on both versions during
 that window.
 
-Only standard 5-field cron expressions can be checked ahead of time. Anything
-else (a seconds field, `@daily`) only runs while the container happens to be
-awake, and deploy warns about it. Cloudflare can take up to about 17 minutes
+Eden reads the schedule list and each cron from Eve's build: the compiled
+manifest up to Eve 1.10.0, and since 1.11.0 the build summary `eve build`
+writes next to the server, which names every schedule with its cron.
+
+Only standard 5-field cron expressions in UTC can be checked ahead of time.
+Anything else (a seconds field, `@daily`, a `timezone`) only runs while the
+container happens to be awake, and deploy warns about it. Cloudflare can take up to about 17 minutes
 to start delivering a new Cron Trigger; the default 1-hour sleep keeps the
 container awake through that window.
 

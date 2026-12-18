@@ -508,13 +508,21 @@ easy to miss; `eden preflight` warns when it sees a pooled URL.
 ### 1. Add the version-paired dependency
 
 Use the tested pairs below. Eden checks the installed World after the
-packaging build, before booting the runtime image.
-Eve `1.10.0`, `1.9.0`, and `1.8.0` bundle Workflow core `5.9.0` and
-`@workflow/world` `5.4.2`:
+packaging build, before booting the runtime image. Eve `1.20.0`, the latest
+tested, bundles Workflow core `5.12.0` and `@workflow/world` `5.5.1`:
 
 ```sh
-npm add @workflow/world-postgres@5.5.3
+npm add @workflow/world-postgres@5.8.0
 ```
+
+| Eve | `@workflow/world-postgres` |
+| --- | --- |
+| `1.17.0` and later | `5.8.0` (`5.6.3` and `5.7.0` also start) |
+| `1.11.0` to `1.16.0` | `5.6.3` |
+| `1.8.0` to `1.10.0` | `5.5.3` |
+
+World `5.7.0` and later do not start on Eve `1.14.0` to `1.16.0`; see
+[`EVE_WORLD_PAIRING`](./troubleshooting.md#eve_world_pairing--the-world-version-does-not-pair-with-eve).
 
 Eve `1.0.0-rc.6` and later refuse to start a session unless the World creates the
 session's run and its start hook together, and the Postgres World does that

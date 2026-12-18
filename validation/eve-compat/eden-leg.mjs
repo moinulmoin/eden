@@ -142,6 +142,10 @@ async function preflight(cli, fixture, project, envFile) {
     if (status.get(id) !== "passed") throw failure("eden preflight did not pass " + id + ".");
   }
   if (status.get("EVE-WORLD") !== "passed") throw failure("eden preflight did not detect the Cloudflare World.");
+  // A fixture schedule has its cron only in Eve's build summary (Eve 1.11.0 and later).
+  if (existsSync(join(fixturesRoot, fixture, "agent", "schedules")) && status.get("EVE-SCHEDULES") !== "passed") {
+    throw failure("eden preflight did not read the fixture's schedule.");
+  }
   const unexpected = result.checks.filter((check) =>
     !check.id.startsWith("VAL-CLI-007-") && check.status !== "passed");
   if (unexpected.length > 0) throw failure("eden preflight checks did not pass: " + unexpected.map((check) => check.id).join(", ") + ".");

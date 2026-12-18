@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { EveCliExecutionRequest } from "./eve.js";
@@ -11,6 +11,7 @@ import {
   createDockerEveProjectBuilder,
   parseEveRelease,
   revalidateEveProjectCandidateInputs,
+  EVE_LATEST_TESTED_VERSION,
   EvePackagingError,
   IMAGE_ID_PATTERN,
   type EveNodeImage,
@@ -93,70 +94,240 @@ function mapPackagingCheck(value: EvePackagingCheck): EvePreflightCheck {
 }
 
 /**
- * Path, inside the built snapshot, of the manifest `eve build` writes with the
- * resolved agent configuration. `config.experimental.workflow.world` is the
- * field Eve itself resolves at build time; absent/`local`/
- * `@workflow/world-local` mean Eve's container-local default World.
+ * Path, inside the built snapshot, of the manifest `eve build` wrote up to
+ * Eve 1.10.0 with the resolved agent configuration. Since 1.11.0 the same
+ * facts sit as JSON data in the compiled agent entry, and the schedules,
+ * with their cron, in the build summary the packaging Dockerfile copies
+ * beside it.
  */
 export const EVE_COMPILED_MANIFEST_PATH =
   ".output/.eve/compile/compiled-agent-manifest.json";
+export const EVE_COMPILED_ENTRY_PATH = ".output/.eve/compile/agent-entry.mjs";
+export const EVE_BUILD_SUMMARY_PATH = ".output/.eve/agent-summary.json";
 
-export async function readCompiledWorldSpecifier(
-  candidate: EveProjectBuildCandidate,
-): Promise<string | undefined> {
+const MAX_COMPILED_BYTES = 8 * 1024 * 1024;
+
+export interface EveCompiledSchedule {
+  readonly name: string;
+  readonly cron: string;
+  readonly timezone?: string;
+}
+
+/** What Eve resolved at build time and Eden deploys around. */
+export interface EveCompiledAgent {
+  /**
+   * The Workflow World Eve resolved at build time. `undefined`, `local` and
+   * `@workflow/world-local` mean Eve's container-local default World.
+   */
+  readonly world: string | undefined;
+  /** The module whose models route through Vercel AI Gateway; undefined when none does. */
+  readonly gatewaySource: string | undefined;
+  readonly schedules: readonly EveCompiledSchedule[];
+}
+
+export class EveCompiledAgentError extends Error {
+  readonly code = "EVE_COMPILED_AGENT_UNREADABLE";
+  readonly remediation: string;
+
+  constructor(reason: string, readonly eveVersion: string) {
+    super(
+      `${reason} Eve ${eveVersion} built it; the newest Eve Eden has tested is ${EVE_LATEST_TESTED_VERSION}.`,
+    );
+    this.name = "EveCompiledAgentError";
+    this.remediation =
+      `Pin Eve to ${EVE_LATEST_TESTED_VERSION} to stay on a tested version (see docs/eve-compatibility.md), or update Eden to a release that tests Eve ${eveVersion}; see docs/troubleshooting.md.`;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function compiledSchedule(value: unknown): EveCompiledSchedule | undefined {
+  if (!isRecord(value) || typeof value.name !== "string" || typeof value.cron !== "string") {
+    return undefined;
+  }
+  return {
+    name: value.name,
+    cron: value.cron,
+    ...(typeof value.timezone === "string" ? { timezone: value.timezone } : {}),
+  };
+}
+
+function gatewaySource(routing: unknown, fallback: string): string | undefined {
+  return isRecord(routing) && routing.kind === "gateway" ? fallback : undefined;
+}
+
+function sourcePath(source: unknown, fallback: string): string {
+  return isRecord(source) && typeof source.logicalPath === "string"
+    ? source.logicalPath
+    : fallback;
+}
+
+/**
+ * The JSON data Eve 1.11.0 passes to `createAgentEntry`, or that bundle
+ * format 1 binds to `agentEntryData` (1.12.0 and later). The module is read
+ * as text and its bound literal is parsed as data; Eden never imports it.
+ * Returns the bundle format for one Eden does not know, and undefined when
+ * neither binding is there or the literal is not JSON.
+ */
+function compiledEntryData(text: string):
+  | { readonly kind: "data"; readonly value: unknown }
+  | { readonly kind: "format"; readonly version: string }
+  | undefined {
+  const format = /^export const bundleFormatVersion = (\d+);\s*$/mu.exec(text)?.[1];
+  if (format !== undefined && format !== "1") return { kind: "format", version: format };
+  const bound = (format === undefined
+    ? /^export const agentEntry = createAgentEntry\(/mu
+    : /^export const agentEntryData = /mu).exec(text);
+  if (bound === null) return undefined;
+  const start = bound.index + bound[0].length;
+  let end = start;
+  let depth = 0;
+  let quoted = false;
+  for (; end < text.length; end += 1) {
+    const char = text[end];
+    if (quoted) {
+      if (char === "\\") end += 1;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === "{" || char === "[") depth += 1;
+    else if (char === "}" || char === "]") {
+      depth -= 1;
+      if (depth === 0) break;
+    }
+  }
+  if (text[start] !== "{" || depth !== 0) return undefined;
+  if (!text.slice(end + 1).startsWith(format === undefined ? ")" : ";")) return undefined;
   try {
-    const manifest = JSON.parse(
-      await readFile(
-        join(candidate.snapshotRoot, EVE_COMPILED_MANIFEST_PATH),
-        "utf8",
-      ),
-    ) as unknown;
-    const world = (
-      manifest as {
-        readonly config?: {
-          readonly experimental?: {
-            readonly workflow?: { readonly world?: unknown };
-          };
-        };
-      } | null
-    )?.config?.experimental?.workflow?.world;
-    return typeof world === "string" ? world : undefined;
+    return { kind: "data", value: JSON.parse(text.slice(start, end + 1)) as unknown };
   } catch {
     return undefined;
   }
 }
 
 /**
- * Reads authored schedules out of the compiled manifest `eve build` writes.
- * Root `schedules` covers file and extension-mounted schedules; declared
- * subagents cannot carry schedules, so only the root array is consulted.
+ * The one reader for what Eve resolved at build time: the compiled manifest
+ * up to Eve 1.10.0, otherwise the compiled agent entry with the schedules
+ * from Eve's build summary. A shape Eden does not know fails closed; it
+ * never reads as a local World or as no schedules.
  */
-export async function readCompiledSchedules(
+export async function readCompiledAgent(
   candidate: EveProjectBuildCandidate,
-): Promise<readonly { readonly name: string; readonly cron: string }[]> {
-  try {
-    const manifest = JSON.parse(
-      await readFile(
-        join(candidate.snapshotRoot, EVE_COMPILED_MANIFEST_PATH),
-        "utf8",
-      ),
-    ) as unknown;
-    const schedules = (
-      manifest as {
-        readonly schedules?: readonly {
-          readonly name?: unknown;
-          readonly cron?: unknown;
-        }[];
-      } | null
-    )?.schedules;
-    if (!Array.isArray(schedules)) return [];
-    return schedules.flatMap((schedule) =>
-      typeof schedule.name === "string" && typeof schedule.cron === "string"
-        ? [{ name: schedule.name, cron: schedule.cron }]
-        : []);
-  } catch {
-    return [];
+): Promise<EveCompiledAgent> {
+  const eveVersion = candidate.eveVersion;
+  function refuse(reason: string): never {
+    throw new EveCompiledAgentError(reason, eveVersion);
   }
+  const record = (value: unknown, reason: string): Record<string, unknown> =>
+    isRecord(value) ? value : refuse(reason);
+  const entryShape = "Eden does not know the shape of the compiled agent entry.";
+  const summaryShape = "Eden does not know the shape of Eve's build summary.";
+  const generated = async (path: string, reason: string): Promise<unknown> => {
+    let size: number;
+    try {
+      size = (await stat(path)).size;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw new EveCompiledAgentError(reason, eveVersion);
+    }
+    if (size > MAX_COMPILED_BYTES) throw new EveCompiledAgentError(reason, eveVersion);
+    try {
+      return JSON.parse(await readFile(path, "utf8")) as unknown;
+    } catch {
+      throw new EveCompiledAgentError(reason, eveVersion);
+    }
+  };
+
+  const manifest = await generated(
+    join(candidate.snapshotRoot, EVE_COMPILED_MANIFEST_PATH),
+    "Eden cannot read the compiled manifest.",
+  ) as Record<string, unknown> | undefined;
+  const optional = (value: unknown): Record<string, unknown> => isRecord(value) ? value : {};
+  if (manifest !== undefined) {
+    const unreadable = "Eden cannot read the compiled manifest.";
+    const config = record(record(manifest, unreadable).config, unreadable);
+    const world = optional(optional(config.experimental).workflow).world;
+    return {
+      world: typeof world === "string" ? world : undefined,
+      gatewaySource: gatewaySource(optional(config.model).routing, sourcePath(config.source, "agent/agent.ts")),
+      schedules: Array.isArray(manifest.schedules)
+        ? manifest.schedules.flatMap((schedule) => compiledSchedule(schedule) ?? [])
+        : [],
+    };
+  }
+
+  let entry: string;
+  const entryPath = join(candidate.snapshotRoot, EVE_COMPILED_ENTRY_PATH);
+  try {
+    if ((await stat(entryPath)).size > MAX_COMPILED_BYTES) {
+      refuse("Eden cannot read a compiled agent entry this large.");
+    }
+    entry = await readFile(entryPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      refuse("Eden found neither a compiled manifest nor a compiled agent entry.");
+    }
+    throw new EveCompiledAgentError("Eden cannot read the compiled agent entry.", eveVersion);
+  }
+  const data = compiledEntryData(entry);
+  if (data === undefined) refuse("Eden cannot read a JSON literal in the compiled agent entry.");
+  if (data.kind === "format") refuse(`Eden does not know compiled bundle format ${data.version}.`);
+  const value = record(data.value, entryShape);
+  const root = record(record(value.nodes, entryShape).__root__, entryShape);
+  const config = record(root.config, entryShape);
+  const world = record(value.hostMetadata, entryShape).workflowWorld;
+  if (world !== undefined && typeof world !== "string") refuse(entryShape);
+
+  const summary = await generated(
+    join(candidate.snapshotRoot, EVE_BUILD_SUMMARY_PATH),
+    "Eden cannot read the build summary with the schedules.",
+  );
+  if (summary === undefined) refuse("Eden found no build summary with the schedules.");
+  const rows = record(summary, summaryShape);
+  if (rows.kind !== "vercel-eve-agent-summary" || rows.schemaVersion !== 5 || !Array.isArray(rows.schedules)) {
+    refuse(summaryShape);
+  }
+  const schedules = rows.schedules.map((row) => record(row, summaryShape));
+  for (const resource of Array.isArray(root.resources) ? root.resources : refuse(entryShape)) {
+    if (record(resource, entryShape).kind !== "schedule") continue;
+    const path = record(record(resource, entryShape).source, entryShape).logicalPath;
+    if (typeof path !== "string" || !schedules.some((row) => row.logicalPath === path)) {
+      refuse("Eden cannot read the cron of a schedule in Eve's build summary.");
+    }
+  }
+  return {
+    world: typeof world === "string" ? world : undefined,
+    gatewaySource: gatewaySource(config.modelRouting, sourcePath(config.source, "agent.ts")),
+    schedules: schedules.flatMap((row) => compiledSchedule(row) ?? refuse("Eden found a schedule without a cron in Eve's build summary.")),
+  };
+}
+
+function eveAbove(
+  later: readonly [number, number, number, string?],
+  earlier: readonly [number, number, number, string?],
+): boolean {
+  for (const index of [0, 1, 2] as const) {
+    if (later[index] !== earlier[index]) return later[index] > earlier[index];
+  }
+  return earlier[3] !== undefined && later[3] === undefined;
+}
+
+/**
+ * One warning for an Eve newer than the newest one the gate tests: Eden read
+ * what it compiled and every check ran, but no fixture builds it.
+ */
+export function untestedEveVersionWarning(version: string): EvePreflightWarning | undefined {
+  const found = parseEveRelease(version);
+  const tested = parseEveRelease(EVE_LATEST_TESTED_VERSION);
+  if (found === null || tested === null || !eveAbove(found, tested)) return undefined;
+  return {
+    id: "EVE_VERSION_UNTESTED",
+    message:
+      `Eve ${version} is newer than Eve ${EVE_LATEST_TESTED_VERSION}, the newest version Eden has tested. Eden read what it compiled and ran every check against it, but no compatibility fixture builds it.`,
+    remediation:
+      `Pin Eve to ${EVE_LATEST_TESTED_VERSION} to stay on a tested version; see docs/eve-compatibility.md.`,
+  };
 }
 
 /**

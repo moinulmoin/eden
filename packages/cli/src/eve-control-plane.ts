@@ -21,10 +21,12 @@ import {
   candidateMetadata,
   checkEveCandidateInputs,
   checkEveWorldPairing,
-  readCompiledWorldSpecifier,
+  EveCompiledAgentError,
+  readCompiledAgent,
+  untestedEveVersionWarning,
   verifyEveCandidateRuntime,
 } from "./eve-candidate.js";
-import { allChecksClear, blockedAfterFailure, emitLine, humanOutput, safeText } from "./eve-checks.js";
+import { allChecksClear, blockedAfterFailure, check, emitLine, humanOutput, safeText } from "./eve-checks.js";
 import {
   boundedResourceName,
   cloudflareBlockedInspection,
@@ -517,12 +519,35 @@ async function collectEvePreflight(
   }
 
   const candidate = packaging.candidate;
-  const workflowWorld = await readCompiledWorldSpecifier(candidate);
+  let compiled;
+  try {
+    compiled = await readCompiledAgent(candidate);
+  } catch (error) {
+    if (!(error instanceof EveCompiledAgentError)) throw error;
+    await discardPackagingImage();
+    checks.push(check(error.code, "failed", error.message, error.remediation));
+    return {
+      result: {
+        command: request.command === "deploy" ? "eden deploy" : "eden preflight",
+        ok: false,
+        environment: request.environment,
+        name: request.name,
+        checks,
+        warnings,
+        candidate: candidateMetadata(candidate, undefined),
+      },
+      runtimeConfig,
+    };
+  }
+  const workflowWorld = compiled.world;
+  const untested = untestedEveVersionWarning(candidate.eveVersion);
+  if (untested !== undefined) warnings.push(untested);
   options.onResolved?.({ eveVersion: candidate.eveVersion, world: workflowWorld ?? "local" });
   const inspection = await cloudflareProvider.inspectTarget(request, options, {
     scope: access.scope,
     candidate,
     workflowWorld,
+    compiled,
     projectId: packaging.project?.projectId,
     runtimeConfig,
     warnings,

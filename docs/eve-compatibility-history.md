@@ -1,5 +1,48 @@
 # Eve compatibility history
 
+## Eve 1.20.0 in the latest fixture (2026-12-18)
+
+Eve `1.11.0` stopped writing `compiled-agent-manifest.json`, so Eden took
+every World as local, dropped schedules and lost the AI Gateway warning.
+Eden now reads the World and the routing from the manifest (up to `1.10.0`)
+or the JSON data in `agent-entry.mjs`, and the schedules from Eve's build
+summary. The latest fixture moved from Eve `1.10.0` to `1.20.0` with
+Postgres World `5.8.0`, `ai` `7.1.4` and `just-bash` `3.6.5`.
+
+On a Linux cloud machine with Node `24.22.3` and pnpm `11.21.0`, copies of
+the previous latest fixture, each with a TypeScript schedule, a time-zoned
+TypeScript schedule and a Markdown schedule, were built with `eve build`
+and booted on a disposable Postgres 16 World. The World's `bootstrap` ran,
+`/eve/v1/health` reported ready with a `workflowId`, and `POST /eve/v1/session`
+answered 401 without a bearer token and 202 with one. No model call was made.
+
+| Eve | Postgres World | Result | Compiled shape |
+| --- | --- | --- | --- |
+| `0.91.0`, the floor fixture | `5.0.5` | Built and booted | manifest v55 |
+| `1.10.0` | `5.5.3` | Built and booted | manifest v57 |
+| `1.11.0` | `5.6.3` | Built and booted | `createAgentEntry(<JSON>)` |
+| `1.12.0`, `1.13.0` | `5.6.3` | Built and booted | bundle format 1, `agentEntryData` |
+| `1.14.0` | `5.6.3` | Built and booted | bundle format 1 |
+| `1.14.0` | `5.7.0` | Built; stopped at start | bundle format 1 |
+| `1.15.0`, `1.16.0` | `5.6.3` | Built and booted | bundle format 1 |
+| `1.15.0`, `1.16.0` | `5.7.0` | Built; stopped at start | bundle format 1 |
+| `1.17.0`, `1.18.0` | `5.6.3`, `5.7.0`, `5.8.0` | Built and booted | bundle format 1 |
+| `1.19.0` | `5.7.0`, `5.8.0` | Built and booted | bundle format 1 |
+| `1.20.0` | `5.6.3`, `5.7.0`, `5.8.0` | Built and booted | bundle format 1 |
+
+"Stopped at start" is Eve's own error: those Worlds declare Workflow spec
+11, and Eve `1.14.0` to `1.16.0` support spec 6 through 10. Eve `1.17.0` and
+later support 11. Every build with `ai` `7.0.173` on Eve `1.14.0` and later
+failed `eve build` with `MISSING_EXPORT`; `ai` `7.1.4` built everywhere.
+
+On a built Eve `1.20.0` project with a TypeScript schedule due every minute,
+`eve start` came up 15 seconds before a minute boundary and the schedule's
+handler ran at `2026-12-18T15:28:00.003Z`. Eve evaluates the cron itself;
+Eden reads it only to wake the Container in time.
+
+The workspace Cloudflare World and Eve's default local World were compiled
+with Eve `1.20.0`, and Eden read both; neither was booted.
+
 ## just-bash 3.6.4 in the latest fixture (2026-12-11)
 
 The latest fixture moved from `just-bash` `3.6.2` to `3.6.4`, and the

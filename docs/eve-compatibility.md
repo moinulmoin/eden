@@ -19,17 +19,67 @@ That CLI is frozen and gets no fixes. Moving the project to a supported Eve is
 the long-term path; see [session behavior across Eve upgrades](#session-behavior-across-eve-upgrades)
 for what happens to running sessions.
 
-| Eve | Postgres World | Cloudflare World | Tested |
+**Tested** means a fixture in this repository builds and boots the pair in
+CI. **Accepted** means `eden preflight` and `eden deploy` take the version:
+Eden read what it compiled. Eve `1.10.0` to `1.20.0` were each also built
+and booted once on a local Postgres World, in every Postgres World its row
+names, with a health check and a session request; `1.8.0` and `1.9.0` were
+not. No fixture builds an accepted version.
+
+| Eve | Postgres World | Cloudflare World | Status |
 | --- | --- | --- | --- |
-| `0.91.0`, the oldest supported | `@workflow/world-postgres` `5.0.5` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
-| `1.10.0`, the latest tested | `@workflow/world-postgres` `5.5.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | CI and Publish: the pinned Postgres World and the workspace Cloudflare World |
-| `1.8.0` and `1.9.0`, accepted between the endpoints | `@workflow/world-postgres` `5.5.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Preflight version/pairing tests; not separate CI fixtures |
+| `0.91.0`, the oldest supported | `@workflow/world-postgres` `5.0.5` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Tested: CI and Publish build the pinned Postgres World and the workspace Cloudflare World |
+| `1.20.0`, the latest tested | `@workflow/world-postgres` `5.8.0` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Tested: same |
+| `1.17.0`, `1.18.0`, `1.19.0` | `@workflow/world-postgres` `5.6.3`, `5.7.0` or `5.8.0` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted |
+| `1.14.0`, `1.15.0`, `1.16.0` | `@workflow/world-postgres` `5.6.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted. World `5.7.0` and `5.8.0` do not start on these Eve versions |
+| `1.11.0`, `1.12.0`, `1.13.0` | `@workflow/world-postgres` `5.6.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted |
+| `1.8.0`, `1.9.0`, `1.10.0` | `@workflow/world-postgres` `5.5.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted, with preflight pairing tests |
+
+The Cloudflare World column is what the pairing check accepts on that Eve.
+Only the floor and latest rows run it.
 
 Versions between the floor and latest, such as `1.5.0`, are still accepted by
 `eden preflight` and `eden deploy`, but the gate no longer tests them.
-Eve `1.8.0`, `1.9.0`, and `1.10.0` bundle Workflow core `5.9.0` and
-`@workflow/world` `5.4.2`. Postgres World `5.5.3` uses that same World
-version and reports lost database connections as retryable transport errors.
+Eve `1.8.0` to `1.11.0` bundle Workflow core `5.9.0` and `@workflow/world`
+`5.4.2`; `1.18.0` and `1.20.0` bundle `5.12.0` and `5.5.1`. Postgres World
+`5.5.3` reports lost database connections as retryable transport errors.
+
+An Eve newer than `1.20.0` is accepted with one `EVE_VERSION_UNTESTED`
+warning. Eve publishes several releases a week, so Eden refuses a version
+only when it cannot read what that Eve built; see
+[what Eden reads from a build](#what-eden-reads-from-a-build).
+
+Postgres World `5.7.0` and `5.8.0` declare Workflow spec 11. Eve `1.14.0` to
+`1.16.0` support spec 6 through 10 and stop at start with Eve's own error,
+"this Workflow runtime supports Worlds with spec version 6 through 10". Eve
+`1.17.0` and later support spec 11. `EVE_WORLD_PAIRING` compares major lines
+only, so it passes such a pair; the boot check then fails with that error.
+
+Eve `1.13.0` changes the Workflow step IDs of runs Eve starts from compiled
+package files without a versioned module specifier: they become
+package-relative, and upstream says runs persisted under the old IDs do not
+match after the upgrade. Eden's images run Eve from its published package,
+which that note does not name, and no upgrade across `1.13.0` has been run
+here. A session that does not resume after that upgrade on the Postgres
+World is this change; start a new session.
+
+## What Eden reads from a build
+
+Eden reads the Workflow World, the AI Gateway routing and the schedules from
+what `eve build` wrote. It reads them as data and never imports or runs the
+build output.
+
+- Up to Eve `1.10.0`: `.output/.eve/compile/compiled-agent-manifest.json`.
+- From `1.11.0`: the JSON data bound in `agent-entry.mjs` (`createAgentEntry`
+  in `1.11.0`, `agentEntryData` with `bundleFormatVersion` `1` from
+  `1.12.0`) for the World and the routing, and Eve's build summary
+  `.eve/agent-summary.json` for the schedules and their cron. A TypeScript
+  schedule's cron exists only there.
+
+A build with none of these, a `bundleFormatVersion` other than `1`, a literal
+that is not JSON, or a summary without the cron of a compiled schedule stops
+`eden preflight` and `eden deploy` with `EVE_COMPILED_AGENT_UNREADABLE`. Eden
+never falls back to a local World or to no schedules.
 
 Eve `1.10.0` limits channel sessions to their members by default. If an
 authenticated teammate or service needs to use another caller's session,
@@ -46,12 +96,15 @@ For databases created before Postgres World `5.0`, upstream requires
 runs the World's `bootstrap` before starting the new version. An upgrade
 from such an old database has not been tested here.
 
-The latest fixture also pins `just-bash` `3.6.4`. `3.6.3` caps a compiled
-regex pattern at 16 KiB and makes glob-to-regex scanning linear. `3.6.4`
-synchronizes reads of the simulated filesystem with overlapping writes and
-checks `mv` symlink targets before renaming. Their release notes name no
-change to the sandbox interface. The `eden skill` setup and the Cloudflare
-live check install this same version. The in-development Docker Linux sandbox
+The latest fixture also pins `ai` `7.1.4`, the version Eve `1.14.0` and
+later need; with `ai` `7.0.173` those Eve releases fail `eve build`. It pins
+`just-bash` `3.6.5`, which makes the parser, glob and regex scanners
+linear-time and hardens the worker, filesystem, archive and `curl`
+boundaries. Its release notes name no change to the sandbox interface Eve
+selects. The `eden skill` setup and the Cloudflare live check install this
+same version. The latest fixture carries one TypeScript schedule,
+`agent/schedules/digest.ts`, so the gate proves Eden reads a schedule from
+Eve `1.20.0`'s build. The in-development Docker Linux sandbox
 has its own reviewed Eve `1.7.0` / Postgres World `5.5.2` pair; its socket-free
 build proof does not follow the latest compatibility fixture.
 
@@ -84,9 +137,9 @@ From `1.0.0-rc.6`, Eve refuses to start a session unless the World creates the
 session's run and its start hook together. Older Worlds fail every new session
 with HTTP 500, so preflight stops them with `EVE_WORLD_PAIRING`.
 
-New Eve `1.10.0` projects pin `engines.node` to `26.x`. Eden builds and runs
-every project on Node.js `24.17.0`, which Eve still supports, so the pin needs
-no change.
+New Eve projects pin `engines.node` to `26.x` (`eve@1.20.0 init` still
+does). Eden builds and runs every project on Node.js `24.17.0`, which Eve
+still supports, so the pin needs no change.
 
 The Cloudflare World declares `queueAuthMode: "skip"`, which Workflow SDK 6
 will require. It means Eve does not check queue deliveries itself. That is
@@ -121,8 +174,8 @@ all three.
 ## How Eden keeps this list true
 
 - **Preflight** checks the Eve version and sandbox before building. After
-  packaging, before booting the runtime image, `EVE_WORLD_PAIRING` checks
-  the installed World version line, atomic start hooks, and the Cloudflare
+  packaging, it reads what Eve compiled, then `EVE_WORLD_PAIRING` checks the
+  installed World version line, atomic start hooks, and the Cloudflare
   World's RPC auth. None of these checks changes Cloudflare.
 - **CI** builds and boots two pinned projects under `validation/eve-compat/`,
   the floor and latest rows above, and requires a real session to start. It does this twice:
