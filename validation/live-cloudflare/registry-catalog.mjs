@@ -58,15 +58,21 @@ function registryGet(path, authorization) {
  * `repository:tag` and `repository@sha256:…`. `credential` is the JSON that
  * `wrangler containers registries credentials` printed.
  *
- * The catalog is read as Cloudflare's registry served it on 2026-11-18. A
- * page holds a fixed number of entries, in the order of the
- * registry's keys, `<account>/<account>/<repository>/…`, and starts after
- * the key in `last`; a repository can go on from one page to the next.
- * On 2026-12-03 Cloudflare omitted Link on the last page with entries and
- * returned an empty page when asked after its last entry. Derive the next
- * key as `<account>/<account>/<repository>/manifests/<entry>` and require
- * an empty page. Start just before this run's repositories and return
- * only their entries.
+ * A page holds a fixed number of entries, in the order of the registry's
+ * keys, `<account>/<repository>/…`, and lists the repository `last` names
+ * and those after it. On 2026-12-03 Cloudflare omitted Link on the last
+ * page with entries and returned an empty page when asked after its last
+ * entry. Derive the next key as `<account>/<repository>/manifests/<entry>`,
+ * which the registry reads as after that repository, and require an empty
+ * page. Start just before this run's repositories and return only their
+ * entries.
+ *
+ * On 2026-11-18 the Link header's cursor was
+ * `<account>/<account>/<repository>/manifests/<entry>`. That shape names no
+ * key the registry sorts its catalog by today: read on 2026-12-18 it is
+ * before every key, so a page asked for after it lists the first page
+ * again. Keys are built from the name the page names, which carries the
+ * account once.
  *
  * The registry also answered HTTP 500, or nothing, for a page it served
  * seconds later, so each page gets four tries. It throws unless the
@@ -82,7 +88,7 @@ export async function registryCatalogRefs({ account, repositoryPrefix, credentia
   ) throw new Error("the registry credential is not for this run's account on " + REGISTRY_HOST);
   const authorization = "Basic " + Buffer.from(credential.username + ":" + credential.password).toString("base64");
   const refs = [];
-  let last = account + "/" + account + "/" + repositoryPrefix;
+  let last = account + "/" + repositoryPrefix;
   for (let page = 0; page < 50; page += 1) {
     const path = "/v2/_catalog?tags=true&n=" + PAGE_ENTRIES + "&last=" + encodeURIComponent(last);
     let answer;
@@ -116,7 +122,7 @@ export async function registryCatalogRefs({ account, repositoryPrefix, credentia
       }
       for (const entry of entries) {
         if (typeof entry !== "string" || !ENTRY.test(entry)) throw new Error("the registry catalog has an invalid entry");
-        const key = account + "/" + name + "/manifests/" + entry;
+        const key = name + "/manifests/" + entry;
         if (key <= next) throw new Error("the registry catalog's entries are not strictly ascending after the cursor");
         next = key;
         if (repository.startsWith(repositoryPrefix)) {

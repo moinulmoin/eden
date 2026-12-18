@@ -10,11 +10,11 @@ const followingRepository = "unrelated";
 const digest = "sha256:" + "a".repeat(64);
 const credential = { account_id: account, registry_host: "registry.cloudflare.com", username: "fixture", password: "" };
 const page = (repositories) => JSON.stringify({ repositories });
-const key = (name, entry) => `${account}/${account}/${name}/manifests/${entry}`;
+const key = (name, entry) => `${account}/${name}/manifests/${entry}`;
 
 test("reads catalog pages through an empty page and returns only the target's entries", async () => {
   const pages = new Map([
-    [`${account}/${account}/${repositoryPrefix}`, page({ [`${account}/${repository}`]: ["candidate"] })],
+    [`${account}/${repositoryPrefix}`, page({ [`${account}/${repository}`]: ["candidate"] })],
     [key(repository, "candidate"), page({ [`${account}/${repository}`]: [digest], [`${account}/${nextRepository}`]: ["latest"] })],
     [key(nextRepository, "latest"), page({ [`${account}/${followingRepository}`]: ["latest"] })],
     [key(followingRepository, "latest"), page({})],
