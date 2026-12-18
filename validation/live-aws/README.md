@@ -155,7 +155,9 @@ failure, listed in `evidence` (`command`, `path`) and printed to stderr:
 Eden's parsed JSON result, its stdout and stderr, and the project folder
 with the journal and receipts, without the container build tree. Every
 runtime secret is replaced with `<redacted>` in those files, and the copy is
-read back to prove it. The final
+read back to prove it. The evidence is kept before the runner's own secret
+check refuses the output, so a failed call that echoed a secret still leaves
+a redacted explanation and its provider code, and the run still fails. The final
 sweep reports current-run leftovers without deleting them, even when they
 have expired. Use the records for manual reconciliation, not blind retries.
 The runner reports when it cannot preserve safe receipts. An interrupted last

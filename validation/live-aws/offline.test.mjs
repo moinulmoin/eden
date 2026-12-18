@@ -835,6 +835,44 @@ test("evidence kept for a failed provider call carries no runtime secret and nam
   assert.equal(sim.stacks.size + sim.groups.size + sim.databases.size, 0);
 });
 
+test("a failed provider call whose output carries a secret still leaves redacted evidence and its provider code, and still fails", async (t) => {
+  const sim = simulation();
+  const result = await runHarness(scope, {
+    aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), setupCli: () => ({ env: {} }),
+    async launch(call) {
+      const name = call.args[call.args.indexOf("--name") + 1];
+      const preflight = call.command === "preflight";
+      const scopeCheck = call.args[call.args.indexOf("--aws-config") + 1].endsWith("wrong-account.json");
+      if (!preflight) {
+        const records = join(call.project, ".eden", "eve-deploy", "providers", "aws");
+        await mkdir(records, { recursive: true });
+        await writeFile(join(records, "intent.json"), JSON.stringify({ name }));
+      }
+      return {
+        exit: 1, stderr: preflight ? "" : `connection string postgresql://eden:${fixturePassword}@db:5432/eden\n`, stdout: JSON.stringify({
+          command: "eden " + call.command, ok: false, target: "aws", environment: "preview", name,
+          checks: preflight ? [{ id: scopeCheck ? "AWS-ACCESS" : "AWS-NETWORK", status: "failed" }] : [], warnings: [], candidate: null,
+          error: { code: preflight ? (scopeCheck ? "EVE_AWS_SCOPE_MISMATCH" : "EVE_AWS_POSTGRES_UNAVAILABLE") : "EVE_AWS_OWNERSHIP_UNPROVEN",
+            message: preflight ? "" : `The secret ${fixturePassword} was echoed.`, remediation: "Inspect the kept evidence." },
+        }),
+      };
+    },
+  });
+  for (const { path } of result.evidence ?? []) t.after(() => rm(path, { recursive: true, force: true }));
+  if (result.cleanup?.recovery) t.after(() => rm(result.cleanup.recovery, { recursive: true, force: true }));
+  assert.equal(result.error.code, "AWS_LIVE_DEPLOY");
+  assert.equal(result.error.providerCode, "EVE_AWS_OWNERSHIP_UNPROVEN");
+  assert.equal(result.evidence.length, 1);
+  const evidence = result.evidence[0].path;
+  const kept = await readFile(join(evidence, "eden-deploy.json"), "utf8");
+  assert(kept.includes("EVE_AWS_OWNERSHIP_UNPROVEN") && kept.includes("<redacted>") && !kept.includes(fixturePassword));
+  const err = await readFile(join(evidence, "eden-deploy.stderr.log"), "utf8");
+  assert(err.includes("<redacted>") && !err.includes(fixturePassword));
+  await assertCleanRecords(evidence, [fixturePassword]);
+  assert(!JSON.stringify(result).includes(fixturePassword));
+  assert.equal(sim.stacks.size + sim.groups.size + sim.databases.size, 0);
+});
+
 test("without the provider the harness reaches deploy, fails with its stable code, and empties the simulator", async () => {
   const sim = simulation();
   const commands = [];

@@ -154,7 +154,7 @@ async function copyRedacted(from, to, needles) {
 async function preserveEvidence(runId, command, result, output, project, needles) {
   const evidence = await mkdtemp(join(tmpdir(), `eden-live-aws-evidence-${runId.slice(0, 8)}-`));
   try {
-    await writeFile(join(evidence, `eden-${command}.json`), redact(JSON.stringify(result, null, 2), needles) + "\n", { mode: 0o600 });
+    await writeFile(join(evidence, `eden-${command}.json`), redact(JSON.stringify(result ?? { unparsed: true }, null, 2), needles) + "\n", { mode: 0o600 });
     await writeFile(join(evidence, `eden-${command}.stderr.log`), redact(output.stderr ?? "", needles), { mode: 0o600 });
     await writeFile(join(evidence, `eden-${command}.stdout.log`), redact(output.stdout ?? "", needles), { mode: 0o600 });
     await copyRedacted(project, join(evidence, "project"), needles);
@@ -273,24 +273,28 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
       providerFailure = "INTERNAL_PROVIDER_NOT_BUILT";
       throw new Error("Missing internal AWS provider entry.");
     }
-    assertNoSecrets(output.stdout + output.stderr, needles, "Eden invocation output");
-    if (cli.watch) assert(!existsSync(cli.watch.leak));
-    const parsed = JSON.parse(output.stdout);
-    assert(parsed?.command === "eden " + command && parsed.target === "aws" && parsed.environment === environment &&
-      parsed.name === name && typeof parsed.ok === "boolean" && Array.isArray(parsed.checks) && Array.isArray(parsed.warnings) &&
-      output.exit === (parsed.ok ? 0 : 1));
-    if (!parsed.ok) providerFailure = providerCode(parsed);
-    if (!parsed.ok && command !== "preflight") {
-      const evidence = await preserveEvidence(runId, command, parsed, output, project, needles).catch((error) => {
-        process.stderr.write(`Eden ${command} failed (${providerFailure ?? parsed.error?.code}); evidence could not be kept: ${error.message}\n`);
+    // Evidence first: a failed command whose output carries a secret is exactly the run to explain, so the
+    // redacted copy and the provider code are kept before the secret and shape checks refuse the output.
+    const stdout = typeof output.stdout === "string" ? output.stdout : "";
+    const stderr = typeof output.stderr === "string" ? output.stderr : "";
+    const parsed = (() => { try { return JSON.parse(stdout); } catch { return undefined; } })();
+    if (parsed?.ok === false) providerFailure = providerCode(parsed);
+    if (command !== "preflight" && output.exit !== 0) {
+      const evidence = await preserveEvidence(runId, command, parsed, { stdout, stderr }, project, needles).catch((error) => {
+        process.stderr.write(redact(`Eden ${command} failed (${providerFailure ?? "UNREADABLE_RESULT"}); evidence could not be kept: ${error.message}\n`, needles));
         return undefined;
       });
       if (evidence !== undefined) {
         (summary.evidence ??= []).push({ command, path: evidence });
-        process.stderr.write(`Eden ${command} failed (${providerFailure ?? parsed.error?.code}); evidence kept at ${evidence}\n`);
+        process.stderr.write(redact(`Eden ${command} failed (${providerFailure ?? "UNREADABLE_RESULT"}); evidence kept at ${evidence}\n`, needles));
       }
     }
-    if (command === "deploy") providerAmbiguous = !parsed.ok &&
+    assertNoSecrets(stdout + stderr, needles, "Eden invocation output");
+    if (cli.watch) assert(!existsSync(cli.watch.leak));
+    assert(parsed?.command === "eden " + command && parsed.target === "aws" && parsed.environment === environment &&
+      parsed.name === name && typeof parsed.ok === "boolean" && Array.isArray(parsed.checks) && Array.isArray(parsed.warnings) &&
+      output.exit === (parsed.ok ? 0 : 1));
+    if (command === "deploy") providerAmbiguous = parsed.ok === false &&
       ["DEPLOY_INDETERMINATE", "CLEANUP_UNVERIFIED", "EVE_AWS_OWNERSHIP_UNPROVEN", "EVE_AWS_DRIFT", "EVE_DEPLOY_BUSY", "UNRECOGNIZED_RESULT"]
         .some((code) => code === providerFailure || parsed.error?.diagnostics?.some((item) => item.code === code));
     return parsed;
