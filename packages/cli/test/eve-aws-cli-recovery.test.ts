@@ -1,13 +1,17 @@
 import { mkdir, readFile, readlink, symlink, unlink, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { createServer } from "node:https";
+import { type AddressInfo, type LookupFunction, Socket, type TcpSocketConnectOpts } from "node:net";
 import { dirname, join } from "node:path";
+import tls from "node:tls";
 import { CloudFormationClient, CreateStackCommand, DeleteStackCommand, UpdateStackCommand } from "@aws-sdk/client-cloudformation";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
 import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
 import { type AwsDeployment, awsResourceNames } from "../src/eve-aws-contract.js";
 import { renderAwsTargetGrants } from "../src/eve-aws-iam.js";
 import { createAwsApi } from "../src/eve-aws-sdk.js";
-import { canary, dbUrl, fakeProvider, fixture, jsonOutcome, phases, transaction, transactionConfig, type Transaction, unexpected } from "./fixtures/aws-cli.js";
+import { canary, dbUrl, fakeProvider, fixture, jsonOutcome, phases, selfSigned, transaction, transactionConfig, type Transaction, unexpected } from "./fixtures/aws-cli.js";
 
 async function cloudFormationFailure(action: string, code: string, statusCode: number, header = true): Promise<never> {
   const requestId = "44663311-abcd-4d3a-90a9-aaaaaaaaaaaa";
@@ -723,6 +727,185 @@ test.each(["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", 
     }
   },
 );
+
+const stsHost = "sts.us-east-1.amazonaws.com";
+const stsIdentity = `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult>` +
+  `<Arn>arn:aws:iam::${transactionConfig.account}:user/fixture</Arn><UserId>AIDACKCEVSQ6C2EXAMPLE</UserId>` +
+  `<Account>${transactionConfig.account}</Account></GetCallerIdentityResult><ResponseMetadata><RequestId>11111111-2222-3333-4444-555555555555</RequestId></ResponseMetadata></GetCallerIdentityResponse>`;
+const stsRefusal = (code: string, message: string) => `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>${code}</Code>` +
+  `<Message>${message}</Message></Error><RequestId>11111111-2222-3333-4444-555555555555</RequestId></ErrorResponse>`;
+const secretKey = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) await cleanup();
+});
+
+/** Serves the real STS hostname over TLS from loopback; the first `failLookups` connections fail their name lookup. */
+async function stsEndpoint() {
+  const replies: { readonly status: number; readonly body: string }[] = [];
+  const requests: string[] = [];
+  const sockets = new Set<Socket>();
+  const trusted = selfSigned(stsHost, 3);
+  const server = createServer(trusted, (request, response) => {
+    let form = "";
+    request.on("data", (chunk) => { form += chunk; });
+    request.on("end", () => {
+      requests.push(form);
+      const reply = replies[Math.min(requests.length, replies.length) - 1];
+      response.writeHead(reply.status, { "Content-Type": "text/xml" }).end(reply.body);
+    });
+  });
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  const listening = once(server, "listening");
+  server.listen(0, "127.0.0.1");
+  await listening;
+  const { port } = server.address() as AddressInfo;
+  const { setDefaultCACertificates } = tls as typeof tls & { setDefaultCACertificates(certificates: string[]): void };
+  const originalCAs = tls.getCACertificates();
+  setDefaultCACertificates([trusted.cert]);
+  const connect = Socket.prototype.connect;
+  let failedLookups = 0;
+  let attempts = 0;
+  let connections = 0;
+  const route = vi.spyOn(Socket.prototype, "connect").mockImplementation(function (this: Socket, ...args: unknown[]) {
+    const options = (Array.isArray(args[0]) ? args[0][0] : args[0]) as TcpSocketConnectOpts | undefined;
+    if (options?.host !== stsHost || options.port !== 443) throw new Error("Expected the STS destination.");
+    attempts++;
+    if (failedLookups > 0) {
+      failedLookups--;
+      options.lookup = ((_hostname, _options, done) => {
+        process.nextTick(() => done(Object.assign(new Error(`getaddrinfo ENOTFOUND ${stsHost}`),
+          { code: "ENOTFOUND", errno: -3008, syscall: "getaddrinfo", hostname: stsHost })));
+      }) as LookupFunction;
+      return Reflect.apply(connect, this, args);
+    }
+    connections++;
+    options.host = "127.0.0.1";
+    options.port = port;
+    return Reflect.apply(connect, this, args);
+  });
+  cleanups.push(async () => {
+    route.mockRestore();
+    setDefaultCACertificates(originalCAs);
+    for (const socket of sockets) socket.destroy();
+    await server[Symbol.asyncDispose]();
+  });
+  return { replies, requests, failLookups: (count: number) => { failedLookups = count; }, attempts: () => attempts, connections: () => connections };
+}
+
+async function withStaticKeys<T>(run: () => Promise<T>): Promise<T> {
+  vi.stubEnv("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE");
+  vi.stubEnv("AWS_SECRET_ACCESS_KEY", secretKey);
+  try {
+    return await run();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}
+
+function stsProvider(config = transactionConfig) {
+  const { checkAccess } = fakeProvider()();
+  return fakeProvider({ async checkAccess(request, options, input) {
+    await createAwsApi(config).assertScope();
+    return checkAccess(request, options, input);
+  } });
+}
+
+test("verifies the AWS scope over one STS connection instead of a new client for every check", async () => {
+  const sts = await stsEndpoint();
+  sts.replies.push({ status: 200, body: stsIdentity });
+  await withStaticKeys(async () => {
+    const api = createAwsApi(transactionConfig);
+    await api.assertScope();
+    await api.assertScope();
+    await api.assertScope();
+  });
+  expect(sts.requests).toEqual(Array.from({ length: 3 }, () => "Action=GetCallerIdentity&Version=2011-06-15"));
+  expect(sts.attempts()).toBe(1);
+  expect(sts.connections()).toBe(1);
+});
+
+test.each([["name lookup", 1, 200], ["throttling", 0, 400]] as const)(
+  "preflight passes when STS fails once with a transient %s", async (_kind, lookups, status) => {
+    const sts = await stsEndpoint();
+    sts.replies.push(...(status === 400 ? [{ status, body: stsRefusal("Throttling", "Rate exceeded") }] : []), { status: 200, body: stsIdentity });
+    sts.failLookups(lookups);
+    const { settings } = await fixture();
+    const outcome = await withStaticKeys(() => jsonOutcome(["preflight", ...Object.values(settings)], stsProvider()));
+    expect(outcome.code, outcome.serialized).toBe(0);
+    expect(outcome.result).toMatchObject({ ok: true });
+    expect(sts.requests).toHaveLength(status === 400 ? 2 : 1);
+  },
+);
+
+test("preflight keeps the STS cause and stops after bounded retries when STS stays unreachable", async () => {
+  const sts = await stsEndpoint();
+  sts.replies.push({ status: 200, body: stsIdentity });
+  sts.failLookups(99);
+  const { settings } = await fixture();
+  const started = Date.now();
+  const outcome = await withStaticKeys(() => jsonOutcome(["preflight", ...Object.values(settings)], stsProvider()));
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_ACCESS_FAILED",
+    message: "STS could not be reached to verify the selected AWS credentials: Error ENOTFOUND: getaddrinfo ENOTFOUND sts.us-east-1.amazonaws.com",
+    remediation: "Check that this host can reach AWS STS for the selected region over HTTPS and that AWS STS is available, then rerun preflight.",
+    diagnostics: [{ code: "AWS-STS-UNREACHABLE", source: "aws", message: "Error ENOTFOUND: getaddrinfo ENOTFOUND sts.us-east-1.amazonaws.com" }],
+  } });
+  expect(sts.attempts()).toBe(3);
+  expect(sts.requests).toEqual([]);
+  expect(Date.now() - started).toBeLessThan(10_000);
+  expect(outcome.serialized).not.toContain(secretKey);
+});
+
+test.each([
+  ["ExpiredToken", "The security token included in the request is expired", "The security [redacted] in the request is expired"],
+  ["InvalidClientTokenId", "session QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo= rejected", "session [redacted]= rejected"],
+] as const)("preflight fails at once when STS rejects the selected credentials with %s", async (code, message, shown) => {
+  const sts = await stsEndpoint();
+  sts.replies.push({ status: 400, body: stsRefusal(code, message) }, { status: 200, body: stsIdentity });
+  const { settings } = await fixture();
+  const outcome = await withStaticKeys(() => jsonOutcome(["preflight", ...Object.values(settings)], stsProvider()));
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_ACCESS_FAILED",
+    message: `STS rejected the selected AWS credentials: ${code} HTTP 400: ${shown}`,
+    remediation: "Refresh the selected AWS credentials and allow sts:GetCallerIdentity for the principal, then rerun preflight.",
+    diagnostics: [{ code: "AWS-CREDENTIALS-REJECTED", source: "aws", message: `${code} HTTP 400: ${shown}` }],
+  } });
+  expect(sts.attempts()).toBe(1);
+  expect(sts.requests).toHaveLength(1);
+  expect(outcome.serialized).not.toContain("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo");
+  expect(outcome.serialized).not.toContain(secretKey);
+});
+
+test("preflight names the credential provider when the selected profile has no credentials", async () => {
+  const { root, settings } = await fixture();
+  const file = join(root, "absent-credentials.ini");
+  await writeFile(file, "");
+  vi.stubEnv("AWS_CONFIG_FILE", file);
+  vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", file);
+  try {
+    const provider = fakeProvider({ async checkAccess() {
+      await createAwsApi({ ...transactionConfig, profile: "absent" }).assertScope();
+      return unexpected();
+    } });
+    const outcome = await jsonOutcome(["preflight", ...Object.values(settings)], provider);
+    expect(outcome.code).toBe(1);
+    expect(outcome.result).toMatchObject({ ok: false, error: {
+      code: "EVE_AWS_ACCESS_FAILED", message: "The selected AWS credentials are unavailable.",
+      remediation: "Restore the selected AWS credentials, then rerun preflight.",
+      diagnostics: [{ code: "AWS-CREDENTIALS-UNAVAILABLE", source: "aws",
+        message: "CredentialsProviderError: Could not resolve credentials using profile: [absent] in configuration/credentials file(s)." }],
+    } });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 test("refuses to switch between database paths that node-postgres interprets differently", async () => {
   const txn = await transaction();

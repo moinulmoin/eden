@@ -9,9 +9,10 @@ import * as efs from "@aws-sdk/client-efs";
 import * as elb from "@aws-sdk/client-elastic-load-balancing-v2";
 import * as iam from "@aws-sdk/client-iam";
 import * as secrets from "@aws-sdk/client-secrets-manager";
-import { GetCallerIdentityCommand, STSClient } from "@aws-sdk/client-sts";
+import { GetCallerIdentityCommand, type GetCallerIdentityCommandOutput, STSClient } from "@aws-sdk/client-sts";
 import { fromIni } from "@aws-sdk/credential-provider-ini";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { type AwsApi, type AwsData, AwsRequestFailure, object } from "./eve-aws-api.js";
 import { awsPartition, type AwsConfig } from "./eve-aws-config.js";
@@ -71,39 +72,84 @@ export function createAwsApi(config: AwsConfig): AwsApi {
   const provider = config.profile === undefined
     ? defaultProvider({ clientConfig })
     : fromIni({ profile: config.profile, clientConfig });
+  // One client per credentials object: a client per verification resolved DNS and shook TLS again on every
+  // forced check, and one failed lookup after a burst of connections ended a live deploy.
+  let sts: STSClient | undefined;
+  let stsCredentials: Credentials | undefined;
+  const transportKinds = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_SOCKET", "TimeoutError"]);
+  const parts = (error: unknown) => {
+    const data = object(error) as Record<string, unknown> | undefined;
+    const meta = object(data?.$metadata) as Record<string, unknown> | undefined;
+    return {
+      name: typeof data?.name === "string" ? data.name : "Error",
+      code: typeof data?.code === "string" ? data.code : "",
+      status: typeof meta?.httpStatusCode === "number" ? meta.httpStatusCode : undefined,
+      message: String(data?.message ?? ""),
+    };
+  };
+  const transient = (error: unknown): boolean => {
+    const { name, code, status, message } = parts(error);
+    return transportKinds.has(code) || transportKinds.has(name) || status === 429 || (status ?? 0) >= 500 ||
+      /throttl|slowdown|requestlimitexceeded/iu.test(`${name} ${message}`);
+  };
+  const describe = (error: unknown): string => {
+    const { name, code, status, message } = parts(error);
+    const text = message.replace(/\b[A-Za-z0-9+/=]{20,}\b/gu, (token: string) => /[A-Z0-9]/u.test(token) ? "[redacted]" : token).slice(0, 200);
+    return `${name}${code ? ` ${code}` : ""}${status === undefined ? "" : ` HTTP ${status}`}: ${text}`;
+  };
+  const accessFailure = (message: string, diagnostic: string, kind: string, remediation: string) => new EveCliError({
+    code: "EVE_AWS_ACCESS_FAILED", source: "aws", message, remediation, diagnostics: [{ code: diagnostic, message: kind, source: "aws" }],
+  });
   let credentials: Credentials | undefined;
   let verified: Credentials | undefined;
   let verification: Promise<void> | undefined;
   let principal: string | undefined;
   const pin = async (force = false): Promise<Credentials> => {
     if (credentials === undefined || credentials.expiration !== undefined && credentials.expiration.getTime() - Date.now() < 60_000) {
-      credentials = await provider().catch(() => {
-        throw awsFailure("EVE_AWS_ACCESS_FAILED", "The selected AWS credentials are unavailable.");
+      credentials = await provider().catch((error: unknown) => {
+        const kind = describe(error);
+        throw accessFailure("The selected AWS credentials are unavailable.", "AWS-CREDENTIALS-UNAVAILABLE", kind,
+          "Restore the selected AWS credentials, then rerun preflight.");
       });
     }
     const selected = credentials;
     if (force || selected !== verified) {
       if (verification === undefined) {
         verification = (async () => {
-          const sts = new STSClient({ ...clientConfig, credentials: selected });
-          try {
-            const identity = await sts.send(new GetCallerIdentityCommand({}), { abortSignal: AbortSignal.timeout(20_000) }).catch(() => {
-              throw awsFailure("EVE_AWS_ACCESS_FAILED", "STS did not verify the selected AWS credentials.");
-            });
-            const arn = identity.Arn ?? "";
-            const start = `arn:${awsPartition(config.region)}:`;
-            const parts = arn.split(":");
-            const nextPrincipal = identity.UserId?.split(":")[0];
-            if (identity.Account !== config.account || !arn.startsWith(start) ||
-                (parts[2] !== "iam" && parts[2] !== "sts") || parts[4] !== config.account ||
-                !nextPrincipal || (principal !== undefined && principal !== nextPrincipal)) {
-              throw awsFailure("EVE_AWS_SCOPE_MISMATCH", "STS did not prove the pinned AWS account and principal.");
-            }
-            principal = nextPrincipal;
-            verified = selected;
-          } finally {
-            sts.destroy();
+          if (sts === undefined || stsCredentials !== selected) {
+            sts?.destroy();
+            stsCredentials = selected;
+            sts = new STSClient({ ...clientConfig, credentials: selected });
           }
+          let identity: GetCallerIdentityCommandOutput | undefined;
+          for (let attempt = 0; identity === undefined; attempt++) {
+            if (attempt !== 0) await sleep(250);
+            try {
+              identity = await sts.send(new GetCallerIdentityCommand({}), { abortSignal: AbortSignal.timeout(20_000) });
+            } catch (error: unknown) {
+              const kind = describe(error);
+              if (!transient(error) || attempt >= 2) {
+                const credential = /ExpiredToken|InvalidClientTokenId|InvalidAccessKeyId|SignatureDoesNotMatch|RequestExpired|AccessDenied/u.test(kind);
+                const cause = credential
+                  ? { code: "AWS-CREDENTIALS-REJECTED", message: `STS rejected the selected AWS credentials: ${kind}`,
+                    remediation: "Refresh the selected AWS credentials and allow sts:GetCallerIdentity for the principal, then rerun preflight." }
+                  : { code: "AWS-STS-UNREACHABLE", message: `STS could not be reached to verify the selected AWS credentials: ${kind}`,
+                    remediation: "Check that this host can reach AWS STS for the selected region over HTTPS and that AWS STS is available, then rerun preflight." };
+                throw accessFailure(cause.message, cause.code, kind, cause.remediation);
+              }
+            }
+          }
+          const arn = identity.Arn ?? "";
+          const start = `arn:${awsPartition(config.region)}:`;
+          const fields = arn.split(":");
+          const nextPrincipal = identity.UserId?.split(":")[0];
+          if (identity.Account !== config.account || !arn.startsWith(start) ||
+              (fields[2] !== "iam" && fields[2] !== "sts") || fields[4] !== config.account ||
+              !nextPrincipal || (principal !== undefined && principal !== nextPrincipal)) {
+            throw awsFailure("EVE_AWS_SCOPE_MISMATCH", "STS did not prove the pinned AWS account and principal.");
+          }
+          principal = nextPrincipal;
+          verified = selected;
         })().finally(() => { verification = undefined; });
       }
       await verification;

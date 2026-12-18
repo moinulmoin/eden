@@ -1,3 +1,4 @@
+import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -26,6 +27,35 @@ vi.mock("../../src/eve-candidate.js", async (original) => ({
 
 export const prepareAwsRuntime = prepareRuntime;
 export const transactionConfig = defaultTransactionConfig;
+
+export function der(tag: number, ...fields: Uint8Array[]): Buffer {
+  const body = Buffer.concat(fields);
+  const { length } = body;
+  const size = length < 128 ? [length] : length < 256 ? [0x81, length] : [0x82, length >> 8, length & 0xff];
+  return Buffer.concat([Buffer.from([tag, ...size]), body]);
+}
+
+export function selfSigned(hostname: string, serial: number) {
+  const sequence = (...fields: Uint8Array[]) => der(0x30, ...fields);
+  const oid = (hex: string) => der(0x06, Buffer.from(hex, "hex"));
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const algorithm = sequence(oid("2a8648ce3d040302"));
+  const name = sequence(der(0x31, sequence(oid("550403"), der(0x0c, Buffer.from(hostname)))));
+  const validity = sequence(der(0x17, Buffer.from("240101000000Z")), der(0x18, Buffer.from("20991231235959Z")));
+  const subjectAltName = sequence(oid("551d11"), der(0x04, sequence(der(0x82, Buffer.from(hostname)))));
+  const ca = der(0x01, Buffer.of(0xff));
+  const basicConstraints = sequence(oid("551d13"), ca, der(0x04, sequence(ca)));
+  const certificate = sequence(
+    der(0xa0, der(0x02, Buffer.of(2))), der(0x02, Buffer.of(serial)), algorithm, name, validity,
+    name, publicKey.export({ type: "spki", format: "der" }), der(0xa3, sequence(basicConstraints, subjectAltName)),
+  );
+  const signature = der(0x03, Buffer.of(0), sign("sha256", certificate, privateKey));
+  const base64 = sequence(certificate, algorithm, signature).toString("base64").replace(/.{64}(?=.)/gu, "$&\n");
+  return {
+    key: privateKey.export({ type: "pkcs8", format: "pem" }),
+    cert: `-----BEGIN CERTIFICATE-----\n${base64}\n-----END CERTIFICATE-----\n`,
+  };
+}
 
 const config = {
   account: "123456789012", region: "us-east-1",

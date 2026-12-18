@@ -447,7 +447,11 @@ the agent sleeps takes about 10–15 seconds.
   the selected account and region before rerunning preflight.
   If the read could not complete, retry the same preflight; check service
   availability and the selected credentials if it still fails. Do not
-  change the network based on an unreadable response.
+  change the network based on an unreadable response. For the diagnostic
+  `AWS-CREDENTIALS-REJECTED`, refresh the selected credentials and allow
+  `sts:GetCallerIdentity`. For `AWS-CREDENTIALS-UNAVAILABLE`, restore them.
+  For `AWS-STS-UNREACHABLE`, check that this host reaches AWS STS over
+  HTTPS. Then rerun preflight.
 - If internal AWS reports `EVE_ENV_RESERVED_VARIABLE` for a Postgres override
   such as `PGAPPNAME` or `PGSSLNEGOTIATION`, remove it from `--env-file` and
   use only `WORKFLOW_POSTGRES_URL` for the database. Remove the wrapper's
