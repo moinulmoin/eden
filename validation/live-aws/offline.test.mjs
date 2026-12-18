@@ -9,6 +9,7 @@ import test from "node:test";
 import { fileURLToPath, URL } from "node:url";
 import { promisify } from "node:util";
 import { expiryKey, harnessTags, managerKey, managerValue, runKey } from "./aws.mjs";
+import { assertCleanRecords } from "../live-docker/secrets.mjs";
 import { restart } from "./native.mjs";
 import { launchProvider, runHarness } from "./run.mjs";
 import { sweep } from "./sweep.mjs";
@@ -747,8 +748,11 @@ test("an indeterminate provider result preserves checked receipts but not runtim
       if (!preflight) {
         writesSeen.push(call.command);
         const records = join(call.project, ".eden", "eve-deploy", "providers", "aws");
-        await mkdir(records, { recursive: true });
+        await mkdir(join(records, "generations", "g1", "container"), { recursive: true });
+        await mkdir(join(records, "generations", "g1", "receipts"), { recursive: true });
         await writeFile(join(records, "intent.json"), JSON.stringify({ name }));
+        await writeFile(join(records, "generations", "g1", "receipts", "0001-foundation-response.json"), JSON.stringify({ kind: "acknowledged" }));
+        await writeFile(join(records, "generations", "g1", "container", "snapshot.txt"), "build output, not evidence");
         envFile = call.args[call.args.indexOf("--env-file") + 1];
       }
       return {
@@ -765,7 +769,7 @@ test("an indeterminate provider result preserves checked receipts but not runtim
   });
   const recovery = result.cleanup.recovery;
   if (recovery) t.after(() => rm(recovery, { recursive: true, force: true }));
-  assert.equal(result.error.providerCode, "DEPLOY_INDETERMINATE");
+  assert.equal(result.error.providerCode, "DEPLOY_INDETERMINATE", JSON.stringify({ error: result.error, steps: result.steps, evidence: result.evidence, cleanup: result.cleanup && { failures: result.cleanup.failures, remaining: result.cleanup.remaining } }));
   assert.equal(result.cleanup.ok, false);
   assert.deepEqual(result.cleanup.failures, ["provider-reconciliation"]);
   assert.deepEqual(writesSeen, ["deploy"]);
@@ -775,6 +779,97 @@ test("an indeterminate provider result preserves checked receipts but not runtim
   });
   assert(!JSON.stringify(result).includes(fixturePassword));
   await assert.rejects(stat(envFile), { code: "ENOENT" });
+  assert.equal(sim.stacks.size + sim.groups.size + sim.databases.size, 0);
+  assert.deepEqual(result.evidence.map(({ command }) => command), ["deploy"]);
+  const evidence = result.evidence[0].path;
+  if (evidence) t.after(() => rm(evidence, { recursive: true, force: true }));
+  assert.equal((await stat(evidence)).mode & 0o777, 0o700);
+  const kept = JSON.parse(await readFile(join(evidence, "eden-deploy.json"), "utf8"));
+  assert.equal(kept.error.code, "DEPLOY_INDETERMINATE");
+  assert.equal(kept.checks.length, 0);
+  const copied = join(evidence, "project", ".eden", "eve-deploy", "providers", "aws");
+  assert.deepEqual(JSON.parse(await readFile(join(copied, "intent.json"), "utf8")), { name: kept.name });
+  assert.deepEqual(JSON.parse(await readFile(join(copied, "generations", "g1", "receipts", "0001-foundation-response.json"), "utf8")), { kind: "acknowledged" });
+  await assert.rejects(stat(join(copied, "generations", "g1", "container")), { code: "ENOENT" });
+  assert.equal(await readFile(join(evidence, "eden-deploy.stderr.log"), "utf8"), "");
+});
+
+test("evidence kept for a failed provider call carries no runtime secret and names its path in the summary", async (t) => {
+  const sim = simulation();
+  let planted;
+  const result = await runHarness(scope, {
+    aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), setupCli: () => ({ env: {} }),
+    async launch(call) {
+      const name = call.args[call.args.indexOf("--name") + 1];
+      const preflight = call.command === "preflight";
+      const scopeCheck = call.args[call.args.indexOf("--aws-config") + 1].endsWith("wrong-account.json");
+      if (!preflight) {
+        const records = join(call.project, ".eden", "eve-deploy", "providers", "aws");
+        await mkdir(records, { recursive: true });
+        await writeFile(join(records, "intent.json"), `{"name":${JSON.stringify(name)},"leak":"${fixturePassword}"}`);
+        planted = call.args[call.args.indexOf("--env-file") + 1];
+      }
+      return {
+        exit: 1, stderr: "", stdout: JSON.stringify({
+          command: "eden " + call.command, ok: false, target: "aws", environment: "preview", name,
+          checks: preflight ? [{ id: scopeCheck ? "AWS-ACCESS" : "AWS-NETWORK", status: "failed" }] : [], warnings: [], candidate: null,
+          error: { code: preflight ? (scopeCheck ? "EVE_AWS_SCOPE_MISMATCH" : "EVE_AWS_POSTGRES_UNAVAILABLE") : "EVE_AWS_OWNERSHIP_UNPROVEN",
+            message: preflight ? "" : "The stack outputs do not match its independently proved native membership.", remediation: "Inspect the kept evidence." },
+        }),
+      };
+    },
+  });
+  if (result.cleanup.recovery) t.after(() => rm(result.cleanup.recovery, { recursive: true, force: true }));
+  for (const { path } of result.evidence ?? []) t.after(() => rm(path, { recursive: true, force: true }));
+  assert.equal(result.error.providerCode, "EVE_AWS_OWNERSHIP_UNPROVEN");
+  const evidence = result.evidence[0].path;
+  const kept = JSON.parse(await readFile(join(evidence, "eden-deploy.json"), "utf8"));
+  assert.equal(kept.error.code, "EVE_AWS_OWNERSHIP_UNPROVEN");
+  assert.equal(kept.error.message, "The stack outputs do not match its independently proved native membership.");
+  assert.equal(kept.checks.length, 0);
+  const copied = await readFile(join(evidence, "project", ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8");
+  assert(copied.includes("<redacted>") && !copied.includes(fixturePassword));
+  await assertCleanRecords(evidence, [fixturePassword]);
+  assert(!JSON.stringify(result).includes(fixturePassword));
+  await assert.rejects(stat(planted), { code: "ENOENT" });
+  assert.equal(sim.stacks.size + sim.groups.size + sim.databases.size, 0);
+});
+
+test("a failed provider call whose output carries a secret still leaves redacted evidence and its provider code, and still fails", async (t) => {
+  const sim = simulation();
+  const result = await runHarness(scope, {
+    aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), setupCli: () => ({ env: {} }),
+    async launch(call) {
+      const name = call.args[call.args.indexOf("--name") + 1];
+      const preflight = call.command === "preflight";
+      const scopeCheck = call.args[call.args.indexOf("--aws-config") + 1].endsWith("wrong-account.json");
+      if (!preflight) {
+        const records = join(call.project, ".eden", "eve-deploy", "providers", "aws");
+        await mkdir(records, { recursive: true });
+        await writeFile(join(records, "intent.json"), JSON.stringify({ name }));
+      }
+      return {
+        exit: 1, stderr: preflight ? "" : `connection string postgresql://eden:${fixturePassword}@db:5432/eden\n`, stdout: JSON.stringify({
+          command: "eden " + call.command, ok: false, target: "aws", environment: "preview", name,
+          checks: preflight ? [{ id: scopeCheck ? "AWS-ACCESS" : "AWS-NETWORK", status: "failed" }] : [], warnings: [], candidate: null,
+          error: { code: preflight ? (scopeCheck ? "EVE_AWS_SCOPE_MISMATCH" : "EVE_AWS_POSTGRES_UNAVAILABLE") : "EVE_AWS_OWNERSHIP_UNPROVEN",
+            message: preflight ? "" : `The secret ${fixturePassword} was echoed.`, remediation: "Inspect the kept evidence." },
+        }),
+      };
+    },
+  });
+  for (const { path } of result.evidence ?? []) t.after(() => rm(path, { recursive: true, force: true }));
+  if (result.cleanup?.recovery) t.after(() => rm(result.cleanup.recovery, { recursive: true, force: true }));
+  assert.equal(result.error.code, "AWS_LIVE_DEPLOY");
+  assert.equal(result.error.providerCode, "EVE_AWS_OWNERSHIP_UNPROVEN");
+  assert.equal(result.evidence.length, 1);
+  const evidence = result.evidence[0].path;
+  const kept = await readFile(join(evidence, "eden-deploy.json"), "utf8");
+  assert(kept.includes("EVE_AWS_OWNERSHIP_UNPROVEN") && kept.includes("<redacted>") && !kept.includes(fixturePassword));
+  const err = await readFile(join(evidence, "eden-deploy.stderr.log"), "utf8");
+  assert(err.includes("<redacted>") && !err.includes(fixturePassword));
+  await assertCleanRecords(evidence, [fixturePassword]);
+  assert(!JSON.stringify(result).includes(fixturePassword));
   assert.equal(sim.stacks.size + sim.groups.size + sim.databases.size, 0);
 });
 

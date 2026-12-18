@@ -149,7 +149,15 @@ is the same code. Keep the exact IDs in `remaining`, including `potentiallyBilla
 stack members, and verify charges separately. If provider reconciliation is
 unproved, keep the local `cleanup.recovery` directory when reported. It
 contains only canary-checked AWS records and nonsecret provider config; the
-runner removes the secret files and build scratch on normal exit. The final
+runner removes the secret files and build scratch on normal exit. When an
+`eden` invocation fails, the runner also keeps an evidence directory per
+failure, listed in `evidence` (`command`, `path`) and printed to stderr:
+Eden's parsed JSON result, its stdout and stderr, and the project folder
+with the journal and receipts, without the container build tree. Every
+runtime secret is replaced with `<redacted>` in those files, and the copy is
+read back to prove it. The evidence is kept before the runner's own secret
+check refuses the output, so a failed call that echoed a secret still leaves
+a redacted explanation and its provider code, and the run still fails. The final
 sweep reports current-run leftovers without deleting them, even when they
 have expired. Use the records for manual reconciliation, not blind retries.
 The runner reports when it cannot preserve safe receipts. An interrupted last

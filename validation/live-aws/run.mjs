@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { basename, delimiter, extname, join, resolve } from "node:path";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
@@ -123,6 +123,49 @@ async function preserveReceipts(project, config, needles) {
   }
 }
 
+const redacted = "<redacted>";
+const skipExtensions = new Set([".tar", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".zip", ".gz", ".tgz", ".node"]);
+const skipDirectories = new Set(["container", "node_modules", ".output"]);
+
+function redact(text, needles) {
+  let out = text;
+  for (const needle of [...needles].sort((a, b) => b.length - a.length)) out = out.split(needle).join(redacted);
+  return out;
+}
+
+async function copyRedacted(from, to, needles) {
+  const stat = await lstat(from);
+  if (stat.isDirectory()) {
+    if (skipDirectories.has(basename(from))) return;
+    await mkdir(to, { recursive: true, mode: 0o700 });
+    for (const entry of await readdir(from)) await copyRedacted(join(from, entry), join(to, redact(entry, needles)), needles);
+    return;
+  }
+  if (stat.isSymbolicLink()) return;
+  if (skipExtensions.has(extname(from).toLowerCase()) || stat.size > 8 * 1024 * 1024) return;
+  const original = await readFile(from);
+  await writeFile(to, redact(original.toString("utf8"), needles), { mode: 0o600 });
+}
+
+// Keeps what explains a failed provider call: Eden's parsed JSON result, its stdout and stderr, and the project
+// work folder including the journal and receipts under .eden/eve-deploy, without the container build tree. Every
+// needle (runtime auth, database URL and password) is replaced in every copied text file, so the evidence
+// survives a secret where assertCleanRecords would refuse it; the copy is then read back to prove it.
+async function preserveEvidence(runId, command, result, output, project, needles) {
+  const evidence = await mkdtemp(join(tmpdir(), `eden-live-aws-evidence-${runId.slice(0, 8)}-`));
+  try {
+    await writeFile(join(evidence, `eden-${command}.json`), redact(JSON.stringify(result ?? { unparsed: true }, null, 2), needles) + "\n", { mode: 0o600 });
+    await writeFile(join(evidence, `eden-${command}.stderr.log`), redact(output.stderr ?? "", needles), { mode: 0o600 });
+    await writeFile(join(evidence, `eden-${command}.stdout.log`), redact(output.stdout ?? "", needles), { mode: 0o600 });
+    await copyRedacted(project, join(evidence, "project"), needles);
+    await assertCleanRecords(evidence, [...needles]);
+    return evidence;
+  } catch (error) {
+    await rm(evidence, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 function providerCode(result) {
   const code = result?.error?.code;
   return typeof code === "string" && /^[A-Z][A-Z_0-9]{2,79}$/u.test(code) ? code : "UNRECOGNIZED_RESULT";
@@ -230,14 +273,28 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
       providerFailure = "INTERNAL_PROVIDER_NOT_BUILT";
       throw new Error("Missing internal AWS provider entry.");
     }
-    assertNoSecrets(output.stdout + output.stderr, needles, "Eden invocation output");
+    // Evidence first: a failed command whose output carries a secret is exactly the run to explain, so the
+    // redacted copy and the provider code are kept before the secret and shape checks refuse the output.
+    const stdout = typeof output.stdout === "string" ? output.stdout : "";
+    const stderr = typeof output.stderr === "string" ? output.stderr : "";
+    const parsed = (() => { try { return JSON.parse(stdout); } catch { return undefined; } })();
+    if (parsed?.ok === false) providerFailure = providerCode(parsed);
+    if (command !== "preflight" && output.exit !== 0) {
+      const evidence = await preserveEvidence(runId, command, parsed, { stdout, stderr }, project, needles).catch((error) => {
+        process.stderr.write(redact(`Eden ${command} failed (${providerFailure ?? "UNREADABLE_RESULT"}); evidence could not be kept: ${error.message}\n`, needles));
+        return undefined;
+      });
+      if (evidence !== undefined) {
+        (summary.evidence ??= []).push({ command, path: evidence });
+        process.stderr.write(redact(`Eden ${command} failed (${providerFailure ?? "UNREADABLE_RESULT"}); evidence kept at ${evidence}\n`, needles));
+      }
+    }
+    assertNoSecrets(stdout + stderr, needles, "Eden invocation output");
     if (cli.watch) assert(!existsSync(cli.watch.leak));
-    const parsed = JSON.parse(output.stdout);
     assert(parsed?.command === "eden " + command && parsed.target === "aws" && parsed.environment === environment &&
       parsed.name === name && typeof parsed.ok === "boolean" && Array.isArray(parsed.checks) && Array.isArray(parsed.warnings) &&
       output.exit === (parsed.ok ? 0 : 1));
-    if (!parsed.ok) providerFailure = providerCode(parsed);
-    if (command === "deploy") providerAmbiguous = !parsed.ok &&
+    if (command === "deploy") providerAmbiguous = parsed.ok === false &&
       ["DEPLOY_INDETERMINATE", "CLEANUP_UNVERIFIED", "EVE_AWS_OWNERSHIP_UNPROVEN", "EVE_AWS_DRIFT", "EVE_DEPLOY_BUSY", "UNRECOGNIZED_RESULT"]
         .some((code) => code === providerFailure || parsed.error?.diagnostics?.some((item) => item.code === code));
     return parsed;
