@@ -403,6 +403,17 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   const retireDefinitions = () => {
     for (const id of Object.values(currentDefs)) definitions.get(id)!.native.status = "INACTIVE";
   };
+  const checkPolicy = (body: unknown, resources: Record<string, unknown>, moment: string) => {
+    if (typeof body !== "string") return;
+    const known = new Set(Object.keys(resources));
+    for (const statement of array(as(array(as(JSON.parse(body)).Statement)))) {
+      for (const id of [statement.Resource].flat().map(String)) {
+        if (!id.startsWith("LogicalResourceId/") || known.has(id.slice("LogicalResourceId/".length))) continue;
+        fail("ValidationError", `Error validating stack policy to be applied after ${moment}: `
+          + `Unknown logical id '${id}' in statement {} - stack policies can only be applied to logical ids referenced in the template`);
+      }
+    }
+  };
   const apply = (phase: string, input: AwsData): AwsData => {
     switch (phase) {
       case "create":
@@ -438,6 +449,8 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           if (parameter.ParameterKey === "DesiredCount") desired = Number(parameter.ParameterValue);
         }
         if (typeof input.TemplateBody === "string") template = JSON.parse(input.TemplateBody) as AwsCfnTemplate;
+        if (phase === "create") checkPolicy(input.StackPolicyBody, template!.Resources, "creation");
+        else checkPolicy(input.StackPolicyDuringUpdateBody, template!.Resources, "update");
         if (phase === "candidate") {
           retireDefinitions();
           revision++;
@@ -458,6 +471,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           settleAt = time + control.drainDelay;
           stopped();
         }
+        if (phase !== "create" && typeof input.StackPolicyDuringUpdateBody === "string") policy = input.StackPolicyDuringUpdateBody;
         infra = infrastructure(currentServiceTask !== undefined);
         enter(phase === "create" ? "CREATE_COMPLETE" : "UPDATE_COMPLETE", input);
         return { StackId: infra.stack.id };

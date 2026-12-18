@@ -106,6 +106,7 @@ export function awsStackOperation(remote: AwsRemote, input: AwsStackInput, journ
       send: (token) => api.write(create ? "CreateStack" : "UpdateStack", {
         StackName: identifier, ClientRequestToken: token, DisableRollback: true, Parameters: change.parameters, ...template,
         ...(input.config.cfnRoleArn === undefined ? {} : { RoleARN: input.config.cfnRoleArn }),
+        ...("stackPolicy" in change ? { StackPolicyDuringUpdateBody: JSON.stringify(change.stackPolicy) } : {}),
         ...(create ? { Tags: change.tags, StackPolicyBody: JSON.stringify(change.stackPolicy) } : {}),
         Capabilities: ["CAPABILITY_NAMED_IAM"],
       }),

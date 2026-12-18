@@ -115,6 +115,14 @@ test("renders stable, retained infrastructure and registers the candidate at zer
   const first = renderAwsStackPhase(input, { phase: "foundation", nonce });
   const candidate = renderAwsStackPhase(input, { phase: "candidate", candidate: release });
   if (first.phase !== "foundation" || candidate.phase !== "candidate") throw new Error("Unexpected AWS stack phase");
+  for (const change of [first, candidate]) {
+    const protectedIds = (change.stackPolicy.Statement as { Resource: string | string[] }[])
+      .flatMap((statement) => statement.Resource).filter((id): id is string => id.startsWith("LogicalResourceId/"))
+      .map((id) => id.slice("LogicalResourceId/".length)).sort();
+    expect(protectedIds, `${change.phase} stack policy names only its own template's logical ids`).toEqual(Object.keys(change.template.Resources).sort());
+  }
+  expect(first.stackPolicy.Statement[1].Resource).not.toContain("LogicalResourceId/Service");
+  expect(candidate.stackPolicy.Statement[1].Resource).toContain("LogicalResourceId/Service");
   expect(first).toMatchSnapshot("foundation");
   const { Service, ServiceDefinition, ConnectivityDefinition, MigrationDefinition, ...base } = candidate.template.Resources;
   for (const definition of [ServiceDefinition, MigrationDefinition]) {
@@ -126,6 +134,7 @@ test("renders stable, retained infrastructure and registers the candidate at zer
   expect({
     parameters: candidate.parameters, disableRollback: candidate.disableRollback, mappings: candidate.template.Mappings,
     Service, ServiceDefinition, ConnectivityDefinition, MigrationDefinition, outputs: candidate.template.Outputs,
+    stackPolicy: candidate.stackPolicy,
   }).toMatchSnapshot("candidate");
   expect(first.template.Resources.FileSystem).toMatchObject({ DeletionPolicy: "Retain", UpdateReplacePolicy: "Retain" });
   expect(first.template.Resources.LogGroup).toMatchObject({
