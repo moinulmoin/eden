@@ -53,7 +53,11 @@ run's explicit allowlist, not auto-detected values. Replace every example ID:
   region. Eden doesn't own the VPC, subnets, certificate, or DNS. Probes connect
   to the ALB DNS name with the configured hostname as TLS SNI and HTTP Host, so
   a routing CNAME isn't needed and the harness never writes DNS.
-- The deploy profile needs only the approved provider grants. The fixture
+- The deploy profile needs only the approved provider grants. The harness
+  itself adds two ECR permissions to that profile for the image pull, and a
+  deploy alone needs neither: `ecr:GetAuthorizationToken` for the registry
+  login and `ecr:GetDownloadUrlForLayer` for the layer download (Eden uploads
+  layers through the registry API instead). Keep them harness-only. The fixture
   profile needs exact stack, RDS, SG, and log-group provisioning/deletion;
   scoped native inventory and exact reads for the provider proof; and
   `ecs:StopTask` for the one confirmed serving task. Only the fixture profile

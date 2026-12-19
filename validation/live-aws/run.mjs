@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, statfs, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, extname, join, resolve } from "node:path";
 import process from "node:process";
@@ -16,7 +16,7 @@ import {
   assertLookalikes, createLookalike, fixtureCa, readDatabase, removeDatabase, removeLookalike,
   startDatabase, writeRuntimeFiles,
 } from "./fixture.mjs";
-import { capture, definition, localImage, manifestDigest, proveDestroyed, pullPushedImage, restart, taskInventory } from "./native.mjs";
+import { capture, definition, localImage, manifestDigest, proveDestroyed, pullPushedImage, restart, taskInventory, withSecondary } from "./native.mjs";
 import * as probes from "./probes.mjs";
 import { deleteOrphan, sweep } from "./sweep.mjs";
 
@@ -94,11 +94,13 @@ async function localCli(scratch, needles) {
   const docker = engine(env);
   const bin = join(scratch, "bin");
   const contexts = JSON.parse(await docker.docker(["context", "inspect"]));
-  assert(contexts.length === 1 && /^unix:\/\//u.test(contexts[0]?.Endpoints?.docker?.Host ?? ""));
+  const endpoint = contexts[0]?.Endpoints?.docker?.Host;
+  assert(contexts.length === 1 && typeof endpoint === "string" && /^unix:\/\//u.test(endpoint));
   await mkdir(bin, { mode: 0o700 });
   const watch = watchDockerArgv(bin, docker.executable, needles, env.DOCKER_CONFIG);
   return {
-    env: { ...env, PATH: bin + delimiter + env.PATH }, docker, watch,
+    env: { ...env, PATH: bin + delimiter + env.PATH }, docker, watch, endpoint,
+    free: async (dir) => { const disk = await statfs(dir); return disk.bavail * disk.bsize; },
     scanImage: (id) => assertCleanImage(docker, id, watch.needles, env),
   };
 }
@@ -405,7 +407,11 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
     } catch (cause) {
       refused = cause;
     }
-    await pulled.remove();
+    try {
+      await pulled.remove();
+    } catch (cause) {
+      refused = refused === undefined ? cause : withSecondary(refused, cause);
+    }
     if (refused) throw refused;
     await scanLogs(aws, context.log, needles);
   }

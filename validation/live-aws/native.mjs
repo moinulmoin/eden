@@ -1,7 +1,7 @@
 /* global Buffer */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, rm, statfs } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { arnSuffix, isAwsError, pages, pinScope, refersTo, sameTags, tagsOf, until } from "./aws.mjs";
 import { stackOutputs } from "./fixture.mjs";
@@ -161,14 +161,14 @@ export async function localImage(aws, context) {
 }
 
 // Eden removes the built image once the push is proved, so the image the secrets step inspects and scans is the pushed
-// one: pulled back from the repository by digest under the deploy identity, its registry credential kept only in a
-// private Docker config inside scratch, and removed again after the scan.
+// one: pulled back from the repository by digest under the deploy identity, through the validated engine endpoint, its
+// registry credential kept only in a private Docker config inside scratch, and removed again after the scan.
 export async function pullPushedImage(deployAws, scope, cli, scratch, context, imageId) {
   await pinScope(deployAws, scope);
+  assert(typeof cli.endpoint === "string" && /^unix:\/\//u.test(cli.endpoint), "The engine endpoint was not validated.");
   const registry = `${scope.account}.dkr.ecr.${scope.region}.amazonaws.com`;
   const reference = `${registry}/${context.repository}@${context.d.imageDigest}`;
-  const disk = await statfs(scratch);
-  assert(disk.bavail * disk.bsize >= 8 * 1024 ** 3, "The scratch volume has less than 8 GiB free before the image pull.");
+  assert(await cli.free(scratch) >= 8 * 1024 ** 3, "The scratch volume has less than 8 GiB free before the image pull.");
   const { authorizationData } = await deployAws.call("ecr", "getAuthorizationToken", {});
   const [user, password] = Buffer.from(authorizationData?.[0]?.authorizationToken ?? "", "base64").toString("utf8").split(":");
   assert(authorizationData?.length === 1 && authorizationData[0].proxyEndpoint === "https://" + registry &&
@@ -176,12 +176,20 @@ export async function pullPushedImage(deployAws, scope, cli, scratch, context, i
   const config = join(scratch, "pull-config");
   await mkdir(config, { mode: 0o700 });
   const env = { ...cli.env, DOCKER_CONFIG: config };
+  const docker = (args, options) => cli.docker.docker(["--host", cli.endpoint, ...args], { env, ...options });
+  let failure;
   try {
-    await cli.docker.docker(["login", "--username", "AWS", "--password-stdin", registry], { env, input: password });
-    await cli.docker.docker(["pull", reference], { env, timeout: 20 * 60_000 });
-  } finally {
-    await rm(config, { recursive: true, force: true });
+    await docker(["login", "--username", "AWS", "--password-stdin", registry], { input: password });
+    await docker(["pull", reference], { timeout: 20 * 60_000 });
+  } catch (cause) {
+    failure = cause;
   }
+  try {
+    await rm(config, { recursive: true, force: true });
+  } catch (cause) {
+    failure = failure === undefined ? cause : withSecondary(failure, cause);
+  }
+  if (failure) throw failure;
   return {
     reference,
     async remove() {
@@ -189,6 +197,11 @@ export async function pullPushedImage(deployAws, scope, cli, scratch, context, i
       assert(!(await cli.docker.list("image")).has(imageId), "The pulled image is still on the engine.");
     },
   };
+}
+
+// The first failure stays the primary one; a second that happened while cleaning up after it is kept in its message.
+export function withSecondary(primary, secondary) {
+  return Object.assign(new Error(`${primary.message} Also: ${secondary.message}`, { cause: primary }), { name: primary.name });
 }
 
 function exactMissing(result, field, value) {

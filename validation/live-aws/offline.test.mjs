@@ -992,7 +992,7 @@ test("without the provider the harness reaches deploy, fails with its stable cod
   ]);
 });
 
-for (const scenario of ["definition", "override", "image", "failed admission", "unproved absence"]) {
+for (const scenario of ["definition", "override", "image", "failed admission", "unproved absence", "disk", "removal"]) {
   test(`teardown after a simulated deploy: ${scenario}`, async (t) => {
     const repository = "disposable";
     const cluster = ecsArn("cluster/disposable");
@@ -1023,12 +1023,14 @@ for (const scenario of ["definition", "override", "image", "failed admission", "
     const reference = `${registry}/${repository}@${imageDigest}`;
     const unproved = scenario === "unproved absence";
     const safeEnvironment = scenario === "failed admission" || unproved;
-    const commands = [], inspected = [], scanned = [], pulled = [], removed = [];
+    const refusal = scenario === "disk" ? "disk" : scenario === "removal" ? "removal" : undefined;
+    const commands = [], inspected = [], scanned = [], pulled = [], removed = [], capacity = [];
     let stackId, taskTags, fixtureId, scratch, watch, stopped = false;
     const sim = simulation({
       intercept({ operation, input }) {
         switch (operation) {
         case "getAuthorizationToken":
+          assert(scenario !== "disk", "No login is requested without the disk floor.");
           assert.deepEqual(input, {});
           return { authorizationData: [{ proxyEndpoint: "https://" + registry,
             authorizationToken: Buffer.from("AWS:" + registryToken).toString("base64") }] };
@@ -1159,14 +1161,20 @@ for (const scenario of ["definition", "override", "image", "failed admission", "
         await writeFile(watch.needles, "synthetic\n", { mode: 0o600 });
         await writeFile(watch.seen, "");
         return {
-          env: {}, watch, scanImage: (id) => scanned.push(id),
+          env: {}, watch, endpoint: "unix:///private/var/run/docker.sock", scanImage: (id) => scanned.push(id),
+          free: async (dir) => { capacity.push(dir); return refusal === "disk" ? 1024 ** 3 : 16 * 1024 ** 3; },
           docker: {
             inspect(kind, id) {
               inspected.push({ kind, id });
               return { Id: imageId, RepoDigests: [reference],
-                Config: { Env: scenario === "image" ? ["NODE_OPTIONS=--trace-warnings"] : ["NODE_ENV=production"] } };
+                Config: { Env: ["image", "removal"].includes(scenario) ? ["NODE_OPTIONS=--trace-warnings"] : ["NODE_ENV=production"] } };
             },
             async docker(args, options) {
+              if (args[0] === "--host") {
+                // The validated endpoint travels with the private config, so the pull reaches the same engine as inspect and removal.
+                assert.equal(args[1], "unix:///private/var/run/docker.sock");
+                args = args.slice(2);
+              }
               if (args[0] === "login") {
                 assert.deepEqual(args, ["login", "--username", "AWS", "--password-stdin", registry]);
                 assert.equal(options.input, registryToken);
@@ -1181,6 +1189,8 @@ for (const scenario of ["definition", "override", "image", "failed admission", "
               }
               assert.deepEqual(args, ["image", "rm", "--no-prune", imageId]);
               assert.deepEqual(pulled, [reference]);
+              assert(!args.includes("--host"), "Removal keeps the user's engine configuration.");
+              if (refusal === "removal") throw new Error("simulated removal failure");
               removed.push(imageId);
               return "Untagged: " + reference;
             },
@@ -1282,10 +1292,18 @@ for (const scenario of ["definition", "override", "image", "failed admission", "
     assert.equal(result.error.code, safeEnvironment ? "AWS_LIVE_SESSION" : "AWS_LIVE_SECRETS");
     assert.deepEqual(result.deployments.map((deployment) => deployment.stackId), [stackId]);
     assert.deepEqual(commands, ["preflight", "preflight", "deploy", "destroy", "destroy"]);
-    assert.deepEqual(inspected, scenario === "image" || safeEnvironment ? [{ kind: "image", id: imageId }] : []);
+    assert.deepEqual(inspected, ["image", "removal"].includes(scenario) || safeEnvironment ? [{ kind: "image", id: imageId }] : []);
     assert.deepEqual(scanned, safeEnvironment ? [imageId] : []);
-    assert.deepEqual(pulled, scenario === "image" || safeEnvironment ? [reference] : []);
-    assert.deepEqual(removed, pulled.length ? [imageId] : []);
+    const pullExpected = ["image", "removal", "failed admission", "unproved absence"].includes(scenario);
+    assert.deepEqual(pulled, pullExpected ? [reference] : []);
+    assert.deepEqual(removed, pullExpected && refusal !== "removal" ? [imageId] : []);
+    assert.deepEqual(capacity, pullExpected || refusal === "disk" ? [scratch] : []);
+    if (refusal !== undefined) {
+      const causes = await readFile(join(result.evidence.find(({ command }) => command === "harness").path, "step-causes.log"), "utf8");
+      assert.match(causes, refusal === "disk"
+        ? /^\S+ SECRETS AssertionError: The scratch volume has less than 8 GiB free before the image pull\.$/mu
+        : /^\S+ SECRETS AssertionError: [\s\S]*Also: simulated removal failure$/mu);
+    }
     assert.deepEqual(result.destroyResults, [
       { command: "destroy", status: "destroyed", ok: true, retained: [filesystem, log] },
       { command: "destroy-rerun", status: "absent", ok: true, retained: [filesystem, log] },
