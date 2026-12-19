@@ -342,3 +342,26 @@ test("a closed stderr leaves the exit code and stdout of a failed and a successf
   expect(JSON.parse(succeeded.stdout)).toMatchObject({ ok: true });
   expect(server.bodies).toHaveLength(2);
 });
+
+test("every AWS code in the troubleshooting guide is sent and stored as itself, not as other", async () => {
+  const guide = await readFile(fileURLToPath(new URL("../../../docs/troubleshooting.md", import.meta.url)), "utf8");
+  const codes = [...new Set([...guide.matchAll(/^\| `(EVE_AWS_[A-Z_]+)`/gmu)].map((match) => match[1]!))].sort();
+  expect(codes).toContain("EVE_AWS_CERTIFICATE_UNSUPPORTED");
+  const where = await machine();
+  const script = join(where.root, "stand-in-codes.mjs");
+  await writeFile(script, [
+    "const [cli, codes, ...args] = process.argv.slice(2);",
+    "const { runEdenCli, EveCliError } = await import(cli);",
+    "for (const code of codes.split(',')) {",
+    "  await runEdenCli(args, { telemetry: true, eveRunner: () => { throw new EveCliError({ code, message: 'Planted failure.' }); } });",
+    "}",
+  ].join("\n"));
+  const server = await endpoint();
+  await eden([codes.join(","), "destroy", "--project", where.project, "--name", "planted-target", "--json"], environment(where, server.url), { script });
+  expect(server.bodies.map((body) => (JSON.parse(body) as { failureCode: unknown }).failureCode)).toEqual(codes);
+  for (const [index, body] of server.bodies.entries()) {
+    const stored = await written(body);
+    expect(stored.status).toBe(204);
+    expect(JSON.stringify(stored.points)).toContain(codes[index]!);
+  }
+});

@@ -719,7 +719,9 @@ request at 512 MiB and 1 GiB alike. If an outcome is unknown, Eden
 keeps the journal and stops; preflight reports the
 interruption instead of taking the lock. If a read finishes after the
 observation deadline, Eden leaves that request pending for the next
-command to reconcile.
+command to reconcile. These deadlines bound how long Eden waits for proof,
+not the command's total time: a read already in flight finishes within its
+own request timeout.
 
 Storage that a rolled-back first create retained stays listed until a read
 shows it gone: deploy's result once it is promoted, destroy and its rerun
@@ -858,6 +860,9 @@ failed check or a five-second query timeout kills the child process group.
 Both task definitions enable the container init. The wrapper checks that it
 reaps an orphaned process before starting Eve or setup. On normal stop it
 keeps the lock until the kernel reports that the child process group is gone.
+Each task container has a 30-second ECS stop timeout. Eve
+gives its server 25 seconds to close, so a clean stop ends before ECS kills
+the task.
 
 Ordinary traffic through a transaction pooler can send a running holder's
 heartbeat to a different Postgres session. The wrapper then stops the child

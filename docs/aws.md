@@ -5,6 +5,96 @@
 > the target as Eden's live checks run it. It applies once a release turns the
 > target on.
 
+The AWS target runs one Eve service on ECS Fargate behind an Application
+Load Balancer, in your AWS account. Conversation files live on EFS, the
+runtime environment in Secrets Manager, and workflows in your own Postgres
+database. Eden creates everything in one CloudFormation stack.
+
+## Before you start
+
+You need:
+
+- Eden on Node 24.22 or later on the 24 line, or 26.12 or later on the 26
+  line, with the 14 AWS SDK packages it was tested with. Eden does not
+  depend on them; install them next to a global Eden with npm or Bun
+  ([AWS SDK](./install.md#aws-sdk-internal)). When one is missing, older
+  than tested, or on another major version, the AWS target answers
+  `EVE_AWS_SDK_MISSING` with the install command. A newer one still runs,
+  with the warning `EVE_AWS_SDK_UNTESTED`. An SDK added with `pnpm add
+  --global` cannot be loaded. An Eden installed in a project loads that
+  project's SDK.
+- Docker running on the machine that deploys. Eden builds the linux/amd64
+  image there and uploads it to ECR itself.
+- An Eve project that uses the compiled Postgres World,
+  `@workflow/world-postgres`, paired with its Eve version.
+- A Postgres database for this target alone. The URL must be direct, not a
+  transaction pooler, use TLS with `sslmode=verify-full`, and be reachable
+  over IPv4 from both subnets. The World needs `LISTEN` and `NOTIFY`.
+- An AWS account and region with the [account setup](#one-time-account-setup)
+  done, and an identity with the [deploy policy](#deploy-policy).
+- A VPC with two public subnets in different availability zones. Each needs
+  an active `0.0.0.0/0` route to the VPC's internet gateway. Routes to S3 or
+  DynamoDB gateway endpoints are fine.
+- A hostname you control DNS for. Use a subdomain, such as
+  `agent.example.com`: Eden returns a CNAME record, and a CNAME cannot sit at
+  a zone apex.
+- A public ACM certificate that Amazon issued for that hostname, in the same
+  account and region. Imported and private-CA certificates are refused.
+
+Eden does not create or change the VPC, the subnets, the database, the
+certificate or DNS.
+
+## The AWS config
+
+Eden reads the account details from a JSON file passed with `--aws-config`.
+It holds no secrets.
+
+```json
+{
+  "profile": "eden-deploy",
+  "account": "123456789012",
+  "region": "us-east-1",
+  "vpc": "vpc-0abc1234",
+  "subnets": ["subnet-0aaa1111", "subnet-0bbb2222"],
+  "hostname": "agent.example.com",
+  "certificateArn": "arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-4333-8444-555555555555"
+}
+```
+
+- `profile` is optional. Without it, Eden uses the environment or role
+  credentials and refuses `AWS_PROFILE`. Eden always refuses AWS endpoint
+  and proxy overrides in the environment.
+- `dbSecurityGroup` is optional: a security group with no inbound rules that
+  your database already allows. Eden attaches it to the tasks.
+- `cfnRoleArn` selects a CloudFormation service role. The deploy policy on
+  this page does not cover it.
+
+## Deploy, update and destroy
+
+```sh
+eden preflight --target aws --project . --aws-config aws.json --env-file .env.aws --env preview --name agent
+eden deploy --target aws --project . --aws-config aws.json --env-file .env.aws --env preview --name agent
+eden destroy --target aws --project . --aws-config aws.json --env preview --name agent
+```
+
+Run them in the project directory. `--project`, `--env` and `--name` are
+required; Eden keeps the target's journal under the project, so destroy
+must name the same project.
+
+The env file must set `WORKFLOW_POSTGRES_URL`. Eden stores the whole file as
+one Secrets Manager secret, and the tasks read it from there. Preflight makes
+no AWS change and no connection to your database.
+
+A successful deploy prints the origin, `https://<hostname>`, and a CNAME
+record for the hostname whose value is the load balancer's DNS name. Add
+that record as DNS only (not proxied). Until the hostname resolves to the
+load balancer, deploy answers with the warning `EVE_AWS_DNS_PENDING`. The
+deployment still works through the load balancer.
+
+Deploy again to update. An update stops the running release before it starts
+the new one, so the agent is down during the update. Destroy needs the same
+`--project`, `--env` and `--name`, and no env file.
+
 ## Permissions
 
 Eden deploys with the AWS identity your config selects: the named `profile`,
@@ -180,3 +270,119 @@ the handler permissions against the CloudFormation registry schemas
 
 An `AccessDenied` names the missing action. Report it with the command that
 failed.
+
+## What Eden creates
+
+One CloudFormation stack named `eden-` and a digest, with:
+
+- a private ECR repository with immutable tags;
+- an ECS cluster, one service at one task, and three task definitions: the
+  service, a database connectivity check and a database migration;
+- two IAM roles: one for ECS to pull the image, write logs and read the
+  secret, one for the task to mount its file system;
+- one Secrets Manager secret holding the env file;
+- an encrypted EFS file system, one access point and two mount targets, for
+  the conversation files in
+  `/workspace/.eve/sandbox-cache/just-bash/sessions`;
+- a CloudWatch log group with seven-day retention;
+- three security groups, an internet-facing load balancer, an HTTPS
+  listener, one routing rule for the hostname and `/eve/v1/*`, and one target
+  group.
+
+The task is Fargate Linux x86_64, platform 1.4.0, 0.25 vCPU and 512 MiB, with
+a public IPv4 address for egress. No NAT gateway is created.
+
+## What destroy keeps
+
+Destroy deletes the stack and lists what is left in `retained`, with the
+warning `EVE_AWS_DATA_RETAINED`:
+
+- **The EFS file system** holds the conversation files. AWS bills it by the
+  GiB stored, about $0.30 per GiB-month in us-east-1. In Eden's last live
+  run it held 67 KB after destroy.
+- **The log group** keeps its seven-day retention, so its events expire.
+  Stored log data is billed by the GB.
+- Inactive task definitions and stopped task records. AWS does not bill
+  them.
+- Everything Eden never changed: the VPC, subnets, client security group,
+  certificate, DNS record and database.
+
+Remove the file system and the log group when you no longer need them:
+
+```sh
+aws efs delete-file-system --file-system-id fs-0123456789abcdef0
+aws logs delete-log-group --log-group-name /eden/aws/eden-0123456789abcdef01234567/11111111-2222-4333-8444-555555555555
+```
+
+Use the IDs destroy listed. A later deploy with the same `--env` and `--name`
+creates a new file system and log group; it does not reuse these.
+
+## How long it takes
+
+Measured in Eden's live runs on 2026-12-19, in us-east-1, including the
+local build and the image upload:
+
+- A first deploy took about 18 minutes (1,090 and 1,109 seconds).
+- An update took about 22 to 24 minutes (1,322 to 1,437 seconds). The agent
+  was down for 14 to 16 minutes of it, from the stop request to the new
+  task's steady state.
+- Stopping the serving task took about 6 minutes. The load balancer drains
+  connections for 300 seconds, then ECS sends `SIGTERM`. ECS waits up to 30
+  seconds; Eve closes its server within 25, and the wrapper keeps the
+  database lock until Eve has exited. Each stop the live runs recorded ended
+  with exit code 0.
+- A new task became ready 150 to 227 seconds after its image was pulled.
+  Eden waits up to 300 seconds for it.
+
+Eden waits up to 15 minutes for each stack operation and up to 300 seconds
+for the new task to serve. These limits bound how long Eden waits for proof,
+not the command's total time: a read already in flight finishes within its
+own request timeout.
+
+## What it costs
+
+AWS list prices in us-east-1 for 730 hours, at the default size:
+
+| Item | Monthly |
+| --- | --- |
+| Fargate task, 0.25 vCPU and 512 MiB | about $9.01 |
+| Task public IPv4 address | $3.65 |
+| Load balancer | about $16.43, plus $0.008 per LCU-hour |
+| Load balancer's two public IPv4 addresses | about $7.30 |
+| Secrets Manager secret | about $0.40 |
+| EFS and ECR, 1 GiB each | about $0.30 and $0.10 |
+| **Total** | **about $37.19** |
+
+The database, log data, data transfer, DNS and backups are extra. These are
+estimates from the price lists, not a measured bill.
+
+## AWS failure codes
+
+Each failure prints a code and the next step. The
+[troubleshooting guide](./troubleshooting.md#aws-codes-internal) has the
+details.
+
+| Code | Next step |
+| --- | --- |
+| `EVE_TARGET_INVALID` | The released CLI does not offer `--target aws` yet. |
+| `EVE_AWS_SDK_MISSING` | Run the printed install command, then rerun the same command. |
+| `EVE_AWS_SDK_UNTESTED` | A warning: an SDK package is newer than tested. The command runs; a newer SDK can lead to `EVE_AWS_DRIFT`. To use the tested versions, run the printed install command. |
+| `EVE_AWS_CONFIG_INVALID` | Correct the named field in the AWS config and retry. |
+| `EVE_AWS_ACCESS_FAILED` | Restore the selected AWS credentials and local Docker access, then rerun preflight. Unset any proxy variables Eden names. |
+| `EVE_AWS_SCOPE_MISMATCH` | Select the recorded AWS account, region and role before retrying. |
+| `EVE_AWS_CERTIFICATE_UNSUPPORTED` | Request a public Amazon-issued ACM certificate for the hostname in the same account and region, set `certificateArn`, and rerun preflight. |
+| `EVE_AWS_NETWORK_INVALID` | Correct the VPC, public subnets, client security group or certificate, then rerun preflight. |
+| `EVE_AWS_WORLD_REQUIRED` | Configure the compiled `@workflow/world-postgres` paired with Eve and rerun preflight. |
+| `EVE_AWS_POSTGRES_UNAVAILABLE` | Supply a direct TLS Postgres URL reachable from both subnets, then deploy again. |
+| `EVE_AWS_OWNERSHIP_UNPROVEN` | Keep the AWS journal and follow the exact-resource checks in the troubleshooting guide before retrying. |
+| `EVE_AWS_DRIFT` | Restore the recorded resource configuration or reconcile the listed IDs before retrying. |
+| `EVE_AWS_UPDATE_ROLLED_BACK` | CloudFormation rolled the update back. Deploy again, or destroy. |
+| `EVE_AWS_CREATE_ROLLED_BACK` | CloudFormation rolled the first create back and kept the file system and log group. Delete a retained resource only when it holds a name the next deploy needs. The log group does: delete it unless you want its logs; until then deploy answers `EVE_AWS_OWNERSHIP_UNPROVEN`. The file system holds the agent's sandbox data and has no name; do not delete it as a step to deploy again. Then deploy again. |
+| `EVE_AWS_FENCE_FAILED`, `EVE_AWS_FENCE_REFUSED`, `EVE_AWS_FENCE_LOST` | The task could not hold its database lock. Keep the service down, check the named task and the direct Postgres endpoint, then deploy or destroy. |
+| `EVE_AWS_DATABASE_SHARED` | Give this target its own database. |
+| `EVE_HEALTH_FAILED` | The new task did not become the healthy backend in time. Check the ECS task, target health and the HTTPS endpoint, then deploy again or destroy. |
+| `DEPLOY_INDETERMINATE` | AWS did not prove the outcome. Keep the journal and run the same command again; it reconciles from reads. |
+| `EVE_DEPLOY_BUSY` | Another command holds the target. Wait for it; never remove its lock while it runs. |
+| `EVE_AWS_DNS_PENDING` (warning) | Add the returned DNS-only CNAME and check the hostname. |
+| `EVE_AWS_DATA_RETAINED` (warning) | Review the listed file system, logs and external resources; remove them separately when no longer needed. |
+| `EVE_AWS_FOREIGN_OCCUPANT` (warning) | A resource holds the target's name or tag without proof it is Eden's. Check its owner before deploying again. |
