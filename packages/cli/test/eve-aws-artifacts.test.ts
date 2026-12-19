@@ -644,7 +644,6 @@ const policyAllows = (statements: readonly AwsIamStatement[], action: string, re
 // EFS API reference), and the log-group tag aliases the contract keeps until a live trace shows whether they are used.
 const requestDependents: Readonly<Record<string, string>> = {
   "cloudformation:CreateStack": "cloudformation:TagResource",
-  "cloudformation:DescribeStacks": "cloudformation:ListStacks",
   "cloudformation:UpdateStack": "cloudformation:SetStackPolicy",
   "ecs:RunTask": "iam:PassRole ecs:TagResource",
   "logs:CreateLogGroup": "logs:TagLogGroup",
