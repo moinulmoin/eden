@@ -1,6 +1,6 @@
 import { proveAwsNamesFree, proveAwsNativeAbsence } from "./eve-aws-absence.js";
 import { type AwsApi, type AwsClock, type AwsEvidenceCheck, type AwsRead, awsCanonical, beforeDeadline, isAwsStackRefusal, ownership, pages, AwsNotSettled } from "./eve-aws-api.js";
-import { awsResourceNames } from "./eve-aws-contract.js";
+import { awsResourceNames, awsStackName } from "./eve-aws-contract.js";
 import {
   type AwsTargetInspection, awsBirthHistory, awsKnownImages, awsLatestVersion,
   awsNeedsRecovery, inspectAwsLive, isAwsStackReceipt, lastAwsStackReceipt, readAwsTarget, requireAwsVersions,
@@ -110,6 +110,46 @@ export async function proveAwsRefusedFoundation(
       ownership("The first AWS create may have left an exact retained file system.");
     }
   }
+}
+
+// The storage every rolled-back first create retained, read now rather than recalled: each attempt's stack is proved deleted
+// (DELETE_COMPLETE by exact id) and the stack name free, then every file system of the attempts' instances (by instance tag
+// or by recorded id) and every log group of their names is listed, whether or not the recorded inventory named it. What AWS
+// still holds is what can still incur charges.
+export async function readAwsRolledBackRetained(
+  read: AwsRead, input: AwsStackInput,
+  attempts: readonly { readonly intent: AwsIntent; readonly notLanded: AwsPhaseReceipt; readonly retained?: readonly AwsNativeIdentity[] }[],
+): Promise<readonly AwsNativeIdentity[]> {
+  const { config, identity } = input;
+  for (const { notLanded } of attempts) {
+    const exact = await readAwsStack(read, config, identity, notLanded.fields.stackId!);
+    if (exact !== undefined && exact.status !== "DELETE_COMPLETE") ownership("The rolled-back first create's stack is not proved deleted.");
+  }
+  if (attempts.length === 0) return [];
+  if (await readAwsStack(read, config, identity, awsStackName(identity)) !== undefined) ownership("The AWS stack name is in use.");
+  const instances = new Set(attempts.map(({ intent }) => intent.instance));
+  const recorded = new Set(attempts.flatMap(({ retained }) => (retained ?? []).map(({ id }) => id)));
+  const retained: AwsNativeIdentity[] = [];
+  const seen = new Set<string>();
+  for (const system of await pages(read, "DescribeFileSystems", {}, "FileSystems", "Marker", "NextMarker")) {
+    const id = system.FileSystemId;
+    if (typeof id !== "string" || !/^fs-[a-f0-9]{8,40}$/u.test(id) ||
+        system.FileSystemArn !== awsArn(config, "elasticfilesystem", `file-system/${id}`) ||
+        system.OwnerId !== config.account || seen.has(id)) ownership("EFS returned an unproved file system identity.");
+    seen.add(id);
+    const instance = tagMap(system.Tags)["dev.eden.instance"];
+    if ((instance !== undefined && instances.has(instance)) || recorded.has(id)) {
+      retained.push({ logicalId: "FileSystem", kind: "AWS::EFS::FileSystem", id });
+    }
+  }
+  for (const { intent } of attempts) {
+    const name = awsResourceNames(intent).logGroup;
+    const groups = await pages(read, "DescribeLogGroups", { logGroupNamePrefix: name }, "logGroups", "nextToken");
+    if (groups.some((group) => group.logGroupName === name) && !retained.some(({ id }) => id === name)) {
+      retained.push({ logicalId: "LogGroup", kind: "AWS::Logs::LogGroup", id: name });
+    }
+  }
+  return retained.sort((a, b) => a.logicalId.localeCompare(b.logicalId) || a.id.localeCompare(b.id));
 }
 
 // A first create CloudFormation rolled back (ROLLBACK_COMPLETE) ends under the ownership proof: the create result records

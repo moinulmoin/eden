@@ -6,6 +6,9 @@ import { URL } from "node:url";
 import { assertNoSecrets } from "../live-docker/secrets.mjs";
 import { pages, until } from "./aws.mjs";
 
+// The longest boot a healthy start may have, from the task start to the first admitted request.
+export const bootGateMs = 180_000;
+
 const live = "/eve/v1/aws-live";
 
 async function open(d, path, { method = "GET", auth, body, timeout = 10_000 } = {}) {
@@ -151,6 +154,6 @@ export async function measure(aws, context, readyAt, memoryMiB, needles) {
   const peakBytes = samples.reduce((peak, { usage }) => Math.max(peak, usage), 0);
   return {
     taskArn: task.taskArn, limitBytes, peakBytes: samples.length ? peakBytes : null, count: samples.length, bootMs, coverage,
-    ok: coverage && peakBytes <= 0.8 * limitBytes && bootMs >= 0 && bootMs <= 180_000,
+    ok: coverage && peakBytes <= 0.8 * limitBytes && bootMs >= 0 && bootMs <= bootGateMs,
   };
 }
