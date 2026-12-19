@@ -153,7 +153,13 @@ export function awsMutations(api: AwsApi, clock: AwsClock, journal: AwsJournal, 
       }
       next = "the reads did not prove its outcome";
       if (reply !== undefined) await journal.writeResponse(receipt, { kind: "acknowledged" });
-      proved = await beforeDeadline(clock, request.timeout, () => request.observe(reply, requestToken));
+      // A failure the reads proved stands even when proving it outlasted the deadline.
+      let failed: { readonly failed: EveCliError } | undefined;
+      proved = await beforeDeadline(clock, request.timeout, async () => {
+        const seen = await request.observe(reply, requestToken);
+        if (seen !== undefined && "failed" in seen) failed = seen;
+        return seen;
+      }) ?? failed;
       if (proved === undefined) throw awsIndeterminate(undefined, failures.length === 0 ? undefined : failures);
     } catch (cause: unknown) {
       if (!unknown) throw cause;

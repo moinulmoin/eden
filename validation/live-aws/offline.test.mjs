@@ -162,7 +162,7 @@ function simulation({
     return {
       region,
       async call(service, operation, input) {
-        calls.push({ service, operation, input });
+        calls.push({ service, operation, input, principal });
         if (writes.has(operation)) sent.push({ operation, input });
         const probe = readerProbe(operation, input);
         if (probe) {
@@ -602,6 +602,12 @@ test("an ambiguous provider's Eden stack is deleted by its proved run tags, its 
     ["deleteLogGroup", "/eden/eden-preview-live"],
   ]);
   assert.deepEqual(sim.sent[1].input.imageIds, edenImages.map((imageDigest) => ({ imageDigest })));
+  // The deploy identity, which owns the stack and repository, sends their writes; the fixture identity makes the
+  // attachment reads the deploy grants do not allow.
+  const by = (names) => [...new Set(sim.calls.filter(({ operation }) => names.includes(operation)).map(({ principal }) => principal))];
+  assert.deepEqual(by(["deleteStack", "batchDeleteImage"]), ["AROADEPLOY"]);
+  assert.deepEqual(by(["describeReplicationConfigurations", "describeSubscriptionFilters", "describeMetricFilters", "describeTargetHealth"]),
+    ["AROAFIXTURE"]);
   assert.equal(kept.length, 1);
   assert.deepEqual([...sim.stacks.keys()], [fixture, other]);
 
@@ -1069,6 +1075,48 @@ test("an indeterminate provider result preserves checked receipts but not runtim
   assert.deepEqual(JSON.parse(await readFile(join(copied, "generations", "g1", "receipts", "0001-foundation-response.json"), "utf8")), { kind: "acknowledged" });
   await assert.rejects(stat(join(copied, "generations", "g1", "container")), { code: "ENOENT" });
   assert.equal(await readFile(join(evidence, "eden-deploy.stderr.log"), "utf8"), "");
+});
+
+test("a refused Eden-stack cleanup after an indeterminate provider result keeps the fixture stack and lists both", async (t) => {
+  let repository = () => skip;
+  const sim = simulation({ intercept: (call) => repository(call) });
+  let eden;
+  const result = await runHarness(scope, {
+    aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), setupCli: () => ({ env: {} }),
+    async launch(call) {
+      const name = call.args[call.args.indexOf("--name") + 1];
+      const preflight = call.command === "preflight";
+      const scopeCheck = call.args[call.args.indexOf("--aws-config") + 1].endsWith("wrong-account.json");
+      if (!preflight) {
+        const { runId, expiresAt } = call.options.harnessTags;
+        // A target that is not one of the service's own tasks is registered behind its load balancer.
+        repository = edenRepository(harnessTags(runId, expiresAt), { registered: "10.0.9.9" });
+        eden = addEdenStack(sim, harnessTags(runId, expiresAt), "eden-preview-" + runId.slice(0, 8));
+        const records = join(call.project, ".eden", "eve-deploy", "providers", "aws");
+        await mkdir(records, { recursive: true });
+        await writeFile(join(records, "intent.json"), JSON.stringify({ name }));
+      }
+      return {
+        exit: 1, stderr: "", stdout: JSON.stringify({
+          command: "eden " + call.command, ok: false, target: "aws", environment: "preview", name,
+          checks: preflight ? [{ id: scopeCheck ? "AWS-ACCESS" : "AWS-NETWORK", status: "failed" }] : [],
+          warnings: [], candidate: null, error: {
+            code: preflight ? (scopeCheck ? "EVE_AWS_SCOPE_MISMATCH" : "EVE_AWS_POSTGRES_UNAVAILABLE") : "DEPLOY_INDETERMINATE",
+            remediation: "Check the fixture setup.",
+          },
+        }),
+      };
+    },
+  });
+  for (const path of [result.cleanup.recovery, ...result.evidence.map(({ path }) => path)]) {
+    if (path) t.after(() => rm(path, { recursive: true, force: true }));
+  }
+  assert.equal(result.cleanup.ok, false);
+  assert(result.cleanup.failures.includes("provider-stack"), JSON.stringify(result.cleanup.failures));
+  assert.deepEqual(sim.sent.filter(({ operation }) => operation === "deleteStack"), []);
+  assert(sim.stacks.has(eden) && sim.stacks.has(result.fixtureStackId));
+  assert(result.cleanup.remaining.some(({ kind }) => kind === "provider"));
+  assert(result.cleanup.remaining.some(({ kind, id }) => kind === "stack" && id === result.fixtureStackId));
 });
 
 test("evidence kept for a failed provider call carries no runtime secret and names its path in the summary", async (t) => {

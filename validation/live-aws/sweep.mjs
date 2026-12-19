@@ -334,8 +334,9 @@ async function assertNativeAttachments(aws, scope, kind, id, members = []) {
 
 // With running, the service and its own registered tasks are expected and left for CloudFormation to stop. With
 // repositoryBlocks, a DELETE_FAILED whose sole remaining member is the nonempty ECR repository, everything else deleted,
-// answers "repository-blocked" for the caller to empty it and delete again.
-export async function deleteStack(aws, scope, receipt, { running = false, repositoryBlocks = false } = {}) {
+// answers "repository-blocked" for the caller to empty it and delete again. Reads use aws; the DeleteStack goes through
+// writer, the identity that owns the stack.
+export async function deleteStack(aws, scope, receipt, { running = false, repositoryBlocks = false, writer = aws } = {}) {
   requireProof(deletableStacks.has(receipt.state), "STACK_NOT_SETTLED");
   await pinScope(aws, scope);
   const members = await stackMembers(aws, receipt.id);
@@ -354,7 +355,8 @@ export async function deleteStack(aws, scope, receipt, { running = false, reposi
   requireProof(unchanged(receipt, exact) && exact.state === receipt.state && exact.row.RoleARN === receipt.row.RoleARN, "STACK_CHANGED");
   requireProof(!exact.row.ParentId && !exact.row.RootId, "STACK_NESTED");
   requireProof(exact.row.EnableTerminationProtection !== true, "STACK_TERMINATION_PROTECTED");
-  await aws.call("cfn", "deleteStack", { StackName: exact.id, ClientRequestToken: token });
+  if (writer !== aws) await pinScope(writer, scope);
+  await writer.call("cfn", "deleteStack", { StackName: exact.id, ClientRequestToken: token });
   let blocked = false;
   await confirmDeletion("STACK_DELETE_UNVERIFIED", async () => {
     const current = await readStack(aws, scope, exact.id);
@@ -414,7 +416,7 @@ export async function deleteRunStack(aws, privileged, scope, { runId, except, ex
     }
   };
   await proveRepositories();
-  if (await deleteStack(privileged, scope, stack, { running: true, repositoryBlocks: true }) === "repository-blocked") {
+  if (await deleteStack(aws, scope, stack, { running: true, repositoryBlocks: true, writer: privileged }) === "repository-blocked") {
     await proveRepositories();
     for (const repositoryName of repositories) {
       const images = await pages(privileged, "ecr", "describeImages", { repositoryName }, "imageDetails", "nextToken");
@@ -429,7 +431,7 @@ export async function deleteRunStack(aws, privileged, scope, { runId, except, ex
     }
     const failed = await readStack(aws, scope, stack.id);
     requireProof(failed?.state === "DELETE_FAILED", "STACK_CHANGED");
-    await deleteStack(privileged, scope, failed);
+    await deleteStack(aws, scope, failed, { writer: privileged });
   }
   const removed = [{ kind: "stack", id: stack.id }];
   for (const { type, id, status } of await stackMembers(aws, stack.id)) {

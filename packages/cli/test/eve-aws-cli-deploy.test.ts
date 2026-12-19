@@ -37,6 +37,18 @@ test("creates an exact AWS deployment without replaying lost writes", async () =
     [action, aws.control.lose.has(phase) ? "unknown" : "acknowledged"]));
 });
 
+test("a rollback proved before the create's deadline still answers EVE_AWS_CREATE_ROLLED_BACK when its delete ends after it", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  txn.aws.control.mutation = async (_phase, action) => {
+    if (action === "DeleteStack") await txn.aws.clock.sleep(15 * 60_000);
+  };
+  const first = await txn.invoke("deploy");
+  expect(first.result, first.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  expect(first.result.error!.diagnostics.map(({ code }) => code)).toEqual(["AWS-STACK-ROLLED-BACK", "AWS-RETAINED", "AWS-RETAINED"]);
+  expect(phases(txn)).toEqual(["create", "DeleteStack"]);
+});
+
 test("a first create CloudFormation rolls back is deleted under the ownership proof and deploys fresh next", async () => {
   const txn = await transaction();
   txn.aws.control.rollback = "create";

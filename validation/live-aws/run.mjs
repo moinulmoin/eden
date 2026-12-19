@@ -647,15 +647,16 @@ export async function runHarness(scope, {
     }
     // An ambiguous provider's service can still run with the fixture's client security group on its task interfaces, so the
     // fixture stack's delete would fail; this run's Eden stack goes first, by its proved tags.
-    if (providerTouched && providerAmbiguous && tracks.stack?.id) await cleanup("provider-stack", async () => {
+    const runStackGone = !(providerTouched && providerAmbiguous && tracks.stack?.id) || await cleanup("provider-stack", async () => {
       const removed = await deleteRunStack(aws, deployAws, scope, { runId, except: tracks.stack.id, ...evidenceOptions() });
       summary.providerStackRemoved = removed;
-      const left = remaining.filter((item) => !removed.some(({ id }) => id === item.id));
+      const left = remaining.filter((item) => item.kind === "provider" || !removed.some(({ id }) => id === item.id));
       remaining.splice(0, remaining.length, ...left);
     });
     if (tracks.stack) {
       const receipt = tracks.stack;
-      if (!await cleanup("fixture-stack", () => removeDatabase(aws, scope, receipt))) {
+      // A refused Eden-stack cleanup leaves its service holding the fixture's network, so the fixture stack stays too.
+      if (!runStackGone || !await cleanup("fixture-stack", () => removeDatabase(aws, scope, receipt))) {
         remaining.push({ kind: "stack", id: receipt.id ?? receipt.name });
       }
     }
