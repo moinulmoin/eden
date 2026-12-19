@@ -687,11 +687,12 @@ async function verifyEnis(
       const suffix = taskInterface(eni) ? (eni.Description as string).slice(attachmentPrefix.length) : "";
       if (eni.RequesterManaged !== true || eni.InterfaceType !== "interface" || !AWS_UUID.test(suffix)) drift("task network interface identity");
       // Fargate keeps a stopped task's interface in the task group for minutes: detached and available first, then in use again
-      // with no attachment and no owner, then gone. Only an attachment (attaching, attached, detaching) or an owner can serve a
-      // task and holds the drain; a leftover without either is recorded and does not.
-      const owner = typeof eni.InstanceOwnerId === "string" ? eni.InstanceOwnerId : "";
+      // with no attachment at all, then gone. EC2's NetworkInterface has no top-level owner; an owner lives inside the
+      // attachment. Only an attachment that is not detached can serve a task and holds the drain; a leftover without one is
+      // recorded and does not. A detached attachment may still carry its owner (read live on 2026-12-19).
+      if (eni.Attachment != null && object(eni.Attachment) === undefined) inconsistent("task network interface attachment");
       const attachment = object(eni.Attachment);
-      const holds = owner !== "" || (attachment !== undefined && attachment.Status !== "detached");
+      const holds = attachment !== undefined && attachment.Status !== "detached";
       if (holds && !allowed.has(id)) ownership("An attached task network interface is not proved by an ECS task.");
       (holds ? attachedTaskEnis : reclaimingTaskEnis).push(id);
       taskIps.add(ip);

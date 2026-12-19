@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import process from "node:process";
 import {
   arnSuffix, AwsPageError, AwsScopeError, createAws, entrypoint, EvidenceTimeout, expiryKey, isAwsError, managerKey, managerValue,
@@ -325,7 +327,16 @@ export async function deleteStack(aws, scope, receipt) {
   }
 }
 
-export async function deleteOrphan(aws, scope, receipt) {
+// The application and job logs explain a failed secrets or health step. They are kept, redacted, before the group goes.
+export async function exportLogEvents(aws, logGroup, { directory, redact = (text) => text }) {
+  const events = await pages(aws, "logs", "filterLogEvents", { logGroupIdentifier: logGroup }, "events");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const path = join(directory, `log-events-${logGroup.replace(/[^A-Za-z0-9._-]/gu, "_")}.json`);
+  await writeFile(path, redact(JSON.stringify({ logGroup, events }, null, 2)) + "\n", { mode: 0o600 });
+  return path;
+}
+
+export async function deleteOrphan(aws, scope, receipt, { exportTo, redact, exported } = {}) {
   await pinScope(aws, scope);
   for (const stack of await stackIndex(aws, scope)) {
     const members = await stackMembers(aws, stack.StackId);
@@ -350,6 +361,7 @@ export async function deleteOrphan(aws, scope, receipt) {
     requireProof(exact.row.NumberOfMountTargets === 0 && exact.row.LifeCycleState === "available", "EFS_NOT_READY");
     await aws.call("efs", "deleteFileSystem", { FileSystemId: exact.id });
   } else {
+    if (exportTo !== undefined) exported?.(await exportLogEvents(aws, exact.id, { directory: exportTo, redact }));
     await aws.call("logs", "deleteLogGroup", { logGroupName: exact.name });
   }
   await confirmDeletion("NATIVE_DELETE_UNVERIFIED", async () => {
@@ -377,7 +389,7 @@ function identify({ kind, id }) {
   return { kind, id };
 }
 
-export async function sweep(client, scope, { apply = false, now = Date.now(), runId } = {}) {
+export async function sweep(client, scope, { apply = false, now = Date.now(), runId, exportTo, redact, exported } = {}) {
   const result = { ok: false, mode: apply ? "apply" : "dry-run", inventoryComplete: false, removed: [], remaining: [] };
   let operation, sdkFailure, blocked;
   const aws = {
@@ -429,7 +441,7 @@ export async function sweep(client, scope, { apply = false, now = Date.now(), ru
         if (Date.parse(item.tags[expiryKey]) > now) continue;
         blocked = report;
         if (item.kind === "stack") await deleteStack(aws, scope, item);
-        else await deleteOrphan(aws, scope, item);
+        else await deleteOrphan(aws, scope, item, { exportTo, redact, exported });
         blocked = undefined;
         result.removed.push(identify(item));
         result.remaining = result.remaining.filter((entry) => entry !== report);

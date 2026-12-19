@@ -1,4 +1,4 @@
-import { type AwsApi, type AwsClock, AwsRequestFailure, awsClock, object, ownership } from "./eve-aws-api.js";
+import { type AwsApi, type AwsClock, AwsRequestFailure, awsClock, object, ownership, unconfirmedRead, withTransientReadRetry } from "./eve-aws-api.js";
 import { requireAwsPreparedRuntime, validateAwsRuntimeConfig } from "./eve-aws-build.js";
 import type { AwsConfig } from "./eve-aws-config.js";
 import {
@@ -46,7 +46,7 @@ export function createAwsProvider(
 ): EveTargetProvider<AwsAccess, AwsInspected, AwsCommandResult, AwsCommandResult> {
   const clock = deps.clock ?? awsClock;
   const serving = deps.serving ?? awsServingTransport();
-  const transport = async (): Promise<AwsApi> => deps.api ?? (await import("./eve-aws-sdk.js")).createAwsApi(config);
+  const transport = async (): Promise<AwsApi> => withTransientReadRetry(deps.api ?? (await import("./eve-aws-sdk.js")).createAwsApi(config));
   const remote = (api: AwsApi): AwsRemote => ({ api, clock, serving });
   const credentials = async () => {
     try {
@@ -119,7 +119,7 @@ export function createAwsProvider(
             };
           } catch (error: unknown) {
             if (!(error instanceof AwsRequestFailure)) throw error;
-            return ownership("The exact AWS target inventory could not be read.");
+            return unconfirmedRead("The exact AWS target inventory could not be read.", error);
           }
         },
       };
@@ -156,7 +156,7 @@ export function createAwsProvider(
         });
       } catch (error: unknown) {
         if (outcome !== undefined && error instanceof EveCliError) return { result: outcome, failure: error };
-        if (error instanceof AwsRequestFailure) ownership("A required native AWS read did not prove the recorded transaction.");
+        if (error instanceof AwsRequestFailure) unconfirmedRead("A required native AWS read did not prove the recorded transaction.", error);
         throw error;
       }
       return { result: outcome ?? ownership("The AWS transaction did not prove a promotion.") };

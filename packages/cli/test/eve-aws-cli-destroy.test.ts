@@ -200,3 +200,44 @@ test.each([true, false])("only accepts a deleted-cluster task refusal with exact
   if (proved) await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
   else expect(await readlink(txn.current)).toBe(pointer);
 });
+
+test("retries a transport failure on an ECS read inside the destroy and completes", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  let dropped = 0;
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action === "DescribeServices" && dropped < 2) {
+      dropped++;
+      throw new AwsRequestFailure({ name: "TimeoutError", message: canary });
+    }
+    return original();
+  };
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "destroyed" });
+  expect(dropped).toBe(2);
+  expect(phases(txn).filter((phase) => phase === "quiesce")).toHaveLength(1);
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+});
+
+test.each([
+  ["TimeoutError", {}, "TimeoutError"],
+  ["ThrottlingException", { $metadata: { httpStatusCode: 400 } }, "Throttling HTTP 400"],
+] as const)("names the kind of an ECS read that stays unreadable after two retries: %s", async (name, extra, shown) => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  let calls = 0;
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action === "DescribeServices") {
+      calls++;
+      throw new AwsRequestFailure({ name, message: canary, ...extra });
+    }
+    return original();
+  };
+  const outcome = await txn.invoke("destroy");
+  expect(outcome.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "AWS did not confirm the exact ECS or Application Auto Scaling read.",
+    diagnostics: [{ code: "AWS-READ-FAILED", source: "aws", message: `DescribeServices: ${shown}` }],
+  } });
+  expect(outcome.serialized).not.toContain(canary);
+  expect(calls).toBe(3);
+  expect(typeof (await readlink(txn.current))).toBe("string");
+});

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, extname, join, resolve } from "node:path";
 import process from "node:process";
@@ -242,6 +242,27 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
   let scratch, project, cfg, cli, runtime, providerTouched, destroyStarted, startSwept, safeRetentions, revision;
   let providerFailure, sentinelWritten, providerAmbiguous;
 
+  // The harness's own evidence folder, listed next to the provider evidence once it holds something: the redacted cause of a
+  // failed step (the secrets step of run 76f698ff lost it) and the events of a log group before a sweep deletes it.
+  const harnessEvidence = join(tmpdir(), `eden-live-aws-evidence-${runId.slice(0, 8)}-harness`);
+  const keptHarnessEvidence = () => {
+    const evidence = (summary.evidence ??= []);
+    if (!evidence.some((item) => item.command === "harness")) evidence.push({ command: "harness", path: harnessEvidence });
+  };
+  const evidenceOptions = () => ({ exportTo: harnessEvidence, redact: (text) => redact(text, needles), exported: keptHarnessEvidence });
+  async function rememberStepCause(id, cause) {
+    const text = redact(`${cause?.name ?? "Error"}: ${cause?.message ?? String(cause)}`, needles);
+    try {
+      await mkdir(harnessEvidence, { recursive: true, mode: 0o700 });
+      await appendFile(join(harnessEvidence, "step-causes.log"), `${new Date().toISOString()} ${id} ${text}\n`, { mode: 0o600 });
+      await assertCleanRecords(harnessEvidence, [...needles]);
+      keptHarnessEvidence();
+    } catch (error) {
+      process.stderr.write(redact(`Step ${id} failed; its cause could not be kept: ${error.message}\n`, needles));
+    }
+    process.stderr.write(`Step ${id} failed: ${text}\n`);
+  }
+
   async function step(id, operation) {
     const started = Date.now();
     providerFailure = undefined;
@@ -255,6 +276,7 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
       const error = problem(id, providerFailure ? { providerCode: providerFailure } : undefined);
       steps.push({ step: id.toLowerCase(), ok: false, code: error.code, durationMs: Date.now() - started });
       summary.error = error;
+      await rememberStepCause(id, cause);
       throw cause;
     }
   }
@@ -554,7 +576,7 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
     }
     if (safeRetentions) {
       for (const receipt of [safeRetentions.efs, safeRetentions.log]) {
-        if (!await cleanup("provider-retention", () => deleteOrphan(aws, scope, receipt))) {
+        if (!await cleanup("provider-retention", () => deleteOrphan(aws, scope, receipt, evidenceOptions()))) {
           remaining.push({ kind: receipt.kind, id: receipt.id });
         }
       }
@@ -566,7 +588,7 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
       }
     }
     if (startSwept) await cleanup("end-sweep", async () => {
-      summary.endSweep = await sweep(aws, scope, { apply: true, runId });
+      summary.endSweep = await sweep(aws, scope, { apply: true, runId, ...evidenceOptions() });
       remaining.push(...(summary.endSweep.runResources ?? []).filter(({ id }) => !remaining.some((item) => item.id === id)));
       assert(summary.endSweep.ok && summary.endSweep.runResources.length === 0);
       await assertLookalikes(aws, scope, tracks);

@@ -440,3 +440,31 @@ test("a task interface without its ECS identity is drift at once, attached or no
   expect(result.result).not.toHaveProperty("deployment");
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
 });
+
+test("deploys while Fargate is still reclaiming the finished jobs' interfaces", async () => {
+  const txn = await transaction();
+  txn.aws.control.taskEniPhase = () => "leftover";
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: true, deployment: { taskArn: expect.any(String) } });
+  expect(phases(txn).slice(-4)).toEqual(["candidate", "connectivity", "migration", "activate"]);
+});
+
+test("refuses an attached task interface that no ECS task proves", async () => {
+  const txn = await transaction();
+  txn.aws.control.readback = async (action, _request, original) => {
+    const answer = await original();
+    if (action !== "DescribeNetworkInterfaces") return answer;
+    const interfaces = answer.NetworkInterfaces as AwsData[];
+    const task = interfaces.find((eni) => typeof eni.Description === "string" && eni.Description.includes(":attachment/"));
+    if (task === undefined) return answer;
+    return { ...answer, NetworkInterfaces: [...interfaces, { ...task, NetworkInterfaceId: "eni-00000000000000001", PrivateIpAddress: "10.0.1.250",
+      Status: "in-use", Attachment: { ...task.Attachment as AwsData, Status: "attached" } }] };
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "An attached task network interface is not proved by an ECS task.",
+  } });
+  expect(result.result).not.toHaveProperty("deployment");
+  expect(phases(txn).at(-1)).toBe("connectivity");
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+});
