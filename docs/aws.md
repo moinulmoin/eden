@@ -372,8 +372,10 @@ details.
 | `EVE_AWS_SCOPE_MISMATCH` | Select the recorded AWS account, region and role before retrying. |
 | `EVE_AWS_CERTIFICATE_UNSUPPORTED` | Request a public Amazon-issued ACM certificate for the hostname in the same account and region, set `certificateArn`, and rerun preflight. |
 | `EVE_AWS_NETWORK_INVALID` | Correct the VPC, public subnets, client security group or certificate, then rerun preflight. |
+| `EVE_AWS_PUBLIC_ACCESS_BLOCKED` | VPC Block Public Access blocks internet ingress to the VPC or subnets. Eden never changes it. The account owner turns the region's block off or adds an `allow-bidirectional` exclusion for the VPC or both subnets; then rerun preflight. |
 | `EVE_AWS_WORLD_REQUIRED` | Configure the compiled `@workflow/world-postgres` paired with Eve and rerun preflight. |
 | `EVE_AWS_POSTGRES_UNAVAILABLE` | Supply a direct TLS Postgres URL reachable from both subnets, then deploy again. |
+| `EVE_AWS_IMAGE_TOO_LARGE` | The image could need more AWS upload calls than one deploy can record. Deploy checks this before any AWS write; preflight does not. Remove large files from the project or its dependencies, then deploy again. |
 | `EVE_AWS_OWNERSHIP_UNPROVEN` | Keep the AWS journal and follow the exact-resource checks in the troubleshooting guide before retrying. |
 | `EVE_AWS_DRIFT` | Restore the recorded resource configuration or reconcile the listed IDs before retrying. |
 | `EVE_AWS_UPDATE_ROLLED_BACK` | CloudFormation rolled the update back. Deploy again, or destroy. |
