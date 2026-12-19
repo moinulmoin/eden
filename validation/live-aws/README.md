@@ -53,14 +53,14 @@ run's explicit allowlist, not auto-detected values. Replace every example ID:
   region. Eden doesn't own the VPC, subnets, certificate, or DNS. Probes connect
   to the ALB DNS name with the configured hostname as TLS SNI and HTTP Host, so
   a routing CNAME isn't needed and the harness never writes DNS.
-- The deploy profile needs only the approved provider grants. The harness
-  itself adds two ECR permissions to that profile for the image pull, and a
-  deploy alone needs neither: `ecr:GetAuthorizationToken` for the registry
-  login and `ecr:GetDownloadUrlForLayer` for the layer download (Eden uploads
-  layers through the registry API instead). Keep them harness-only. The fixture
-  profile needs exact stack, RDS, SG, and log-group provisioning/deletion;
-  scoped native inventory and exact reads for the provider proof; and
-  `ecs:StopTask` for the one confirmed serving task. Only the fixture profile
+- The deploy profile needs only the approved provider grants in
+  `docs/aws-policy/`. The harness's own IAM absence reads under it name roles
+  inside those grants. The fixture profile needs exact stack, RDS, SG, and
+  log-group provisioning/deletion; scoped native inventory and exact reads for
+  the provider proof; `ecs:StopTask` for the one confirmed serving task; and
+  the image pull's ECR reads, which a deploy does not need:
+  `ecr:GetAuthorizationToken` for the registry login, and `ecr:BatchGetImage`
+  and `ecr:GetDownloadUrlForLayer` on `eden-*` repositories. Only the fixture profile
   reads the RDS-managed password. Neither profile needs a Cloudflare token.
 - Use a local Docker context and Python 3 for image-layer scanning. Run from a
   clean provider build with no ambient Docker endpoint overrides. Use a private
@@ -96,7 +96,7 @@ native definitions, and application logs for the fixture canaries. It rejects
 secret names, task overrides, or the image config matched to the
 deployed ECR digest. Eden removes the built image once the push is proved,
 so the harness pulls the pushed image back from the repository by digest
-under the deploy identity and through the validated engine endpoint. It
+under the fixture identity and through the validated engine endpoint. It
 writes the registry entry by hand into a private Docker config inside
 scratch that names no credential helper (it never runs `docker login`),
 requires at least 8 GiB free there, inspects and scans the pulled image,

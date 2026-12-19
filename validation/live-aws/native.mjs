@@ -196,18 +196,18 @@ export async function localImage(aws, context) {
 }
 
 // Eden removes the built image once the push is proved, so the image the secrets step inspects and scans is the pushed
-// one: pulled back from the repository by digest under the deploy identity, through the validated engine endpoint. The
+// one: pulled back from the repository by digest under the fixture identity, through the validated engine endpoint. The
 // registry entry is written by hand into a private Docker config inside scratch that names no credential helper, so the
 // token cannot leave scratch through one. The config is removed in a finally that runs before anything else can throw, so
 // it is gone before this returns on every path, and an image or digest reference the engine already held keeps its
 // references: only what this pull added is removed, and absence is proved for an image that was not there before.
-export async function pullPushedImage(deployAws, scope, cli, scratch, context, imageId) {
-  await pinScope(deployAws, scope);
+export async function pullPushedImage(aws, scope, cli, scratch, context, imageId) {
+  await pinScope(aws, scope);
   assert(typeof cli.endpoint === "string" && /^unix:\/\//u.test(cli.endpoint), "The engine endpoint was not validated.");
   const registry = `${scope.account}.dkr.ecr.${scope.region}.amazonaws.com`;
   const reference = `${registry}/${context.repository}@${context.d.imageDigest}`;
   assert(await cli.free(scratch) >= 8 * 1024 ** 3, "The scratch volume has less than 8 GiB free before the image pull.");
-  const { authorizationData } = await deployAws.call("ecr", "getAuthorizationToken", {});
+  const { authorizationData } = await aws.call("ecr", "getAuthorizationToken", {});
   const token = authorizationData?.[0]?.authorizationToken ?? "";
   const [user, password] = Buffer.from(token, "base64").toString("utf8").split(":");
   assert(authorizationData?.length === 1 && authorizationData[0].proxyEndpoint === "https://" + registry &&
@@ -379,8 +379,9 @@ export async function proveReaders(aws, privileged, scope) {
     { type: "AWS::ElasticLoadBalancingV2::TargetGroup", id: elb("targetgroup") },
     { type: "AWS::ElasticLoadBalancingV2::Listener", id: `${listener}/${hex}` },
     { type: "AWS::ElasticLoadBalancingV2::ListenerRule", id: `${elb("listener-rule/app")}/${hex}/${hex}` },
-    { type: "AWS::IAM::Role", id: none, deploy: true },
-    { type: "AWS::IAM::RolePolicy", id: `${none}|${none}`, deploy: true },
+    // Inside the deploy policy's role names, eden-*-execution and eden-*-task, so a denial there is a real refusal.
+    { type: "AWS::IAM::Role", id: `${none}-task`, deploy: true },
+    { type: "AWS::IAM::RolePolicy", id: `${none}|${none}-task`, deploy: true },
     { type: "AWS::SecretsManager::Secret", id: `arn:aws:secretsmanager:${region}:${account}:secret:${none}` },
     { type: "AWS::ECS::Cluster", id: `arn:aws:ecs:${region}:${account}:cluster/${none}` },
     { type: "AWS::ECS::Service", id: `arn:aws:ecs:${region}:${account}:service/${none}/${none}` },
@@ -422,8 +423,8 @@ export async function proveReaders(aws, privileged, scope) {
     }
     throw new Error(`${operation} under the ${identity} identity answered for a resource that cannot exist.`);
   }
-  const { authorizationData } = await privileged.call("ecr", "getAuthorizationToken", {});
+  const { authorizationData } = await aws.call("ecr", "getAuthorizationToken", {});
   assert(authorizationData?.length === 1 && typeof authorizationData[0].authorizationToken === "string",
-    "The registry login under the deploy identity did not answer.");
+    "The registry login under the fixture identity did not answer.");
   return [...members.map(({ type }) => type), ...missing.map(([, operation]) => operation), "getAuthorizationToken"];
 }

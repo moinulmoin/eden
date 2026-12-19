@@ -406,7 +406,7 @@ export async function runHarness(scope, {
     assert(existsSync(cli.watch.seen) && !existsSync(cli.watch.leak));
     await assertCleanRecords(join(project, awsRecords), needles);
     const imageId = await localImage(aws, context);
-    const pulled = await pullPushedImage(deployAws, scope, cli, scratch, context, imageId);
+    const pulled = await pullPushedImage(aws, scope, cli, scratch, context, imageId);
     let refused;
     try {
       const image = await cli.docker.inspect("image", imageId);

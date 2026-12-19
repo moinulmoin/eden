@@ -54,6 +54,10 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - AWS v1 accepts only classic public Amazon-issued ACM server certificates
   on the Amazon Trust Services chain. Preflight and the pre-quiesce recheck
   refuse imported, private, Amazon N2 and unproved certificate types.
+- The documented AWS deploy policy in `docs/aws-policy/` allows the three
+  reads CloudFormation made before it created the stack in a live run:
+  `iam:GetAccountSummary`, `servicequotas:GetServiceQuota` and
+  `ec2:DescribeNetworkAcls`, only through CloudFormation.
 
 ### Fixed
 

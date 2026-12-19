@@ -200,6 +200,12 @@ What the policy allows, and how it is scoped:
   CloudFormation may create a security group or file system first and tag it
   after, so creation does not require the tags. Tagging requires Eden's tags
   in the request, and later changes and deletes require them on the resource.
+- **CloudFormation's own checks.** Before it creates the stack's resources,
+  CloudFormation reads the account summary from IAM, the VPC security group
+  quota from Service Quotas and the VPC's network ACLs. A live run's
+  CloudTrail on 2026-12-19 showed these three reads made with the deploy
+  identity's credentials. The policy allows them only through CloudFormation,
+  and the Service Quotas and network ACL reads only in the selected region.
 - **Writes are limited to Eden's names and tags.** Stack creation must carry
   Eden's tags and no service role. Image upload, the secret value and stack
   updates require those tags on the existing resource. Names and tags are
