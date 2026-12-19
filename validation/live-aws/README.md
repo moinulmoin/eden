@@ -93,14 +93,18 @@ native definitions, and application logs for the fixture canaries. It rejects
 secret names, task overrides, or the image config matched to the
 deployed ECR digest. Eden removes the built image once the push is proved,
 so the harness pulls the pushed image back from the repository by digest
-under the deploy identity, with the registry credential in a private Docker
-config inside scratch and at least 8 GiB free there, inspects and scans it,
-and removes it again. ECS environment files are refused because their values
+under the deploy identity and through the validated engine endpoint. It
+writes the registry entry by hand into a private Docker config inside
+scratch that names no credential helper (it never runs `docker login`),
+requires at least 8 GiB free there, inspects and scans the pulled image,
+removes its reference again, and proves the engine as it found it on every
+path. ECS environment files are refused because their values
 aren't visible in those reads. It removes the runtime env files and canary
 list before calling destroy twice, records every destroy result in
 `destroyResults` (the rerun must answer `absent` for the same retained
 items), checks native absence and retentions, and verifies both look-alikes
-before removing them.
+before removing them. A native resource the absence proof still finds is
+named on the step and listed in `cleanup.remaining`.
 
 The trial starts at 512 MiB and repeats at 1 GiB if the smaller trial can't
 prove the capacity gates. For each size, require two starts within 180 seconds

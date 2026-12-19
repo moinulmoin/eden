@@ -1,9 +1,9 @@
 /* global Buffer */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { arnSuffix, isAwsError, pages, pinScope, refersTo, sameTags, tagsOf, until } from "./aws.mjs";
+import { arnSuffix, EvidenceTimeout, isAwsError, pages, pinScope, refersTo, sameTags, tagsOf, until } from "./aws.mjs";
 import { stackOutputs } from "./fixture.mjs";
 import { logArn, readFileSystem, readLogGroup, readStack, stackMembers } from "./sweep.mjs";
 
@@ -161,8 +161,10 @@ export async function localImage(aws, context) {
 }
 
 // Eden removes the built image once the push is proved, so the image the secrets step inspects and scans is the pushed
-// one: pulled back from the repository by digest under the deploy identity, through the validated engine endpoint, its
-// registry credential kept only in a private Docker config inside scratch, and removed again after the scan.
+// one: pulled back from the repository by digest under the deploy identity, through the validated engine endpoint. The
+// registry entry is written by hand into a private Docker config inside scratch that names no credential helper, so the
+// token cannot leave scratch through one; the config is gone before this returns, on every path, and a pull that failed
+// after importing the image does not leave it behind.
 export async function pullPushedImage(deployAws, scope, cli, scratch, context, imageId) {
   await pinScope(deployAws, scope);
   assert(typeof cli.endpoint === "string" && /^unix:\/\//u.test(cli.endpoint), "The engine endpoint was not validated.");
@@ -170,19 +172,34 @@ export async function pullPushedImage(deployAws, scope, cli, scratch, context, i
   const reference = `${registry}/${context.repository}@${context.d.imageDigest}`;
   assert(await cli.free(scratch) >= 8 * 1024 ** 3, "The scratch volume has less than 8 GiB free before the image pull.");
   const { authorizationData } = await deployAws.call("ecr", "getAuthorizationToken", {});
-  const [user, password] = Buffer.from(authorizationData?.[0]?.authorizationToken ?? "", "base64").toString("utf8").split(":");
+  const token = authorizationData?.[0]?.authorizationToken ?? "";
+  const [user, password] = Buffer.from(token, "base64").toString("utf8").split(":");
   assert(authorizationData?.length === 1 && authorizationData[0].proxyEndpoint === "https://" + registry &&
     user === "AWS" && typeof password === "string" && password.length >= 16, "The registry did not issue one login.");
+  // An image the engine already held keeps its references: only this pull's reference is removed, and absence is proved
+  // for an image that was not there before.
+  const shared = (await cli.docker.list("image")).has(imageId);
+  const present = async () => (await cli.docker.list("image")).has(imageId);
+  const remove = async () => {
+    await cli.docker.docker(["image", "rm", reference], { env: cli.env });
+    if (!shared && await present()) await cli.docker.docker(["image", "rm", "--no-prune", imageId], { env: cli.env });
+    assert(shared || !(await present()), "The pulled image is still on the engine.");
+  };
   const config = join(scratch, "pull-config");
   await mkdir(config, { mode: 0o700 });
-  const env = { ...cli.env, DOCKER_CONFIG: config };
-  const docker = (args, options) => cli.docker.docker(["--host", cli.endpoint, ...args], { env, ...options });
+  await writeFile(join(config, "config.json"), JSON.stringify({ auths: { [registry]: { auth: token } } }), { mode: 0o600 });
   let failure;
   try {
-    await docker(["login", "--username", "AWS", "--password-stdin", registry], { input: password });
-    await docker(["pull", reference], { timeout: 20 * 60_000 });
+    await cli.docker.docker(["--host", cli.endpoint, "pull", reference], { env: { ...cli.env, DOCKER_CONFIG: config }, timeout: 20 * 60_000 });
   } catch (cause) {
     failure = cause;
+  }
+  if (failure !== undefined && !shared && await present()) {
+    try {
+      await remove();
+    } catch (cause) {
+      failure = withSecondary(failure, cause);
+    }
   }
   try {
     await rm(config, { recursive: true, force: true });
@@ -190,13 +207,7 @@ export async function pullPushedImage(deployAws, scope, cli, scratch, context, i
     failure = failure === undefined ? cause : withSecondary(failure, cause);
   }
   if (failure) throw failure;
-  return {
-    reference,
-    async remove() {
-      await cli.docker.docker(["image", "rm", "--no-prune", imageId], { env: cli.env });
-      assert(!(await cli.docker.list("image")).has(imageId), "The pulled image is still on the engine.");
-    },
-  };
+  return { reference, remove };
 }
 
 // The first failure stays the primary one; a second that happened while cleaning up after it is kept in its message.
@@ -275,7 +286,8 @@ async function nativeGone(aws, scope, context, { type, id }) {
   return false;
 }
 
-export async function proveDestroyed(aws, scope, contexts) {
+// Every member that is still there after its wait is named on the error (`survivors`), so cleanup lists what it must.
+export async function proveDestroyed(aws, scope, contexts, { timeout = 45_000 } = {}) {
   const last = contexts.at(-1);
   await pinScope(aws, scope);
   assert((await readStack(aws, scope, last.stack.id))?.state === "DELETE_COMPLETE",
@@ -283,7 +295,18 @@ export async function proveDestroyed(aws, scope, contexts) {
   const all = new Map(contexts.flatMap((context) => context.members)
     .filter(({ type }) => !["AWS::EFS::FileSystem", "AWS::Logs::LogGroup"].includes(type))
     .map((member) => [member.type + ":" + member.id, member]));
-  for (const member of all.values()) await until(() => nativeGone(aws, scope, last, member), { timeout: 45_000 });
+  const survivors = [];
+  for (const member of all.values()) {
+    try {
+      await until(() => nativeGone(aws, scope, last, member), { timeout });
+    } catch (error) {
+      if (!(error instanceof EvidenceTimeout)) throw error;
+      survivors.push({ kind: "native", type: member.type, logical: member.logical, id: member.id });
+    }
+  }
+  if (survivors.length) {
+    throw Object.assign(new Error(`Native absence is not proved for ${survivors.map(({ logical }) => logical).join(", ")}.`), { survivors });
+  }
   const efs = await readFileSystem(aws, scope, last.efs.id);
   const log = await readLogGroup(aws, scope, last.log.id);
   assert(efs?.birth === last.efs.birth && log?.birth === last.log.birth &&

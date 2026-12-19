@@ -228,7 +228,9 @@ async function observeStop(aws, context, signal) {
   return null;
 }
 
-export async function runHarness(scope, { aws, deployAws, launch = launchProvider, setupCli = localCli, app = probes, interrupted = () => false }) {
+export async function runHarness(scope, {
+  aws, deployAws, launch = launchProvider, setupCli = localCli, app = probes, interrupted = () => false, absenceTimeout,
+}) {
   const runId = randomUUID();
   const name = "eden-aws-live-" + runId.replaceAll("-", "").slice(0, 16);
   const expiresAt = new Date(Date.now() + 6 * 60 * 60_000).toISOString();
@@ -243,6 +245,7 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
   const summary = { ok: false, target: "aws", fixture: "latest", runId, steps, trials: [], deployments: [] };
   let scratch, project, cfg, cli, runtime, providerTouched, providerDestroyed, destroyStarted, startSwept, safeRetentions, revision;
   let providerFailure, sentinelWritten, providerAmbiguous;
+  const nativeSurvivors = [];
 
   // The harness's own evidence folder, listed next to the provider evidence once it holds something: the redacted cause of a
   // failed step (the secrets step of run 76f698ff lost it) and the events of a log group before a sweep deletes it.
@@ -490,6 +493,16 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
     }
   }
 
+  // The native proof names every member still present on its error; those stay listed in cleanup.remaining.
+  async function proveAbsence() {
+    try {
+      return await proveDestroyed(aws, scope, contexts, absenceTimeout === undefined ? {} : { timeout: absenceTimeout });
+    } catch (cause) {
+      nativeSurvivors.push(...(Array.isArray(cause?.survivors) ? cause.survivors : []));
+      throw cause;
+    }
+  }
+
   async function repeatDestroy() {
     const again = await eden("destroy", cfg);
     rememberDestroy("destroy-rerun", again);
@@ -572,7 +585,7 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
     await step("DESTROY", destroy);
     await step("DESTROY_REPEAT", repeatDestroy);
     await step("ABSENCE", async () => {
-      safeRetentions = await proveDestroyed(aws, scope, contexts);
+      safeRetentions = await proveAbsence();
       summary.retained = [safeRetentions.efs.id, safeRetentions.log.id];
     });
     await step("SECRETS", async () => {
@@ -603,15 +616,17 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
       await destroy();
       if (contexts.length) {
         await repeatDestroy();
-        safeRetentions = await proveDestroyed(aws, scope, contexts);
+        safeRetentions = await proveAbsence();
       }
     });
     if (providerTouched && !safeRetentions) {
       failures.push("provider-reconciliation");
-      // Eden's own proof of deletion stands on its own: the provider is listed as remaining only when Eden never proved it gone.
+      // Eden's own proof of deletion stands on its own: the provider is listed as remaining only when Eden never proved it
+      // gone, while every native resource the harness's own proof still found stays listed whatever Eden answered.
       if (!providerDestroyed) {
         remaining.push({ kind: "provider", selector: environment + "/" + name, ...(contexts.length && { id: contexts.at(-1).stack.id }) });
       }
+      remaining.push(...nativeSurvivors.filter(({ id }) => !remaining.some((item) => item.id === id)));
       await cleanup("provider-receipts", async () => { recovery = await preserveReceipts(project, cfg, needles); });
     }
     if (safeRetentions) {
