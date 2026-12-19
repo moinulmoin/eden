@@ -1,13 +1,13 @@
 import { awsCanonical, type AwsData, type AwsEvidenceCheck, type AwsRead, object, ownership, withAwsEvidence } from "./eve-aws-api.js";
 import { awsFailure, awsResourceNames, awsTags } from "./eve-aws-contract.js";
-import { readAwsTasks, verifyAwsEcs } from "./eve-aws-ecs.js";
+import { listAwsFamilyDefinitions, readAwsTasks, verifyAwsEcs } from "./eve-aws-ecs.js";
 import { verifyAwsInfrastructure } from "./eve-aws-infrastructure.js";
 import { readAwsRepository } from "./eve-aws-registry.js";
 import { verifyAwsRoles } from "./eve-aws-roles.js";
 import { readAwsSecret } from "./eve-aws-secret.js";
 import { awsArn, type AwsStack, proveStackOwner, readAwsStackMembers, readAwsTemplate, sameTags } from "./eve-aws-stack.js";
 import type { AwsNativeIdentity } from "./eve-aws-state.js";
-import { type AwsStackInput, type AwsCfnTemplate, awsProtectedLogicalIds, awsStackProtection } from "./eve-aws-template.js";
+import { awsCandidateStackProtection, type AwsStackInput, type AwsCfnTemplate, awsProtectedLogicalIds, awsStackProtection } from "./eve-aws-template.js";
 import { type AwsTaskExpectation, proveAwsTask } from "./eve-aws-serving.js";
 
 export type AwsTaskResolver = (task: AwsData, definitions: Readonly<Record<string, string>>) => AwsTaskExpectation;
@@ -26,7 +26,7 @@ export function compareAwsMembers(
   }
 }
 
-export async function verifyAwsStackPolicy(read: AwsRead, stack: AwsStack, template: AwsCfnTemplate): Promise<void> {
+export async function verifyAwsStackPolicy(read: AwsRead, input: AwsStackInput, stack: AwsStack, template: AwsCfnTemplate): Promise<void> {
   const result = await read("GetStackPolicy", { StackName: stack.id });
   let policy: unknown;
   try {
@@ -34,9 +34,46 @@ export async function verifyAwsStackPolicy(read: AwsRead, stack: AwsStack, templ
   } catch {
     ownership("CloudFormation returned an unreadable protection policy.");
   }
-  if (awsCanonical(policy) !== awsCanonical(awsStackProtection(awsProtectedLogicalIds(template)))) {
+  // Exactly a policy Eden renders: this template's protection, and for a stack that has no Service yet also the first
+  // candidate's, which CloudFormation keeps when it rolls that update back. Any other member, a Condition or NotResource
+  // included, is drift.
+  const accepted = [awsStackProtection(awsProtectedLogicalIds(template))];
+  if (!Object.hasOwn(template.Resources, "Service")) accepted.push(awsCandidateStackProtection(input));
+  if (!accepted.some((expected) => awsCanonical(policy) === awsCanonical(expected))) {
     throw awsFailure("EVE_AWS_DRIFT", "The live CloudFormation replacement protection has changed.");
   }
+}
+
+// No registered task-definition revision beyond the committed ones: each family has exactly its committed revision ACTIVE,
+// so a replacement a rollback left behind is noticed.
+export async function proveAwsTaskRevisions(read: AwsRead, input: AwsStackInput, native: AwsNative): Promise<void> {
+  const names = awsResourceNames(input.identity);
+  const families = { ServiceDefinition: names.serviceFamily, ConnectivityDefinition: names.connectivityFamily, MigrationDefinition: names.migrationFamily };
+  // A stack with the service has exactly its committed revision per family; a foundation-only stack, a first candidate
+  // whose replacement never landed included, has none.
+  const committed = (logicalId: string) => native.ecs.definitions[logicalId];
+  for (const [logicalId, family] of Object.entries(families)) {
+    const active = await listAwsFamilyDefinitions(read, input.config, family, "ACTIVE");
+    const expected = committed(logicalId);
+    if (active.length !== (expected === undefined ? 0 : 1) || active[0] !== expected) {
+      throw awsFailure("EVE_AWS_DRIFT", "A task definition family has a registered revision outside the committed state.");
+    }
+  }
+}
+
+// Proves a rolled-back update left everything on the previous committed state: the template, the protection, every member,
+// the service's task definition and desired count, and no registered revision beyond the committed ones.
+export async function proveAwsRolledBackUpdate(
+  read: AwsRead, input: AwsStackInput, prior: AwsNative, stack: AwsStack, taskResolver: AwsTaskResolver, exactTasks: readonly string[],
+): Promise<void> {
+  const template = await readAwsTemplate(read, stack.id, prior.digest);
+  await verifyAwsStackPolicy(read, input, stack, template);
+  const native = await inspectAwsNative(input, stack, prior.digest, read, taskResolver, exactTasks);
+  compareAwsMembers(prior.resources, native.resources, false);
+  if (native.stack.desired !== prior.stack.desired) {
+    throw awsFailure("EVE_AWS_DRIFT", "The rolled-back stack is not at its committed desired count.");
+  }
+  await proveAwsTaskRevisions(read, input, native);
 }
 
 export async function readAwsOwnedRepository(input: AwsStackInput, read: AwsRead, member: AwsNativeIdentity) {
@@ -59,7 +96,7 @@ export async function inspectAwsNative(
   proveStackOwner(stack, input);
   const recordedId = (logicalId: string) => recordedMembers.find((member) => member.logicalId === logicalId)?.id;
   const template = await withAwsEvidence(readAwsTemplate(read, stack.id, digest), checking, "GetTemplate", stack.id, digest);
-  await withAwsEvidence(verifyAwsStackPolicy(read, stack, template), checking, "GetStackPolicy", stack.id);
+  await withAwsEvidence(verifyAwsStackPolicy(read, input, stack, template), checking, "GetStackPolicy", stack.id);
   checking?.("ListStackResources", stack.id);
   const members = await readAwsStackMembers(read, stack.id, template);
   const repositoryMember = members.Repository;

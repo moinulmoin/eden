@@ -140,7 +140,7 @@ test("renders stable, retained infrastructure and registers the candidate at zer
   expect(base).toEqual(first.template.Resources);
   expect(candidate.template.Parameters).toEqual(first.template.Parameters);
   expect({
-    parameters: candidate.parameters, disableRollback: candidate.disableRollback, mappings: candidate.template.Mappings,
+    parameters: candidate.parameters, mappings: candidate.template.Mappings,
     Service, ServiceDefinition, ConnectivityDefinition, MigrationDefinition, outputs: candidate.template.Outputs,
     stackPolicy: candidate.stackPolicy,
   }).toMatchSnapshot("candidate");

@@ -47,7 +47,7 @@ export type AwsStackChange = (
   | { readonly phase: "foundation"; readonly template: AwsCfnTemplate; readonly stackPolicy: CfnObject; readonly tags: readonly CfnObject[] }
   | { readonly phase: "candidate"; readonly template: AwsCfnTemplate; readonly stackPolicy: CfnObject }
   | { readonly phase: "quiesce" | "activate"; readonly usePreviousTemplate: true }
-) & { readonly parameters: readonly StackParameter[]; readonly disableRollback: true };
+) & { readonly parameters: readonly StackParameter[] };
 
 const ref = (logicalId: string) => ({ Ref: logicalId });
 const attribute = (logicalId: string, property: string) => ({ "Fn::GetAtt": [logicalId, property] });
@@ -405,6 +405,11 @@ export function awsStackProtection(logicalIds: readonly string[]): CfnObject {
   };
 }
 
+// The protection every candidate phase renders, whatever the candidate holds: the foundation's ids and Service.
+export function awsCandidateStackProtection(input: AwsStackInput): CfnObject {
+  return awsStackProtection([...Object.keys(foundation(input).resources), "Service"]);
+}
+
 export function awsProtectedLogicalIds(template: AwsCfnTemplate): readonly string[] {
   const ids = Object.keys(template.Resources);
   return ids.includes("Service") ? ids.filter((id) => !TASK_DEFINITION_IDS.includes(id)) : ids;
@@ -422,14 +427,13 @@ export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase):
     { ParameterKey: "DesiredCount", ParameterValue: phase.phase === "activate" ? "1" : "0" },
   ];
   if (phase.phase === "quiesce" || phase.phase === "activate") {
-    return { phase: phase.phase, usePreviousTemplate: true, parameters: changeParameters, disableRollback: true };
+    return { phase: phase.phase, usePreviousTemplate: true, parameters: changeParameters };
   }
   const base = foundation(input);
   if (phase.phase === "foundation") {
     return {
       phase: "foundation",
       parameters: changeParameters,
-      disableRollback: true,
       tags: cfnTags(input, "stack"),
       stackPolicy: awsStackProtection(Object.keys(base.resources)),
       template: inline({
@@ -459,8 +463,7 @@ export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase):
   return {
     phase: "candidate",
     parameters: changeParameters,
-    disableRollback: true,
-    stackPolicy: awsStackProtection(awsProtectedLogicalIds(candidate)),
+    stackPolicy: awsCandidateStackProtection(input),
     template: candidate,
   };
 }

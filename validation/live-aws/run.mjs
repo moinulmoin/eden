@@ -436,6 +436,9 @@ export async function runHarness(scope, {
       }
     });
     const m1 = await step("MEMORY", () => measure(aws, first, ready1, memoryMiB, needles));
+    // The trial is recorded with its first measurement before the update, so a failed update keeps that result.
+    const trial = { memoryMiB, stream, starts: [m1], ok: false };
+    summary.trials.push(trial);
     const second = await step("UPDATE", async () => {
       await setRevision("eden-aws-live-replacement-" + memoryMiB);
       return deploy(memoryMiB);
@@ -447,6 +450,7 @@ export async function runHarness(scope, {
       await app.assertPersisted(second.d, session, auth, needles);
     });
     const m2 = await step("MEMORY", () => measure(aws, second, ready2, memoryMiB, needles));
+    trial.starts.push(m2);
     const ok = await step("MEMORY", async () => {
       const tasks = await rememberTasks(second);
       const prior = observed.get(first.active.taskArn);
@@ -456,7 +460,7 @@ export async function runHarness(scope, {
           (task.group?.startsWith("service:") ? expected.has(task.taskArn) :
             task.lastStatus === "STOPPED" && task.containers?.length > 0 && task.containers.every(({ exitCode }) => exitCode === 0)));
     });
-    summary.trials.push({ memoryMiB, stream, starts: [m1, m2], ok });
+    trial.ok = ok;
     return { ok, current: second };
   }
 
@@ -563,7 +567,10 @@ export async function runHarness(scope, {
     let selected;
     try { selected = await trial(512); } catch (error) {
       if (summary.error?.providerCode !== "EVE_HEALTH_FAILED") throw error;
-      summary.trials.push({ memoryMiB: 512, ok: false, providerCode: "EVE_HEALTH_FAILED" });
+      // A trial that already recorded its measurement keeps one record; a failure before it gets its own.
+      const recorded = summary.trials.findLast((entry) => entry.memoryMiB === 512 && entry.starts.length > 0);
+      if (recorded) Object.assign(recorded, { ok: false, providerCode: "EVE_HEALTH_FAILED" });
+      else summary.trials.push({ memoryMiB: 512, ok: false, starts: [], providerCode: "EVE_HEALTH_FAILED" });
       delete summary.error;
     }
     if (!selected?.ok) selected = await trial(1024);

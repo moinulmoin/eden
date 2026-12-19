@@ -1,12 +1,12 @@
 import { proveAwsNamesFree } from "./eve-aws-absence.js";
 import { awsCanonical, type AwsApi, type AwsData, type AwsEvidenceCheck, type AwsRead, ownership } from "./eve-aws-api.js";
 import type { AwsConfig } from "./eve-aws-config.js";
-import { awsFailure, awsStackName, type AwsHarnessOptions, type AwsSelector } from "./eve-aws-contract.js";
+import { awsFailure, awsStackName, awsTags, type AwsHarnessOptions, type AwsSelector } from "./eve-aws-contract.js";
 import { awsBusy } from "./eve-aws-mutation.js";
 import { type AwsNative, type AwsTaskResolver, compareAwsMembers, inspectAwsNative } from "./eve-aws-native.js";
 import { readAwsImages } from "./eve-aws-registry.js";
 import { proveAwsSecretAbsent } from "./eve-aws-secret.js";
-import { proveStackOwner, readAwsCommitEvents, readAwsStack } from "./eve-aws-stack.js";
+import { proveStackOwner, readAwsCommitEvents, readAwsStack, sameTags } from "./eve-aws-stack.js";
 import { awsLayout, type AwsGenerationEvidence, type AwsIntent, type AwsPhaseReceipt, pinAwsBirth, readAwsHistory } from "./eve-aws-state.js";
 import type { AwsStackInput } from "./eve-aws-template.js";
 
@@ -192,7 +192,11 @@ export async function inspectAwsLive(
   const stack = await readAwsStack(read, config, identity, id);
   if (stack !== undefined && stack.nonce !== intent.operationNonce) throw awsBusy();
   const status = change.phase === "foundation" ? "CREATE_COMPLETE" : "UPDATE_COMPLETE";
-  if (stack?.status !== status || stack.desired !== desiredCount) ownership("The exact stack has not committed the recorded phase.");
+  // After a rolled-back later update CloudFormation keeps UPDATE_ROLLBACK_COMPLETE on the stack that this committed phase
+  // describes, a first create included; its own lifecycle events and parameters are the previous state the rollback
+  // returned to.
+  const settled = stack?.status === status || (stack?.status === "UPDATE_ROLLBACK_COMPLETE" && tip.pending !== change);
+  if (!settled || stack?.desired !== desiredCount) ownership("The exact stack has not committed the recorded phase.");
   proveStackOwner(stack, input);
   if (refusedToken !== undefined) {
     proveStackOwner(byName, input);
@@ -228,7 +232,11 @@ export async function inspectAwsTarget(read: AwsRead, target: AwsTargetInspectio
   if (awsNeedsRecovery(history)) ownership("The interrupted AWS tip must be reconciled under the target lock.");
   const tip = history.generations[0];
   if (tip?.promotion === undefined) {
-    if (await readAwsStack(read, config, identity, awsStackName(identity)) !== undefined) {
+    const existing = await readAwsStack(read, config, identity, awsStackName(identity));
+    if (existing !== undefined) {
+      if (existing.status === "ROLLBACK_COMPLETE" && sameTags(existing.tags, awsTags(identity, "stack", undefined, input.harnessTags))) {
+        ownership("The AWS stack name holds a rolled-back first create without a recorded request.");
+      }
       ownership("The AWS stack name already exists without a contained matching deployment.");
     }
     if (tip?.tombstone !== undefined) {

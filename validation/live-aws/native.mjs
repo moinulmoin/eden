@@ -163,8 +163,9 @@ export async function localImage(aws, context) {
 // Eden removes the built image once the push is proved, so the image the secrets step inspects and scans is the pushed
 // one: pulled back from the repository by digest under the deploy identity, through the validated engine endpoint. The
 // registry entry is written by hand into a private Docker config inside scratch that names no credential helper, so the
-// token cannot leave scratch through one; the config is gone before this returns, on every path, and a pull that failed
-// after importing the image does not leave it behind.
+// token cannot leave scratch through one. The config is removed in a finally that runs before anything else can throw, so
+// it is gone before this returns on every path, and an image or digest reference the engine already held keeps its
+// references: only what this pull added is removed, and absence is proved for an image that was not there before.
 export async function pullPushedImage(deployAws, scope, cli, scratch, context, imageId) {
   await pinScope(deployAws, scope);
   assert(typeof cli.endpoint === "string" && /^unix:\/\//u.test(cli.endpoint), "The engine endpoint was not validated.");
@@ -176,14 +177,16 @@ export async function pullPushedImage(deployAws, scope, cli, scratch, context, i
   const [user, password] = Buffer.from(token, "base64").toString("utf8").split(":");
   assert(authorizationData?.length === 1 && authorizationData[0].proxyEndpoint === "https://" + registry &&
     user === "AWS" && typeof password === "string" && password.length >= 16, "The registry did not issue one login.");
-  // An image the engine already held keeps its references: only this pull's reference is removed, and absence is proved
-  // for an image that was not there before.
   const shared = (await cli.docker.list("image")).has(imageId);
+  const references = async () => new Set((await cli.docker.docker(
+    ["image", "ls", "--digests", "--format", "{{.Repository}}@{{.Digest}}"], { env: cli.env },
+  )).split("\n"));
+  const referenceShared = (await references()).has(reference);
   const present = async () => (await cli.docker.list("image")).has(imageId);
   const remove = async () => {
-    await cli.docker.docker(["image", "rm", reference], { env: cli.env });
-    if (!shared && await present()) await cli.docker.docker(["image", "rm", "--no-prune", imageId], { env: cli.env });
-    assert(shared || !(await present()), "The pulled image is still on the engine.");
+    if (!referenceShared) await cli.docker.docker(["image", "rm", reference], { env: cli.env });
+    if (!shared && !referenceShared && await present()) await cli.docker.docker(["image", "rm", "--no-prune", imageId], { env: cli.env });
+    assert(shared || referenceShared || !(await present()), "The pulled image is still on the engine.");
   };
   const config = join(scratch, "pull-config");
   await mkdir(config, { mode: 0o700 });
@@ -193,18 +196,17 @@ export async function pullPushedImage(deployAws, scope, cli, scratch, context, i
     await cli.docker.docker(["--host", cli.endpoint, "pull", reference], { env: { ...cli.env, DOCKER_CONFIG: config }, timeout: 20 * 60_000 });
   } catch (cause) {
     failure = cause;
+  } finally {
+    await rm(config, { recursive: true, force: true }).catch((cause) => {
+      failure = failure === undefined ? cause : withSecondary(failure, cause);
+    });
   }
-  if (failure !== undefined && !shared && await present()) {
+  if (failure !== undefined && !shared && !referenceShared) {
     try {
-      await remove();
+      if (await present()) await remove();
     } catch (cause) {
       failure = withSecondary(failure, cause);
     }
-  }
-  try {
-    await rm(config, { recursive: true, force: true });
-  } catch (cause) {
-    failure = failure === undefined ? cause : withSecondary(failure, cause);
   }
   if (failure) throw failure;
   return { reference, remove };

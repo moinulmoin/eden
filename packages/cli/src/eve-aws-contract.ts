@@ -19,6 +19,8 @@ const REMEDIATIONS = {
   EVE_AWS_ACCESS_FAILED: "Restore the selected AWS credentials and local Docker access, then rerun preflight.",
   EVE_AWS_CERTIFICATE_UNSUPPORTED: "Request a public Amazon-issued ACM certificate for the configured hostname in the selected account and region, set certificateArn to that ARN, then rerun eden preflight --target aws.",
   EVE_AWS_CONFIG_INVALID: "Correct the named field in the nonsecret AWS config and retry.",
+  EVE_AWS_CREATE_ROLLED_BACK: "The rolled-back first stack was deleted under its ownership proof. Delete the retained resources the AWS-RETAINED diagnostics name when they hold the next deploy's names, then run eden deploy --target aws with the same AWS config and selectors to create it again.",
+  EVE_AWS_UPDATE_ROLLED_BACK: "The stack is back on its previous committed template. Run eden deploy --target aws with the same AWS config and selectors to deploy again, or eden destroy --target aws to remove it.",
   EVE_AWS_DATABASE_SHARED: "Give this target its own database or stop the independently proved other target before retrying.",
   EVE_AWS_DATA_RETAINED: "Review the listed file systems, logs and external resources; remove them separately only if no longer needed.",
   EVE_AWS_DNS_PENDING: "Set the returned DNS-only CNAME and verify the hostname.",

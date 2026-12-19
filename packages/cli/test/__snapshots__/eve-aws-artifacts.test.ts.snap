@@ -2,7 +2,6 @@
 
 exports[`quiesce and activation use the committed template and cannot resend an older one > activate 1`] = `
 {
-  "disableRollback": true,
   "parameters": [
     {
       "ParameterKey": "OperationNonce",
@@ -20,7 +19,6 @@ exports[`quiesce and activation use the committed template and cannot resend an 
 
 exports[`quiesce and activation use the committed template and cannot resend an older one > quiesce 1`] = `
 {
-  "disableRollback": true,
   "parameters": [
     {
       "ParameterKey": "OperationNonce",
@@ -3163,7 +3161,6 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
     },
     "Type": "AWS::ECS::TaskDefinition",
   },
-  "disableRollback": true,
   "mappings": {
     "EdenEntry": {
       "Source": {
@@ -3343,7 +3340,6 @@ exports[`renders stable, retained infrastructure and registers the candidate at 
 
 exports[`renders stable, retained infrastructure and registers the candidate at zero > foundation 1`] = `
 {
-  "disableRollback": true,
   "parameters": [
     {
       "ParameterKey": "OperationNonce",

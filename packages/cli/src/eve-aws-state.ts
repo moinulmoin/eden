@@ -96,6 +96,8 @@ export type AwsReceiptFields = {
   readonly exitCode?: number;
   readonly predecessorTaskArns?: readonly string[];
   readonly resources?: readonly AwsNativeIdentity[];
+  /** Marks the DeleteStack that removed a first create CloudFormation had already rolled back. */
+  readonly rolledBackCreate?: true;
 };
 
 export type AwsPhaseReceipt = {
@@ -407,6 +409,8 @@ function receiptFields(intent: AwsIntent, fields: AwsReceiptFields): Record<stri
     exact.predecessorTaskArns = arns;
   }
   if (fields.resources !== undefined) exact.resources = nativeEvidence(fields.resources);
+  if (fields.rolledBackCreate === true) exact.rolledBackCreate = true;
+  else if (fields.rolledBackCreate !== undefined) unproven("The AWS phase receipt has an unknown rolled-back marker.");
   if (Object.keys(exact).length === 0) unproven("The AWS phase receipt contains no expected or observed identity.");
   return exact;
 }
@@ -471,6 +475,8 @@ export interface AwsGenerationEvidence {
   readonly pending?: AwsPhaseReceipt;
   readonly response?: AwsWriteResponse;
   readonly notLanded?: AwsPhaseReceipt;
+  /** The members a rolled-back first create retained, recorded with its proved delete. */
+  readonly retained?: readonly AwsNativeIdentity[];
   readonly promotion?: AwsPromotion;
   readonly tombstone?: AwsTombstone;
 }
@@ -486,7 +492,9 @@ function followsAwsReceipt(intent: AwsIntent, previous: AwsPhaseReceipt | undefi
   }
   switch (previous.phase) {
     case "foundation":
-    case "quiesce": return next.phase === "image";
+    case "quiesce": return next.phase === "image" ||
+      (previous.phase === "foundation" && previous.fields.rolledBackCreate === true &&
+        next.phase === "delete" && next.fields.rolledBackCreate === true);
     case "image": return next.phase === (previous.action === "PutImage" ? "secret" : "image");
     case "secret": return next.phase === "candidate";
     case "candidate": return next.phase === "connectivity";
@@ -542,11 +550,14 @@ async function readAwsReceipts(root: string, intent: AwsIntent) {
   return { receipts: results, pending: request, response };
 }
 
+// A stack request that did not land: CloudFormation refused it, or accepted it and then rolled it back, which Eden proves
+// live before writing this record.
 function notLandedEvidence(intent: AwsIntent, { pending, response }: Awaited<ReturnType<typeof readAwsReceipts>>) {
-  if (pending === undefined || !isAwsStackRefusal(pending.action, response)) {
-    unproven("The AWS not-landed record has no matching CloudFormation refusal.");
+  if (pending === undefined || (!isAwsStackRefusal(pending.action, response) &&
+      pending.action !== "CreateStack" && pending.action !== "UpdateStack")) {
+    unproven("The AWS not-landed record has no matching CloudFormation create or update request.");
   }
-  return requestIdentity(intent, pending);
+  return { ...requestIdentity(intent, pending), ...(isAwsStackRefusal(pending.action, response) ? {} : { rolledBack: true }) };
 }
 
 function abortEvidence(intent: AwsIntent, { receipts, pending }: Awaited<ReturnType<typeof readAwsReceipts>>) {
@@ -559,10 +570,31 @@ function abortEvidence(intent: AwsIntent, { receipts, pending }: Awaited<ReturnT
   };
 }
 
+// A first create CloudFormation rolled back ends here: the foundation result records the rollback, the delete result the
+// removal of the empty stack under the ownership proof, and nothing else may follow.
+function rolledBackEvidence(
+  intent: AwsIntent, { receipts, pending }: Awaited<ReturnType<typeof readAwsReceipts>>, retained: readonly AwsNativeIdentity[],
+) {
+  const [foundation, deletion, ...rest] = receipts;
+  if (intent.operation !== "deploy" || intent.stackId !== null || pending !== undefined || rest.length !== 0 ||
+      foundation?.phase !== "foundation" || foundation.fields.rolledBackCreate !== true ||
+      deletion?.phase !== "delete" || deletion.action !== "DeleteStack" || deletion.fields.rolledBackCreate !== true ||
+      deletion.fields.stackId === undefined || foundation.fields.stackId !== deletion.fields.stackId) {
+    unproven("The AWS rolled-back record needs exactly a rolled-back create and its proved delete.");
+  }
+  return {
+    generationId: intent.generationId, operationNonce: intent.operationNonce, stackName: intent.stackName,
+    reason: "rolled-back-create", stackId: deletion.fields.stackId, deleteToken: deletion.requestToken,
+    retained: nativeEvidence(retained),
+  };
+}
+
 export async function readAwsHistory(layout: AwsStateLayout): Promise<{
   readonly current: Awaited<ReturnType<typeof readAwsCurrent>>;
   readonly generations: readonly AwsGenerationEvidence[];
-  readonly refusedFoundations: readonly { readonly intent: AwsIntent; readonly notLanded: AwsPhaseReceipt }[];
+  readonly refusedFoundations: readonly {
+    readonly intent: AwsIntent; readonly notLanded: AwsPhaseReceipt; readonly retained?: readonly AwsNativeIdentity[];
+  }[];
 }> {
   const current = await readAwsCurrent(layout);
   const generations: AwsGenerationEvidence[] = [];
@@ -588,7 +620,9 @@ export async function readAwsHistory(layout: AwsStateLayout): Promise<{
     const tombstoneText = await read("tombstone.json");
     const abortText = await read("abort.json");
     const notLandedText = await read("not-landed.json");
-    if (intentText === undefined && promotionText === undefined && tombstoneText === undefined && abortText === undefined && notLandedText === undefined) {
+    const rolledBackText = await read("rolled-back.json");
+    if (intentText === undefined && promotionText === undefined && tombstoneText === undefined && abortText === undefined &&
+        notLandedText === undefined && rolledBackText === undefined) {
       const receipts = join(root, "receipts");
       if (await fileInfo(receipts) !== undefined) {
         await verifyDirectory(receipts, true);
@@ -612,13 +646,26 @@ export async function readAwsHistory(layout: AwsStateLayout): Promise<{
               last.fields.stackId !== promotion.deployment.stackId || last.fields.templateDigest !== promotion.templateDigest)) ||
           (tombstone !== undefined && (evidence.pending !== undefined || last?.phase !== "delete" || last.fields.stackId !== intent.stackId))) throw new Error();
       if (abortText !== undefined) {
-        if (promotion !== undefined || tombstone !== undefined || notLandedText !== undefined ||
+        if (promotion !== undefined || tombstone !== undefined || notLandedText !== undefined || rolledBackText !== undefined ||
             abortText !== json(abortEvidence(intent, evidence))) throw new Error();
         abandoned.push({ intent, receipts });
         continue;
       }
+      if (rolledBackText !== undefined) {
+        const { retained } = JSON.parse(rolledBackText ?? "null") as { retained: unknown };
+        if (!Array.isArray(retained)) throw new Error();
+        if (promotion !== undefined || tombstone !== undefined || notLandedText !== undefined ||
+            rolledBackText !== json(rolledBackEvidence(intent, evidence, retained as AwsNativeIdentity[]))) throw new Error();
+        const deletion = evidence.receipts.at(-1);
+        if (deletion === undefined) throw new Error();
+        abandoned.push({ intent, receipts, notLanded: deletion, retained: nativeEvidence(retained as AwsNativeIdentity[]) });
+        continue;
+      }
       if (notLandedText !== undefined && pending !== undefined) {
-        (receipts.length === 0 ? abandoned : generations).push({ intent, receipts, notLanded: pending });
+        if (rolledBackText !== undefined) throw new Error();
+        (receipts.length === 0 ? abandoned : generations).push({
+          intent, receipts, notLanded: pending, ...(response === undefined ? {} : { response }),
+        });
         continue;
       }
       generations.push({ intent, receipts, ...(pending === undefined ? {} : { pending, ...(response === undefined ? {} : { response }) }),
@@ -669,9 +716,11 @@ export async function readAwsHistory(layout: AwsStateLayout): Promise<{
       (current !== undefined && (pointed?.promotion === undefined || pointed.intent.instance !== previous?.intent.instance))) {
     unproven("AWS CURRENT does not name a proved promotion in this project history.");
   }
-  const refusedFoundations = abandoned.flatMap(({ intent, notLanded }) =>
-    notLanded?.phase === "foundation" && (previous === undefined || previous.tombstone !== undefined) &&
-    intent.priorGenerationId === (previous?.intent.generationId ?? null) ? [{ intent, notLanded }] : []);
+  const refusedFoundations = abandoned.flatMap(({ intent, notLanded, retained }) =>
+    (notLanded?.phase === "foundation" || notLanded?.fields.rolledBackCreate === true) &&
+    (previous === undefined || previous.tombstone !== undefined) &&
+    intent.priorGenerationId === (previous?.intent.generationId ?? null)
+      ? [{ intent, notLanded, ...(retained === undefined ? {} : { retained }) }] : []);
   return { current, generations: ordered.reverse(), refusedFoundations };
 }
 
@@ -737,6 +786,10 @@ export async function openAwsJournal(layout: AwsStateLayout, input: AwsIntent, m
     async abort(expectedPointer: string | undefined): Promise<void> {
       await requirePointer(expectedPointer);
       await writeTerminal("abort.json", abortEvidence(intent, await readAwsReceipts(root, intent)));
+    },
+    async rolledBack(expectedPointer: string | undefined, retained: readonly AwsNativeIdentity[]): Promise<void> {
+      await requirePointer(expectedPointer);
+      await writeTerminal("rolled-back.json", rolledBackEvidence(intent, await readAwsReceipts(root, intent), retained));
     },
     async writeReceipt(stage: "request" | "result", receipt: AwsPhaseReceipt): Promise<void> {
       if (stage !== "request" && stage !== "result") unproven("The AWS receipt stage is invalid.");
