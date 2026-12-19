@@ -37,6 +37,25 @@ export function transactionArchive(release: string): AwsArchive {
 const fail = (name: string, message: string): never => { throw new AwsRequestFailure({ name, message }); };
 const as = (value: unknown) => value as AwsData;
 const array = (value: unknown) => value as AwsData[];
+// The members ECS returns for every Fargate task definition (shape read from a live DescribeTaskDefinition on
+// 2026-12-19): empty lists and defaults the template does not name, including devices and tmpfs under LinuxParameters.
+const awsTaskDefinition = (native: AwsData): AwsData => ({
+  placementConstraints: [], compatibilities: ["EC2", "FARGATE"], registeredBy: "AWS CloudFormation",
+  requiresAttributes: ["ecs.capability.execution-role-awslogs", "com.amazonaws.ecs.capability.ecr-auth", "ecs.capability.container-restart-policy",
+    "com.amazonaws.ecs.capability.task-iam-role", "com.amazonaws.ecs.capability.task-eni", "com.amazonaws.ecs.capability.logging-driver.awslogs",
+    "ecs.capability.execution-role-ecr-pull", "com.amazonaws.ecs.capability.secrets.asm.environment-variables"].map((name) => ({ name })),
+  ...native,
+  containerDefinitions: array(native.containerDefinitions).map((raw) => {
+    const container = as(raw);
+    return {
+      cpu: 0, links: [], portMappings: [], mountPoints: [], environmentFiles: [], volumesFrom: [], dnsServers: [], dnsSearchDomains: [],
+      extraHosts: [], dockerSecurityOptions: [], dockerLabels: {}, ulimits: [], systemControls: [], credentialSpecs: [], restartPolicy: { enabled: false },
+      ...container,
+      ...(container.linuxParameters === undefined ? {} : { linuxParameters: { devices: [], tmpfs: [], ...as(container.linuxParameters) } }),
+      ...(container.logConfiguration === undefined ? {} : { logConfiguration: { ...as(container.logConfiguration), secretOptions: [] } }),
+    };
+  }),
+});
 const newest = <T>(values: readonly T[]) => values.at(-1)!;
 const tagFields = (tags: Readonly<Record<string, string>>) => Object.entries(tags).map(([key, value]) => ({ key, value }));
 const matches = (filter: unknown, ...values: string[]) =>
@@ -307,7 +326,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
       case "DescribeTaskDefinition": {
         const definition = definitions.get(String(request.taskDefinition));
         return definition === undefined ? fail("ClientException", "Unable to describe task definition.")
-          : { taskDefinition: definition.native, tags: definition.tags };
+          : { taskDefinition: awsTaskDefinition(definition.native), tags: definition.tags };
       }
       case "DescribeServices": return describeEcs(request.services, "services", (id) => {
         if (!selected() || revision === 0 || !inCluster(request.cluster, clusterArn) || (id !== serviceArn && id !== names.service)) return undefined;

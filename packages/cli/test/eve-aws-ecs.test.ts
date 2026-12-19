@@ -120,7 +120,9 @@ function candidate() {
       name, image: `${outputs.RepositoryUri}@${imageDigest}`, essential: true, workingDirectory: "/workspace", cpu: 0,
       entryPoint: ["node", "--input-type=commonjs", "-e", mode === "probe" ? connectivitySource : entrySource, "--"],
       command: [mode], stopTimeout: 30, readonlyRootFilesystem: false, privileged: false, environment: [], volumesFrom: [],
-      ...(mode === "probe" ? {} : { linuxParameters: { initProcessEnabled: true } }),
+      links: [], environmentFiles: [], dnsServers: [], dnsSearchDomains: [], extraHosts: [], dockerSecurityOptions: [],
+      dockerLabels: {}, ulimits: [], systemControls: [], credentialSpecs: [], restartPolicy: { enabled: false },
+      ...(mode === "probe" ? {} : { linuxParameters: { devices: [], initProcessEnabled: true, tmpfs: [] } }),
       secrets: (serving ? ["WORKFLOW_POSTGRES_URL", "EVE_AUTH_TOKEN"] : ["WORKFLOW_POSTGRES_URL"])
         .map((key) => ({ name: key, valueFrom: `${outputs.RuntimeSecretArn}:${key}::${secretVersion}` })),
       portMappings: serving ? [{ containerPort: 8080, hostPort: 8080, protocol: "tcp" }] : [],
@@ -134,7 +136,8 @@ function candidate() {
       taskDefinitionArn: `${scope}task-definition/${family}:${revision}`, family, revision, status: "ACTIVE",
       requiresCompatibilities: ["FARGATE"], networkMode: "awsvpc", runtimePlatform: { cpuArchitecture: "X86_64", operatingSystemFamily: "LINUX" },
       cpu: "256", memory: "512", executionRoleArn: outputs.ExecutionRoleArn, registeredAt: creationTime,
-      containerDefinitions: [container], placementConstraints: [],
+      containerDefinitions: [container], placementConstraints: [], compatibilities: ["EC2", "FARGATE"], registeredBy: "AWS CloudFormation",
+      requiresAttributes: [{ name: "ecs.capability.execution-role-awslogs" }, { name: "com.amazonaws.ecs.capability.task-eni" }],
       ...(serving ? {
         taskRoleArn: outputs.TaskRoleArn,
         volumes: [{
@@ -210,7 +213,7 @@ function candidate() {
         return base.read(action, request);
     }
   };
-  return { stack, template, members, read, service, serving, deployment };
+  return { stack, template, members, read, service, serving, deployment, release };
 }
 
 function describedTask(overrides: AwsData = {}): AwsData {
@@ -305,6 +308,19 @@ test.each([
   if (mappings === undefined) delete changed.Mappings;
   else changed.Mappings = mappings;
   await expect(verifyAwsEcs(input, stack, changed, members, read)).rejects.toMatchObject({ ...code, message: expect.stringContaining(message) });
+});
+
+test.each([
+  ["a tmpfs mount", { tmpfs: [{ containerPath: "/tmp", size: 64 }] }],
+  ["a device", { devices: [{ hostPath: "/dev/null", containerPath: "/dev/null" }] }],
+  ["an enabled init with devices left in", { devices: [{ hostPath: "/dev/zero", containerPath: "/dev/zero" }], initProcessEnabled: true }],
+] as const)("refuses %s the template did not commit", async (_label, patch) => {
+  const { stack, template, members, read, serving, release } = candidate();
+  const [container] = serving.containerDefinitions;
+  const changed = { ...serving, containerDefinitions: [{ ...container, linuxParameters: { ...container.linuxParameters, ...patch } }] };
+  await expect(verifyAwsEcs(input, stack, template, members, (action, request) =>
+    action === "DescribeTaskDefinition" ? Promise.resolve({ taskDefinition: changed, tags: tags("service", release) }) : read(action, request)))
+    .rejects.toMatchObject({ ...driftError, message: expect.stringContaining("task definition") });
 });
 
 test("does not infer stability from matching task counts when ECS reports an active deployment", async () => {
