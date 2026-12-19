@@ -14,7 +14,8 @@ database. Eden creates everything in one CloudFormation stack.
 
 You need:
 
-- Eden on Node 24, installed with npm or Bun together with the pinned AWS
+- Eden on Node 24.22 or later on the 24 line, or 26.12 or later on the 26
+  line, installed with npm or Bun together with the pinned AWS
   SDK packages ([Install Eden](./install.md)). Without them, the AWS target
   answers `EVE_AWS_SDK_MISSING` with the install command. A `pnpm add
   --global` install cannot load them.
@@ -29,9 +30,7 @@ You need:
   done, and an identity with the [deploy policy](#deploy-policy).
 - A VPC with two public subnets in different availability zones. Each needs
   an active `0.0.0.0/0` route to the VPC's internet gateway. Routes to S3 or
-  DynamoDB gateway endpoints are fine. Eden does not read prefix-list
-  entries, so it does not check a gateway load balancer endpoint reached
-  through a prefix-list route.
+  DynamoDB gateway endpoints are fine.
 - A hostname you control DNS for. Use a subdomain, such as
   `agent.example.com`: Eden returns a CNAME record, and a CNAME cannot sit at
   a zone apex.
@@ -69,10 +68,14 @@ It holds no secrets.
 ## Deploy, update and destroy
 
 ```sh
-eden preflight --target aws --aws-config aws.json --env-file .env.aws --env preview --name agent
-eden deploy --target aws --aws-config aws.json --env-file .env.aws --env preview --name agent
-eden destroy --target aws --aws-config aws.json --env preview --name agent
+eden preflight --target aws --project . --aws-config aws.json --env-file .env.aws --env preview --name agent
+eden deploy --target aws --project . --aws-config aws.json --env-file .env.aws --env preview --name agent
+eden destroy --target aws --project . --aws-config aws.json --env preview --name agent
 ```
+
+Run them in the project directory. `--project`, `--env` and `--name` are
+required; Eden keeps the target's journal under the project, so destroy
+must name the same project.
 
 The env file must set `WORKFLOW_POSTGRES_URL`. Eden stores the whole file as
 one Secrets Manager secret, and the tasks read it from there. Preflight makes
@@ -86,7 +89,7 @@ deployment still works through the load balancer.
 
 Deploy again to update. An update stops the running release before it starts
 the new one, so the agent is down during the update. Destroy needs the same
-`--env` and `--name`, and no env file.
+`--project`, `--env` and `--name`, and no env file.
 
 ## Permissions
 
@@ -294,7 +297,7 @@ local build and the image upload:
 - Stopping the serving task took about 6 minutes. The load balancer drains
   connections for 300 seconds, then ECS sends `SIGTERM`. ECS waits up to 30
   seconds; Eve closes its server within 25, and the wrapper keeps the
-  database lock until Eve has exited. Every stop in the last two runs ended
+  database lock until Eve has exited. Each stop the live runs recorded ended
   with exit code 0.
 - A new task became ready 150 to 227 seconds after its image was pulled.
   Eden waits up to 300 seconds for it.
@@ -341,7 +344,7 @@ details.
 | `EVE_AWS_OWNERSHIP_UNPROVEN` | Keep the AWS journal and follow the exact-resource checks in the troubleshooting guide before retrying. |
 | `EVE_AWS_DRIFT` | Restore the recorded resource configuration or reconcile the listed IDs before retrying. |
 | `EVE_AWS_UPDATE_ROLLED_BACK` | CloudFormation rolled the update back. Deploy again, or destroy. |
-| `EVE_AWS_CREATE_ROLLED_BACK` | CloudFormation rolled the first create back. Delete the retained resources it names, then deploy again. |
+| `EVE_AWS_CREATE_ROLLED_BACK` | CloudFormation rolled the first create back and kept the file system and log group. Delete a retained resource only when it holds a name the next deploy needs. The log group does: delete it unless you want its logs; until then deploy answers `EVE_AWS_OWNERSHIP_UNPROVEN`. The file system holds the agent's sandbox data and has no name; do not delete it as a step to deploy again. Then deploy again. |
 | `EVE_AWS_FENCE_FAILED`, `EVE_AWS_FENCE_REFUSED`, `EVE_AWS_FENCE_LOST` | The task could not hold its database lock. Keep the service down, check the named task and the direct Postgres endpoint, then deploy or destroy. |
 | `EVE_AWS_DATABASE_SHARED` | Give this target its own database. |
 | `EVE_HEALTH_FAILED` | The new task did not become the healthy backend in time. Check the ECS task, target health and the HTTPS endpoint, then deploy again or destroy. |
