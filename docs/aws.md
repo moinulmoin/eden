@@ -15,6 +15,24 @@ needs two things:
 - the deploy policy in [`docs/aws-policy/`](./aws-policy/), attached to the
   identity.
 
+### Get the policy files
+
+A global install of Eden does not include `docs/aws-policy/`. Download the
+four files for your Eden version from GitHub into an empty directory, and run
+the commands in this section from that directory, with the AWS CLI signed in
+as an account administrator:
+
+```sh
+base="https://raw.githubusercontent.com/moinulmoin/eden/v$(eden --version)/docs/aws-policy"
+for name in eden-account-setup eden-deploy-1 eden-deploy-2 eden-deploy-3; do
+  curl -fsSLO "$base/$name.json"
+done
+```
+
+Versions without the AWS target have no such files, and `curl` stops with a
+404. The commands below write the account-specific copies under `aws-*`
+names next to them.
+
 ### One-time account setup
 
 A fresh account has no service-linked roles for the services Eden uses.
@@ -44,9 +62,9 @@ in it first:
 
 ```sh
 account=123456789012
-sed -e "s/AWS_ACCOUNT_ID/$account/g" docs/aws-policy/eden-account-setup.json > eden-account-setup.json
+sed -e "s/AWS_ACCOUNT_ID/$account/g" eden-account-setup.json > aws-eden-account-setup.json
 aws iam create-policy --policy-name eden-account-setup \
-  --policy-document file://eden-account-setup.json
+  --policy-document file://aws-eden-account-setup.json
 ```
 
 Eden's live checks created these five roles once, in a fresh account, before
@@ -63,9 +81,9 @@ account=123456789012
 region=us-east-1
 for part in 1 2 3; do
   sed -e "s/AWS_ACCOUNT_ID/$account/g" -e "s/AWS_REGION/$region/g" \
-    "docs/aws-policy/eden-deploy-$part.json" > "eden-deploy-$part.json"
+    "eden-deploy-$part.json" > "aws-eden-deploy-$part.json"
   aws iam create-policy --policy-name "eden-deploy-$part" \
-    --policy-document "file://eden-deploy-$part.json"
+    --policy-document "file://aws-eden-deploy-$part.json"
 done
 ```
 
@@ -129,7 +147,9 @@ the ones only template properties that Eden never sets would use:
 A test in `packages/cli/test/eve-aws-artifacts.test.ts` fails when Eden can
 send an action the policy does not allow, when the template gains a resource
 type whose handler permissions are not listed, and when the policy allows an
-action nothing needs.
+action nothing needs. It checks action names and resource ARNs only. It does
+not evaluate conditions, so it cannot show that AWS grants a request under
+them.
 
 ### What the policy does not limit
 
