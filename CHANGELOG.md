@@ -23,13 +23,17 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Changed
 
-- Test Eve `1.20.0` with Postgres World `5.8.0`, `ai` `7.1.4` and
+- Test Eve `1.21.0` with Postgres World `5.8.1`, `ai` `7.1.4` and
   `just-bash` `3.6.5`. The `eden skill` setup and the Cloudflare live check
   install the `just-bash` version the latest fixture pins instead of the
-  newest release on npm. Eve `1.11.0` to `1.19.0` are accepted; the
+  newest release on npm. Eve `1.11.0` to `1.20.0` are accepted; the
   compatibility table names the Postgres World each needs. `EVE_WORLD_PAIRING`
   refuses Postgres World `5.7.0` and later on Eve `1.14.0` to `1.16.0`, which
   do not start them.
+- Name Eve `1.21.0`'s default model. A project that names no model now uses
+  `google/gemini-helium` with medium reasoning, and `eve init` writes it into
+  `agent/agent.ts`. Eden reads the AI Gateway routing the same way whichever
+  model a project names.
 - The internal AWS provider can reconcile proved interrupted deployments
   and destroys without replaying writes, and can deploy a new instance of
   a destroyed target without reusing retained resources.

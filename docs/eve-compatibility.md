@@ -21,7 +21,7 @@ for what happens to running sessions.
 
 **Tested** means a fixture in this repository builds and boots the pair in
 CI. **Accepted** means `eden preflight` and `eden deploy` take the version:
-Eden read what it compiled. Eve `1.10.0` to `1.20.0` were each also built
+Eden read what it compiled. Eve `1.10.0` to `1.21.0` were each also built
 and booted once on a local Postgres World, in every Postgres World its row
 names, with a health check and a session request; `1.8.0` and `1.9.0` were
 not. No fixture builds an accepted version.
@@ -29,7 +29,8 @@ not. No fixture builds an accepted version.
 | Eve | Postgres World | Cloudflare World | Status |
 | --- | --- | --- | --- |
 | `0.91.0`, the oldest supported | `@workflow/world-postgres` `5.0.5` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Tested: CI and Publish build the pinned Postgres World and the workspace Cloudflare World |
-| `1.20.0`, the latest tested | `@workflow/world-postgres` `5.8.0` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Tested: same |
+| `1.21.0`, the latest tested | `@workflow/world-postgres` `5.8.1` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Tested: same |
+| `1.20.0` | `@workflow/world-postgres` `5.6.3`, `5.7.0`, `5.8.0` or `5.8.1` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted |
 | `1.17.0`, `1.18.0`, `1.19.0` | `@workflow/world-postgres` `5.6.3`, `5.7.0` or `5.8.0` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted |
 | `1.14.0`, `1.15.0`, `1.16.0` | `@workflow/world-postgres` `5.6.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted. World `5.7.0` and `5.8.0` do not start on these Eve versions |
 | `1.11.0`, `1.12.0`, `1.13.0` | `@workflow/world-postgres` `5.6.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted |
@@ -41,20 +42,21 @@ Only the floor and latest rows run it.
 Versions between the floor and latest, such as `1.5.0`, are still accepted by
 `eden preflight` and `eden deploy`, but the gate no longer tests them.
 Eve `1.8.0` to `1.11.0` bundle Workflow core `5.9.0` and `@workflow/world`
-`5.4.2`; `1.18.0` and `1.20.0` bundle `5.12.0` and `5.5.1`. Postgres World
+`5.4.2`; `1.18.0` to `1.21.0` bundle `5.12.0` and `5.5.1`. Postgres World
+`5.8.1` uses `@workflow/world` `5.5.2`, the same line. Postgres World
 `5.5.3` reports lost database connections as retryable transport errors.
 
-An Eve newer than `1.20.0` is accepted with one `EVE_VERSION_UNTESTED`
+An Eve newer than `1.21.0` is accepted with one `EVE_VERSION_UNTESTED`
 warning. Eve publishes several releases a week, so Eden refuses a version
 only when it cannot read what that Eve built; see
 [what Eden reads from a build](#what-eden-reads-from-a-build).
 
-Postgres World `5.7.0` and `5.8.0` declare Workflow spec 11. Eve `1.14.0` to
-`1.16.0` support spec 6 through 10 and stop at start with Eve's own error,
-"this Workflow runtime supports Worlds with spec version 6 through 10". Eve
-`1.17.0` and later support spec 11. `EVE_WORLD_PAIRING` refuses that pair in
-preflight and deploy: install `@workflow/world-postgres@5.6.3`, or upgrade
-Eve to `1.17.0` or later.
+Postgres World `5.7.0`, `5.8.0` and `5.8.1` declare Workflow spec 11. Eve
+`1.14.0` to `1.16.0` support spec 6 through 10 and stop at start with Eve's
+own error, "this Workflow runtime supports Worlds with spec version 6 through
+10". Eve `1.17.0` and later support spec 11. `EVE_WORLD_PAIRING` refuses that
+pair in preflight and deploy: install `@workflow/world-postgres@5.6.3`, or
+upgrade Eve to `1.17.0` or later.
 
 Eve `1.13.0` changes the Workflow step IDs of runs Eve starts from compiled
 package files without a versioned module specifier: they become
@@ -105,7 +107,7 @@ boundaries. Its release notes name no change to the sandbox interface Eve
 selects. The `eden skill` setup and the Cloudflare live check install this
 same version. The latest fixture carries one TypeScript schedule,
 `agent/schedules/digest.ts`, so the gate proves Eden reads a schedule from
-Eve `1.20.0`'s build. The in-development Docker Linux sandbox
+Eve `1.21.0`'s build. The in-development Docker Linux sandbox
 has its own reviewed Eve `1.7.0` / Postgres World `5.5.2` pair; its socket-free
 build proof does not follow the latest compatibility fixture.
 
@@ -138,9 +140,14 @@ From `1.0.0-rc.6`, Eve refuses to start a session unless the World creates the
 session's run and its start hook together. Older Worlds fail every new session
 with HTTP 500, so preflight stops them with `EVE_WORLD_PAIRING`.
 
-New Eve projects pin `engines.node` to `26.x` (`eve@1.20.0 init` still
+New Eve projects pin `engines.node` to `26.x` (`eve@1.21.0 init` still
 does). Eden builds and runs every project on Node.js `24.17.0`, which Eve
 still supports, so the pin needs no change.
+
+Eve `1.21.0` defaults a project that names no model to `google/gemini-helium`
+with medium reasoning, and `eve init` writes that model into
+`agent/agent.ts`. Eden reads the AI Gateway routing the same way whichever
+model a project names.
 
 The Cloudflare World declares `queueAuthMode: "skip"`, which Workflow SDK 6
 will require. It means Eve does not check queue deliveries itself. That is
