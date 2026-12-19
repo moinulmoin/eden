@@ -95,6 +95,7 @@ async function runPnpm(args, cwd, options = {}) {
     timeoutMs: options.timeoutMs ?? PACKAGE_TEST_PROCESS_TIMEOUT_MS,
     maxBuffer: options.maxBuffer ?? PACKAGE_TEST_MAX_BUFFER_BYTES,
     label: options.label ?? "package-test",
+    env: options.env,
   });
   let cleanupRetry;
   let finalResult = result;
@@ -219,7 +220,7 @@ const distributionPackages = [
       "@moinulmoin/eden-runtime-cloudflare": releaseVersion,
       cf: expect.any(String),
     },
-    optionalPeers: 14,
+    awsSdkPins: 14,
     bin: {
       eden: "./dist/index.js",
     },
@@ -448,6 +449,7 @@ test.sequential(
       const tarballDirectory = join(cleanRoom, "tarballs");
       await mkdir(tarballDirectory);
       const tarballs = new Map();
+      let awsSdkPins = [];
 
       for (const packageSpec of distributionPackages) {
         const packageRoot = join(repositoryRoot, packageSpec.directory);
@@ -542,15 +544,13 @@ test.sequential(
         if (packageSpec.dependencies !== undefined) {
           expect(packageJson.dependencies).toEqual(packageSpec.dependencies);
         }
-        if (packageSpec.optionalPeers !== undefined) {
-          const peers = Object.keys(packageJson.peerDependencies ?? {});
-          expect(peers, `${label} optional peers`).toHaveLength(packageSpec.optionalPeers);
-          for (const peer of peers) {
-            expect(peer).toMatch(/^@aws-sdk\//u);
-            expect(packageJson.peerDependencies[peer]).toBe(packageJson.devDependencies[peer]);
-            expect(packageJson.peerDependenciesMeta?.[peer], `${label} ${peer}`).toEqual({ optional: true });
-          }
-          expect(Object.keys(packageJson.peerDependenciesMeta)).toEqual(peers);
+        if (packageSpec.awsSdkPins !== undefined) {
+          expect(packageJson.peerDependencies, `${label} peers`).toBeUndefined();
+          expect(packageJson.peerDependenciesMeta, `${label} peer meta`).toBeUndefined();
+          const sdk = Object.entries(packageJson.devDependencies).filter(([name]) => name.startsWith("@aws-sdk/"));
+          expect(sdk, `${label} tested AWS SDK pins`).toHaveLength(packageSpec.awsSdkPins);
+          for (const [name, version] of sdk) expect(version, name).toMatch(/^\d+\.\d+\.\d+$/u);
+          awsSdkPins = sdk;
         }
         for (const section of [
           "dependencies",
@@ -599,32 +599,65 @@ test.sequential(
       );
       expect(npmHelp.stdout).toContain("Usage: eden <command>");
       expect(existsSync(join(npmConsumer, "node_modules", "@aws-sdk")), "npm installed no AWS SDK").toBe(false);
-      const awsProject = await mkdtemp(join(cleanRoom, "aws-project-"));
-      await writeFile(join(awsProject, "aws.json"), JSON.stringify({
-        account: "123456789012", region: "us-east-1", vpc: "vpc-11223344", subnets: ["subnet-11223344", "subnet-55667788"],
-        hostname: "eve.example.test", certificateArn: "arn:aws:acm:us-east-1:123456789012:certificate/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      }));
-      const awsEntry = join(npmConsumer, "node_modules", "@moinulmoin", "eden", "dist", "eve-aws-cli.js");
-      const sdkMissing = await runPnpm(
-        ["--input-type=module", "-e", `process.exitCode = await (await import(${JSON.stringify(awsEntry)})).runEveAwsCli(["destroy", "--target", "aws", "--project", ".", "--env", "preview", "--name", "probe", "--aws-config", "aws.json", "--json"]);`],
-        awsProject,
-        { file: process.execPath, label: "npm installed AWS entry without the SDK" },
-      );
-      expectNoReservations("npm installed AWS entry without the SDK");
-      expect(sdkMissing.code, outcomeDiagnostic(sdkMissing, "AWS entry without the SDK")).toBe(1);
-      expect(sdkMissing.stderr).toBe("");
-      expect(sdkMissing.stdout.trimEnd().split("\n")).toHaveLength(1);
-      const missing = JSON.parse(sdkMissing.stdout);
-      const pins = Object.entries(JSON.parse(await readFile(join(repositoryRoot, "packages/cli/package.json"), "utf8")).peerDependencies)
-        .map(([name, version]) => `${name}@${version}`).join(" ");
-      expect(missing).toMatchObject({
-        command: "eden destroy", ok: false, target: "aws",
+      const awsHome = await mkdtemp(join(cleanRoom, "aws-home-"));
+      const runAwsEntry = async (consumer, label, json = true) => {
+        const project = await mkdtemp(join(cleanRoom, "aws-project-"));
+        await writeFile(join(project, "aws.json"), JSON.stringify({
+          account: "123456789012", region: "us-east-1", vpc: "vpc-11223344", subnets: ["subnet-11223344", "subnet-55667788"],
+          hostname: "eve.example.test", certificateArn: "arn:aws:acm:us-east-1:123456789012:certificate/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        }));
+        const entry = join(consumer, "node_modules", "@moinulmoin", "eden", "dist", "eve-aws-cli.js");
+        const argv = ["destroy", "--target", "aws", "--project", ".", "--env", "preview", "--name", "probe", "--aws-config", "aws.json"];
+        const result = await runPnpm(
+          ["--input-type=module", "-e", `process.exitCode = await (await import(${JSON.stringify(entry)})).runEveAwsCli(${JSON.stringify([...argv, ...(json ? ["--json"] : [])])});`],
+          project,
+          { file: process.execPath, label, env: { PATH: process.env.PATH, HOME: awsHome, AWS_EC2_METADATA_DISABLED: "true", EDEN_TELEMETRY: "0" } },
+        );
+        expectNoReservations(label);
+        expect(result.code, outcomeDiagnostic(result, label)).toBe(1);
+        if (!json) return result;
+        expect(result.stderr, label).toBe("");
+        expect(result.stdout.trimEnd().split("\n"), label).toHaveLength(1);
+        return JSON.parse(result.stdout);
+      };
+      const install = `npm install --global @moinulmoin/eden@${releaseVersion} ${awsSdkPins.map((pin) => pin.join("@")).join(" ")},`;
+      expect(await runAwsEntry(npmConsumer, "npm installed AWS entry without the SDK")).toMatchObject({
+        command: "eden destroy", ok: false, target: "aws", warnings: [],
         checks: [{ id: "AWS-ACCESS", status: "failed" }],
-        error: {
-          code: "EVE_AWS_SDK_MISSING", source: "aws",
-          remediation: expect.stringContaining(`npm install --global @moinulmoin/eden@${releaseVersion} ${pins},`),
-        },
+        error: { code: "EVE_AWS_SDK_MISSING", source: "aws", remediation: expect.stringContaining(install) },
       });
+
+      // A project that pins its own AWS SDK still installs Eden; Eden resolves the project's copy.
+      const [, testedAcm] = awsSdkPins.find(([name]) => name === "@aws-sdk/client-acm");
+      const sdkConsumer = await mkdtemp(join(cleanRoom, "npm-sdk-consumer-"));
+      await writeTarballConsumerManifest(sdkConsumer, "eden-distribution-npm-sdk-consumer", tarballs, { npmOverrides: true });
+      const sdkManifest = JSON.parse(await readFile(join(sdkConsumer, "package.json"), "utf8"));
+      sdkManifest.dependencies["@aws-sdk/client-acm"] = "3.1182.0";
+      await writeFile(join(sdkConsumer, "package.json"), JSON.stringify(sdkManifest));
+      expectSuccessfulPackageChild(await runNpm(
+        ["install", "--ignore-scripts", "--no-audit", "--no-fund"], sdkConsumer, { label: "npm install beside a pinned AWS SDK" },
+      ), "npm install beside a pinned AWS SDK");
+      const older = await runAwsEntry(sdkConsumer, "AWS entry with an older AWS SDK");
+      expect(older.error).toMatchObject({ code: "EVE_AWS_SDK_MISSING", remediation: expect.stringContaining(install) });
+      expect(older.error.message).toContain(`@aws-sdk/client-acm 3.1182.0 is older than the tested ${testedAcm}`);
+
+      // A newer SDK runs with a warning; with no credentials the command stops at AWS access.
+      expectSuccessfulPackageChild(await runNpm(
+        ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--save-exact", `@aws-sdk/client-acm@>${testedAcm} <4`,
+          ...awsSdkPins.filter(([name]) => name !== "@aws-sdk/client-acm").map((pin) => pin.join("@"))],
+        sdkConsumer, { label: "npm install a newer AWS SDK" },
+      ), "npm install a newer AWS SDK");
+      const untested = await runAwsEntry(sdkConsumer, "AWS entry with a newer AWS SDK");
+      expect(untested).toMatchObject({
+        ok: false,
+        warnings: [{ id: "EVE_AWS_SDK_UNTESTED", remediation: expect.stringContaining(install.slice(0, -1)) }],
+        error: { code: "EVE_AWS_ACCESS_FAILED", diagnostics: [{ code: "AWS-CREDENTIALS-UNAVAILABLE" }] },
+      });
+      expect(untested.warnings[0].message).toMatch(/^1 of 14 AWS SDK packages are newer than the versions Eden was tested with: @aws-sdk\/client-acm 3\.\d+\.\d+\.$/u);
+      const untestedText = await runAwsEntry(sdkConsumer, "AWS entry with a newer AWS SDK, text", false);
+      expect(untestedText.stdout).toBe("");
+      expect(untestedText.stderr).toContain("! EVE_AWS_SDK_UNTESTED — 1 of 14 AWS SDK packages are newer");
+      expect(untestedText.stderr).toContain("EVE_AWS_ACCESS_FAILED");
       const pnpmConsumer = await mkdtemp(join(cleanRoom, "pnpm-consumer-"));
       await writeTarballConsumerManifest(
         pnpmConsumer,

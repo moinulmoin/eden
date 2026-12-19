@@ -811,14 +811,15 @@ from this repository:
 npm view @moinulmoin/eden dist.attestations
 ```
 
-The internal AWS target's SDK is not part of that install. Eden lists the 14
-SDK packages as optional peer dependencies with exact versions, and the user
-installs them with the command `EVE_AWS_SDK_MISSING` prints. Your installer
-fetches them from npm and resolves their own dependencies, such as the
-`@smithy` packages, at install time; Eden's lockfile does not pin those for
-you. Eden loads the SDK only when every pinned package resolves at its exact
-version. Eden's builds and tests use the same pins from the repository
-lockfile.
+The internal AWS target's SDK is not part of that install. Eden records
+the 14 SDK versions it was tested with as exact development dependencies, and
+the user installs them with the command `EVE_AWS_SDK_MISSING` prints. The
+installer fetches them from npm and resolves their own dependencies, such as
+`@aws-sdk/core` and the `@smithy` packages, within the SDK's version ranges
+at install time; Eden's lockfile does not pin those for you. Eden refuses a
+missing, older or other-major SDK package. A newer one runs with the warning
+`EVE_AWS_SDK_UNTESTED`. Eden's builds and tests use the tested versions from
+the repository lockfile.
 
 ## Reporting a problem
 

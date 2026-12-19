@@ -39,66 +39,6 @@
     "@moinulmoin/eden-runtime-cloudflare": "0.17.3",
     "cf": "1.0.0-rc.9"
   },
-  "peerDependencies": {
-    "@aws-sdk/client-acm": "3.1183.0",
-    "@aws-sdk/client-application-auto-scaling": "3.1183.0",
-    "@aws-sdk/client-cloudformation": "3.1183.0",
-    "@aws-sdk/client-cloudwatch-logs": "3.1183.0",
-    "@aws-sdk/client-ec2": "3.1183.0",
-    "@aws-sdk/client-ecr": "3.1183.0",
-    "@aws-sdk/client-ecs": "3.1183.0",
-    "@aws-sdk/client-efs": "3.1183.0",
-    "@aws-sdk/client-elastic-load-balancing-v2": "3.1183.0",
-    "@aws-sdk/client-iam": "3.1183.0",
-    "@aws-sdk/client-secrets-manager": "3.1183.0",
-    "@aws-sdk/client-sts": "3.1183.0",
-    "@aws-sdk/credential-provider-ini": "3.973.33",
-    "@aws-sdk/credential-provider-node": "3.972.100"
-  },
-  "peerDependenciesMeta": {
-    "@aws-sdk/client-acm": {
-      "optional": true
-    },
-    "@aws-sdk/client-application-auto-scaling": {
-      "optional": true
-    },
-    "@aws-sdk/client-cloudformation": {
-      "optional": true
-    },
-    "@aws-sdk/client-cloudwatch-logs": {
-      "optional": true
-    },
-    "@aws-sdk/client-ec2": {
-      "optional": true
-    },
-    "@aws-sdk/client-ecr": {
-      "optional": true
-    },
-    "@aws-sdk/client-ecs": {
-      "optional": true
-    },
-    "@aws-sdk/client-efs": {
-      "optional": true
-    },
-    "@aws-sdk/client-elastic-load-balancing-v2": {
-      "optional": true
-    },
-    "@aws-sdk/client-iam": {
-      "optional": true
-    },
-    "@aws-sdk/client-secrets-manager": {
-      "optional": true
-    },
-    "@aws-sdk/client-sts": {
-      "optional": true
-    },
-    "@aws-sdk/credential-provider-ini": {
-      "optional": true
-    },
-    "@aws-sdk/credential-provider-node": {
-      "optional": true
-    }
-  },
   "scripts": {
     "build": "tsc -b",
     "postbuild": "chmod 755 dist/index.js && cp ../../skills/eden/SKILL.md dist/SKILL.md && mkdir -p dist/docker-sandbox-egress && cp docker-sandbox-egress/*.mjs docker-sandbox-egress/Dockerfile dist/docker-sandbox-egress/ && mkdir -p dist/sandbox-docker && cp sandbox-docker/*.mjs sandbox-docker/*.Dockerfile sandbox-docker/worker-init.c docker-sandbox-egress/relay.mjs docker-sandbox-egress/sockets.mjs dist/sandbox-docker/",

@@ -365,14 +365,16 @@ Explicit destroy remains available without a supported certificate.
 
 The AWS target is in development and is not available in a released Eden yet.
 
-Eden does not install the AWS SDK. Its 14 packages are optional peer
-dependencies with exact versions, and the CLI's own dependencies stay
-`@moinulmoin/eden-runtime-cloudflare` and `cf`. Before an AWS command loads
-the SDK, Eden checks that each pinned package resolves at its exact version.
-If one is missing or at another version, the command stops with
-`EVE_AWS_SDK_MISSING` on the `AWS-ACCESS` check. The remediation names the
-`npm install --global` command with this Eden version and every pin. See
-[AWS SDK](./install.md#aws-sdk-internal) in the install guide.
+Eden does not install the AWS SDK. The CLI's dependencies are
+`@moinulmoin/eden-runtime-cloudflare` and `cf`; the 14 SDK packages it was
+tested with are its exact development dependencies. Before an AWS command
+loads the SDK, Eden reads each package's version where Eden is installed. A
+missing package, an older version or another major version stops the
+command with `EVE_AWS_SDK_MISSING` on the `AWS-ACCESS` check. A newer
+version on the same major runs, and the result's `warnings` carry
+`EVE_AWS_SDK_UNTESTED`, which names how many packages differ. Both name the
+`npm install --global` command with this Eden version and every tested
+version. See [AWS SDK](./install.md#aws-sdk-internal) in the install guide.
 
 ## Environment file
 

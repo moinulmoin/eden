@@ -233,7 +233,9 @@ export async function runEveAwsCli(
     };
     const layout = awsLayout(request);
     await verifyAwsLayout(layout);
-    const openProvider = async () => (deps.provider ?? (await import("./eve-aws-provider.js")).createAwsProvider)(config, options);
+    const openProvider = async () => (deps.provider ?? (await import("./eve-aws-provider.js")).createAwsProvider)(config, options, {
+      warn: (warning) => { warnings.push(warning); },
+    });
     const checkSelectors = (result: AwsCommandResult) => {
       if (result.target !== "aws" || result.environment !== request.environment || result.name !== request.name) {
         throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", "The provider outcome did not match the selected AWS target.");

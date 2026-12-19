@@ -34,6 +34,7 @@ export interface AwsProviderDependencies {
   readonly serving?: AwsServingTransport;
   readonly engine?: (cwd: string) => Promise<DockerEngine>;
   readonly entry?: () => Promise<string>;
+  readonly warn?: (warning: EvePreflightWarning) => void;
 }
 
 async function installedEntry(): Promise<string> {
@@ -49,28 +50,58 @@ function manifest(url: URL): { readonly version?: unknown } {
   return JSON.parse(readFileSync(url, "utf8")) as { readonly version?: unknown };
 }
 
-function installedVersion(name: string): unknown {
+function installedVersion(name: string): string | undefined {
   try {
-    return manifest(new URL(import.meta.resolve(`${name}/package.json`))).version;
+    const { version } = manifest(new URL(import.meta.resolve(`${name}/package.json`)));
+    return typeof version === "string" ? version : "an unreadable version";
   } catch {
     return undefined;
   }
 }
 
+function release(version: string): readonly number[] | undefined {
+  return /^(\d+)\.(\d+)\.(\d+)$/u.exec(version)?.slice(1).map(Number);
+}
+
+function newer(found: readonly number[], tested: readonly number[]): boolean {
+  const index = found.findIndex((part, i) => part !== tested[i]);
+  return index >= 0 && found[index]! > tested[index]!;
+}
+
+// The SDK pins Eden was tested with are its own devDependencies, which the published manifest keeps.
 async function loadAwsSdk() {
-  const { name, version, peerDependencies } = manifest(new URL("../package.json", import.meta.url)) as {
-    readonly name: string; readonly version: string; readonly peerDependencies: Readonly<Record<string, string>>;
+  const { name, version, devDependencies } = manifest(new URL("../package.json", import.meta.url)) as {
+    readonly name: string; readonly version: string; readonly devDependencies: Readonly<Record<string, string>>;
   };
-  const pins = Object.entries(peerDependencies);
-  const missing = pins.filter(([pin, pinned]) => installedVersion(pin) !== pinned);
-  if (missing.length > 0) {
+  const pins = Object.entries(devDependencies).filter(([pin]) => pin.startsWith("@aws-sdk/"));
+  const install = `npm install --global ${[`${name}@${version}`, ...pins.map((pin) => pin.join("@"))].join(" ")}`;
+  const missing: string[] = [];
+  const refused: string[] = [];
+  const untested: string[] = [];
+  for (const [pin, tested] of pins) {
+    const found = installedVersion(pin);
+    if (found === undefined) missing.push(pin);
+    else if (found !== tested) {
+      const [have, want] = [release(found), release(tested)];
+      if (have === undefined || want === undefined || have[0] !== want[0]) refused.push(`${pin} ${found} is not a release of the tested major version (tested ${tested})`);
+      else if (newer(have, want)) untested.push(`${pin} ${found}`);
+      else refused.push(`${pin} ${found} is older than the tested ${tested}`);
+    }
+  }
+  if (missing.length > 0 || refused.length > 0) {
+    const absent = missing.length === 0 ? [] : [`${missing.length} of ${pins.length} packages are missing, starting with ${missing[0]}`];
     throw new EveCliError({
       code: "EVE_AWS_SDK_MISSING", source: "aws",
-      message: `The AWS target needs the pinned AWS SDK, which Eden does not install by default; ${missing.length} of ${pins.length} packages are missing or at another version, starting with ${missing[0]![0]}.`,
-      remediation: `Install Eden with the pinned AWS SDK: npm install --global ${[`${name}@${version}`, ...pins.map((pin) => pin.join("@"))].join(" ")}, then rerun the same command.`,
+      message: `The AWS target needs the AWS SDK Eden was tested with, which Eden does not install: ${[...refused, ...absent].join("; ")}.`,
+      remediation: `Install Eden with the tested AWS SDK: ${install}, then rerun the same command with the global eden. An Eden installed in a project loads that project's AWS SDK.`,
     });
   }
-  return import("./eve-aws-sdk.js");
+  const warnings: EvePreflightWarning[] = untested.length === 0 ? [] : [{
+    id: "EVE_AWS_SDK_UNTESTED",
+    message: `${untested.length} of ${pins.length} AWS SDK packages are newer than the versions Eden was tested with: ${untested.join(", ")}.`,
+    remediation: `Eden was tested with the versions this command installs: ${install}. Run it to use them, or keep the newer SDK; a field it adds can report EVE_AWS_DRIFT.`,
+  }];
+  return { sdk: await import("./eve-aws-sdk.js"), warnings };
 }
 
 // A resource holding a rolled-back attempt's name or instance tag without the proof of birth is named, never claimed.
@@ -92,7 +123,16 @@ export function createAwsProvider(
 ): EveTargetProvider<AwsAccess, AwsInspected, AwsCommandResult, AwsCommandResult> {
   const clock = deps.clock ?? awsClock;
   const serving = deps.serving ?? awsServingTransport();
-  const transport = async (): Promise<AwsApi> => withTransientReadRetry(deps.api ?? (await loadAwsSdk()).createAwsApi(config));
+  const sdkWarnings: EvePreflightWarning[] = [];
+  const transport = async (): Promise<AwsApi> => {
+    if (deps.api !== undefined) return withTransientReadRetry(deps.api);
+    const { sdk, warnings } = await loadAwsSdk();
+    for (const warning of warnings) {
+      sdkWarnings.push(warning);
+      deps.warn?.(warning);
+    }
+    return withTransientReadRetry(sdk.createAwsApi(config));
+  };
   const remote = (api: AwsApi): AwsRemote => ({ api, clock, serving });
   const credentials = async () => {
     try {
@@ -219,6 +259,7 @@ export function createAwsProvider(
           emit({
             command: "eden destroy", ok: true, target: "aws", environment: request.environment, name: request.name,
             status, retained, checks, warnings: [
+            ...sdkWarnings,
             awsWarning("EVE_AWS_DATA_RETAINED", "Eden retained storage, logs, metadata and external resources."),
             ...foreign.map(foreignOccupant),
           ]});
