@@ -89,6 +89,7 @@ test("a failed exact migration stays at zero and never restarts the old release"
   expect(await readlink(txn.current)).toBe(previous);
   const end = txn.aws.writes.length;
   txn.aws.control.failMigration = 0;
+  await txn.aws.clock.sleep(34_000);
   const recovered = await txn.invoke("deploy");
   expect(recovered.result.ok, recovered.serialized).toBe(true);
   const forwarded = txn.aws.writes.slice(end);

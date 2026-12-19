@@ -695,9 +695,18 @@ accepted public-server trust metadata. If that check fails, Eden leaves
 the current pointer in place and does not
 quiesce the service. A fresh deploy quiesces under a new nonce, verifies that
 the tasks and network drained, then runs and activates the new candidate. It
-never starts an old revision to recover. The drain check needs zero tasks and
-no ECS deployment in progress; a deployment that failed earlier does not
-block it. Activation still needs a successful deployment, so a failed one is
+never starts an old revision to recover. The drain check needs zero tasks,
+no ECS deployment in progress and no interface in the task security group
+that still has an attachment; a deployment that failed earlier does not
+block it. Fargate keeps a stopped task's interface in that group for about
+three minutes after the task stops: detached first, then with no attachment
+and no owner, then gone. Eden waits for the attachment to go and counts what
+is left as Fargate's to reclaim only while it still carries the ECS
+requester, type, subnet, groups and description shape. Destroy then deletes
+the stack while CloudFormation waits for that interface before it deletes
+the security group; if it outlasts the delete observation deadline, destroy
+reports `EVE_DESTROY_INDETERMINATE` and the next run reconciles exact
+absence. Activation still needs a successful deployment, so a failed one is
 never promoted. If an outcome is unknown, Eden
 keeps the journal and stops; preflight reports the
 interruption instead of taking the lock. If a read finishes after the

@@ -19,6 +19,20 @@ export function awsInfrastructureFixture(
   const albDns = `${names.loadBalancer}-${123456789 + ordinal - 1}.elb.${config.region}.amazonaws.com`;
   const taskEni = nativeId("eni-12345678");
   const taskIp = "10.0.1.11";
+  // A Fargate task interface as ECS returns it (read live on 2026-12-19): managed by ECS, described by its attachment ARN, attached
+  // while the task runs. After the task stops Fargate leaves it detached and available, then in use with no attachment and no
+  // owner, then deletes it about three minutes later.
+  const taskInterface = (NetworkInterfaceId: string, PrivateIpAddress: string, state: "attached" | "detached" | "leftover" = "attached") => ({
+    ...baseEni(NetworkInterfaceId, PrivateIpAddress, config.subnets[0], ids.TaskSecurityGroup,
+      ...(config.dbSecurityGroup === undefined ? [] : [config.dbSecurityGroup])),
+    Status: state === "detached" ? "available" : "in-use",
+    Description: `${arn("ecs", "attachment/")}00000000-0000-4000-8000-${NetworkInterfaceId.slice(-8).padStart(12, "0")}`,
+    RequesterManaged: true, RequesterId: "578734482556", InterfaceType: "interface", AvailabilityZone: `${config.region}b`,
+    ...(state === "leftover" ? {} : {
+      Attachment: { AttachmentId: `eni-attach-${NetworkInterfaceId.slice(-8).padStart(16, "0")}`, InstanceOwnerId: "783565325549",
+        Status: state, DeleteOnTermination: true, DeviceIndex: 1 },
+    }),
+  });
   const ids = {
     TaskRole: names.taskRole,
     LogGroup: names.logGroup,
@@ -195,7 +209,7 @@ export function awsInfrastructureFixture(
       albEni(nativeId("eni-aaaa1111"), "10.0.1.8", config.subnets[0]), albEni(nativeId("eni-bbbb1111"), "10.0.2.8", config.subnets[1]),
       baseEni(mountA.NetworkInterfaceId, mountA.IpAddress, mountA.SubnetId, ids.EfsSecurityGroup),
       baseEni(mountB.NetworkInterfaceId, mountB.IpAddress, mountB.SubnetId, ids.EfsSecurityGroup),
-      ...(serving ? [baseEni(taskEni, taskIp, config.subnets[0], ids.TaskSecurityGroup, ...(config.dbSecurityGroup === undefined ? [] : [config.dbSecurityGroup]))] : []),
+      ...(serving ? [taskInterface(taskEni, taskIp)] : []),
     ] },
   } satisfies Record<string, AwsData>;
   const read: AwsRead = async (action, input) => {
@@ -211,5 +225,5 @@ export function awsInfrastructureFixture(
     if (reply === undefined) throw new Error("Unexpected AWS read");
     return reply;
   };
-  return { stack, template, members, read, responses, ids, arn, elbArn, albPath, albDns, taskEni, taskIp, taskRoleArn, created, albEni };
+  return { stack, template, members, read, responses, ids, arn, elbArn, albPath, albDns, taskEni, taskIp, taskInterface, taskRoleArn, created, albEni };
 }

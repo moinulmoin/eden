@@ -663,6 +663,9 @@ async function verifyEnis(
   const albSubnets = new Set<string>();
   const taskIps = new Set<string>();
   const attachedTaskEnis: string[] = [];
+  const reclaimingTaskEnis: string[] = [];
+  const attachmentPrefix = awsArn(config, "ecs", "attachment/");
+  const taskInterface = (eni: AwsData) => typeof eni.Description === "string" && eni.Description.startsWith(attachmentPrefix);
   const seenIps = new Set<string>();
   let pending = false;
   for (const [id, eni] of eniRows) {
@@ -677,11 +680,20 @@ async function verifyEnis(
     if (mount !== undefined) {
       if (subnet !== mount.subnet || ip !== mount.ip || eni.Status !== "in-use") inconsistent("EFS mount network interface");
       equal(eniGroups, mount.groups, "EFS mount network interface security groups");
-    } else if (allowed.has(id)) {
+    } else if (allowed.has(id) || taskInterface(eni)) {
       if (!config.subnets.some((expected) => expected === subnet)) drift("task network interface subnet");
       equal(eniGroups, [groups.task, ...(config.dbSecurityGroup === undefined ? [] : [config.dbSecurityGroup])].sort(), "task network interface security groups");
       if (eni.Status !== "in-use" && eni.Status !== "available") inconsistent("task network interface status");
-      attachedTaskEnis.push(id);
+      const suffix = typeof eni.Description === "string" ? eni.Description.slice(attachmentPrefix.length) : "";
+      if (eni.RequesterManaged !== true || eni.InterfaceType !== "interface" || !AWS_UUID.test(suffix)) drift("task network interface identity");
+      // Fargate keeps a stopped task's interface in the task group for minutes: detached and available first, then in use again
+      // with no attachment and no owner, then gone. Only an attachment (attaching, attached, detaching) or an owner can serve a
+      // task and holds the drain; a leftover without either is recorded and does not.
+      const owner = typeof eni.InstanceOwnerId === "string" ? eni.InstanceOwnerId : "";
+      const attachment = object(eni.Attachment);
+      const holds = owner !== "" || (attachment !== undefined && attachment.Status !== "detached");
+      if (holds && !allowed.has(id)) ownership("An attached task network interface is not proved by an ECS task.");
+      (holds ? attachedTaskEnis : reclaimingTaskEnis).push(id);
       taskIps.add(ip);
     } else {
       if (eni.Description !== `ELB ${albPath}` || eni.RequesterManaged !== true || eni.RequesterId !== "amazon-elb" ||
@@ -704,7 +716,7 @@ async function verifyEnis(
   if (pending || config.subnets.some((subnet) => !albSubnets.has(subnet))) {
     notSettled("The load balancer network interfaces are not all attached yet.");
   }
-  return { attachedTaskEnis: attachedTaskEnis.sort(), taskIps };
+  return { attachedTaskEnis: attachedTaskEnis.sort(), reclaimingTaskEnis: reclaimingTaskEnis.sort(), taskIps };
 }
 
 const TARGET_STATES = new Set(["initial", "healthy", "unhealthy", "unhealthy.draining", "unused", "draining", "unavailable"]);
@@ -719,6 +731,7 @@ export async function verifyAwsInfrastructure(
   read: AwsRead, allowedTaskEnis: readonly string[], checking?: AwsEvidenceCheck, recordedId: (logicalId: string) => string | undefined = () => undefined,
 ): Promise<{
   resources: readonly AwsNativeIdentity[]; albDnsName: string; targets: readonly AwsData[]; attachedTaskEnis: readonly string[];
+  reclaimingTaskEnis: readonly string[];
 }> {
   const ctx = infrastructure(input, stack, template, members, read);
   const [groups, mounts, alb] = await Promise.all([
@@ -730,7 +743,7 @@ export async function verifyAwsInfrastructure(
       recordedId("Alb") ?? stack.id, recordedId("Listener"), recordedId("Route"), recordedId("TargetGroup")),
     withAwsEvidence(verifyLog(ctx), checking, "DescribeLogGroups/ListTagsForResource", recordedId("LogGroup") ?? stack.id),
   ]);
-  const [{ attachedTaskEnis, taskIps }, targetReply] = await Promise.all([
+  const [{ attachedTaskEnis, reclaimingTaskEnis, taskIps }, targetReply] = await Promise.all([
     withAwsEvidence(verifyEnis(ctx, groups, mounts, alb.albPath, allowedTaskEnis), checking, "DescribeNetworkInterfaces",
       recordedId("TaskSecurityGroup") ?? stack.id, ...allowedTaskEnis),
     withAwsEvidence(ctx.single("DescribeTargetHealth", { TargetGroupArn: alb.targetId }), checking, "DescribeTargetHealth", alb.targetId),
@@ -754,5 +767,5 @@ export async function verifyAwsInfrastructure(
       TargetHealth: { State, ...(Reason === undefined ? {} : { Reason }) },
     };
   });
-  return { resources: ctx.resources.sort((a, b) => a.logicalId.localeCompare(b.logicalId)), albDnsName: alb.dns, targets, attachedTaskEnis };
+  return { resources: ctx.resources.sort((a, b) => a.logicalId.localeCompare(b.logicalId)), albDnsName: alb.dns, targets, attachedTaskEnis, reclaimingTaskEnis };
 }

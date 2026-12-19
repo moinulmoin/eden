@@ -62,6 +62,26 @@ test("proves the AWS stack, including paginated children, and returns only known
   expect(stillAttached.attachedTaskEnis).toEqual([taskEni]);
 });
 
+test("a task interface Fargate is reclaiming does not hold the drain but still has to prove its identity", async () => {
+  const live = fixture(nonce, true);
+  const task = () => live.responses.DescribeNetworkInterfaces.NetworkInterfaces.find((eni) => eni.NetworkInterfaceId === taskEni)!;
+  task().Status = "available";
+  (task().Attachment as AwsData).Status = "detached";
+  expect(await live.verify()).toMatchObject({ attachedTaskEnis: [], reclaimingTaskEnis: [taskEni] });
+  delete task().Attachment;
+  task().Status = "in-use";
+  expect(await live.verify()).toMatchObject({ attachedTaskEnis: [], reclaimingTaskEnis: [taskEni] });
+  task().RequesterManaged = false;
+  await expect(live.verify()).rejects.toMatchObject({ code: "EVE_AWS_DRIFT", message: expect.stringContaining("task network interface identity") });
+  task().RequesterManaged = true;
+  task().Description = "not an ECS attachment";
+  await expect(live.verify()).rejects.toMatchObject({ code: "EVE_AWS_DRIFT", message: expect.stringContaining("task network interface identity") });
+  task().Description = `${arn("ecs", "attachment/")}00000000-0000-4000-8000-000000001234`;
+  task().Attachment = { InstanceOwnerId: "783565325549", Status: "attached" };
+  task().Status = "in-use";
+  await expect(live.verify({ allowed: [] })).rejects.toMatchObject({ code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: expect.stringContaining("not proved by an ECS task") });
+});
+
 test("refuses wrong exact IDs even when a positive native row or a NotFound is returned", async () => {
   const setup = fixture();
   const wrongPolicy: AwsRead = (action, input) => action === "DescribeFileSystemPolicy"

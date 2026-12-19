@@ -111,6 +111,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   const events: AwsData[] = [];
   const tasks = new Map<string, AwsData>();
   const definitions = new Map<string, { native: AwsData; tags: AwsData[] }>();
+  const taskEnis = new Map<string, { id: string; ip: string; stoppedAt: number | undefined }>();
   let currentDefs: Record<string, string> = {};
   const writes: { phase: string; action: string; request: AwsData; time: number }[] = [];
   const reads: { action: string; request: AwsData }[] = [];
@@ -123,6 +124,10 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
     // Like real AWS: a load balancer's node interfaces are created and attached after CREATE_COMPLETE. The hook says
     // how the second one appears on each DescribeNetworkInterfaces read; undefined means both attached (the default).
     albEniSettle: undefined as (() => "missing" | "available" | "attached") | undefined,
+    // Like real AWS: Fargate leaves a stopped task's interface in the task group for about three minutes. The hook forces the
+    // phase a task's interface is in on each read; undefined means the captured lifecycle (attached 34 s after the stop, detached
+    // and available for 8 s, then in use with no attachment until 3 min, then gone).
+    taskEniPhase: undefined as ((taskArn: string) => "attached" | "detached" | "leftover" | "gone" | undefined) | undefined,
   };
 
   const selected = () => status !== "MISSING" && status !== "DELETE_COMPLETE";
@@ -167,20 +172,36 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
     const release = definition.tags.find(({ key }) => key === "dev.eden.release")?.value as string;
     const imageDigest = String(array(definition.native.containerDefinitions)[0]?.image).split("@")[1];
     const taskArn = arn("ecs", `task/${names.cluster}/${(++taskId).toString(16).padStart(32, "0")}`);
+    const eniId = `eni-${(0x12345678 + taskId).toString(16).padStart(8, "0")}`;
+    const eniIp = `10.0.1.${11 + taskId}`;
+    taskEnis.set(taskArn, { id: eniId, ip: eniIp, stoppedAt: service ? undefined : time });
     const task = {
       taskArn, taskDefinitionArn, clusterArn, group, startedBy, createdAt: new Date(time), launchType: "FARGATE", platformVersion: "1.4.0",
       tags: service ? tagFields(awsTags(identity, role, release)) : requestTags ?? [], desiredStatus: service ? "RUNNING" : "STOPPED",
       lastStatus: service ? "RUNNING" : "STOPPED",
       containers: [{ name: service ? "eve" : role, imageDigest, lastStatus: service ? "RUNNING" : "STOPPED", ...(service ? {} : { exitCode: exit }) }],
-      attachments: service ? [{ type: "ElasticNetworkInterface", status: "ATTACHED", details: [
-        { name: "networkInterfaceId", value: infra.taskEni }, { name: "privateIPv4Address", value: infra.taskIp },
-      ] }] : [],
+      attachments: [{ type: "ElasticNetworkInterface", status: service ? "ATTACHED" : "DELETED", details: [
+        { name: "networkInterfaceId", value: eniId }, { name: "privateIPv4Address", value: eniIp },
+      ] }],
     };
     tasks.set(taskArn, task);
     return task;
   };
+  const eniPhase = (taskArn: string): "attached" | "detached" | "leftover" | "gone" => {
+    const eni = taskEnis.get(taskArn);
+    if (eni === undefined) return "gone";
+    return control.taskEniPhase?.(taskArn) ?? (eni.stoppedAt === undefined ? "attached"
+      : time < eni.stoppedAt + 34_000 ? "attached" : time < eni.stoppedAt + 42_000 ? "detached" : time < eni.stoppedAt + 186_000 ? "leftover" : "gone");
+  };
+  const taskInterfaces = () => [...taskEnis].map(([taskArn, { id, ip }]) => ({ phase: eniPhase(taskArn), eni: infra.taskInterface(id, ip, "attached") }))
+    .filter(({ phase }) => phase !== "gone")
+    .map(({ phase, eni }) => phase === "attached" ? eni : { ...eni, Status: phase === "detached" ? "available" : "in-use",
+      ...(phase === "detached" ? { Attachment: { ...as(eni.Attachment), Status: "detached" } } : { Attachment: undefined }) });
   const stopped = () => {
     if (currentServiceTask?.desiredStatus === "STOPPED" && time >= settleAt) {
+      const eni = taskEnis.get(currentServiceTask.taskArn as string);
+      if (eni !== undefined && eni.stoppedAt === undefined) eni.stoppedAt = time;
+      as(array(currentServiceTask.attachments)[0]).status = "DELETED";
       currentServiceTask.lastStatus = "STOPPED";
       array(currentServiceTask.containers)[0]!.lastStatus = "STOPPED";
       currentServiceTask = undefined;
@@ -407,9 +428,16 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
       }
       case "DescribeAccessPoints": return { AccessPoints: selected() ? infra.responses.DescribeAccessPoints.AccessPoints
         .filter((row) => matches(request.FileSystemId, row.FileSystemId) && matches(request.AccessPointId, row.AccessPointId)) : [] };
+      case "DescribeTargetHealth": {
+        const reply = await infra.read(action, request);
+        const servingEni = currentServiceTask === undefined ? undefined : taskEnis.get(currentServiceTask.taskArn as string);
+        return servingEni === undefined ? reply : { ...reply, TargetHealthDescriptions: array(reply.TargetHealthDescriptions).map((row) =>
+          ({ ...as(row), Target: { ...as(as(row).Target), Id: servingEni.ip } })) };
+      }
       case "DescribeNetworkInterfaces": {
         const settle = control.albEniSettle?.();
-        const all = infra.responses.DescribeNetworkInterfaces.NetworkInterfaces;
+        const all = [...infra.responses.DescribeNetworkInterfaces.NetworkInterfaces.filter((eni) => eni.NetworkInterfaceId !== infra.taskEni),
+          ...taskInterfaces()];
         const second = all.filter((eni) => typeof eni.Description === "string" && eni.Description.startsWith("ELB "))
           .map((eni) => eni.NetworkInterfaceId)[1];
         return { NetworkInterfaces: selected() ? all
@@ -636,7 +664,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
       return currentServiceTask.taskArn;
     },
     expireStoppedTasks() {
-      for (const [arn, task] of tasks) if (task.lastStatus === "STOPPED") tasks.delete(arn);
+      for (const [arn, task] of tasks) if (task.lastStatus === "STOPPED") { tasks.delete(arn); taskEnis.delete(arn); }
     },
     get stackId() { return infra.stack.id; }, get names() { return names; }, get secretArn() { return secretArn; },
     get births() { return births().map(({ stack, ids }) => ({

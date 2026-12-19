@@ -399,3 +399,44 @@ test.each(["stopped-only", "startedBy", "acknowledged", "wrong reason", "expired
     }
   },
 );
+
+test.each([
+  ["a device", { devices: [{ hostPath: "/dev/null", containerPath: "/dev/null" }] }],
+  ["a tmpfs mount", { tmpfs: [{ containerPath: "/tmp", size: 64 }] }],
+] as const)("refuses a live task definition carrying %s the template did not commit", async (_label, patch) => {
+  const txn = await transaction();
+  txn.aws.control.readback = async (action, _request, original) => {
+    const answer = await original();
+    if (action !== "DescribeTaskDefinition") return answer;
+    const definition = answer.taskDefinition as AwsData;
+    return { ...answer, taskDefinition: { ...definition, containerDefinitions: (definition.containerDefinitions as AwsData[]).map((container) =>
+      ({ ...container, linuxParameters: { ...container.linuxParameters as AwsData, ...patch } })) } };
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_DRIFT", message: expect.stringContaining("task definition") } });
+  expect(result.result).not.toHaveProperty("deployment");
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+});
+
+test("a task interface that stays attached after its job holds the drain until the deadline", async () => {
+  const txn = await transaction();
+  txn.aws.control.taskEniPhase = () => "attached";
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "The completed job's task network has not drained." } });
+  expect(phases(txn).at(-1)).toBe("connectivity");
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+});
+
+test("a task interface without its ECS identity is drift at once, attached or not", async () => {
+  const txn = await transaction();
+  txn.aws.control.readback = async (action, _request, original) => {
+    const answer = await original();
+    if (action !== "DescribeNetworkInterfaces") return answer;
+    return { ...answer, NetworkInterfaces: (answer.NetworkInterfaces as AwsData[]).map((eni) =>
+      typeof eni.Description === "string" && eni.Description.includes(":attachment/") ? { ...eni, RequesterManaged: false } : eni) };
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_DRIFT", message: expect.stringContaining("task network interface identity") } });
+  expect(result.result).not.toHaveProperty("deployment");
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+});

@@ -310,19 +310,6 @@ test.each([
   await expect(verifyAwsEcs(input, stack, changed, members, read)).rejects.toMatchObject({ ...code, message: expect.stringContaining(message) });
 });
 
-test.each([
-  ["a tmpfs mount", { tmpfs: [{ containerPath: "/tmp", size: 64 }] }],
-  ["a device", { devices: [{ hostPath: "/dev/null", containerPath: "/dev/null" }] }],
-  ["an enabled init with devices left in", { devices: [{ hostPath: "/dev/zero", containerPath: "/dev/zero" }], initProcessEnabled: true }],
-] as const)("refuses %s the template did not commit", async (_label, patch) => {
-  const { stack, template, members, read, serving, release } = candidate();
-  const [container] = serving.containerDefinitions;
-  const changed = { ...serving, containerDefinitions: [{ ...container, linuxParameters: { ...container.linuxParameters, ...patch } }] };
-  await expect(verifyAwsEcs(input, stack, template, members, (action, request) =>
-    action === "DescribeTaskDefinition" ? Promise.resolve({ taskDefinition: changed, tags: tags("service", release) }) : read(action, request)))
-    .rejects.toMatchObject({ ...driftError, message: expect.stringContaining("task definition") });
-});
-
 test("does not infer stability from matching task counts when ECS reports an active deployment", async () => {
   const { stack, template, members, read, deployment } = candidate();
   const result = await verifyAwsEcs(input, stack, template, members, async (action, request) =>
