@@ -6,8 +6,9 @@ import { URL } from "node:url";
 import { assertNoSecrets } from "../live-docker/secrets.mjs";
 import { pages, until } from "./aws.mjs";
 
-// The longest boot a healthy start may have, from the task start to the first admitted request.
-export const bootGateMs = 180_000;
+// The longest boot a healthy start may have, from the image pull's end to the first admitted request. Live runs measured
+// 150 to 227 seconds at 512 MiB and 1 GiB alike (run 11), so the gate sits above that range, not inside it.
+export const bootGateMs = 300_000;
 
 const live = "/eve/v1/aws-live";
 

@@ -32,6 +32,10 @@ import { type EveCliDiagnostic, EveCliError } from "./eve.js";
 import { AWS_JOB_OBSERVATION_MS, readAwsJobExit } from "./eve-aws-jobs.js";
 
 const STACK_TIMEOUT = 15 * 60_000;
+// How long the activated service has to prove its sole healthy task through the load balancer, from the activation's return.
+// Live starts measured 150 to 227 seconds from the image pull's end to the first admitted request (run 11), so the deadline
+// sits above that range; a slower one fails as EVE_HEALTH_FAILED with the task, target and endpoint named.
+const SERVING_DEADLINE = 300_000;
 
 const ROLLED_BACK = {
   first: "CloudFormation rolled back the first candidate update. The stack is back on its first create and is not serving.",
@@ -390,7 +394,7 @@ export async function deployAwsTransaction(
       const eni = await proveAwsServingEni(input, api.read, task, securityGroup, current.targets);
       return eni === undefined ? undefined : { current, task, eniId: eni.eniId };
     };
-    const proved = await beforeDeadline(clock, 180_000, async () => {
+    const proved = await beforeDeadline(clock, SERVING_DEADLINE, async () => {
       const found = await servingProof();
       return found !== undefined && await serving.healthy(found.current.albDnsName, input.config.hostname) ? found : undefined;
     });

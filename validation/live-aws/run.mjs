@@ -595,7 +595,7 @@ export async function runHarness(scope, {
       assert(restarted.every(({ taskArn }) => existing.has(taskArn) || taskArn === replacement.taskArn) &&
         memoryTaskOk(observed.get(selected.current.active.taskArn)) && memoryTaskOk(observed.get(replacement.taskArn)));
       await untilRestartLogs(context);
-      summary.restart = { before: selected.current.active.taskArn, after: replacement.taskArn, windowMs: window };
+      summary.restart = { before: selected.current.active.taskArn, after: replacement.taskArn, window };
     });
     await step("DESTROY", destroy);
     await step("DESTROY_REPEAT", repeatDestroy);

@@ -62,7 +62,11 @@ export async function destroyAwsTransaction(
       ownership("AWS destroy needs a contained deployment intent, proved absent create or verified tombstone.");
     }
     const rolledBack = refused.filter(({ notLanded }) => notLanded.fields.rolledBackCreate === true);
-    const notLanded = refused.filter(({ notLanded }) => notLanded.fields.rolledBackCreate !== true);
+    // A refused create whose retry under the same pinned instance rolled back is covered by that attempt: the refusal created
+    // nothing, the retry's retained log group holds the name and its file system the instance, and both are listed below.
+    const rolledBackInstances = new Set(rolledBack.map(({ intent }) => intent.instance));
+    const notLanded = refused.filter(({ notLanded, intent }) =>
+      notLanded.fields.rolledBackCreate !== true && !rolledBackInstances.has(intent.instance));
     for (const attempt of notLanded) await proveAwsRefusedFoundation(api.read, input, attempt.intent, attempt.notLanded);
     const retainedCreates = await readAwsRolledBackRetained(api.read, input, rolledBack);
     const refusedDeploy = notLanded.map(({ intent }) => intent).find((intent) => intent.operation === "deploy");

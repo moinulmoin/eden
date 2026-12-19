@@ -735,11 +735,11 @@ for (const scenario of ["exact listed replacement", "unrequested task miss", "du
     });
     if (scenario === "exact listed replacement") {
       assert.equal((await result).taskArn, replacement);
-      // The window is the stack's own stop path, read before the stop: 300 s drain + 60 s stop timeout + the boot gate +
-      // 2 × 30 s + 5 s health checks + the margin, never a constant.
+      // The window is the stack's own stop path, read before the stop: 300 s drain + 60 s stop timeout + the 300 s boot
+      // gate + 2 × 30 s + 5 s health checks + the margin, never a constant.
       const context = { out, d: { taskDefinitionArn: definition, imageDigest } };
       assert.deepEqual(await restartWindow(sim.aws(), scope, context), {
-        deregistrationDelayMs: 300_000, stopTimeoutMs: 60_000, bootGateMs: 180_000, healthMs: 65_000, marginMs: 120_000, totalMs: 725_000,
+        deregistrationDelayMs: 300_000, stopTimeoutMs: 60_000, bootGateMs: 300_000, healthMs: 65_000, marginMs: 120_000, totalMs: 845_000,
       });
       const order = sim.calls.map(({ operation }) => operation);
       for (const read of ["describeTargetGroupAttributes", "describeTargetGroups", "describeTaskDefinition"]) {

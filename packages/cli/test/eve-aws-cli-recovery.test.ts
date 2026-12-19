@@ -459,6 +459,25 @@ test.each(["migration", "quiesce", "DeleteStack"] as const)(
   },
 );
 
+test("destroy lists a rolled-back retry's retained storage after a refused create under the same instance", async () => {
+  const txn = await transaction();
+  txn.aws.control.mutation = async (phase, action) => {
+    if (phase === "create") await cloudFormationFailure(action, "InsufficientCapabilitiesException", 400);
+  };
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  txn.aws.control.mutation = undefined;
+  // The retry keeps the pinned instance; CloudFormation rolls its create back.
+  txn.aws.control.rollback = "create";
+  const retry = await txn.invoke("deploy");
+  expect(retry.result, retry.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  const [{ fileSystemId, logGroupName }] = txn.aws.births;
+  const destroyed = await txn.invoke("destroy");
+  expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "absent", retained: expect.arrayContaining([
+    { id: fileSystemId, reason: "Encrypted session storage was retained and can still incur charges." },
+    { id: logGroupName, reason: "The log group was retained." },
+  ]) });
+});
+
 test.each(["rejected", "timeout"] as const)("distinguishes a %s first CreateStack from proof of absence", async (outcome) => {
   const txn = await transaction();
   if (outcome === "rejected") {

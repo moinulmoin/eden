@@ -709,7 +709,13 @@ gone. If it outlasts the delete observation deadline, destroy reports
 `DEPLOY_INDETERMINATE` and the next run reconciles exact absence. A read
 that fails on a transport error or throttling is retried twice, never once
 the observation deadline has passed; a write is never retried. Activation
-still needs a successful deployment, so a failed one is never promoted. If an outcome is unknown, Eden
+still needs a successful deployment, so a failed one is never promoted. Once
+the activation's stack update returns, Eden gives the new task up to 300
+seconds to be the sole healthy backend behind the load balancer and to pass
+TLS health through it; a slower start fails as `EVE_HEALTH_FAILED` with the
+task, target and endpoint named. Live runs measured 150 to 227 seconds from
+the image pull's end to the first admitted request at 512 MiB and 1 GiB
+alike. If an outcome is unknown, Eden
 keeps the journal and stops; preflight reports the
 interruption instead of taking the lock. If a read finishes after the
 observation deadline, Eden leaves that request pending for the next

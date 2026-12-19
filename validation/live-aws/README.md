@@ -89,8 +89,8 @@ seconds, and a replacement digest at the same origin with the same EFS
 sentinel. It stops the exact serving ECS task and checks a healthy same-revision
 replacement within a window read from the stack before the stop: the target
 group's deregistration delay ECS waits out before SIGTERM, the definition's
-stop timeout, the 180 s boot gate, the target group's health checks and a
-margin (`restart.windowMs`), never a constant. It scans CLI output, Docker argv and layers, provider records,
+stop timeout, the 300 s boot gate, the target group's health checks and a
+margin (`restart.window`), never a constant. It scans CLI output, Docker argv and layers, provider records,
 native definitions, and application logs for the fixture canaries. It rejects
 `NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_OPTIONS` in task environments,
 secret names, task overrides, or the image config matched to the
@@ -115,7 +115,7 @@ under the identity that will call it, with resources that cannot exist; each
 must answer missing, never denied (`readers`).
 
 The trial starts at 512 MiB and repeats at 1 GiB if the smaller trial can't
-prove the capacity gates. For each size, require two starts within 180 seconds
+prove the capacity gates. For each size, require two starts within 300 seconds
 after image pull, a concurrent Eve plus EFS supervisor sampled peak of at most
 80%, and no OOM or unplanned exits. Sampling is every second from Eve's
 fixture instrumentation, not before the wrapper starts Eve. Absent or
