@@ -57,22 +57,33 @@ const stackMember = (LogicalResourceId, ResourceType, PhysicalResourceId) => ({
   LogicalResourceId, ResourceType, PhysicalResourceId, ResourceStatus: "CREATE_COMPLETE",
 });
 
-// An Eden stack left by an ambiguous deploy: its service still runs, its task is registered behind the load balancer,
-// and its repository still holds its images.
+// An Eden stack left by an ambiguous deploy: its service still runs, its task is registered behind the load balancer, and its
+// repository still holds its images, so, as in AWS, CloudFormation's first delete ends DELETE_FAILED on the repository.
 const edenImages = ["a", "b"].map((c) => "sha256:" + c.repeat(64));
 const edenAlb = elbArn("loadbalancer/app/eden-preview-live/0123456789abcdef");
 const edenListener = elbArn("listener/app/eden-preview-live/0123456789abcdef/fedcba9876543211");
 const edenTargets = elbArn("targetgroup/eden-preview-live/0123456789abcdee");
-function edenRepository(runTags) {
+function edenRepository(runTags, { registered = "10.0.1.9", failedMember = "Repository" } = {}) {
   const images = new Set(edenImages);
-  return ({ operation, input }) => {
+  const deletes = new Set();
+  return ({ operation, input, state }) => {
     if (operation === "describeListeners") return { Listeners: [{ LoadBalancerArn: edenAlb, ListenerArn: edenListener }] };
     if (operation === "describeTargetGroups") return { TargetGroups: [{ TargetGroupArn: edenTargets }] };
     if (operation === "describeRules") {
       return { Rules: [{ IsDefault: true, RuleArn: edenListener.replace(":listener/", ":listener-rule/") + "/0000000000000001" }] };
     }
     if (operation === "describeTargetHealth") {
-      return { TargetHealthDescriptions: [{ Target: { Id: "10.0.1.9", Port: 8080 }, TargetHealth: { State: "healthy" } }] };
+      return { TargetHealthDescriptions: [{ Target: { Id: registered, Port: 8080 }, TargetHealth: { State: "healthy" } }] };
+    }
+    if (operation === "describeServices") {
+      return { failures: [], services: [{ serviceArn: input.services[0], clusterArn: input.cluster,
+        loadBalancers: [{ targetGroupArn: edenTargets, containerName: "eve", containerPort: 8080 }] }] };
+    }
+    const task = (cluster) => cluster.replace(":cluster/", ":task/") + "/0123456789abcdef0123456789abcdef";
+    if (operation === "listTasks") return { taskArns: [task(input.cluster)] };
+    if (operation === "describeTasks") {
+      return { failures: [], tasks: [{ taskArn: task(input.cluster), clusterArn: input.cluster, group: "service:" + input.cluster.split("/").at(-1),
+        attachments: [{ type: "ElasticNetworkInterface", details: [{ name: "privateIPv4Address", value: "10.0.1.9" }] }] }] };
     }
     if (operation === "listTagsForResource" && input.resourceArn.includes(":repository/")) {
       return { tags: Object.entries(runTags).map(([Key, Value]) => ({ Key, Value })) };
@@ -82,7 +93,17 @@ function edenRepository(runTags) {
       for (const { imageDigest } of input.imageIds) images.delete(imageDigest);
       return { imageIds: input.imageIds, failures: [] };
     }
-    if (operation === "describeServices") throw new Error("A running service is not asked to be drained before its stack is deleted.");
+    // CloudFormation cannot delete a nonempty repository: the stack ends DELETE_FAILED on it, everything else deleted.
+    const stack = operation === "deleteStack" ? state.stacks.get(input.StackName) : undefined;
+    if (stack?.members.some(({ ResourceType }) => ResourceType === "AWS::ECR::Repository") && !deletes.has(input.StackName) &&
+        (images.size > 0 || failedMember !== "Repository")) {
+      deletes.add(input.StackName);
+      stack.StackStatus = "DELETE_FAILED";
+      stack.token = input.ClientRequestToken;
+      stack.members = stack.members.map((member) => ({ ...member, ResourceStatus: member.LogicalResourceId === failedMember ? "DELETE_FAILED"
+        : ["AWS::EFS::FileSystem", "AWS::Logs::LogGroup"].includes(member.ResourceType) ? "DELETE_SKIPPED" : "DELETE_COMPLETE" }));
+      return {};
+    }
     return skip;
   };
 }
@@ -559,7 +580,7 @@ test("apply does not hide a partial-tag resource from the current-run census", a
   assert.deepEqual(sim.sent, []);
 });
 
-test("an ambiguous provider's Eden stack is deleted by its proved run tags, its images by digest once the delete is accepted, never the fixture or another run's", async (t) => {
+test("an ambiguous provider's Eden stack is deleted by its proved run tags, its images only once the repository is all that is left, never the fixture or another run's", async (t) => {
   const runTags = harnessTags(uuid, "2999-01-01T00:00:00.000Z");
   const sim = simulation({ intercept: edenRepository(runTags) });
   const fixture = sim.addStack("eden-aws-live-fixture", runTags);
@@ -573,9 +594,10 @@ test("an ambiguous provider's Eden stack is deleted by its proved run tags, its 
     { runId: uuid, except: fixture, exportTo: directory, redact: (text) => text, exported: (path) => kept.push(path) });
   assert.deepEqual(removed, [{ kind: "stack", id: eden }, { kind: "efs", id: "fs-0123456789abcdef9" },
     { kind: "logs", id: groupArn("/eden/eden-preview-live") }]);
-  // The stack's delete is accepted, with its service running and its target registered, before any image goes.
+  // The first delete runs with the service running and its own task registered and ends DELETE_FAILED on the repository
+  // alone; only then do the images go, and the stack is deleted again.
   assert.deepEqual(sim.sent.map(({ operation, input }) => [operation, input.StackName ?? input.repositoryName ?? input.FileSystemId ?? input.logGroupName]), [
-    ["deleteStack", eden], ["batchDeleteImage", "eden-preview-live"], ["deleteFileSystem", "fs-0123456789abcdef9"],
+    ["deleteStack", eden], ["batchDeleteImage", "eden-preview-live"], ["deleteStack", eden], ["deleteFileSystem", "fs-0123456789abcdef9"],
     ["deleteLogGroup", "/eden/eden-preview-live"],
   ]);
   assert.deepEqual(sim.sent[1].input.imageIds, edenImages.map((imageDigest) => ({ imageDigest })));
@@ -588,6 +610,20 @@ test("an ambiguous provider's Eden stack is deleted by its proved run tags, its 
   await assert.rejects(deleteRunStack(foreign.aws(), foreign.aws("AROADEPLOY"), scope, { runId: uuid }), { message: "REPOSITORY_UNPROVEN" });
   assert.deepEqual(foreign.sent, []);
   assert(foreign.stacks.has(kept2));
+
+  // A registration that is not one of the service's own tasks refuses before anything is deleted.
+  const shared = simulation({ intercept: edenRepository(runTags, { registered: "10.0.9.9" }) });
+  const sharedStack = addEdenStack(shared, runTags);
+  await assert.rejects(deleteRunStack(shared.aws(), shared.aws("AROADEPLOY"), scope, { runId: uuid }), { message: "ALB_TARGET_FOREIGN" });
+  assert.deepEqual(shared.sent, []);
+  assert(shared.stacks.has(sharedStack));
+
+  // A delete that fails on anything but the repository keeps the images and refuses.
+  const stuck = simulation({ intercept: edenRepository(runTags, { failedMember: "Service" }) });
+  const stuckStack = addEdenStack(stuck, runTags);
+  await assert.rejects(deleteRunStack(stuck.aws(), stuck.aws("AROADEPLOY"), scope, { runId: uuid }), { message: "STACK_DELETE_FAILED" });
+  assert.deepEqual(stuck.sent.map(({ operation }) => operation), ["deleteStack"]);
+  assert(stuck.stacks.has(stuckStack));
 
   // A stack that cannot be deleted yet keeps its images: nothing is deleted.
   const changing = simulation({ intercept: edenRepository(runTags) });
@@ -1000,7 +1036,7 @@ test("an indeterminate provider result preserves checked receipts but not runtim
   assert.deepEqual(writesSeen, ["deploy"]);
   const deleted = sim.sent.filter(({ operation }) => operation === "deleteStack" || operation === "batchDeleteImage")
     .map(({ operation, input }) => [operation, input.StackName ?? "images"]);
-  assert.deepEqual(deleted, [["deleteStack", eden], ["batchDeleteImage", "images"], ["deleteStack", result.fixtureStackId]]);
+  assert.deepEqual(deleted, [["deleteStack", eden], ["batchDeleteImage", "images"], ["deleteStack", eden], ["deleteStack", result.fixtureStackId]]);
   assert.equal(result.providerStackRemoved[0].id, eden);
   assert.equal((await stat(recovery)).mode & 0o777, 0o700);
   assert.deepEqual(JSON.parse(await readFile(join(recovery, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")), {

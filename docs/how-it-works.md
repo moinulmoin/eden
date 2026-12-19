@@ -718,11 +718,15 @@ token, allows exactly one resend under the same token, which
 [UpdateStack](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStack.html)
 deduplicates. The full original guard (native refresh, stack policy,
 images and certificate) runs again first and must find the state the
-request recorded, or nothing is sent. If the resend also gets no answer,
+request recorded, or nothing is sent and the command ends
+`DEPLOY_INDETERMINATE`, naming the guard's refusal and saying the first
+write may still land. If the resend also gets no answer, or AWS refuses it,
 the command ends `DEPLOY_INDETERMINATE` with one `AWS-WRITE-FAILED`
 diagnostic per attempt, naming the action and the failure's kind from a
-fixed list (for example `TimeoutError`), never the error text. The journal
-keeps that kind, or the resend's acknowledgement. Missing events and quiet
+fixed list (for example `TimeoutError`) or the service code and HTTP status,
+never the error text; a refused resend does not show whether the first
+send lands. The journal keeps the first send's kind with the resend's
+answer, or the resend's acknowledgement. Missing events and quiet
 time are never proof that a write did not land: the next command reads
 again and stays indeterminate until a read proves the outcome. A first
 create is never resent: there is no stack to read. Activation
@@ -764,9 +768,13 @@ birth by its pinned instance ID.
 The first CreateStack of a birth is preceded by a fresh `DescribeSubnets`
 read: each configured subnet must be a /27 or larger with at least 8 free
 IPv4 addresses, as AWS asks for a load balancer, or Eden answers
-`EVE_AWS_NETWORK_INVALID` and sends nothing. The check runs on every path
-to that create, including a target reconciled to empty and a refused create
-proved not landed.
+`EVE_AWS_NETWORK_INVALID`. The check runs on every path to that create,
+including a target reconciled to empty and a refused create proved not
+landed, before the deploy's intent is opened, so a refusal leaves nothing
+that pins the refused subnets: choose other subnets and run preflight and
+deploy again. The refusal sends no CreateStack. One write can come before
+it: when the target held a rolled-back first create, reconciliation first
+sends its owned recovery DeleteStack.
 
 Eden sends each stack phase as an inline CloudFormation template and
 refuses one over CloudFormation's 51,200-byte limit before any write. The

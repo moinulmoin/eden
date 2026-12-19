@@ -77,6 +77,7 @@ const faults = {
   ALB_RULE_UNPROVEN: ["A listener has foreign rules or its default rule could not be proved.", inspectStack],
   ALB_HEALTH_UNPROVEN: ["ELB did not return a complete target health inventory.", checkInventory],
   ALB_TARGET_REGISTERED: ["A stack target group still has registered targets.", drain],
+  ALB_TARGET_FOREIGN: ["A running stack's target group has a registration that is not one of its own service's tasks.", inspectStack],
   EFS_MOUNT_UNPROVEN: ["EFS has a mount target outside the proved stack membership.", inspectNative],
   EFS_ACCESS_POINT_UNPROVEN: ["EFS has an access point outside the proved stack membership.", inspectNative],
   EFS_REPLICATION_PRESENT: ["The EFS file system has a replication configuration.", "Leave the replicated file system intact and reconcile it with its owner."],
@@ -221,6 +222,38 @@ function unchanged(before, after) {
     sameTags(before.tags, after.tags);
 }
 
+// The IP and port each target group of a running stack may hold: the private address of every task of the stack's own
+// service that names that target group, at the container port the service registers.
+async function serviceTargets(aws, scope, members) {
+  const allowed = new Map();
+  for (const { id } of members.filter(({ type }) => type === "AWS::ECS::Service")) {
+    const suffix = arnSuffix(scope, "ecs", id, /^service\/[\w-]+\/[\w-]+$/u);
+    requireProof(suffix, "ECS_SERVICE_ID_INVALID");
+    const [, name] = suffix.split("/");
+    const cluster = `arn:aws:ecs:${scope.region}:${scope.account}:cluster/${name}`;
+    requireProof(members.some((member) => member.type === "AWS::ECS::Cluster" && (member.id === name || member.id === cluster)),
+      "ECS_CLUSTER_NOT_MEMBER");
+    const { services, failures } = await aws.call("ecs", "describeServices", { cluster, services: [id] }) ?? {};
+    requireProof(Array.isArray(failures) && failures.length === 0 && Array.isArray(services) && services.length === 1 &&
+      services[0]?.serviceArn === id && services[0].clusterArn === cluster && Array.isArray(services[0].loadBalancers), "ECS_SERVICE_UNPROVEN");
+    const arns = await pages(aws, "ecs", "listTasks", { cluster, serviceName: id }, "taskArns", "nextToken");
+    const tasks = arns.length === 0 ? [] : (await aws.call("ecs", "describeTasks", { cluster, tasks: arns }))?.tasks;
+    requireProof(Array.isArray(tasks) && tasks.length === arns.length, "ECS_SERVICE_UNPROVEN");
+    const addresses = tasks.map((task) => {
+      requireProof(arns.includes(task?.taskArn) && task.clusterArn === cluster && task.group === `service:${name}`, "ECS_SERVICE_UNPROVEN");
+      const details = (task.attachments ?? []).filter((item) => item?.type === "ElasticNetworkInterface").flatMap((item) => item.details ?? []);
+      return details.find((detail) => detail?.name === "privateIPv4Address")?.value;
+    }).filter((address) => typeof address === "string");
+    for (const { targetGroupArn, containerPort } of services[0].loadBalancers) {
+      requireProof(typeof targetGroupArn === "string" && Number.isInteger(containerPort), "ECS_SERVICE_UNPROVEN");
+      const set = allowed.get(targetGroupArn) ?? new Set();
+      for (const address of addresses) set.add(`${address}:${containerPort}`);
+      allowed.set(targetGroupArn, set);
+    }
+  }
+  return allowed;
+}
+
 async function assertDrainedServices(aws, scope, members) {
   for (const { id } of members.filter(({ type }) => type === "AWS::ECS::Service")) {
     const suffix = arnSuffix(scope, "ecs", id, /^service\/[\w-]+\/[\w-]+$/u);
@@ -239,6 +272,7 @@ async function assertDrainedServices(aws, scope, members) {
 }
 
 async function assertAlbAttachments(aws, scope, members, { running = false } = {}) {
+  const own = running ? await serviceTargets(aws, scope, members) : new Map();
   const contains = (type, id) => members.some((member) => member.type === "AWS::ElasticLoadBalancingV2::" + type && member.id === id);
   for (const { id } of members.filter(({ type }) => type === "AWS::ElasticLoadBalancingV2::LoadBalancer")) {
     requireProof(arnSuffix(scope, "elasticloadbalancing", id, /^loadbalancer\/app\/[\w-]+\/[0-9a-f]+$/u), "ALB_ID_INVALID");
@@ -260,8 +294,13 @@ async function assertAlbAttachments(aws, scope, members, { running = false } = {
     requireProof(arnSuffix(scope, "elasticloadbalancing", id, /^targetgroup\/[\w-]+\/[0-9a-f]+$/u), "ALB_ID_INVALID");
     const health = await aws.call("elb", "describeTargetHealth", { TargetGroupArn: id });
     requireProof(Array.isArray(health?.TargetHealthDescriptions), "ALB_HEALTH_UNPROVEN");
-    // A service still running keeps its task registered; CloudFormation deregisters it while it deletes the stack.
-    requireProof(running || health.TargetHealthDescriptions.length === 0, "ALB_TARGET_REGISTERED");
+    // A service still running keeps its own tasks registered, and CloudFormation deregisters them while it deletes the stack;
+    // any other registration refuses.
+    if (!running) requireProof(health.TargetHealthDescriptions.length === 0, "ALB_TARGET_REGISTERED");
+    else {
+      requireProof(health.TargetHealthDescriptions.every(({ Target } = {}) =>
+        own.get(id)?.has(`${Target?.Id}:${Target?.Port}`) === true), "ALB_TARGET_FOREIGN");
+    }
   }
 }
 
@@ -293,9 +332,10 @@ async function assertNativeAttachments(aws, scope, kind, id, members = []) {
   }
 }
 
-// With running, the service and its registered target are expected and left for CloudFormation to stop; accepted runs once
-// the exact DeleteStack is accepted, after every check above has passed and before the deletion is confirmed.
-export async function deleteStack(aws, scope, receipt, { running = false, accepted } = {}) {
+// With running, the service and its own registered tasks are expected and left for CloudFormation to stop. With
+// repositoryBlocks, a DELETE_FAILED whose sole remaining member is the nonempty ECR repository, everything else deleted,
+// answers "repository-blocked" for the caller to empty it and delete again.
+export async function deleteStack(aws, scope, receipt, { running = false, repositoryBlocks = false } = {}) {
   requireProof(deletableStacks.has(receipt.state), "STACK_NOT_SETTLED");
   await pinScope(aws, scope);
   const members = await stackMembers(aws, receipt.id);
@@ -315,9 +355,14 @@ export async function deleteStack(aws, scope, receipt, { running = false, accept
   requireProof(!exact.row.ParentId && !exact.row.RootId, "STACK_NESTED");
   requireProof(exact.row.EnableTerminationProtection !== true, "STACK_TERMINATION_PROTECTED");
   await aws.call("cfn", "deleteStack", { StackName: exact.id, ClientRequestToken: token });
-  await accepted?.();
+  let blocked = false;
   await confirmDeletion("STACK_DELETE_UNVERIFIED", async () => {
     const current = await readStack(aws, scope, exact.id);
+    if (repositoryBlocks && current?.state === "DELETE_FAILED") {
+      const left = (await stackMembers(aws, exact.id)).filter(({ status }) => !["DELETE_COMPLETE", "DELETE_SKIPPED"].includes(status));
+      blocked = left.length === 1 && left[0].type === "AWS::ECR::Repository" && left[0].status === "DELETE_FAILED";
+    }
+    if (blocked) return true;
     requireProof(current?.state !== "DELETE_FAILED", "STACK_DELETE_FAILED");
     if (current && current.state !== "DELETE_COMPLETE") return false;
     const events = await pages(aws, "cfn", "describeStackEvents", { StackName: exact.id }, "StackEvents");
@@ -325,6 +370,7 @@ export async function deleteStack(aws, scope, receipt, { running = false, accept
       event.ResourceType === "AWS::CloudFormation::Stack" && event.LogicalResourceId === exact.name &&
       event.ClientRequestToken === token && event.ResourceStatus === "DELETE_COMPLETE");
   }, { timeout: 45 * 60_000, interval: 5_000 });
+  if (blocked) return "repository-blocked";
   const deleted = await stackMembers(aws, exact.id);
   for (const { logical, type, id } of members) {
     if (!id) continue;
@@ -336,11 +382,13 @@ export async function deleteStack(aws, scope, receipt, { running = false, accept
 
 // After an ambiguous deploy Eden's service can still run, and its task interfaces hold the fixture's client security group, so
 // the fixture stack cannot be deleted first. This run's own Eden stack goes before it, by its exact id once its tags prove the
-// run. Every check that the stack can be deleted (settled, known members, load balancer and storage attachments, unchanged
-// identity) passes and the repository's own run tag is read before anything is deleted. The images go by digest only once
-// the DeleteStack is accepted (CloudFormation does not empty a repository, and deletes it after the service and task
-// definitions that use it). Then the file system and log group the delete retained, the log group's events exported first.
-// Reads use the fixture identity; the ECR and CloudFormation writes use the deploy identity, which owns them.
+// run. Every check that the stack can be deleted (settled, known members, the load balancer holding only the service's own
+// tasks, storage attachments, unchanged identity) passes, and the repository's own run tag is read, before anything is
+// deleted. CloudFormation does not empty a repository, so the first delete ends DELETE_FAILED on it; only when the
+// repository is the sole member left, the service and task definitions that pull its images already deleted, are the images
+// deleted by digest and the stack deleted again. Any other DELETE_FAILED keeps the images and refuses. Then the file system
+// and log group the delete retained go, the log group's events exported first. Reads use the fixture identity; the ECR and
+// CloudFormation writes use the deploy identity, which owns them.
 export async function deleteRunStack(aws, privileged, scope, { runId, except, exportTo, redact, exported }) {
   await pinScope(aws, scope);
   const stacks = [];
@@ -353,15 +401,20 @@ export async function deleteRunStack(aws, privileged, scope, { runId, except, ex
   const [stack] = stacks;
   if (!stack) return [];
   const repositories = [];
-  for (const { type, id, status } of await stackMembers(aws, stack.id)) {
-    if (type !== "AWS::ECR::Repository" || !id || status === "DELETE_COMPLETE") continue;
-    await pinScope(privileged, scope);
-    const resourceArn = `arn:aws:ecr:${scope.region}:${scope.account}:repository/${id}`;
-    const tags = readTags(tagsOf, (await privileged.call("ecr", "listTagsForResource", { resourceArn }))?.tags);
-    requireProof(tags[runKey] === runId && tags[managerKey] === managerValue, "REPOSITORY_UNPROVEN");
-    repositories.push(id);
-  }
-  await deleteStack(privileged, scope, stack, { running: true, async accepted() {
+  const proveRepositories = async () => {
+    repositories.length = 0;
+    for (const { type, id, status } of await stackMembers(aws, stack.id)) {
+      if (type !== "AWS::ECR::Repository" || !id || status === "DELETE_COMPLETE") continue;
+      await pinScope(privileged, scope);
+      const resourceArn = `arn:aws:ecr:${scope.region}:${scope.account}:repository/${id}`;
+      const tags = readTags(tagsOf, (await privileged.call("ecr", "listTagsForResource", { resourceArn }))?.tags);
+      requireProof(tags[runKey] === runId && tags[managerKey] === managerValue, "REPOSITORY_UNPROVEN");
+      repositories.push(id);
+    }
+  };
+  await proveRepositories();
+  if (await deleteStack(privileged, scope, stack, { running: true, repositoryBlocks: true }) === "repository-blocked") {
+    await proveRepositories();
     for (const repositoryName of repositories) {
       const images = await pages(privileged, "ecr", "describeImages", { repositoryName }, "imageDetails", "nextToken");
       const digests = [...new Set(images.map(({ imageDigest }) => imageDigest))];
@@ -373,7 +426,10 @@ export async function deleteRunStack(aws, privileged, scope, { runId, except, ex
           "IMAGE_DELETE_UNVERIFIED");
       }
     }
-  } });
+    const failed = await readStack(aws, scope, stack.id);
+    requireProof(failed?.state === "DELETE_FAILED", "STACK_CHANGED");
+    await deleteStack(privileged, scope, failed);
+  }
   const removed = [{ kind: "stack", id: stack.id }];
   for (const { type, id, status } of await stackMembers(aws, stack.id)) {
     if (status !== "DELETE_SKIPPED" || !id) continue;

@@ -40,16 +40,21 @@ export const awsClock: AwsClock = {
 
 export const AWS_ERROR_CODE = /^[A-Za-z][A-Za-z0-9.]{0,63}$/u;
 
+type AwsServiceError = {
+  readonly kind: "service-error";
+  readonly code: string;
+  readonly httpStatus: number;
+  readonly fault: "client" | "server";
+  readonly retryable?: true;
+};
+
+/** The answer to the one same-token resend of a request whose first send got no AWS answer. */
+export type AwsResendResponse = { readonly kind: "unknown"; readonly failure?: string } | AwsServiceError;
+
 export type AwsWriteResponse =
   | { readonly kind: "acknowledged" }
-  | { readonly kind: "unknown"; readonly failure?: string }
-  | {
-    readonly kind: "service-error";
-    readonly code: string;
-    readonly httpStatus: number;
-    readonly fault: "client" | "server";
-    readonly retryable?: true;
-  };
+  | { readonly kind: "unknown"; readonly failure?: string; readonly resend?: AwsResendResponse }
+  | AwsServiceError;
 
 export function isAwsStackRefusal(action: string, response: AwsWriteResponse | undefined): boolean {
   if ((action !== "CreateStack" && action !== "UpdateStack" && action !== "DeleteStack") ||

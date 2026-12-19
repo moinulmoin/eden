@@ -273,6 +273,11 @@ export async function deployAwsTransaction(
       candidate: { sourceDigest: summary.sourceDigest, outputDigest: summary.outputDigest, imageId: ready.archive.configDigest },
       databaseFingerprint: configuration.databaseFingerprint, secretVersion, secretKeys: configuration.secretKeys,
     };
+    // Every path to a first CreateStack passes here, a reconciled-empty target and a refused create proved not landed too,
+    // before the intent is opened, so a refusal leaves no intent that would pin the refused subnets. Reconciliation above may
+    // already have sent the owned recovery DeleteStack of a rolled-back first create; that delete is accepted before this
+    // refusal, which only keeps a new create from being sent.
+    if (active === undefined) requireAwsAlbCapacity(await readAwsSubnetCapacity(input.config, api.read));
     const journal = await openAwsJournal(layout, intent, "start");
     const operation = awsStackOperation(remote, input, journal, intent, inspected.history.current?.pointer);
     const jobs = new Map<string, string>();
@@ -287,10 +292,6 @@ export async function deployAwsTransaction(
         if (await readAwsStack(api.read, input.config, input.identity, intent.stackName) !== undefined) {
           ownership("The stack name is no longer free.");
         }
-        // Every path to a first CreateStack passes here, a reconciled-empty target and a refused create proved not landed too.
-        // Reconciliation above may already have sent the owned recovery DeleteStack of a rolled-back first create; that delete
-        // is accepted before this refusal, which only keeps a new create from being sent.
-        requireAwsAlbCapacity(await readAwsSubnetCapacity(input.config, api.read));
         await proveAwsNamesFree(input.config, input.identity, api.read, (name, arn) => proveAwsSecretAbsent(api.read, input.config, name, arn));
       } else {
         const current = await operation.refresh(active.native, oldResolver, active.taskArns);

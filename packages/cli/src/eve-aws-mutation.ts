@@ -92,24 +92,39 @@ export function awsMutations(api: AwsApi, clock: AwsClock, journal: AwsJournal, 
         if (!(error instanceof AwsRequestFailure)) throw awsIndeterminate(undefined, failures);
       } else {
         // The resend goes out under the full original guard, which must find the state the request recorded; any failure
-        // sends nothing.
+        // sends nothing, and the first send's outcome stays unknown: it may still land.
         try {
           await api.assertScope();
           const guardedAgain = await request.guard();
           if (JSON.stringify({ ...request.fields, ...guardedAgain }) !== JSON.stringify(receipt.fields)) {
-            throw awsIndeterminate(`The guarded state changed after ${request.action} got no AWS answer; it was not resent (request ${requestToken}).`, failures);
+            ownership("The guarded state no longer matches the recorded request.");
           }
         } catch (cause: unknown) {
           await journal.writeResponse(receipt, response);
-          throw cause;
+          const refusal = cause instanceof EveCliError ? cause : undefined;
+          throw new EveCliError({
+            code: "DEPLOY_INDETERMINATE", source: "aws",
+            message: `${request.action} got no AWS answer and may still land; it was not resent because its guard refused: ` +
+              `${refusal === undefined ? "the guard could not complete." : `${refusal.code}: ${refusal.message}`} (request ${requestToken})`,
+            remediation: `Keep AWS CURRENT and the journal: the unanswered ${request.action} may still land. ` +
+              `${refusal === undefined ? "" : `For the guard's ${refusal.code}: ${refusal.remediation} `}` +
+              "Then run the same command again; it reads the request's own events first (docs/troubleshooting.md).",
+            diagnostics: [...failures, ...(refusal?.diagnostics ?? [])],
+          });
         }
         try {
           reply = await request.send(requestToken);
         } catch (again: unknown) {
-          await journal.writeResponse(receipt, response);
+          const second = answered(again);
+          if (second.kind === "acknowledged") throw again;
+          await journal.writeResponse(receipt, { ...response, resend: second });
           if (again instanceof EveCliError) throw again;
-          failures.push(awsWriteDiagnostic(request.action, answered(again)));
-          throw awsIndeterminate(`${request.action} got no AWS answer when sent and when resent once with the same request token, ${requestToken}.`, failures);
+          failures.push(awsWriteDiagnostic(request.action, second));
+          throw awsIndeterminate(second.kind === "service-error"
+            ? `${request.action} got no AWS answer when sent; AWS answered its one resend under the same ClientRequestToken with ` +
+              `${second.code} HTTP ${second.httpStatus}, which does not show whether the first send lands (request ${requestToken}).`
+            : `${request.action} got no AWS answer when sent, nor when resent once under the same ClientRequestToken (request ${requestToken}).`,
+          failures);
         }
       }
     }

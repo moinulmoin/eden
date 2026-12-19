@@ -435,19 +435,25 @@ function requestIdentity(intent: AwsIntent, request: AwsPhaseReceipt) {
   };
 }
 
-function responseEvidence(intent: AwsIntent, request: AwsPhaseReceipt, response: AwsWriteResponse) {
+function responseShape(response: AwsWriteResponse, resend: boolean): Record<string, unknown> {
   const { kind } = response;
-  const exact = requestIdentity(intent, request);
-  if (kind === "acknowledged") return { ...exact, response: { kind } };
+  if (kind === "acknowledged" && !resend) return { kind };
   if (kind === "unknown") {
     if (response.failure !== undefined && !isAwsFailureShown(response.failure)) unproven("The AWS response does not have an exact safe outcome.");
-    return { ...exact, response: { kind, ...(response.failure === undefined ? {} : { failure: response.failure }) } };
+    // Only a first send with no AWS answer can carry the answer to its one same-token resend.
+    if (response.resend !== undefined && resend) unproven("The AWS response does not have an exact safe outcome.");
+    return { kind, ...(response.failure === undefined ? {} : { failure: response.failure }),
+      ...(response.resend === undefined ? {} : { resend: responseShape(response.resend, true) }) };
   }
   if (kind !== "service-error" || !matches(response.code, AWS_ERROR_CODE) || !Number.isInteger(response.httpStatus) ||
       response.httpStatus < 400 || response.httpStatus > 599 || (response.fault !== "client" && response.fault !== "server") ||
       (response.retryable !== undefined && response.retryable !== true)) unproven("The AWS response does not have an exact safe outcome.");
-  return { ...exact, response: { kind, code: response.code, httpStatus: response.httpStatus, fault: response.fault,
-    ...(response.retryable === undefined ? {} : { retryable: true }) } };
+  return { kind, code: response.code, httpStatus: response.httpStatus, fault: response.fault,
+    ...(response.retryable === undefined ? {} : { retryable: true }) };
+}
+
+function responseEvidence(intent: AwsIntent, request: AwsPhaseReceipt, response: AwsWriteResponse) {
+  return { ...requestIdentity(intent, request), response: responseShape(response, false) };
 }
 
 function promotionEvidence(intent: AwsIntent, promotion: AwsPromotion): AwsPromotion {

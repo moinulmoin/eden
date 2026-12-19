@@ -390,6 +390,34 @@ test("checks subnet capacity again before the first CreateStack after a refused 
   expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringContaining('"action": "CreateStack"'));
 });
 
+test("a first-create capacity refusal leaves no intent: choosing other subnets, as its remediation says, lets preflight and deploy proceed", async () => {
+  // The operator first selects two small subnets, then two larger ones.
+  const small = ["subnet-0aaaaaaa", "subnet-0bbbbbbb"];
+  const txn = await transaction();
+  await writeFile(join(txn.root, "aws.json"), JSON.stringify({ ...transactionConfig, subnets: small }));
+  txn.aws.control.readback = async (action, request, original) => {
+    const reply = await original();
+    const ids = request.SubnetIds as string[] | undefined;
+    if (action !== "DescribeSubnets" || !ids?.includes(small[0]!)) return reply;
+    return { ...reply, Subnets: (reply.Subnets as AwsData[]).map((row, i) => ({ ...row, SubnetId: small[i],
+      ...(i === 0 ? { CidrBlock: "10.0.1.0/28", AvailableIpAddressCount: 5 } : {}) })) };
+  };
+  const refused = await txn.invoke("deploy");
+  expect(refused.code).toBe(1);
+  expect(refused.result, refused.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_NETWORK_INVALID",
+    message: expect.stringContaining(`Subnet ${small[0]} is a /28 with 5 free IPv4 addresses`),
+    remediation: expect.stringContaining("set subnets in the AWS config") } });
+  expect(txn.aws.writes).toHaveLength(0);
+  expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/intent.json"))).toEqual([]);
+
+  await writeFile(join(txn.root, "aws.json"), JSON.stringify(transactionConfig));
+  const preflight = await txn.invoke("preflight");
+  expect(preflight.result, preflight.serialized).toMatchObject({ ok: true });
+  const deploy = await txn.invoke("deploy");
+  expect(deploy.result, deploy.serialized).toMatchObject({ ok: true });
+  expect(phases(txn)[0]).toBe("create");
+});
+
 test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretValue", "migration"] as const)(
   "proves a landed %s from reads before sending a fresh quiesce",
   async (phase) => {
@@ -538,6 +566,36 @@ test("destroy under the same-instance shortcut still reads every other name and 
   expect(destroyed.serialized).not.toContain('"status":"absent"');
   expect(txn.aws.reads.slice(readsBefore).map(({ action }) => action)).toContain("DescribeRepositories");
   expect(txn.aws.writes).toHaveLength(writesBefore);
+});
+
+test("names a real AWS refusal of the one resend and records both answers; the first unanswered send stays unknown", async () => {
+  const txn = await transaction();
+  await deployed(txn);
+  let sent = 0;
+  txn.aws.control.mutation = async (phase, action) => {
+    if (phase !== "quiesce") return;
+    if (sent++ === 0) txn.aws.control.drop.add("quiesce");
+    else {
+      txn.aws.control.drop.delete("quiesce");
+      await cloudFormationFailure(action, "AccessDenied", 403);
+    }
+  };
+  const failed = await txn.invoke("deploy");
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringContaining("UpdateStack got no AWS answer when sent; AWS answered its one resend under the same ClientRequestToken with AccessDenied HTTP 403, which does not show whether the first send lands"),
+    diagnostics: [{ code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" },
+      { code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: AccessDenied HTTP 403" }] } });
+  expect(failed.serialized).not.toContain("no AWS answer when sent, nor");
+  expect(failed.serialized).not.toContain(canary);
+  const [response] = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-quiesce-response.json")))
+    .map((text) => (JSON.parse(text) as { response: unknown }).response);
+  expect(response).toEqual({ kind: "unknown", failure: "TimeoutError",
+    resend: { kind: "service-error", code: "AccessDenied", httpStatus: 403, fault: "client" } });
+  // The refused resend does not prove the first send did not land: the next command sends nothing.
+  txn.aws.control.mutation = undefined;
+  const writes = txn.aws.writes.length;
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(txn.aws.writes).toHaveLength(writes);
 });
 
 test("destroy after a rolled-back first create alone reads every other name before it claims native absence", async () => {
