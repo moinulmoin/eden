@@ -249,7 +249,10 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
     const evidence = (summary.evidence ??= []);
     if (!evidence.some((item) => item.command === "harness")) evidence.push({ command: "harness", path: harnessEvidence });
   };
-  const evidenceOptions = () => ({ exportTo: harnessEvidence, redact: (text) => redact(text, needles), exported: keptHarnessEvidence });
+  // A needle inside a serialized string survives in its JSON-escaped form, so that form is redacted too.
+  const escapedNeedles = () => [...new Set(needles.flatMap((needle) => [needle, JSON.stringify(needle).slice(1, -1)]))]
+    .sort((a, b) => b.length - a.length);
+  const evidenceOptions = () => ({ exportTo: harnessEvidence, redact: (text) => redact(text, escapedNeedles()), exported: keptHarnessEvidence, runId });
   async function rememberStepCause(id, cause) {
     const text = redact(`${cause?.name ?? "Error"}: ${cause?.message ?? String(cause)}`, needles);
     try {

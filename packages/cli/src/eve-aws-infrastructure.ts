@@ -1,7 +1,8 @@
 import { isIPv4 } from "node:net";
 
 import {
-  awsBirth, awsCanonical, awsConfiguration, notSettled, object, ownership, pages, rows as awsRows, type AwsData, type AwsEvidenceCheck, type AwsRead, withAwsEvidence,
+  awsBirth, awsCanonical, awsConfiguration, notSettled, object, ownership, pages, rows as awsRows, unconfirmedRead, type AwsData, type AwsEvidenceCheck, type AwsRead,
+  withAwsEvidence,
 } from "./eve-aws-api.js";
 import { awsPartition } from "./eve-aws-config.js";
 import { AWS_UUID, awsFailure } from "./eve-aws-contract.js";
@@ -184,7 +185,7 @@ function infrastructure(
       if (code === "EVE_AWS_SCOPE_MISMATCH" || code === "EVE_AWS_ACCESS_FAILED") {
         throw awsFailure(code, "The selected AWS identity could not be used to read the exact stack resources.");
       }
-      return inconsistent(action);
+      return unconfirmedRead(`AWS did not prove the exact ${action} for this stack.`, error, action);
     }
     return record(result, action);
   }

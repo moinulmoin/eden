@@ -241,3 +241,19 @@ test.each([
   expect(calls).toBe(3);
   expect(typeof (await readlink(txn.current))).toBe("string");
 });
+
+test("names the ECS read when an exact inventory read stays unreadable through destroy", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action === "DescribeNetworkInterfaces") throw new AwsRequestFailure({ name: "TimeoutError", message: canary });
+    return original();
+  };
+  const outcome = await txn.invoke("destroy");
+  expect(outcome.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "AWS did not prove the exact DescribeNetworkInterfaces for this stack.",
+    diagnostics: [{ code: "AWS-READ-FAILED", source: "aws", message: "DescribeNetworkInterfaces: TimeoutError" }],
+  } });
+  expect(outcome.serialized).not.toContain(canary);
+  expect(typeof (await readlink(txn.current))).toBe("string");
+});

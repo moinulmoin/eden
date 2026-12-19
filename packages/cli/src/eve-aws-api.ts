@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -62,11 +63,14 @@ export class AwsRequestFailure extends Error {
   readonly code: string;
   readonly response: AwsWriteResponse;
   readonly kind: AwsFailureKind;
+  /** The Eden read or write this failure came from, set by the transport that sent it. */
+  action: string | undefined;
   #description: string;
 
-  constructor(error: unknown) {
+  constructor(error: unknown, action?: string) {
     super("AWS did not confirm the requested operation.");
     this.kind = awsFailureKind(error);
+    this.action = action;
     const data = object(error);
     this.code = typeof data?.name === "string" && AWS_ERROR_CODE.test(data.name) ? data.name : "";
     this.#description = typeof data?.message === "string" && data.message.length <= 4096 ? data.message : "";
@@ -139,15 +143,22 @@ export function awsFailureKind(error: unknown): AwsFailureKind {
 
 export const awsFailureShown = ({ name, status }: AwsFailureKind): string => `${name}${status === undefined ? "" : ` HTTP ${status}`}`;
 
-// A read that fails at the transport level or on throttling is tried again twice, 250 ms apart, inside the caller's own deadline.
-// Writes never are: their outcome is unknown until a read proves it.
+// The observation deadline of the beforeDeadline loop the current read runs in, if any.
+const readBudget = new AsyncLocalStorage<{ readonly deadline: number; readonly now: () => number }>();
+
+// A read that fails at the transport level or on throttling is tried again twice, 250 ms apart. A retry never starts once the
+// caller's observation deadline has passed; a read already in flight finishes within its own request timeout. Writes never
+// retry: their outcome is unknown until a read proves it.
 export function withTransientReadRetry(api: AwsApi, attempts = 3): AwsApi {
   const read: AwsRead = async (action, input) => {
     for (let attempt = 1; ; attempt++) {
       try {
         return await api.read(action, input);
       } catch (error: unknown) {
-        if (!(error instanceof AwsRequestFailure) || !error.kind.transient || attempt >= attempts) throw error;
+        const budget = readBudget.getStore();
+        if (!(error instanceof AwsRequestFailure)) throw error;
+        error.action ??= action;
+        if (!error.kind.transient || attempt >= attempts || (budget !== undefined && budget.now() >= budget.deadline)) throw error;
         await sleep(250);
       }
     }
@@ -158,7 +169,8 @@ export function withTransientReadRetry(api: AwsApi, attempts = 3): AwsApi {
 
 export function unconfirmedRead(message: string, error: unknown, action?: string): never {
   const shown = error instanceof AwsRequestFailure ? error.shown : "unlisted error";
-  const diagnostic: EveCliDiagnostic = { code: "AWS-READ-FAILED", source: "aws", message: `${action === undefined ? "" : `${action}: `}${shown}` };
+  const read = error instanceof AwsRequestFailure ? error.action ?? action : action;
+  const diagnostic: EveCliDiagnostic = { code: "AWS-READ-FAILED", source: "aws", message: `${read === undefined ? "" : `${read}: `}${shown}` };
   throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", message, [diagnostic]);
 }
 
@@ -256,12 +268,14 @@ export async function beforeDeadline<T>(
   clock: AwsClock, timeout: number, observe: () => Promise<T | undefined>,
 ): Promise<T | undefined> {
   const deadline = clock.now() + timeout;
-  while (clock.now() < deadline) {
-    const value = await observe();
-    const remaining = deadline - clock.now();
-    if (remaining <= 0) return undefined;
-    if (value !== undefined) return value;
-    await clock.sleep(Math.min(remaining, 500 + Math.floor(clock.jitter() * 500)));
-  }
-  return undefined;
+  return readBudget.run({ deadline, now: clock.now }, async () => {
+    while (clock.now() < deadline) {
+      const value = await observe();
+      const remaining = deadline - clock.now();
+      if (remaining <= 0) return undefined;
+      if (value !== undefined) return value;
+      await clock.sleep(Math.min(remaining, 500 + Math.floor(clock.jitter() * 500)));
+    }
+    return undefined;
+  });
 }

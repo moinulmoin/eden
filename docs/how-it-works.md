@@ -707,9 +707,9 @@ described by an ECS attachment ARN. Destroy then deletes the stack while
 CloudFormation retries the security group deletion until the interface is
 gone. If it outlasts the delete observation deadline, destroy reports
 `DEPLOY_INDETERMINATE` and the next run reconciles exact absence. A read
-that fails on a transport error or throttling is retried twice inside the
-command's own deadline; a write is never retried. Activation still needs a
-successful deployment, so a failed one is never promoted. If an outcome is unknown, Eden
+that fails on a transport error or throttling is retried twice, never once
+the observation deadline has passed; a write is never retried. Activation
+still needs a successful deployment, so a failed one is never promoted. If an outcome is unknown, Eden
 keeps the journal and stops; preflight reports the
 interruption instead of taking the lock. If a read finishes after the
 observation deadline, Eden leaves that request pending for the next

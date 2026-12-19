@@ -173,7 +173,7 @@ export function createAwsProvider(
           });
         });
       } catch (error: unknown) {
-        if (error instanceof AwsRequestFailure) ownership("A required exact AWS inventory could not be read during destroy.");
+        if (error instanceof AwsRequestFailure) unconfirmedRead("A required exact AWS inventory could not be read during destroy.", error);
         throw error;
       }
     },

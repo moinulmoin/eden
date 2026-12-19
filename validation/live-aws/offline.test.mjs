@@ -504,33 +504,65 @@ test("end reconciliation never sweeps the current run even when it is expired", 
   assert.deepEqual(sim.sent.map(({ operation }) => operation), ["deleteLogGroup"]);
 });
 
-test("sweep keeps a log group's events, redacted and whole, before it deletes the group", async (t) => {
-  const group = groupArn("/unrelated-looking/expired");
-  const events = [{ timestamp: 1770000000000, message: "eve listening with " + fixturePassword, logStreamName: "eve/" + "1".repeat(32) }];
+test("sweep keeps the current run's log group whole and redacted before deleting it, and never exports another run's", async (t) => {
+  const secret = 'synthetic."quoted\\secret".28';
+  const group = groupArn("/unrelated-looking/current-run");
+  const older = groupArn("/unrelated-looking/older-run");
+  const events = [{ timestamp: 1770000000000, message: `eve listening with ${secret} and ` + fixturePassword, logStreamName: "eve/" + "1".repeat(32) }];
   let pages = 0;
   const sim = simulation({ intercept({ operation, input }) {
     if (operation !== "filterLogEvents") return skip;
     assert.deepEqual(input.logGroupIdentifier, group);
     return ++pages === 1 ? { events: [], nextToken: "page-2" } : { events };
   } });
-  sim.addGroup("/unrelated-looking/expired", tags);
+  sim.addGroup("/unrelated-looking/older-run", { ...tags, [runKey]: "abb34f12-aaaa-4aaa-aaaa-0123456789ac" });
+  sim.addGroup("/unrelated-looking/current-run", { ...tags, [runKey]: uuid }, events);
+  const { deleteOrphan, readLogGroup } = await import("./sweep.mjs");
   const directory = await mkdtemp(join(tmpdir(), "eden-live-aws-sweep-export-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
+  const redact = (text) => [secret, fixturePassword].reduce((out, needle) => out.split(needle).join("<redacted>"), text);
   const kept = [];
-  const output = await sweep(sim.aws(), scope, { apply: true, exportTo: directory, redact: (text) => text.split(fixturePassword).join("<redacted>"),
-    exported: (path) => kept.push(path) });
+  const options = { exportTo: directory, redact, exported: (path) => kept.push(path), runId: uuid };
+  // The standalone sweep never deletes the current run's group, and deletes an older run's without reading its events.
+  const output = await sweep(sim.aws(), scope, { apply: true, ...options });
   assert.equal(output.ok, true, JSON.stringify(output.error));
-  assert.deepEqual(output.removed, [{ kind: "logs", id: group }]);
+  assert.deepEqual(output.removed, [{ kind: "logs", id: older }]);
+  assert.deepEqual(kept, []);
+  assert.equal(pages, 0);
+  // The harness's own retention cleanup exports the current run's group, every page, with each text redacted before it is serialized.
+  const receipt = { ...await readLogGroup(sim.aws(), scope, group), kind: "logs" };
+  await deleteOrphan(sim.aws(), scope, receipt, options);
   assert.equal(pages, 2);
-  const [file] = kept;
-  assert.match(file, /log-events-[^/]+-[0-9a-f]{16}\.json$/u);
-  assert(file.length < directory.length + 120);
-  const exported = JSON.parse(await readFile(kept[0], "utf8"));
+  assert.equal(kept.length, 1);
+  assert.match(kept[0], /log-events-[^/]+-[0-9a-f]{16}\.json$/u);
+  assert(kept[0].length < directory.length + 120);
+  const text = await readFile(kept[0], "utf8");
+  assert(!text.includes(secret) && !text.includes(JSON.stringify(secret).slice(1, -1)) && !text.includes(fixturePassword));
+  const exported = JSON.parse(text);
   assert.equal(exported.logGroup, group);
-  assert.deepEqual(exported.events, [{ ...events[0], message: "eve listening with <redacted>" }]);
+  assert.deepEqual(exported.events, [{ ...events[0], message: "eve listening with <redacted> and <redacted>" }]);
   const order = sim.calls.filter(({ operation }) => operation === "filterLogEvents" || operation === "deleteLogGroup").map(({ operation }) => operation);
-  assert.deepEqual(order, ["filterLogEvents", "filterLogEvents", "deleteLogGroup"]);
+  assert.deepEqual(order, ["deleteLogGroup", "filterLogEvents", "filterLogEvents", "deleteLogGroup"]);
   assert.equal(sim.groups.size, 0);
+});
+
+test("sweep refuses to delete a log group that changed while its events were exported", async (t) => {
+  const group = groupArn("/unrelated-looking/expired");
+  const sim = simulation({ intercept({ operation, state }) {
+    if (operation !== "filterLogEvents") return skip;
+    state.groups.get(group).tags[runKey] = "abb34f12-aaaa-4aaa-aaaa-0123456789ac";
+    return { events: [] };
+  } });
+  sim.addGroup("/unrelated-looking/expired", { ...tags, [runKey]: uuid });
+  const directory = await mkdtemp(join(tmpdir(), "eden-live-aws-sweep-export-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { deleteOrphan, readLogGroup } = await import("./sweep.mjs");
+  const receipt = { ...await readLogGroup(sim.aws(), scope, group), kind: "logs" };
+  const kept = [];
+  await assert.rejects(deleteOrphan(sim.aws(), scope, receipt, { exportTo: directory, runId: uuid, exported: (path) => kept.push(path) }), /NATIVE_CHANGED/u);
+  assert.equal(kept.length, 1);
+  assert(!sim.sent.some(({ operation }) => operation === "deleteLogGroup"));
+  assert(sim.groups.has(group));
 });
 
 test("apply does not delete a stack whose member inventory is incomplete", async () => {

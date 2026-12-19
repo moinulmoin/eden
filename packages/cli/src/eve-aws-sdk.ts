@@ -158,7 +158,7 @@ export function createAwsApi(config: AwsConfig): AwsApi {
       return result;
     } catch (error: unknown) {
       if (error instanceof EveCliError) throw error;
-      throw new AwsRequestFailure(error);
+      throw new AwsRequestFailure(error, action);
     }
   };
   return {
