@@ -47,6 +47,7 @@ const FAILURE_CHECK: Readonly<Record<string, string>> = {
   EVE_AWS_ACCESS_FAILED: AWS_CHECK.access,
   EVE_AWS_CONFIG_INVALID: AWS_CHECK.access,
   EVE_AWS_SCOPE_MISMATCH: AWS_CHECK.access,
+  EVE_AWS_SDK_MISSING: AWS_CHECK.access,
   EVE_AWS_WORLD_REQUIRED: AWS_CHECK.world,
   EVE_AWS_NETWORK_INVALID: AWS_CHECK.network,
   EVE_AWS_CERTIFICATE_UNSUPPORTED: AWS_CHECK.network,
@@ -232,7 +233,9 @@ export async function runEveAwsCli(
     };
     const layout = awsLayout(request);
     await verifyAwsLayout(layout);
-    const openProvider = async () => (deps.provider ?? (await import("./eve-aws-provider.js")).createAwsProvider)(config, options);
+    const openProvider = async () => (deps.provider ?? (await import("./eve-aws-provider.js")).createAwsProvider)(config, options, {
+      warn: (warning) => { warnings.push(warning); },
+    });
     const checkSelectors = (result: AwsCommandResult) => {
       if (result.target !== "aws" || result.environment !== request.environment || result.name !== request.name) {
         throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", "The provider outcome did not match the selected AWS target.");

@@ -148,7 +148,38 @@ lockfile. `.npmrc` is excluded from the build, so private registries and project
 
 Continue with [Deploy an existing Eve project](./deploy.md).
 
+## AWS SDK (internal)
 
+The AWS target is in development and is not available in a released Eden yet.
+
+The AWS target needs 14 AWS SDK packages, about 68 MB. Eden does not depend
+on them, so Cloudflare and Docker users never download them, and a project
+that uses its own AWS SDK versions still installs Eden. The published package
+lists the exact versions Eden was tested with as development dependencies.
+
+Before an AWS command loads the SDK, Eden checks each package where Eden is
+installed:
+
+- missing, older than tested, or another major version: the command stops
+  with [`EVE_AWS_SDK_MISSING`](./troubleshooting.md#aws-codes-internal);
+- newer on the same major version: the command runs and adds the warning
+  `EVE_AWS_SDK_UNTESTED`.
+
+Both print one command with this Eden version and every tested version:
+
+```sh
+npm install --global @moinulmoin/eden@<version> @aws-sdk/client-acm@<tested> ...
+```
+
+Run it as printed, then use the global `eden`. An Eden installed in a project
+loads that project's AWS SDK instead. With Bun, run `bun add --global` with
+the same list. pnpm 11 and later put each global package in its own
+directory, so Eden cannot load an SDK added with `pnpm add --global`; use npm
+or Bun for the AWS target. After an update, run the printed command again if
+the tested versions changed.
+
+On 2026-12-19 on Linux, global installs of the packed CLI with npm 11.19.1
+and Bun 1.4.4 loaded the SDK this way. pnpm 11.21.0 and 12.11.2 did not.
 
 ## Update Eden
 
