@@ -154,8 +154,7 @@ export function awsStackOperation(
           if (outcome === "rolled-back") {
             const settled = await awsRolledBack(stack, events, token, fields, change.phase, prior!, taskResolver, drain ? [...exactTasks] : [])
               .catch((error: unknown) => { if (error instanceof AwsNotSettled) return undefined; throw error; });
-            if (settled === undefined) return undefined;
-            throw settled;
+            return settled === undefined ? undefined : { failed: settled };
           }
           const diagnostics = awsUnprovedDiagnostics(stack.status, events);
           if (outcome === "failed") throw awsIndeterminate(undefined, diagnostics);
@@ -180,7 +179,8 @@ export function awsStackOperation(
       return await send();
     } catch (error) {
       if (rollingBack === undefined || !(error instanceof EveCliError) || error.code !== "DEPLOY_INDETERMINATE") throw error;
-      throw awsIndeterminate(error.message, [...error.diagnostics, ...rollingBack]);
+      throw new EveCliError({ code: error.code, source: "aws", message: error.message, remediation: error.remediation,
+        diagnostics: [...error.diagnostics, ...rollingBack] });
     }
   };
   // CloudFormation rolled the request back, by its own events for this request's token. A first create is deleted under

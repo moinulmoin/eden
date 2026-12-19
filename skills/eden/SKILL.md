@@ -453,9 +453,11 @@ the agent sleeps takes about 10–15 seconds.
   run the same command again and keep the journal.
 - An AWS `DEPLOY_INDETERMINATE` with `AWS-WRITE-FAILED` means a stack write
   got no AWS answer; the diagnostic names the action and the failure's kind.
-  Eden resent it at most once under the same token. Keep the journal, check
-  the host's reach to CloudFormation and run the same command again; it
-  reads the request's events, never assumes the write did not land.
+  Eden resent it at most once under the same token. If the message names a
+  later failure's code (a refused guard, credentials, a failing read), fix
+  that as its remediation says; the write may still land. Keep the journal,
+  check the host's reach to CloudFormation and run the same command again;
+  it reads the request's events, never assumes the write did not land.
 - An AWS `EVE_HEALTH_FAILED` quiesces the candidate to desired 0 before it
   answers; `CURRENT` keeps the previous release. Inspect the named task and
   target health, then deploy again or destroy.

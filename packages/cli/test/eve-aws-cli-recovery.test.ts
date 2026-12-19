@@ -11,6 +11,7 @@ import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
 import { type AwsDeployment, awsResourceNames } from "../src/eve-aws-contract.js";
 import { renderAwsTargetGrants } from "../src/eve-aws-iam.js";
 import { createAwsApi } from "../src/eve-aws-sdk.js";
+import { EveCliError } from "../src/eve.js";
 import { canary, dbUrl, fakeProvider, fixture, jsonOutcome, phases, selfSigned, transaction, transactionConfig, type Transaction, unexpected } from "./fixtures/aws-cli.js";
 
 async function cloudFormationFailure(action: string, code: string, statusCode: number, header = true): Promise<never> {
@@ -105,7 +106,8 @@ test("refreshes a stale stopped-task listing when destroy reconciles a lost job 
   aws.control.lose.add("connectivity");
   const restore = dieAfter(txn, "connectivity");
   const first = await txn.invoke("deploy");
-  expect(first.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(first.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringContaining("RunTask got no AWS answer and may still land; the reads did not prove its outcome: an AWS read failed") } });
   restore();
   const startedBy = aws.writes.at(-1)?.request.startedBy;
   expect(typeof startedBy).toBe("string");
@@ -143,7 +145,8 @@ test.each(["finishes", "stays pending"] as const)("reconciles without replay whe
     if (args[0] === "connectivity") [job] = args[3].tasks as AwsData[];
     return interrupt(...args);
   };
-  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringContaining("RunTask got no AWS answer and may still land; the reads did not prove its outcome: an AWS read failed") } });
   restore();
   const { taskArn, startedBy } = job!;
   const start = aws.writes.length;
@@ -596,6 +599,33 @@ test("names a real AWS refusal of the one resend and records both answers; the f
   expect(response).toEqual({ kind: "unknown", failure: "TimeoutError",
     resend: { kind: "service-error", code: "AccessDenied", httpStatus: 403, fault: "client" } });
   // The refused resend does not prove the first send did not land: the next command sends nothing.
+  txn.aws.control.mutation = undefined;
+  const writes = txn.aws.writes.length;
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(txn.aws.writes).toHaveLength(writes);
+});
+
+test("a credential failure on the one resend still says the unanswered first send may land, and names the credential failure", async () => {
+  const txn = await transaction();
+  await deployed(txn);
+  let sent = 0;
+  txn.aws.control.mutation = async (phase) => {
+    if (phase !== "quiesce") return;
+    if (sent++ === 0) txn.aws.control.drop.add("quiesce");
+    else {
+      txn.aws.control.drop.delete("quiesce");
+      throw new EveCliError({ code: "EVE_AWS_ACCESS_FAILED", source: "aws", message: "The selected AWS credentials are unavailable.",
+        remediation: "Restore the selected AWS credentials, then rerun preflight.",
+        diagnostics: [{ code: "AWS-CREDENTIALS-UNAVAILABLE", source: "aws", message: "CredentialsProviderError" }] });
+    }
+  };
+  const failed = await txn.invoke("deploy");
+  expect(failed.code).toBe(1);
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringMatching(/^UpdateStack got no AWS answer and may still land; its one resend under the same ClientRequestToken failed: EVE_AWS_ACCESS_FAILED: The selected AWS credentials are unavailable\./u),
+    remediation: expect.stringMatching(/the unanswered UpdateStack may still land\. For EVE_AWS_ACCESS_FAILED: Restore the selected AWS credentials, then rerun preflight\. Then run the same command again/u),
+    diagnostics: [{ code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" },
+      { code: "AWS-CREDENTIALS-UNAVAILABLE", source: "aws", message: "CredentialsProviderError" }] } });
   txn.aws.control.mutation = undefined;
   const writes = txn.aws.writes.length;
   expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });

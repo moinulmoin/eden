@@ -680,7 +680,8 @@ test.each(["wrong-token", "foreign-nonce"] as const)("does not accept %s as the 
   };
   const result = await txn.invoke("deploy");
   expect(result.code).toBe(1);
-  expect(result.result).toMatchObject({ ok: false, error: { code: mode === "wrong-token" ? "DEPLOY_INDETERMINATE" : "EVE_DEPLOY_BUSY" } });
+  expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE", ...(mode === "wrong-token" ? {} : {
+    message: expect.stringContaining("CreateStack got no AWS answer and may still land; the reads did not prove its outcome: EVE_DEPLOY_BUSY:") }) } });
   expect(phases(txn)).toEqual(["create"]);
   expect(await readlink(txn.current).catch(() => null)).toBeNull();
 });
@@ -807,7 +808,7 @@ test("sends nothing more, and says the first write may still land, when the full
   expect(failed.code).toBe(1);
   expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
     message: expect.stringMatching(/^UpdateStack got no AWS answer and may still land; it was not resent because its guard refused: EVE_AWS_DRIFT: /u),
-    remediation: expect.stringMatching(/the unanswered UpdateStack may still land\. For the guard's EVE_AWS_DRIFT: .+ Then run the same command again/u),
+    remediation: expect.stringMatching(/the unanswered UpdateStack may still land\. For EVE_AWS_DRIFT: .+ Then run the same command again/u),
     diagnostics: [{ code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" }] } });
   expect(quiesceTokens(txn)).toHaveLength(1);
   expect(txn.aws.desired).toBe(1);
@@ -834,6 +835,27 @@ test("stays DEPLOY_INDETERMINATE without a resend when reads cannot settle a sta
   expect(txn.aws.desired).toBe(1);
 });
 
+test("a stack read that fails after a stack update got no AWS answer still answers that the update may land", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  txn.aws.control.drop.add("quiesce");
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action === "DescribeStacks" && phases(txn).at(-1) === "quiesce") {
+      throw new AwsRequestFailure({ name: "TimeoutError", message: "private interrupted reply" });
+    }
+    return original();
+  };
+  const failed = await txn.invoke("deploy");
+  expect(failed.code).toBe(1);
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringMatching(/^UpdateStack got no AWS answer and may still land; the reads did not prove its outcome: an AWS read failed \(DescribeStacks: TimeoutError\)/u),
+    remediation: expect.stringContaining("the unanswered UpdateStack may still land"),
+    diagnostics: [{ code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" },
+      { code: "AWS-READ-FAILED", source: "aws", message: "DescribeStacks: TimeoutError" }] } });
+  expect(failed.serialized).not.toContain("private interrupted reply");
+  expect(quiesceTokens(txn)).toHaveLength(1);
+});
+
 test.each(["arn", "image", "startedBy"] as const)("refuses a lost job when the exact %s cannot be proved", async (mode) => {
   const txn = await transaction();
   txn.aws.control.lose.add("connectivity");
@@ -847,8 +869,8 @@ test.each(["arn", "image", "startedBy"] as const)("refuses a lost job when the e
     }) };
   };
   const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: false,
-    error: { code: mode === "startedBy" ? "DEPLOY_INDETERMINATE" : "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE", ...(mode === "startedBy" ? {} : {
+    message: expect.stringContaining("RunTask got no AWS answer and may still land; the reads did not prove its outcome: EVE_AWS_OWNERSHIP_UNPROVEN:") }) } });
   expect(phases(txn).at(-1)).toBe("connectivity");
   expect(phases(txn).filter((write) => write === "connectivity")).toHaveLength(1);
   expect(txn.aws.desired).toBe(0);

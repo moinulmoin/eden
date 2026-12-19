@@ -359,7 +359,8 @@ export async function deleteStack(aws, scope, receipt, { running = false, reposi
   await confirmDeletion("STACK_DELETE_UNVERIFIED", async () => {
     const current = await readStack(aws, scope, exact.id);
     if (repositoryBlocks && current?.state === "DELETE_FAILED") {
-      const left = (await stackMembers(aws, exact.id)).filter(({ status }) => !["DELETE_COMPLETE", "DELETE_SKIPPED"].includes(status));
+      const left = (await stackMembers(aws, exact.id)).filter(({ type, status }) => status !== "DELETE_COMPLETE" &&
+        !(status === "DELETE_SKIPPED" && (type === "AWS::EFS::FileSystem" || type === "AWS::Logs::LogGroup")));
       blocked = left.length === 1 && left[0].type === "AWS::ECR::Repository" && left[0].status === "DELETE_FAILED";
     }
     if (blocked) return true;
@@ -385,7 +386,7 @@ export async function deleteStack(aws, scope, receipt, { running = false, reposi
 // run. Every check that the stack can be deleted (settled, known members, the load balancer holding only the service's own
 // tasks, storage attachments, unchanged identity) passes, and the repository's own run tag is read, before anything is
 // deleted. CloudFormation does not empty a repository, so the first delete ends DELETE_FAILED on it; only when the
-// repository is the sole member left, the service and task definitions that pull its images already deleted, are the images
+// repository is the sole member left (the file system and log group alone may be skipped), the service and task definitions that pull its images already deleted, are the images
 // deleted by digest and the stack deleted again. Any other DELETE_FAILED keeps the images and refuses. Then the file system
 // and log group the delete retained go, the log group's events exported first. Reads use the fixture identity; the ECR and
 // CloudFormation writes use the deploy identity, which owns them.

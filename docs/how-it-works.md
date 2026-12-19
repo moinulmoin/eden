@@ -725,8 +725,13 @@ the command ends `DEPLOY_INDETERMINATE` with one `AWS-WRITE-FAILED`
 diagnostic per attempt, naming the action and the failure's kind from a
 fixed list (for example `TimeoutError`) or the service code and HTTP status,
 never the error text; a refused resend does not show whether the first
-send lands. The journal keeps the first send's kind with the resend's
-answer, or the resend's acknowledgement. Missing events and quiet
+send lands. Any other failure after a write that got no AWS answer, before
+reads prove its outcome (a credential failure on the resend, a refused
+scope check, a failing read), also ends the command `DEPLOY_INDETERMINATE`:
+the message says the write may still land and names the later failure's
+code, and the first send's diagnostic is kept. The journal keeps the first
+send's kind with the resend's answer, or the resend's acknowledgement.
+Missing events and quiet
 time are never proof that a write did not land: the next command reads
 again and stays indeterminate until a read proves the outcome. A first
 create is never resent: there is no stack to read. Activation

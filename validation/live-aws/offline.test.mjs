@@ -63,7 +63,7 @@ const edenImages = ["a", "b"].map((c) => "sha256:" + c.repeat(64));
 const edenAlb = elbArn("loadbalancer/app/eden-preview-live/0123456789abcdef");
 const edenListener = elbArn("listener/app/eden-preview-live/0123456789abcdef/fedcba9876543211");
 const edenTargets = elbArn("targetgroup/eden-preview-live/0123456789abcdee");
-function edenRepository(runTags, { registered = "10.0.1.9", failedMember = "Repository" } = {}) {
+function edenRepository(runTags, { registered = "10.0.1.9", failedMember = "Repository", skippedMember } = {}) {
   const images = new Set(edenImages);
   const deletes = new Set();
   return ({ operation, input, state }) => {
@@ -101,7 +101,8 @@ function edenRepository(runTags, { registered = "10.0.1.9", failedMember = "Repo
       stack.StackStatus = "DELETE_FAILED";
       stack.token = input.ClientRequestToken;
       stack.members = stack.members.map((member) => ({ ...member, ResourceStatus: member.LogicalResourceId === failedMember ? "DELETE_FAILED"
-        : ["AWS::EFS::FileSystem", "AWS::Logs::LogGroup"].includes(member.ResourceType) ? "DELETE_SKIPPED" : "DELETE_COMPLETE" }));
+        : member.LogicalResourceId === skippedMember || ["AWS::EFS::FileSystem", "AWS::Logs::LogGroup"].includes(member.ResourceType)
+          ? "DELETE_SKIPPED" : "DELETE_COMPLETE" }));
       return {};
     }
     return skip;
@@ -624,6 +625,13 @@ test("an ambiguous provider's Eden stack is deleted by its proved run tags, its 
   await assert.rejects(deleteRunStack(stuck.aws(), stuck.aws("AROADEPLOY"), scope, { runId: uuid }), { message: "STACK_DELETE_FAILED" });
   assert.deepEqual(stuck.sent.map(({ operation }) => operation), ["deleteStack"]);
   assert(stuck.stacks.has(stuckStack));
+
+  // A skipped member other than the file system and log group may still pull the images: they are kept, and it refuses.
+  const skipped = simulation({ intercept: edenRepository(runTags, { skippedMember: "Service" }) });
+  const skippedStack = addEdenStack(skipped, runTags);
+  await assert.rejects(deleteRunStack(skipped.aws(), skipped.aws("AROADEPLOY"), scope, { runId: uuid }), { message: "STACK_DELETE_FAILED" });
+  assert.deepEqual(skipped.sent.map(({ operation }) => operation), ["deleteStack"]);
+  assert(skipped.stacks.has(skippedStack));
 
   // A stack that cannot be deleted yet keeps its images: nothing is deleted.
   const changing = simulation({ intercept: edenRepository(runTags) });
