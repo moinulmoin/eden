@@ -459,6 +459,34 @@ test.each(["migration", "quiesce", "DeleteStack"] as const)(
   },
 );
 
+test("destroy under the same-instance shortcut still reads every other name and refuses an occupied repository", async () => {
+  const txn = await transaction();
+  txn.aws.control.mutation = async (phase, action) => {
+    if (phase === "create") await cloudFormationFailure(action, "InsufficientCapabilitiesException", 400);
+  };
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  txn.aws.control.mutation = undefined;
+  txn.aws.control.rollback = "create";
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  // Every other name is read; only the log group name and the file system the retry retained are skipped.
+  let readsBefore = txn.aws.reads.length;
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "absent" });
+  expect(txn.aws.reads.slice(readsBefore).map(({ action }) => action)).toEqual(expect.arrayContaining([
+    "DescribeRepositories", "DescribeClusters", "ListTaskDefinitions", "GetRole", "DescribeSecret", "DescribeSecurityGroups",
+    "DescribeLoadBalancers", "DescribeTargetGroups", "DescribeFileSystems",
+  ]));
+  // Like a repository left under the target's name by someone else: the read is made and the occupation is refused.
+  txn.aws.control.readback = async (action, _request, original) => action === "DescribeRepositories"
+    ? { repositories: [{ repositoryName: txn.aws.names.repository }] } : original();
+  readsBefore = txn.aws.reads.length;
+  const writesBefore = txn.aws.writes.length;
+  const destroyed = await txn.invoke("destroy");
+  expect(destroyed.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "AWS DescribeRepositories did not prove exact name absence." } });
+  expect(destroyed.serialized).not.toContain('"status":"absent"');
+  expect(txn.aws.reads.slice(readsBefore).map(({ action }) => action)).toContain("DescribeRepositories");
+  expect(txn.aws.writes).toHaveLength(writesBefore);
+});
+
 test("destroy lists a rolled-back retry's retained storage after a refused create under the same instance", async () => {
   const txn = await transaction();
   txn.aws.control.mutation = async (phase, action) => {

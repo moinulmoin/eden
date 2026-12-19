@@ -53,7 +53,19 @@ export function awsInfrastructureFixture(
   const taskRoleArn = arn("iam", `role/${names.taskRole}`);
   const logArn = arn("logs", `log-group:${names.logGroup}`);
   const home = { OwnerId: config.account, VpcId: config.vpc };
-  const tags = (role: string) => Object.entries(awsTags(identity, role, undefined, selector.harnessTags)).map(([Key, Value]) => ({ Key, Value }));
+  // Like real AWS: CloudFormation tags what it creates with the stack id, the stack name and the logical id.
+  const logicalIds: Record<string, string> = {
+    "alb-security-group": "AlbSecurityGroup", "task-security-group": "TaskSecurityGroup", "efs-security-group": "EfsSecurityGroup",
+    "file-system": "FileSystem", "access-point": "AccessPoint", "target-group": "TargetGroup", "log-group": "LogGroup",
+  };
+  const stackId = arn("cloudformation", `stack/${names.stack}/aaaaaaaa-aaaa-4aaa-8aaa-${nativeId("aaaaaaaaaaaa")}`);
+  const createdTags = (role: string): Record<string, string> => ({
+    ...awsTags(identity, role, undefined, selector.harnessTags),
+    ...(logicalIds[role] === undefined ? {} : {
+      "aws:cloudformation:stack-id": stackId, "aws:cloudformation:stack-name": names.stack, "aws:cloudformation:logical-id": logicalIds[role]!,
+    }),
+  });
+  const tags = (role: string) => Object.entries(createdTags(role)).map(([Key, Value]) => ({ Key, Value }));
   const kv = (entries: Record<string, string>) => Object.entries(entries).map(([Key, Value]) => ({ Key, Value }));
   const peer = (GroupId: string) => ({ GroupId, UserId: config.account });
   const rule = (SecurityGroupRuleId: string, GroupId: string, IsEgress: boolean, IpProtocol: string, props: AwsData) => ({
@@ -76,7 +88,7 @@ export function awsInfrastructureFixture(
     logicalId, { logicalId, kind: template.Resources[logicalId]?.Type as AwsNativeIdentity["kind"], id },
   ]));
   const stack: AwsStack = {
-    id: arn("cloudformation", `stack/${names.stack}/aaaaaaaa-aaaa-4aaa-8aaa-${nativeId("aaaaaaaaaaaa")}`), status: "CREATE_COMPLETE",
+    id: stackId, status: "CREATE_COMPLETE",
     nonce: operation, desired: serving ? 1 : 0, tags: awsTags(identity, "stack", undefined, selector.harnessTags),
     outputs: {
       AlbDnsName: albDns, TargetGroupArn: ids.TargetGroup, FileSystemId: ids.FileSystem, AccessPointId: ids.AccessPoint,
@@ -156,7 +168,7 @@ export function awsInfrastructureFixture(
       arn: `${logArn}:*`, logGroupArn: logArn, logGroupName: names.logGroup, retentionInDays: 7, creationTime: created.getTime(),
       logGroupClass: "STANDARD",
     }] },
-    "CloudWatchLogs:ListTagsForResource": { tags: awsTags(identity, "log-group", undefined, selector.harnessTags) },
+    "CloudWatchLogs:ListTagsForResource": { tags: createdTags("log-group") },
     DescribeLoadBalancers: { LoadBalancers: [{
       VpcId: config.vpc, LoadBalancerArn: ids.Alb, LoadBalancerName: names.loadBalancer, DNSName: albDns, CreatedTime: created,
       Scheme: "internet-facing", Type: "application", IpAddressType: "ipv4", SecurityGroups: [ids.AlbSecurityGroup],

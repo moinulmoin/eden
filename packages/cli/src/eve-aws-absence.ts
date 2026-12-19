@@ -135,7 +135,7 @@ async function elbAbsent(read: AwsRead, scope: Target, kind: "loadBalancer" | "t
 }
 
 export async function proveAwsNamesFree(
-  config: AwsConfig, selector: Selector, read: AwsRead, secretAbsent: SecretAbsent,
+  config: AwsConfig, selector: Selector, read: AwsRead, secretAbsent: SecretAbsent, { logGroupHeld = false }: { logGroupHeld?: boolean } = {},
 ): Promise<void> {
   const scope = target(config, selector);
   const { names } = scope;
@@ -149,7 +149,9 @@ export async function proveAwsNamesFree(
   }
   await roleAbsent(read, names.executionRole);
   await roleAbsent(read, names.taskRole);
-  if ((await logGroups(describe, scope)).some((group) => group.logGroupName === names.logGroup)) {
+  // A rolled-back retry under the same instance keeps its retained log group: the name is expected to be held, and that
+  // retention is listed by destroy; every other name is read as before.
+  if (!logGroupHeld && (await logGroups(describe, scope)).some((group) => group.logGroupName === names.logGroup)) {
     ownership("The exact AWS log group name is still occupied.");
   }
   await secretAbsent(names.secret);

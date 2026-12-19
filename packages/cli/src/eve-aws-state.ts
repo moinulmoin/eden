@@ -589,12 +589,17 @@ function rolledBackEvidence(
   };
 }
 
+export interface AwsRolledBackCreate {
+  readonly intent: AwsIntent; readonly notLanded: AwsPhaseReceipt; readonly retained?: readonly AwsNativeIdentity[];
+}
+
 export async function readAwsHistory(layout: AwsStateLayout): Promise<{
   readonly current: Awaited<ReturnType<typeof readAwsCurrent>>;
   readonly generations: readonly AwsGenerationEvidence[];
-  readonly refusedFoundations: readonly {
-    readonly intent: AwsIntent; readonly notLanded: AwsPhaseReceipt; readonly retained?: readonly AwsNativeIdentity[];
-  }[];
+  /** First creates after the latest generation that CloudFormation refused or rolled back; destroy proves each absent. */
+  readonly refusedFoundations: readonly AwsRolledBackCreate[];
+  /** Every first create CloudFormation rolled back, whatever followed it: its retained storage is listed until a read shows it gone. */
+  readonly rolledBackCreates: readonly AwsRolledBackCreate[];
 }> {
   const current = await readAwsCurrent(layout);
   const generations: AwsGenerationEvidence[] = [];
@@ -721,7 +726,10 @@ export async function readAwsHistory(layout: AwsStateLayout): Promise<{
     (previous === undefined || previous.tombstone !== undefined) &&
     intent.priorGenerationId === (previous?.intent.generationId ?? null)
       ? [{ intent, notLanded, ...(retained === undefined ? {} : { retained }) }] : []);
-  return { current, generations: ordered.reverse(), refusedFoundations };
+  // Directory order, which is generation-id order; the listing is a set, not a chronology.
+  const rolledBackCreates = abandoned.flatMap((item) => "notLanded" in item && item.notLanded.fields.rolledBackCreate === true
+    ? [item as AwsRolledBackCreate] : []);
+  return { current, generations: ordered.reverse(), refusedFoundations, rolledBackCreates };
 }
 
 export async function openAwsJournal(layout: AwsStateLayout, input: AwsIntent, mode: "start" | "recover") {

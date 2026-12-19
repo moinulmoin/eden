@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { AwsRequestFailure, awsCanonical, awsReadDiagnostic, ownership } from "./eve-aws-api.js";
 import type { AwsConfig } from "./eve-aws-config.js";
-import { type AwsHarnessOptions, type AwsRetainedItem, type AwsSelector } from "./eve-aws-contract.js";
+import { awsStackName, type AwsHarnessOptions, type AwsRetainedItem, type AwsSelector } from "./eve-aws-contract.js";
 import {
   awsBirthHistory, awsKnownImages, awsLatestVersion, awsTaskResolver, inspectAwsTarget, readAwsTarget, requireAwsVersions,
 } from "./eve-aws-inspect.js";
@@ -12,6 +12,7 @@ import {
   awsDeletionInventory, awsRecordedDeletion, proveAwsDeleted, proveAwsRefusedFoundation, readAwsRolledBackRetained, reconcileAwsTarget,
 } from "./eve-aws-reconcile.js";
 import { readAwsImages, untagAwsImage } from "./eve-aws-registry.js";
+import { readAwsStack } from "./eve-aws-stack.js";
 import {
   type AwsIntent, type AwsNativeIdentity, awsLayout, openAwsJournal,
 } from "./eve-aws-state.js";
@@ -19,7 +20,7 @@ import { renderAwsStackPhase } from "./eve-aws-template.js";
 import { type AwsRemote, awsIntentBase, awsStackOperation, withAwsLock } from "./eve-aws-transaction.js";
 import { EveCliError } from "./eve.js";
 
-function awsRetained(config: AwsConfig, resources: readonly AwsNativeIdentity[], databaseFingerprint: string | undefined): readonly AwsRetainedItem[] {
+export function awsRetained(config: AwsConfig, resources: readonly AwsNativeIdentity[], databaseFingerprint: string | undefined): readonly AwsRetainedItem[] {
   return [
     ...resources.map((item) => ({
       id: item.id,
@@ -39,6 +40,8 @@ function awsRetained(config: AwsConfig, resources: readonly AwsNativeIdentity[],
 export interface AwsDestroyProof {
   readonly status: "destroyed" | "absent";
   readonly retained: readonly AwsRetainedItem[];
+  /** Resources holding a rolled-back attempt's name or instance tag that are not proved to be this target's. */
+  readonly foreign: readonly AwsNativeIdentity[];
 }
 
 export async function destroyAwsTransaction(
@@ -54,25 +57,28 @@ export async function destroyAwsTransaction(
     const tip = history.generations[0];
     const chain = awsBirthHistory(history);
     const deployed = chain.find(({ intent }) => intent.operation === "deploy")?.intent;
-    // Every first create after the last recorded destroy that CloudFormation refused, or rolled back and Eden deleted under
-    // the ownership proof, is proved now; the storage the rollbacks retained is listed from fresh reads, all of it.
+    // The storage every rolled-back first create retained, read now, whatever followed it: listed until a read shows it gone.
+    const reads = await readAwsRolledBackRetained(api.read, input, history.rolledBackCreates);
+    // Every first create after the latest generation that CloudFormation refused, or rolled back and Eden deleted under the
+    // ownership proof, is proved too. A refused create whose retry under the same pinned instance rolled back is covered by
+    // that retry for the log group name and the file system only; its other names are read as before.
     const refused = history.refusedFoundations.filter(({ intent }) =>
       awsCanonical({ scope: intent.scope, network: intent.network }) === awsCanonical(recovered.pins));
     if (tip === undefined && refused.length === 0) {
       ownership("AWS destroy needs a contained deployment intent, proved absent create or verified tombstone.");
     }
-    const rolledBack = refused.filter(({ notLanded }) => notLanded.fields.rolledBackCreate === true);
-    // A refused create whose retry under the same pinned instance rolled back is covered by that attempt: the refusal created
-    // nothing, the retry's retained log group holds the name and its file system the instance, and both are listed below.
-    const rolledBackInstances = new Set(rolledBack.map(({ intent }) => intent.instance));
-    const notLanded = refused.filter(({ notLanded, intent }) =>
-      notLanded.fields.rolledBackCreate !== true && !rolledBackInstances.has(intent.instance));
-    for (const attempt of notLanded) await proveAwsRefusedFoundation(api.read, input, attempt.intent, attempt.notLanded);
-    const retainedCreates = await readAwsRolledBackRetained(api.read, input, rolledBack);
+    const rolledBackInstances = new Set(history.refusedFoundations
+      .filter(({ notLanded }) => notLanded.fields.rolledBackCreate === true).map(({ intent }) => intent.instance));
+    const notLanded = refused.filter(({ notLanded }) => notLanded.fields.rolledBackCreate !== true);
+    for (const attempt of notLanded) {
+      await proveAwsRefusedFoundation(api.read, input, attempt.intent, attempt.notLanded, undefined,
+        rolledBackInstances.has(attempt.intent.instance) ? attempt.intent.instance : undefined);
+    }
     const refusedDeploy = notLanded.map(({ intent }) => intent).find((intent) => intent.operation === "deploy");
     const refusedFingerprint = refusedDeploy?.operation === "deploy" ? refusedDeploy.databaseFingerprint : undefined;
     if (tip === undefined) {
-      emit({ status: "absent", retained: awsRetained(config, retainedCreates, refusedFingerprint) });
+      if (await readAwsStack(api.read, config, selector, awsStackName(selector)) !== undefined) ownership("The AWS stack name is in use.");
+      emit({ status: "absent", retained: awsRetained(config, reads.retained, refusedFingerprint), foreign: reads.foreign });
       return;
     }
     if (tip?.tombstone !== undefined) {
@@ -83,8 +89,8 @@ export async function destroyAwsTransaction(
       if (!await proveAwsDeleted(api.read, input, intent, request.requestToken, tombstone)) {
         ownership("The AWS tombstone does not have fresh exact deletion and native absence evidence.");
       }
-      emit({ status: "absent", retained: awsRetained(config, [...tombstone.retained, ...retainedCreates],
-        deployed?.operation === "deploy" ? deployed.databaseFingerprint : undefined) });
+      emit({ status: "absent", retained: awsRetained(config, [...tombstone.retained, ...reads.retained],
+        deployed?.operation === "deploy" ? deployed.databaseFingerprint : undefined), foreign: reads.foreign });
       return;
     }
     if (deployed?.operation !== "deploy") ownership("AWS destroy needs a contained deployment intent or a verified tombstone.");
@@ -156,6 +162,7 @@ export async function destroyAwsTransaction(
       },
     });
     await journal.tombstone(tombstone, inspected.history.current?.pointer);
-    emit({ status: "destroyed", retained: awsRetained(config, tombstone.retained, deployed.databaseFingerprint) });
+    emit({ status: "destroyed", retained: awsRetained(config, [...tombstone.retained, ...reads.retained], deployed.databaseFingerprint),
+      foreign: reads.foreign });
   });
 }

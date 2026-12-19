@@ -45,11 +45,14 @@ const readerProbes = {
   describeTargetGroups: ["TargetGroupNotFound", 400], describeListeners: ["ListenerNotFound", 400], describeRules: ["RuleNotFound", 400],
   getRole: ["NoSuchEntity", 404], getRolePolicy: ["NoSuchEntityException", 404], describeSecret: ["ResourceNotFoundException", 400],
   describeFileSystems: ["FileSystemNotFound", 404], describeServices: ["ClusterNotFoundException", 400],
+  listTagsForResource: ["ResourceNotFoundException", 400], filterLogEvents: ["ResourceNotFoundException", 400],
+  describeDBInstances: ["DBInstanceNotFoundFault", 404], describeTargetHealth: ["TargetGroupNotFound", 400],
+  describeTaskDefinition: ["ClientException", 400], getSecretValue: ["ResourceNotFoundException", 400],
 };
 const readerProbe = (operation, input) => ["eden-live-absent-reader", "fedcba9876543210", "sg-00703b38a4671f7a7"].some((mark) =>
   JSON.stringify(input).includes(mark))
-  ? readerProbes[operation] ?? (["describeClusters", "listTaskDefinitions", "describeLogGroups"].includes(operation) ? "empty" : undefined)
-  : undefined;
+    ? readerProbes[operation] ?? (["describeClusters", "listTaskDefinitions", "describeLogGroups"].includes(operation) ? "empty" : undefined)
+    : undefined;
 const stackMember = (LogicalResourceId, ResourceType, PhysicalResourceId) => ({
   LogicalResourceId, ResourceType, PhysicalResourceId, ResourceStatus: "CREATE_COMPLETE",
 });
@@ -109,6 +112,8 @@ function simulation({
           Account: account, Arn: `arn:aws:sts::${account}:assumed-role/${principal}/test`, UserId: principal + ":test",
         };
         switch (operation) {
+        case "getAuthorizationToken":
+          return { authorizationData: [{ authorizationToken: Buffer.from("AWS:token").toString("base64"), proxyEndpoint: "https://token.dkr.ecr.example" }] };
         case "listStacks":
           return { StackSummaries: entries(stacks) };
         case "describeStacks": {
@@ -759,7 +764,7 @@ test("the readers dry pass exercises every absence reader under the identity tha
   const fixture = { region: scope.region, call: (service, operation, input) =>
     service === "iam" ? Promise.reject(denied()) : sim.aws().call(service, operation, input) };
   const deploy = { region: scope.region, call: (service, operation, input) => sim.aws("AROADEPLOY").call(service, operation, input) };
-  assert.equal((await proveReaders(fixture, deploy, scope)).length, 16);
+  assert.equal((await proveReaders(fixture, deploy, scope)).length, 23);
   // The IAM reads reached the account through the deploy identity only: the fixture wrapper refuses them before recording.
   assert.deepEqual(sim.calls.filter(({ service }) => service === "iam").map(({ operation }) => operation), ["getRole", "getRolePolicy"]);
   const deployDenied = { region: scope.region, call: (service, operation, input) =>
@@ -845,7 +850,7 @@ test("a lost fixture create response is cleaned only with the exact create token
   assert.equal(result.error.code, "AWS_LIVE_FIXTURE");
   assert.deepEqual(result.cleanup, { ok: true });
   assert.equal(sim.stacks.size + sim.databases.size, 0);
-  assert(!sim.calls.some(({ operation }) => operation === "getSecretValue"));
+  assert(!sim.calls.some(({ operation, input }) => operation === "getSecretValue" && !String(input.SecretId).includes("eden-live-absent-reader")));
   assert.deepEqual(sim.sent.map(({ operation }) => operation), ["createStack", "deleteStack"]);
   assert.equal(sim.sent[1].input.StackName, [...sim.removed.keys()][0]);
 });
@@ -1103,7 +1108,8 @@ for (const scenario of [
       intercept({ operation, input }) {
         switch (operation) {
         case "getAuthorizationToken":
-          assert(scenario !== "disk", "No login is requested without the disk floor.");
+          // The readers' preflight login happens before any disk check; the pull's own login needs the disk floor first.
+          assert(scenario !== "disk" || capacity.length === 0, "No login is requested without the disk floor.");
           assert.deepEqual(input, {});
           return { authorizationData: [{ proxyEndpoint: "https://" + registry,
             authorizationToken: Buffer.from("AWS:" + registryToken).toString("base64") }] };

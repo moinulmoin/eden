@@ -15,7 +15,7 @@ import {
   readAwsOwnedRepository,
 } from "./eve-aws-native.js";
 import { verifyAwsCertificate } from "./eve-aws-network.js";
-import { deleteAwsRolledBackCreate, reconcileAwsTarget } from "./eve-aws-reconcile.js";
+import { deleteAwsRolledBackCreate, readAwsRolledBackRetained, reconcileAwsTarget } from "./eve-aws-reconcile.js";
 import { publishAwsImage, readAwsImages, type AwsMutation } from "./eve-aws-registry.js";
 import { proveAwsSecretAbsent, readAwsSecret } from "./eve-aws-secret.js";
 import { type AwsServingTransport, awsPublicDns, awsServingFailed, proveAwsServingEni, rejectAwsFenceExit } from "./eve-aws-serving.js";
@@ -24,7 +24,7 @@ import {
   isStableAwsStack, proveStackOwner, readAwsCommitEvents, readAwsRequestEvents, readAwsStack,
 } from "./eve-aws-stack.js";
 import {
-  type AwsIntent, type AwsPromotion, type AwsReceiptFields, acquireAwsTargetLock, openAwsJournal, releaseAwsTargetLock,
+  type AwsIntent, type AwsNativeIdentity, type AwsPromotion, type AwsReceiptFields, acquireAwsTargetLock, openAwsJournal, releaseAwsTargetLock,
 } from "./eve-aws-state.js";
 import { type AwsStackChange, type AwsStackInput, awsTemplateDigest, renderAwsStackPhase } from "./eve-aws-template.js";
 import type { EveRuntimeConfig } from "./eve-runtime-config.js";
@@ -34,7 +34,7 @@ import { AWS_JOB_OBSERVATION_MS, readAwsJobExit } from "./eve-aws-jobs.js";
 const STACK_TIMEOUT = 15 * 60_000;
 // How long the activated service has to prove its sole healthy task through the load balancer, from the activation's return.
 // Live starts measured 150 to 227 seconds from the image pull's end to the first admitted request (run 11), so the deadline
-// sits above that range; a slower one fails as EVE_HEALTH_FAILED with the task, target and endpoint named.
+// sits above that range; a slower one fails as EVE_HEALTH_FAILED, whose remediation names the task, target and endpoint.
 const SERVING_DEADLINE = 300_000;
 
 const ROLLED_BACK = {
@@ -216,6 +216,9 @@ export function awsStackOperation(
 
 export interface AwsDeployProof {
   readonly promotion: AwsPromotion;
+  /** The storage earlier rolled-back first creates retained, read before the promotion, and the foreign occupants beside it. */
+  readonly retained: readonly AwsNativeIdentity[];
+  readonly foreign: readonly AwsNativeIdentity[];
 }
 
 export async function deployAwsTransaction(
@@ -408,6 +411,8 @@ export async function deployAwsTransaction(
         verified.current.albDnsName !== proved.current.albDnsName ||
         !await serving.healthy(proved.current.albDnsName, input.config.hostname)) throw awsServingFailed();
     await readAwsImages(api.read, verified.current.repository, known, removed);
+    // Earlier rolled-back first creates keep their storage until a read shows it gone; the result lists what is still there.
+    const retainedReads = await readAwsRolledBackRetained(api.read, input, inspected.history.rolledBackCreates);
     const deployment: AwsDeployment = {
       status: "deployed", origin: `https://${input.config.hostname}`, dns, stackId: verified.current.stack.id,
       taskDefinitionArn: serviceDefinition, taskArn: proved.task.arn, imageDigest: candidate.imageDigest,
@@ -417,7 +422,7 @@ export async function deployAwsTransaction(
       imageTag: generationId, eniId: proved.eniId, resources: verified.current.resources,
     };
     await journal.promote(promotion, inspected.history.current?.pointer);
-    const proof = { promotion };
+    const proof: AwsDeployProof = { promotion, ...retainedReads };
     onPromotion(proof);
     return proof;
   });

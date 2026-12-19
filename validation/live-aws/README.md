@@ -112,7 +112,10 @@ A native resource the absence proof still finds is named on the step and
 listed in `cleanup.remaining`. Before anything is created,
 `PREFLIGHT_READERS` exercises every absence reader a later step depends on
 under the identity that will call it, with resources that cannot exist; each
-must answer missing, never denied (`readers`).
+must answer missing, never denied (`readers`), as must the readers the later
+steps use on what will exist: the retained log group's tags and events, the
+fixture database, the target group's health, the serving definition, the
+fixture secret value and the registry login.
 
 The trial starts at 512 MiB and repeats at 1 GiB if the smaller trial can't
 prove the capacity gates. For each size, require two starts within 300 seconds

@@ -135,15 +135,17 @@ export async function restartWindow(aws, scope, context) {
     assert(typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 3600, `The target group's ${name} was not read.`);
     return value;
   };
+  // The values are read, not assumed: a missing attribute or health setting stops the step before anything is stopped.
   const delay = attributes["deregistration_delay.timeout_seconds"];
-  assert(delay === undefined || typeof delay === "string" && /^\d{1,5}$/u.test(delay), "The target group's deregistration delay was not read.");
+  assert(typeof delay === "string" && /^\d{1,5}$/u.test(delay), "The target group's deregistration delay was not read.");
   const serving = await definition(aws, scope, context.d.taskDefinitionArn);
   const parts = {
-    deregistrationDelayMs: Number(delay ?? "300") * 1000,
+    deregistrationDelayMs: Number(delay) * 1000,
+    // ECS's own default when a container definition names no stop timeout is 30 seconds.
     stopTimeoutMs: Math.max(30, ...serving.containerDefinitions.map(({ stopTimeout }) => stopTimeout ?? 30)) * 1000,
     bootGateMs,
-    healthMs: (seconds(group.HealthCheckIntervalSeconds ?? 30, "health check interval") *
-      seconds(group.HealthyThresholdCount ?? 3, "healthy threshold") + seconds(group.HealthCheckTimeoutSeconds ?? 5, "health check timeout")) * 1000,
+    healthMs: (seconds(group.HealthCheckIntervalSeconds, "health check interval") *
+      seconds(group.HealthyThresholdCount, "healthy threshold") + seconds(group.HealthCheckTimeoutSeconds, "health check timeout")) * 1000,
     marginMs: 120_000,
   };
   return { ...parts, totalMs: Object.values(parts).reduce((sum, ms) => sum + ms, 0) };
@@ -398,5 +400,30 @@ export async function proveReaders(aws, privileged, scope) {
   assert(await readFileSystem(aws, scope, long("fs")) === null &&
     await readLogGroup(aws, scope, `arn:aws:logs:${region}:${account}:log-group:/eden/live/${none}`) === null,
   "The retained-member reads did not answer as missing.");
-  return members.map(({ type }) => type);
+  // The readers the later steps use on resources that will exist: the retained log group's tags and events, the fixture
+  // database, the target group's health, the serving definition, the runtime secret, and the registry login of the pull.
+  // The fixture identity may read secret values only under the fixture's own secret prefix, so that probe stays inside it.
+  const fixtureSecret = `arn:aws:secretsmanager:${region}:${account}:secret:rds!${none}-AbCdEf`;
+  const missing = [
+    ["logs", "listTagsForResource", { resourceArn: `arn:aws:logs:${region}:${account}:log-group:/eden/live/${none}` }, "ResourceNotFoundException", 400, aws, "fixture"],
+    ["logs", "filterLogEvents", { logGroupIdentifier: `/eden/live/${none}` }, "ResourceNotFoundException", 400, aws, "fixture"],
+    ["rds", "describeDBInstances", { DBInstanceIdentifier: none }, "DBInstanceNotFound", 404, aws, "fixture"],
+    ["elb", "describeTargetHealth", { TargetGroupArn: elb("targetgroup") }, "TargetGroupNotFound", 400, aws, "fixture"],
+    ["ecs", "describeTaskDefinition", { taskDefinition: `arn:aws:ecs:${region}:${account}:task-definition/${none}:1` }, "ClientException", 400, aws, "fixture"],
+    ["secrets", "getSecretValue", { SecretId: fixtureSecret }, "ResourceNotFoundException", 400, aws, "fixture"],
+  ];
+  for (const [service, operation, input, code, status, client, identity] of missing) {
+    try {
+      await client.call(service, operation, input);
+    } catch (error) {
+      // SDKs name a modelled fault with its own suffix: Exception, Fault, or none.
+      if ([code, code + "Exception", code + "Fault"].some((name) => isAwsError(error, name, status))) continue;
+      throw new Error(`${operation} under the ${identity} identity did not answer ${code}: ${error.name}.`);
+    }
+    throw new Error(`${operation} under the ${identity} identity answered for a resource that cannot exist.`);
+  }
+  const { authorizationData } = await privileged.call("ecr", "getAuthorizationToken", {});
+  assert(authorizationData?.length === 1 && typeof authorizationData[0].authorizationToken === "string",
+    "The registry login under the deploy identity did not answer.");
+  return [...members.map(({ type }) => type), ...missing.map(([, operation]) => operation), "getAuthorizationToken"];
 }

@@ -712,14 +712,22 @@ the observation deadline has passed; a write is never retried. Activation
 still needs a successful deployment, so a failed one is never promoted. Once
 the activation's stack update returns, Eden gives the new task up to 300
 seconds to be the sole healthy backend behind the load balancer and to pass
-TLS health through it; a slower start fails as `EVE_HEALTH_FAILED` with the
-task, target and endpoint named. Live runs measured 150 to 227 seconds from
-the image pull's end to the first admitted request at 512 MiB and 1 GiB
-alike. If an outcome is unknown, Eden
+TLS health through it; a slower start fails as `EVE_HEALTH_FAILED`, whose
+remediation names the task, target health and endpoint to inspect. Live runs
+measured 150 to 227 seconds from the image pull's end to the first admitted
+request at 512 MiB and 1 GiB alike. If an outcome is unknown, Eden
 keeps the journal and stops; preflight reports the
 interruption instead of taking the lock. If a read finishes after the
 observation deadline, Eden leaves that request pending for the next
 command to reconcile.
+
+Storage that a rolled-back first create retained stays listed until a read
+shows it gone: deploy's result, destroy and its rerun read every file
+system and log group again and list a member only when the attempt's own
+stack inventory recorded its physical id, or CloudFormation's stack-id tag
+and Eden's identity tags on it name the attempt. A resource that merely
+holds the name or carries the instance tag is reported as
+`EVE_AWS_FOREIGN_OCCUPANT`, never listed as retained and never deleted.
 
 Eden sends each stack phase as an inline CloudFormation template and
 refuses one over CloudFormation's 51,200-byte limit before any write. The
