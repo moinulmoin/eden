@@ -442,8 +442,8 @@ the agent sleeps takes about 10–15 seconds.
   `ContinueUpdateRollback`. `EVE_AWS_CREATE_ROLLED_BACK` means a rolled-back
   first create was deleted under its ownership proof; remove the resources
   the `AWS-RETAINED` diagnostics name when they hold the next deploy's
-  names (deploy and destroy answer `EVE_AWS_OWNERSHIP_UNPROVEN` until
-  then), then run deploy again. For `DEPLOY_INDETERMINATE` with
+  names (deploy answers `EVE_AWS_OWNERSHIP_UNPROVEN` until then, while
+  destroy answers `absent` and lists them), then run deploy again. For `DEPLOY_INDETERMINATE` with
   `AWS-STACK-STATUS`, the rollback failed, was still running, or its events
   do not carry the request's token (`AWS-STACK-EVENT` lists what was seen);
   run the same command again and keep the journal.

@@ -129,7 +129,14 @@ export async function readAwsRequestEvents(read: AwsRead, stackId: string, token
   const failures = new Map<string, AwsStackEventFailure>();
   for await (const page of inventoryPages(read, "DescribeStackEvents", { StackName: stackId }, "StackEvents")) {
     for (const event of page) {
-      if (event.StackId !== stackId || event.ClientRequestToken !== token || typeof event.ResourceStatus !== "string") continue;
+      if (event.StackId !== stackId || typeof event.ResourceStatus !== "string") continue;
+      // Events come newest first and CloudFormation runs one operation per stack at a time: once this request's own events
+      // were seen, the next stack event under another token is the boundary of the operation before it, and everything
+      // older is unrelated, however many pages it fills.
+      if (event.ClientRequestToken !== token) {
+        if (statuses.size > 0 && event.ResourceType === "AWS::CloudFormation::Stack") return { statuses: [...statuses], failures: [...failures.values()].slice(0, 12) };
+        continue;
+      }
       const status = event.ResourceStatus;
       if (event.ResourceType === "AWS::CloudFormation::Stack") {
         if (event.PhysicalResourceId === stackId && STACK_STATUS.test(status)) statuses.add(status);

@@ -12,7 +12,7 @@ import { proveAwsRegistryWrite, readAwsImages } from "./eve-aws-registry.js";
 import { proveAwsSecretAbsent } from "./eve-aws-secret.js";
 import {
   awsArn, awsRollbackProof, awsStackOutcome, awsUnprovedDiagnostics, proveStackOwner, readAwsCommitEvents, readAwsRequestEvents,
-  readAwsStack, tagMap, type AwsStack,
+  readAwsRetainedMembers, readAwsStack, tagMap, type AwsStack,
 } from "./eve-aws-stack.js";
 import {
   type AwsGenerationEvidence, type AwsIntent, type AwsNativeIdentity, type AwsPhaseReceipt, type AwsTombstone, openAwsJournal,
@@ -81,7 +81,7 @@ type AwsLiveRecovery = { readonly active: NonNullable<AwsTargetInspection["activ
 type AwsRecovery =
   | { readonly abort: true }
   | { readonly rolledBackCreate: { readonly stack: AwsStack; readonly request?: AwsPhaseReceipt } }
-  | { readonly rolledBackDelete: AwsPhaseReceipt | undefined }
+  | { readonly rolledBackDelete: AwsPhaseReceipt | undefined; readonly retained: readonly AwsNativeIdentity[] }
   | { readonly notLanded: true; readonly active?: AwsLiveRecovery["active"] }
   | { readonly tombstone: AwsTombstone; readonly result?: AwsPhaseReceipt }
   | AwsLiveRecovery;
@@ -117,7 +117,7 @@ export async function proveAwsRefusedFoundation(
 export async function deleteAwsRolledBackCreate(
   api: AwsApi, clock: AwsClock, input: AwsStackInput, journal: AwsJournal, intent: AwsIntent, stack: AwsStack,
   request: AwsPhaseReceipt | undefined,
-): Promise<void> {
+): Promise<readonly AwsNativeIdentity[]> {
   if (request !== undefined) {
     await journal.writeReceipt("result", {
       phase: "foundation", action: "CreateStack", sequence: request.sequence, requestToken: request.requestToken,
@@ -149,6 +149,7 @@ export async function deleteAwsRolledBackCreate(
       return { result: true };
     },
   });
+  return readAwsRetainedMembers(api.read, stack.id);
 }
 
 async function proveAwsRecovery(
@@ -234,7 +235,8 @@ async function proveAwsRecovery(
     }
     checking("DescribeStacks (name absence)", intent.stackName, deletion.requestToken);
     if (await readAwsStack(read, config, identity, intent.stackName) !== undefined) ownership("The AWS stack name has been reused.");
-    return { rolledBackDelete };
+    checking("ListStackResources (retained members)", identifier, deletion.requestToken);
+    return { rolledBackDelete, retained: await readAwsRetainedMembers(read, identifier) };
   }
   if (pending === undefined && receipts.length === 1 && receipts[0]?.fields.rolledBackCreate === true) {
     // The rollback was recorded and the delete not yet sent.
@@ -378,14 +380,14 @@ export async function reconcileAwsTarget(api: AwsApi, clock: AwsClock, target: A
   }
   if ("rolledBackDelete" in proof) {
     if (proof.rolledBackDelete !== undefined) await journal.writeReceipt("result", proof.rolledBackDelete);
-    await journal.rolledBack(history.current?.pointer);
+    await journal.rolledBack(history.current?.pointer, proof.retained);
     return reconcileAwsTarget(api, clock, await readAwsTarget(api, input.config, layout.selector, input));
   }
   if ("rolledBackCreate" in proof) {
     // The proof above read only; the delete is journaled here like any other write, after the history was rechecked.
     const { stack, request } = proof.rolledBackCreate;
-    await deleteAwsRolledBackCreate(api, clock, input, journal, intent, stack, request);
-    await journal.rolledBack(history.current?.pointer);
+    const retained = await deleteAwsRolledBackCreate(api, clock, input, journal, intent, stack, request);
+    await journal.rolledBack(history.current?.pointer, retained);
     return reconcileAwsTarget(api, clock, await readAwsTarget(api, input.config, layout.selector, input));
   }
   if ("notLanded" in proof) {

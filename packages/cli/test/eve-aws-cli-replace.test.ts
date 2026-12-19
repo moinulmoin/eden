@@ -171,6 +171,32 @@ test("an activation CloudFormation rolls back answers its own definite code and 
   expect(txn.aws.desired).toBe(1);
 });
 
+test("the request's events are read only back to the operation before it, however many older pages the stack has", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  txn.aws.control.rollback = "candidate";
+  const stackId = txn.aws.stackId;
+  let pages: AwsData[] | undefined;
+  txn.aws.control.readback = async (action, request, original) => {
+    if (action !== "DescribeStackEvents" || txn.aws.writes.at(-1)?.phase !== "candidate") return original();
+    if (pages === undefined) {
+      if (request.NextToken !== undefined) return original();
+      const first = (await original()).StackEvents as AwsData[];
+      const rest = (await txn.aws.api.read("DescribeStackEvents", { StackName: stackId, NextToken: "more-events" })).StackEvents as AwsData[];
+      // 120 older operations' stack events follow this request's own, one event per page.
+      pages = [...first, ...rest, ...Array.from({ length: 120 }, (_, index) => ({
+        StackId: stackId, ClientRequestToken: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+        ResourceType: "AWS::CloudFormation::Stack", PhysicalResourceId: stackId, LogicalResourceId: "eden", ResourceStatus: "UPDATE_COMPLETE",
+      }))];
+    }
+    const index = Number(request.NextToken ?? 0);
+    return { StackEvents: [pages![index]!], ...(index + 1 < pages!.length ? { NextToken: String(index + 1) } : {}) };
+  };
+  const second = await txn.invoke("deploy");
+  expect(second.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_UPDATE_ROLLED_BACK" } });
+  expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"rolledBack": true/));
+});
+
 test("a stack policy with any member Eden does not render is drift before any write, for deploy and destroy", async () => {
   const txn = await transaction();
   expect((await txn.invoke("deploy")).result.ok).toBe(true);

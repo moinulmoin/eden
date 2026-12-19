@@ -21,7 +21,7 @@ import { proveAwsSecretAbsent, readAwsSecret } from "./eve-aws-secret.js";
 import { type AwsServingTransport, awsPublicDns, awsServingFailed, proveAwsServingEni, rejectAwsFenceExit } from "./eve-aws-serving.js";
 import {
   type AwsRequestEvents, type AwsStack, awsRolledBackDiagnostics, awsRollbackProof, awsStackOutcome, awsUnprovedDiagnostics,
-  isStableAwsStack, proveStackOwner, readAwsCommitEvents, readAwsRequestEvents, readAwsRetainedMembers, readAwsStack,
+  isStableAwsStack, proveStackOwner, readAwsCommitEvents, readAwsRequestEvents, readAwsStack,
 } from "./eve-aws-stack.js";
 import {
   type AwsIntent, type AwsPromotion, type AwsReceiptFields, acquireAwsTargetLock, openAwsJournal, releaseAwsTargetLock,
@@ -182,11 +182,10 @@ export function awsStackOperation(
     if (proof.kind !== "rolled-back") throw awsIndeterminate("AWS did not prove that this request rolled back.", awsUnprovedDiagnostics(stack.status, events));
     const diagnostics = awsRolledBackDiagnostics(proof, stack.status);
     if (fields.stackId === undefined) {
-      const retained = await readAwsRetainedMembers(read, stack.id);
-      await deleteAwsRolledBackCreate(api, clock, input, journal, intent, stack, {
+      const retained = await deleteAwsRolledBackCreate(api, clock, input, journal, intent, stack, {
         phase: "foundation", action: "CreateStack", sequence: 1, requestToken: token, fields,
       });
-      await journal.rolledBack(pointer);
+      await journal.rolledBack(pointer, retained);
       return awsFailure("EVE_AWS_CREATE_ROLLED_BACK",
         "CloudFormation rolled back the first stack creation and Eden deleted the rolled-back stack under its ownership proof.",
         [...diagnostics, ...retained.map((member) => ({ code: "AWS-RETAINED", source: "aws" as const,

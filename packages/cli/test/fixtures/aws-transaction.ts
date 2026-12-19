@@ -92,9 +92,11 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   let nonce = "22222222-2222-4222-8222-222222222222";
   const infrastructure = (serving = false) => awsInfrastructureFixture({ config, identity }, nonce, serving, { ordinal: ordinal || 1, created });
   let infra = infrastructure();
-  // Destroyed or rolled-back stacks: still readable by exact ARN as DELETE_COMPLETE, their Retain members still listed
-  // until the operator removes them.
-  const deleted: (typeof infra & { nonce: string; retainedRemoved: boolean })[] = [];
+  // Destroyed or rolled-back stacks: still readable by exact ARN as DELETE_COMPLETE with their last member inventory,
+  // their Retain members still listed until the operator removes them.
+  const deleted: (typeof infra & {
+    nonce: string; members: AwsData[]; retainedRemoved: "none" | "log group" | "all";
+  })[] = [];
   let time = +born;
   let desired = 0;
   let status = "MISSING";
@@ -144,7 +146,8 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
 
   const selected = () => status !== "MISSING" && status !== "DELETE_COMPLETE";
   const births = () => selected() ? [...deleted, infra] : deleted;
-  const retained = () => births().filter((item) => !("retainedRemoved" in item && item.retainedRemoved));
+  const withLogGroups = () => births().filter((item) => !("retainedRemoved" in item) || item.retainedRemoved === "none");
+  const withFileSystems = () => births().filter((item) => !("retainedRemoved" in item) || item.retainedRemoved !== "all");
   const matchesStack = (id: unknown) => selected() && (id === names.stack || id === infra.stack.id);
   const noStack = (id: unknown) => fail("ValidationError", `Stack with id ${id} does not exist`);
   const physical = () => ({ ...infra.ids, Repository: names.repository, Cluster: clusterArn, ExecutionRole: names.executionRole,
@@ -305,10 +308,17 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         return request.NextToken === undefined && scoped.length > 1
           ? { StackEvents: scoped.slice(0, 1), NextToken: "more-events" } : { StackEvents: scoped.slice(request.NextToken === undefined ? 0 : 1) };
       }
-      case "ListStackResources": return matchesStack(request.StackName) ? { StackResourceSummaries: Object.entries(template!.Resources).map(([LogicalResourceId, item]) => ({
-        LogicalResourceId, PhysicalResourceId: (physical() as AwsData)[LogicalResourceId], ResourceType: item.Type,
-        ResourceStatus: memberStatus[LogicalResourceId] ?? "CREATE_COMPLETE",
-      })) } : noStack(request.StackName);
+      case "ListStackResources": {
+        if (matchesStack(request.StackName)) {
+          return { StackResourceSummaries: Object.entries(template!.Resources).map(([LogicalResourceId, item]) => ({
+            LogicalResourceId, PhysicalResourceId: (physical() as AwsData)[LogicalResourceId], ResourceType: item.Type,
+            ResourceStatus: memberStatus[LogicalResourceId] ?? "CREATE_COMPLETE",
+          })) };
+        }
+        // Like real AWS: a deleted stack's last inventory stays readable by exact ARN, Retain members DELETE_SKIPPED.
+        const gone = deleted.find(({ stack }) => stack.id === request.StackName);
+        return gone === undefined ? noStack(request.StackName) : { StackResourceSummaries: globalThis.structuredClone(gone.members) };
+      }
       case "DescribeRepositories": {
         const [name = names.repository] = (request.repositoryNames as string[] | undefined) ?? [];
         const account = String(request.registryId ?? config.account);
@@ -424,17 +434,17 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         const task = tasks.get(id);
         return task !== undefined && inCluster(request.cluster, String(task.clusterArn)) ? task : undefined;
       });
-      case "DescribeLogGroups": return { logGroups: retained().flatMap((item) => item.responses.DescribeLogGroups.logGroups)
+      case "DescribeLogGroups": return { logGroups: withLogGroups().flatMap((item) => item.responses.DescribeLogGroups.logGroups)
         .filter((log) => log.logGroupName.startsWith(String(request.logGroupNamePrefix ?? "")) &&
           matches(request.logGroupIdentifiers, log.logGroupName, log.logGroupArn)) };
       case "CloudWatchLogs:ListTagsForResource": {
-        const item = retained().find(({ responses }) => responses.DescribeLogGroups.logGroups.some((log) => log.logGroupArn === request.resourceArn));
+        const item = withLogGroups().find(({ responses }) => responses.DescribeLogGroups.logGroups.some((log) => log.logGroupArn === request.resourceArn));
         return item?.responses[action] ?? fail("ResourceNotFoundException", "The log group does not exist.");
       }
-      case "DescribeFileSystems": return { FileSystems: retained().flatMap((item) => item.responses.DescribeFileSystems.FileSystems
+      case "DescribeFileSystems": return { FileSystems: withFileSystems().flatMap((item) => item.responses.DescribeFileSystems.FileSystems
         .filter(({ FileSystemId }) => matches(request.FileSystemId, FileSystemId))
         .map((fs) => selected() && item === infra ? fs : { ...fs, NumberOfMountTargets: 0 })) };
-      case "DescribeFileSystemPolicy": return retained().find(({ ids }) => ids.FileSystem === request.FileSystemId)?.responses[action]
+      case "DescribeFileSystemPolicy": return withFileSystems().find(({ ids }) => ids.FileSystem === request.FileSystemId)?.responses[action]
         ?? fail("FileSystemNotFound", "The file system does not exist.");
       case "DescribeSecurityGroups": {
         if (String(request.GroupIds) === config.dbSecurityGroup) return { SecurityGroups: [{
@@ -538,7 +548,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           if (selected() || control.reusedStack) return fail("AlreadyExistsException", `Stack ${names.stack} already exists`);
           const instance = String(array(input.Tags).find(({ Key }) => Key === "dev.eden.instance")?.Value);
           const nextNames = awsResourceNames({ ...identity, instance });
-          if (retained().some(({ ids }) => ids.LogGroup === nextNames.logGroup)) {
+          if (withLogGroups().some(({ ids }) => ids.LogGroup === nextNames.logGroup)) {
             return fail("AlreadyExistsException", `Log group ${nextNames.logGroup} already exists`);
           }
           ordinal++;
@@ -723,7 +733,10 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           stopped();
         }
         desired = 0;
-        deleted.push({ ...infra, nonce, retainedRemoved: false });
+        deleted.push({ ...infra, nonce, members: Object.entries(template!.Resources).map(([LogicalResourceId, item]) => ({
+          LogicalResourceId, PhysicalResourceId: (physical() as AwsData)[LogicalResourceId], ResourceType: item.Type,
+          ResourceStatus: memberStatus[LogicalResourceId] ?? (["FileSystem", "LogGroup"].includes(LogicalResourceId) ? "DELETE_SKIPPED" : "DELETE_COMPLETE"),
+        })), retainedRemoved: "none" });
         enter("DELETE_COMPLETE", input);
         return {};
       default: throw new Error(`Unexpected write: ${phase}`);
@@ -777,7 +790,9 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
     },
     // The operator removed the resources a rolled-back or destroyed create retained (the log group keeps the next
     // deploy's name); before that, a create under the same names is refused as occupied.
-    forgetRetained() { for (const item of deleted) item.retainedRemoved = true; },
+    forgetRetained(what: "log group" | "all" = "log group") {
+      for (const item of deleted) item.retainedRemoved = what === "all" ? "all" : item.retainedRemoved === "all" ? "all" : "log group";
+    },
     expireStoppedTasks() {
       for (const [arn, task] of tasks) if (task.lastStatus === "STOPPED") { tasks.delete(arn); taskEnis.delete(arn); }
     },

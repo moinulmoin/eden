@@ -58,11 +58,17 @@ test("a first create CloudFormation rolls back is deleted under the ownership pr
   expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"reason": "rolled-back-create"/));
   const rolledBack = txn.aws.stackId;
   txn.aws.control.rollback = undefined;
-  // The retained log group still holds the next deploy's name until the operator removes it.
+  // Destroy answers absent and lists what the rollback retained, storage included; the retained log group still holds
+  // the next deploy's name until the operator removes it.
+  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "absent", retained: expect.arrayContaining([
+    { id: diagnostics[1]?.message.split(" ").at(-1), reason: "Encrypted session storage was retained and can still incur charges." },
+    { id: diagnostics[2]?.message.split(" ").at(-1), reason: "The log group was retained." },
+  ]) } });
   expect(await txn.invoke("deploy")).toMatchObject({ result: { ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } } });
-  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } } });
   txn.aws.forgetRetained();
-  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "absent" } });
+  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "absent", retained: expect.arrayContaining([
+    { id: diagnostics[1]?.message.split(" ").at(-1), reason: "Encrypted session storage was retained and can still incur charges." },
+  ]) } });
   const second = await txn.invoke("deploy");
   expect(second.result.ok, second.serialized).toBe(true);
   expect(phases(txn).slice(2)[0]).toBe("create");
