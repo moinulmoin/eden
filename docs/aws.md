@@ -1,0 +1,147 @@
+# Deploy to AWS
+
+> **Not available yet.** The AWS target is in development. The released
+> CLI refuses `--target aws` with `EVE_TARGET_INVALID`. This page describes
+> the target as Eden's live checks run it. It applies once a release turns the
+> target on.
+
+## Permissions
+
+Eden deploys with the AWS identity your config selects: the named `profile`,
+or the environment or role credentials when no profile is set. That identity
+needs two things:
+
+- the one-time account setup below, done once per account by an administrator;
+- the deploy policy in [`docs/aws-policy/`](./aws-policy/), attached to the
+  identity.
+
+### One-time account setup
+
+A fresh account has no service-linked roles for the services Eden uses.
+CloudFormation does not create them for an identity without
+`iam:CreateServiceLinkedRole`, and the deploy policy does not grant it. An
+account administrator creates them once. They are free, managed by AWS, and
+stay in the account.
+
+```sh
+aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com
+aws iam create-service-linked-role --aws-service-name elasticloadbalancing.amazonaws.com
+aws iam create-service-linked-role --aws-service-name elasticfilesystem.amazonaws.com
+aws iam create-service-linked-role --aws-service-name ecs.application-autoscaling.amazonaws.com
+```
+
+If your database is Amazon RDS, the account also needs the RDS role:
+
+```sh
+aws iam create-service-linked-role --aws-service-name rds.amazonaws.com
+```
+
+If a role already exists, AWS refuses the command, and nothing more is
+needed for that role. The administrator can instead give a person only
+[`eden-account-setup.json`](./aws-policy/eden-account-setup.json), which
+allows creating these five roles and nothing else.
+
+Eden's live checks created these five roles once, in a fresh account, before
+the first deploy. The runs did not test which step needs which role.
+
+### Deploy policy
+
+The deploy policy is split into three managed policies, because one managed
+policy holds at most 6,144 characters. Attach all three. Replace
+`AWS_ACCOUNT_ID` and `AWS_REGION` first:
+
+```sh
+account=123456789012
+region=us-east-1
+for part in 1 2 3; do
+  sed -e "s/AWS_ACCOUNT_ID/$account/g" -e "s/AWS_REGION/$region/g" \
+    "docs/aws-policy/eden-deploy-$part.json" > "eden-deploy-$part.json"
+  aws iam create-policy --policy-name "eden-deploy-$part" \
+    --policy-document "file://eden-deploy-$part.json"
+done
+```
+
+Then attach `eden-deploy-1`, `eden-deploy-2` and `eden-deploy-3` to the role,
+user or permission set that runs Eden. The ARNs use the `aws` partition.
+
+What the policy allows, and how it is scoped:
+
+- **What Eden sends itself.** The CloudFormation stack, the ECS reads and the
+  one-shot jobs, the ECR image upload, the runtime secret's value, and the
+  reads that check the network, certificate, roles, file system and load
+  balancer. Each statement is limited to Eden's names: stacks, clusters,
+  services, task definitions and repositories named `eden-*`, the roles
+  `eden-*-execution` and `eden-*-task`, the secret `eden/aws/eden-*` and log
+  groups under `/eden/aws/`. Reads that AWS cannot scope to a resource are
+  limited to the selected region.
+- **What CloudFormation sends for the stack.** Eden does not pass a
+  CloudFormation service role, so CloudFormation creates, updates and deletes
+  the stack's resources with your credentials. These statements require
+  `aws:CalledVia` to be CloudFormation, so the identity cannot make those
+  calls directly. Resources without an Eden name (security groups, the file
+  system and access point, mount target interfaces) are limited by the
+  `dev.eden.manager=eden` and `dev.eden.provider=aws` tags Eden puts on them.
+- **Writes are limited to Eden's names and tags.** Stack creation must carry
+  Eden's tags and no service role. Image upload, the secret value and stack
+  updates require those tags on the existing resource. AWS cannot scope three
+  write kinds to an Eden resource: mount-target network interfaces, security
+  group rules and task-definition deregistration. The policy allows them only
+  through CloudFormation, in the selected region. File system creation has no
+  resource ARN either; it needs Eden's tags and encryption.
+- **Retained data cannot be deleted.** The policy has no
+  `elasticfilesystem:DeleteFileSystem` and no `logs:DeleteLogGroup`.
+  CloudFormation keeps the file system and the log group on destroy, so it
+  never needs them.
+
+The CloudFormation permissions come from each resource type's registry schema
+(the handler permissions for create, read, update and delete). Left out are
+the ones only template properties that Eden never sets would use:
+
+- `kms:*`: the file system and the secret use AWS-managed keys.
+- `cognito-idp:DescribeUserPoolClient`: no listener uses Cognito.
+- Log group deliveries, data protection, index, resource and bearer-token
+  policies, KMS association and deletion protection; `firehose` and `s3`.
+- File system replication, backup, lifecycle and protection settings.
+- Repository lifecycle, scanning, tag-mutability and repository policies.
+- Cluster settings, capacity providers and account settings.
+- Role managed policies, permissions boundaries, trust-policy, description
+  and session updates.
+- Secret replication, random passwords and `UpdateSecret`.
+- Target registration (ECS registers the task), listener-rule priority
+  changes, capacity reservations and IPAM pools on the load balancer.
+- Security group attribute and rule-description changes.
+- `iam:CreateServiceLinkedRole`: the account setup above covers it.
+
+A test in `packages/cli/test/eve-aws-artifacts.test.ts` fails when Eden can
+send an action the policy does not allow, when the template gains a resource
+type whose handler permissions are not listed, and when the policy allows an
+action nothing needs.
+
+### What the policy does not limit
+
+The deploy identity can create a stack named `eden-*` whose template writes
+any inline policy on the two task roles, and can then run a task with them. Treat it as an administrator of the account. The
+role names do not limit what those roles can be given. The identity can also
+read the runtime secret indirectly by deploying code that prints it.
+
+The policy covers the default mode only. With `cfnRoleArn` set, Eden passes a
+CloudFormation service role, and these policies refuse it.
+
+### What was not checked on AWS
+
+Every live run so far used an identity with `AdministratorAccess` and a region
+lock. This policy has not run on AWS. Offline, each action, resource ARN and
+condition key was checked against AWS's Service Authorization Reference, and
+the handler permissions against the CloudFormation registry schemas
+(downloaded 2026-12-19). Not checked:
+
+- that CloudFormation's handlers carry `aws:CalledVia` for every call;
+- that the handlers pass tags at creation, which the tag conditions on
+  security groups, the file system and the access point need;
+- that a handler calls nothing outside its schema's list, and that the
+  left-out permissions above are never called for this template;
+- that EFS creates and deletes the mount-target network interfaces with the
+  caller's credentials.
+
+An `AccessDenied` names the missing action. Report it with the command that
+failed.

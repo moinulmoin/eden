@@ -20,17 +20,17 @@ import { awsFailure } from "./eve-aws-contract.js";
 import { EveCliError } from "./eve.js";
 
 const services = [
-  [cfn, "CloudFormationClient", "DescribeStacks DescribeStackEvents ListStackResources GetTemplate GetStackPolicy", "CreateStack UpdateStack DeleteStack"],
-  [ecs, "ECSClient", "DescribeClusters DescribeServices DescribeTasks DescribeTaskDefinition DescribeServiceDeployments ListTagsForResource ListServices ListServiceDeployments ListTasks ListTaskDefinitions", "RunTask"],
-  [ecr, "ECRClient", "DescribeRepositories ListTagsForResource ListImages BatchCheckLayerAvailability BatchGetImage GetRepositoryPolicy GetLifecyclePolicy", "InitiateLayerUpload UploadLayerPart CompleteLayerUpload PutImage BatchDeleteImage"],
-  [secrets, "SecretsManagerClient", "DescribeSecret ListSecretVersionIds GetResourcePolicy ListSecrets", "PutSecretValue"],
-  [logs, "CloudWatchLogsClient", "DescribeLogGroups ListTagsForResource", ""],
-  [ec2, "EC2Client", "DescribeVpcs DescribeVpcAttribute DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeSecurityGroupReferences DescribeNetworkInterfaces", ""],
-  [efs, "EFSClient", "DescribeFileSystems DescribeFileSystemPolicy DescribeAccessPoints DescribeMountTargets DescribeMountTargetSecurityGroups ListTagsForResource", ""],
-  [elb, "ElasticLoadBalancingV2Client", "DescribeLoadBalancers DescribeLoadBalancerAttributes DescribeTargetGroups DescribeTargetGroupAttributes DescribeListeners DescribeListenerCertificates DescribeRules DescribeTags DescribeTargetHealth", ""],
-  [iam, "IAMClient", "GetRole ListRolePolicies GetRolePolicy ListAttachedRolePolicies ListInstanceProfilesForRole", ""],
-  [acm, "ACMClient", "DescribeCertificate", ""],
-  [autoscaling, "ApplicationAutoScalingClient", "DescribeScalableTargets", ""],
+  [cfn, "CloudFormationClient", "DescribeStacks DescribeStackEvents ListStackResources GetTemplate GetStackPolicy", "CreateStack UpdateStack DeleteStack", "cloudformation"],
+  [ecs, "ECSClient", "DescribeClusters DescribeServices DescribeTasks DescribeTaskDefinition DescribeServiceDeployments ListTagsForResource ListServices ListServiceDeployments ListTasks ListTaskDefinitions", "RunTask", "ecs"],
+  [ecr, "ECRClient", "DescribeRepositories ListTagsForResource ListImages BatchCheckLayerAvailability BatchGetImage GetRepositoryPolicy GetLifecyclePolicy", "InitiateLayerUpload UploadLayerPart CompleteLayerUpload PutImage BatchDeleteImage", "ecr"],
+  [secrets, "SecretsManagerClient", "DescribeSecret ListSecretVersionIds GetResourcePolicy ListSecrets", "PutSecretValue", "secretsmanager"],
+  [logs, "CloudWatchLogsClient", "DescribeLogGroups ListTagsForResource", "", "logs"],
+  [ec2, "EC2Client", "DescribeVpcs DescribeVpcAttribute DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeSecurityGroupReferences DescribeNetworkInterfaces", "", "ec2"],
+  [efs, "EFSClient", "DescribeFileSystems DescribeFileSystemPolicy DescribeAccessPoints DescribeMountTargets DescribeMountTargetSecurityGroups ListTagsForResource", "", "elasticfilesystem"],
+  [elb, "ElasticLoadBalancingV2Client", "DescribeLoadBalancers DescribeLoadBalancerAttributes DescribeTargetGroups DescribeTargetGroupAttributes DescribeListeners DescribeListenerCertificates DescribeRules DescribeTags DescribeTargetHealth", "", "elasticloadbalancing"],
+  [iam, "IAMClient", "GetRole ListRolePolicies GetRolePolicy ListAttachedRolePolicies ListInstanceProfilesForRole", "", "iam"],
+  [acm, "ACMClient", "DescribeCertificate", "", "acm"],
+  [autoscaling, "ApplicationAutoScalingClient", "DescribeScalableTargets", "", "application-autoscaling"],
 ] as const;
 
 const methods = new Map<string, { readonly service: (typeof services)[number]; readonly write: boolean; readonly command: string }>();
@@ -41,6 +41,9 @@ for (const service of services) {
   }
   for (const action of service[3].split(" ").filter(Boolean)) methods.set(action, { service, write: true, command: action });
 }
+
+export const AWS_REQUEST_ACTIONS: readonly string[] = services.flatMap(([, , reads, writes, prefix]) =>
+  `${reads} ${writes}`.split(" ").filter(Boolean).map((action) => `${prefix}:${action}`));
 
 interface TransportClient {
   send(command: object, options: { readonly abortSignal: AbortSignal }): Promise<unknown>;

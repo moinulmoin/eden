@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -8,6 +8,7 @@ import { EVE_AWS_ENTRY_SOURCE } from "../dist/eve-aws-entry.js";
 import { parseAwsConfig, readAwsConfig } from "../src/eve-aws-config.js";
 import { awsResourceNames } from "../src/eve-aws-contract.js";
 import { renderAwsDeployerPolicies, renderAwsServiceRoleBootstrap, type AwsIamStatement } from "../src/eve-aws-iam.js";
+import { AWS_REQUEST_ACTIONS } from "../src/eve-aws-sdk.js";
 import { awsProtectedLogicalIds, awsStackProtection, awsTemplateDigest, renderAwsStackPhase, type AwsStackInput } from "../src/eve-aws-template.js";
 
 const config = {
@@ -618,6 +619,100 @@ test("binds each IAM action to its resource and grant audience", () => {
       expect(statement.Effect).toBe("Allow");
       for (const action of statement.Action) expect(action).not.toMatch(/[*?]/u);
       expectGrantConditions(statement, mode === "default caller");
+    }
+  }
+});
+
+const operatorPolicyRoot = join(import.meta.dirname, "../../../docs/aws-policy");
+
+async function readOperatorPolicy() {
+  const files = (await readdir(operatorPolicyRoot)).filter((name) => /^eden-deploy-\d+\.json$/u.test(name)).sort();
+  const text = await Promise.all(files.map((name) => readFile(join(operatorPolicyRoot, name), "utf8")));
+  const documents = text.map((body) => JSON.parse(body.replaceAll("AWS_ACCOUNT_ID", config.account).replaceAll("AWS_REGION", config.region)) as {
+    Version: string; Statement: (AwsIamStatement & { Sid: string })[];
+  });
+  return { files, text, documents, statements: documents.flatMap((document) => document.Statement) };
+}
+
+const arnPattern = (pattern: string) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&")).join(".*")}$`, "u");
+const policyAllows = (statements: readonly AwsIamStatement[], action: string, resource?: string) => statements.some((statement) =>
+  statement.Action.includes(action) && (resource === undefined || [statement.Resource].flat().some((pattern) => arnPattern(pattern).test(resource))));
+
+// What AWS authorizes besides the named action when Eden sends these requests (Service Authorization Reference operation tables,
+// EFS mount target docs), and the log-group tag aliases the contract keeps until a live trace shows whether they are used.
+const requestDependents: Readonly<Record<string, string>> = {
+  "cloudformation:CreateStack": "cloudformation:TagResource",
+  "cloudformation:UpdateStack": "cloudformation:SetStackPolicy",
+  "ecs:RunTask": "iam:PassRole ecs:TagResource",
+  "logs:CreateLogGroup": "logs:TagLogGroup",
+  "logs:ListTagsForResource": "logs:ListTagsLogGroup",
+  "elasticfilesystem:CreateMountTarget": "ec2:CreateNetworkInterface",
+  "elasticfilesystem:DeleteMountTarget": "ec2:DeleteNetworkInterface",
+};
+
+// The permissions each resource type's CloudFormation registry schema lists for its create, read, update and delete handlers,
+// without those that only properties Eden's template never sets need (KMS keys, Cognito, log deliveries, replication, backup and
+// lifecycle policies, repository policies, attached or boundary policies) and without deletes of the retained file system and
+// log group. docs/aws.md lists what is left out. In caller mode CloudFormation sends these with the deployer's credentials.
+const cloudFormationHandlers: Readonly<Record<string, string>> = {
+  "AWS::EC2::SecurityGroup": "ec2:AuthorizeSecurityGroupEgress ec2:AuthorizeSecurityGroupIngress ec2:CreateSecurityGroup ec2:CreateTags ec2:DeleteSecurityGroup ec2:DeleteTags ec2:DescribeInstances ec2:DescribeSecurityGroups ec2:RevokeSecurityGroupEgress ec2:RevokeSecurityGroupIngress",
+  "AWS::EC2::SecurityGroupIngress": "ec2:AuthorizeSecurityGroupIngress ec2:DescribeSecurityGroupRules ec2:DescribeSecurityGroups ec2:RevokeSecurityGroupIngress",
+  "AWS::ECR::Repository": "ecr:CreateRepository ecr:DeleteRepository ecr:DescribeRepositories ecr:GetLifecyclePolicy ecr:GetRepositoryPolicy ecr:ListTagsForResource ecr:TagResource ecr:UntagResource",
+  "AWS::ECS::Cluster": "ecs:CreateCluster ecs:DeleteCluster ecs:DescribeClusters ecs:ListTagsForResource ecs:TagResource ecs:UntagResource",
+  "AWS::ECS::Service": "ecs:CreateService ecs:DeleteService ecs:DescribeServiceDeployments ecs:DescribeServices ecs:ListServiceDeployments ecs:ListTagsForResource ecs:StopServiceDeployment ecs:TagResource ecs:UntagResource ecs:UpdateService iam:PassRole",
+  "AWS::ECS::TaskDefinition": "ecs:DeregisterTaskDefinition ecs:DescribeTaskDefinition ecs:ListTagsForResource ecs:RegisterTaskDefinition ecs:TagResource ecs:UntagResource iam:GetRole iam:PassRole",
+  "AWS::EFS::AccessPoint": "elasticfilesystem:CreateAccessPoint elasticfilesystem:DeleteAccessPoint elasticfilesystem:DescribeAccessPoints elasticfilesystem:ListTagsForResource elasticfilesystem:TagResource elasticfilesystem:UntagResource",
+  "AWS::EFS::FileSystem": "elasticfilesystem:CreateFileSystem elasticfilesystem:DescribeBackupPolicy elasticfilesystem:DescribeFileSystemPolicy elasticfilesystem:DescribeFileSystems elasticfilesystem:DescribeLifecycleConfiguration elasticfilesystem:DescribeReplicationConfigurations elasticfilesystem:ListTagsForResource elasticfilesystem:PutFileSystemPolicy elasticfilesystem:TagResource elasticfilesystem:UntagResource",
+  "AWS::EFS::MountTarget": "elasticfilesystem:CreateMountTarget elasticfilesystem:DeleteMountTarget elasticfilesystem:DescribeMountTargetSecurityGroups elasticfilesystem:DescribeMountTargets elasticfilesystem:ModifyMountTargetSecurityGroups",
+  "AWS::ElasticLoadBalancingV2::Listener": "elasticloadbalancing:AddTags elasticloadbalancing:CreateListener elasticloadbalancing:DeleteListener elasticloadbalancing:DescribeListenerAttributes elasticloadbalancing:DescribeListeners elasticloadbalancing:DescribeTags elasticloadbalancing:ModifyListener elasticloadbalancing:ModifyListenerAttributes elasticloadbalancing:RemoveTags",
+  "AWS::ElasticLoadBalancingV2::ListenerRule": "elasticloadbalancing:AddTags elasticloadbalancing:CreateRule elasticloadbalancing:DeleteRule elasticloadbalancing:DescribeRules elasticloadbalancing:DescribeTags elasticloadbalancing:ModifyRule elasticloadbalancing:RemoveTags",
+  "AWS::ElasticLoadBalancingV2::LoadBalancer": "ec2:DescribeIpamPools ec2:GetSecurityGroupsForVpc ec2:ValidateSecurityGroupQuotasForInterface elasticloadbalancing:AddTags elasticloadbalancing:CreateLoadBalancer elasticloadbalancing:DeleteLoadBalancer elasticloadbalancing:DescribeCapacityReservation elasticloadbalancing:DescribeLoadBalancerAttributes elasticloadbalancing:DescribeLoadBalancers elasticloadbalancing:DescribeTags elasticloadbalancing:ModifyLoadBalancerAttributes elasticloadbalancing:RemoveTags elasticloadbalancing:SetIpAddressType elasticloadbalancing:SetSecurityGroups elasticloadbalancing:SetSubnets",
+  "AWS::ElasticLoadBalancingV2::TargetGroup": "ec2:DescribeVpcs elasticloadbalancing:AddTags elasticloadbalancing:CreateTargetGroup elasticloadbalancing:DeleteTargetGroup elasticloadbalancing:DescribeTags elasticloadbalancing:DescribeTargetGroupAttributes elasticloadbalancing:DescribeTargetGroups elasticloadbalancing:DescribeTargetHealth elasticloadbalancing:ModifyTargetGroup elasticloadbalancing:ModifyTargetGroupAttributes elasticloadbalancing:RemoveTags",
+  "AWS::IAM::Role": "iam:CreateRole iam:DeleteRole iam:DeleteRolePolicy iam:GetRole iam:GetRolePolicy iam:ListAttachedRolePolicies iam:ListRolePolicies iam:PutRolePolicy iam:TagRole iam:UntagRole",
+  "AWS::IAM::RolePolicy": "iam:DeleteRolePolicy iam:GetRolePolicy iam:PutRolePolicy",
+  "AWS::Logs::LogGroup": "logs:CreateLogGroup logs:DescribeIndexPolicies logs:DescribeLogGroups logs:DescribeResourcePolicies logs:GetDataProtectionPolicy logs:ListTagsForResource logs:PutRetentionPolicy logs:TagResource logs:UntagResource",
+  "AWS::SecretsManager::Secret": "secretsmanager:CreateSecret secretsmanager:DeleteSecret secretsmanager:DescribeSecret secretsmanager:GetSecretValue secretsmanager:TagResource secretsmanager:UntagResource",
+};
+
+test("the documented operator policy allows every AWS request Eden and CloudFormation send for it, and nothing else", async () => {
+  const { files, text, documents, statements } = await readOperatorPolicy();
+  expect(files.length).toBeGreaterThan(0);
+  for (const [index, document] of documents.entries()) {
+    expect(document.Version).toBe("2012-10-17");
+    expect(JSON.stringify(JSON.parse(text[index]!)).length, files[index]).toBeLessThanOrEqual(6144);
+  }
+  const sent = new Set(AWS_REQUEST_ACTIONS);
+  for (const action of sent) expect(policyAllows(statements, action), `${action} is sent by Eden`).toBe(true);
+  for (const statement of renderAwsDeployerPolicies(input).flatMap((document) => document.Statement)) {
+    for (const action of statement.Action.filter((name) => sent.has(name))) {
+      for (const resource of [statement.Resource].flat()) {
+        expect(policyAllows(statements, action, resource), `${action} on ${resource}`).toBe(true);
+      }
+    }
+  }
+
+  const foundation = renderAwsStackPhase(input, { phase: "foundation", nonce });
+  const candidate = renderAwsStackPhase(input, { phase: "candidate", candidate: release });
+  if (foundation.phase !== "foundation" || candidate.phase !== "candidate") throw new Error("Unexpected AWS stack phase");
+  const types = new Set([foundation, candidate].flatMap((change) => Object.values(change.template.Resources).map((resource) => resource.Type)));
+  expect([...types].sort(), "every template resource type has its handler permissions").toEqual(Object.keys(cloudFormationHandlers).sort());
+  const handled = new Set(Object.values(cloudFormationHandlers).flatMap((actions) => actions.split(" ")));
+  for (const action of handled) expect(policyAllows(statements, action), `${action} is sent by CloudFormation`).toBe(true);
+
+  const dependents = new Set(Object.entries(requestDependents).filter(([action]) => sent.has(action) || handled.has(action))
+    .flatMap(([, actions]) => actions.split(" ")));
+  for (const action of dependents) expect(policyAllows(statements, action), `${action} is authorized with a request`).toBe(true);
+  const needed = new Set([...sent, ...handled, ...dependents]);
+  for (const action of statements.flatMap((statement) => statement.Action)) expect(needed.has(action), `${action} is needed`).toBe(true);
+
+  const owned = { "dev.eden.manager": "eden", "dev.eden.provider": "aws" };
+  for (const [key, value] of Object.entries(owned)) expect(foundation.tags).toContainEqual({ Key: key, Value: value });
+  for (const statement of statements) {
+    expect(statement.Effect).toBe("Allow");
+    for (const action of statement.Action) expect(action).not.toMatch(/[*?]/u);
+    for (const [key, value] of Object.entries(statement.Condition?.StringEquals ?? {})) {
+      const tag = /^aws:(?:Request|Resource)Tag\/(.+)$/u.exec(key)?.[1];
+      if (tag !== undefined) expect(value, `${statement.Sid} ${key}`).toBe(owned[tag as keyof typeof owned]);
     }
   }
 });
