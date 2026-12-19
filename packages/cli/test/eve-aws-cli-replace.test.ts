@@ -270,7 +270,8 @@ test("does not treat a disappeared predecessor as stopped", async () => {
     return answer;
   };
   const second = await txn.invoke("deploy");
-  expect(second.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(second.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringContaining("UpdateStack got no AWS answer and may still land; the reads did not prove its outcome: EVE_AWS_OWNERSHIP_UNPROVEN:") } });
   expect(phases(txn).slice(start)).toEqual(["quiesce"]);
   expect(txn.aws.desired).toBe(0);
   expect(await readlink(txn.current)).toBe(previous);

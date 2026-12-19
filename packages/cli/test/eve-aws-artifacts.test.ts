@@ -177,7 +177,7 @@ const widest: AwsStackInput = {
   },
 };
 const largest: AwsStackInput = {
-  ...widest, harnessTags: { runId: "55555555-5555-4555-8555-555555555555", expiresAt: "9999-12-31T23:59:59.000Z" }, harnessMemoryMiB: 1024,
+  ...widest, harnessTags: { runId: "55555555-5555-4555-8555-555555555555", expiresAt: "9999-12-31T23:59:59.000Z" },
 };
 const shipped = {
   release: `aws-${nonce}`, imageDigest: `sha256:${"b".repeat(64)}`, secretVersion: "33333333-3333-4333-8333-333333333333",
@@ -357,14 +357,13 @@ test("quiesce and activation use the committed template and cannot resend an old
   expect(renderAwsStackPhase(input, { phase: "activate" })).toMatchSnapshot("activate");
 });
 
-test("only the harness can try 1 GiB, and only in the serving task", () => {
-  const candidate = renderAwsStackPhase({ ...input, harnessMemoryMiB: 1024 }, { phase: "candidate", candidate: release });
+test("the serving task runs 0.25 vCPU with 1 GiB and the jobs 0.25 vCPU with 512 MiB", () => {
+  const candidate = renderAwsStackPhase(input, { phase: "candidate", candidate: release });
   if (candidate.phase !== "candidate") throw new Error("Unexpected AWS stack phase");
-  expect(candidate.template.Resources.ServiceDefinition).toMatchObject({ Properties: { Memory: "1024" } });
-  expect(candidate.template.Resources.MigrationDefinition).toMatchObject({ Properties: { Memory: "512" } });
-  expect(() => renderAwsStackPhase({
-    config: input.config, identity: input.identity, harnessMemoryMiB: 1024,
-  }, { phase: "candidate", candidate: release })).toThrow(expect.objectContaining({ code: "EVE_AWS_CONFIG_INVALID" }));
+  expect(candidate.template.Resources.ServiceDefinition).toMatchObject({ Properties: { Cpu: "256", Memory: "1024" } });
+  for (const job of ["MigrationDefinition", "ConnectivityDefinition"] as const) {
+    expect(candidate.template.Resources[job]).toMatchObject({ Properties: { Cpu: "256", Memory: "512" } });
+  }
 });
 
 test("renders no task with an unpinned image or secret, reserved env name, or oversized inline body", () => {

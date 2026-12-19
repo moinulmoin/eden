@@ -226,6 +226,9 @@ export async function runEveAwsCli(
   try {
     if (selectedCommand !== command) inputFailure("EVE_COMMAND_UNKNOWN", "Choose eden preflight, deploy, or destroy for AWS.");
     const args = parseAwsArguments(argv.slice(1), command, selectors);
+    if (Object.keys(options).some((key) => key !== "harnessTags")) {
+      throw awsFailure("EVE_AWS_CONFIG_INVALID", "The internal AWS harness options accept only harness tags.");
+    }
     validateAwsHarnessOptions(options);
     const cwd = process.cwd();
     const config = await readAwsConfig(cwd, args.awsConfig);

@@ -14,7 +14,7 @@ import {
   type AwsNative, type AwsTaskResolver, awsTaskReceipt, compareAwsMembers, inspectAwsNative, isAwsDrained, proveAwsRolledBackUpdate,
   readAwsOwnedRepository,
 } from "./eve-aws-native.js";
-import { verifyAwsCertificate } from "./eve-aws-network.js";
+import { readAwsSubnetCapacity, requireAwsAlbCapacity, verifyAwsCertificate } from "./eve-aws-network.js";
 import { awsKnownStackIds, deleteAwsRolledBackCreate, readAwsRolledBackRetained, reconcileAwsTarget } from "./eve-aws-reconcile.js";
 import { publishAwsImage, readAwsImages, type AwsMutation } from "./eve-aws-registry.js";
 import { proveAwsSecretAbsent, readAwsSecret } from "./eve-aws-secret.js";
@@ -132,6 +132,14 @@ export function awsStackOperation(
         ...("stackPolicy" in change ? { StackPolicyBody: JSON.stringify(change.stackPolicy) } : {}),
         Capabilities: ["CAPABILITY_NAMED_IAM"],
       }),
+      // An update with no AWS answer may be resent once when the stack is still settled on the prior committed state and no
+      // event of the stack carries the token. A first create has no stack to read, so it is never resent.
+      ...(prior === undefined ? {} : { resendable: async (token: string) => {
+        const live = await readAwsStack(read, input.config, input.identity, prior.stack.id);
+        if (live === undefined || live.id !== prior.stack.id || live.nonce !== prior.stack.nonce || !isStableAwsStack(live.status) ||
+            live.status !== prior.stack.status || live.desired !== prior.stack.desired) return false;
+        return !(await readAwsRequestEvents(read, live.id, token)).matched;
+      } }),
       observe: async (reply, token) => {
         const stack = await readAwsStack(read, input.config, input.identity, identifier);
         if (stack === undefined) return undefined;
@@ -146,8 +154,7 @@ export function awsStackOperation(
           if (outcome === "rolled-back") {
             const settled = await awsRolledBack(stack, events, token, fields, change.phase, prior!, taskResolver, drain ? [...exactTasks] : [])
               .catch((error: unknown) => { if (error instanceof AwsNotSettled) return undefined; throw error; });
-            if (settled === undefined) return undefined;
-            throw settled;
+            return settled === undefined ? undefined : { failed: settled };
           }
           const diagnostics = awsUnprovedDiagnostics(stack.status, events);
           if (outcome === "failed") throw awsIndeterminate(undefined, diagnostics);
@@ -172,7 +179,8 @@ export function awsStackOperation(
       return await send();
     } catch (error) {
       if (rollingBack === undefined || !(error instanceof EveCliError) || error.code !== "DEPLOY_INDETERMINATE") throw error;
-      throw awsIndeterminate(error.message, [...error.diagnostics, ...rollingBack]);
+      throw new EveCliError({ code: error.code, source: "aws", message: error.message, remediation: error.remediation,
+        diagnostics: [...error.diagnostics, ...rollingBack] });
     }
   };
   // CloudFormation rolled the request back, by its own events for this request's token. A first create is deleted under
@@ -265,6 +273,11 @@ export async function deployAwsTransaction(
       candidate: { sourceDigest: summary.sourceDigest, outputDigest: summary.outputDigest, imageId: ready.archive.configDigest },
       databaseFingerprint: configuration.databaseFingerprint, secretVersion, secretKeys: configuration.secretKeys,
     };
+    // Every path to a first CreateStack passes here, a reconciled-empty target and a refused create proved not landed too,
+    // before the intent is opened, so a refusal leaves no intent that would pin the refused subnets. Reconciliation above may
+    // already have sent the owned recovery DeleteStack of a rolled-back first create; that delete is accepted before this
+    // refusal, which only keeps a new create from being sent.
+    if (active === undefined) requireAwsAlbCapacity(await readAwsSubnetCapacity(input.config, api.read));
     const journal = await openAwsJournal(layout, intent, "start");
     const operation = awsStackOperation(remote, input, journal, intent, inspected.history.current?.pointer);
     const jobs = new Map<string, string>();
@@ -397,11 +410,19 @@ export async function deployAwsTransaction(
       const eni = await proveAwsServingEni(input, api.read, task, securityGroup, current.targets);
       return eni === undefined ? undefined : { current, task, eniId: eni.eniId };
     };
+    // A candidate that never proved healthy is never left serving un-promoted: it is quiesced before the command answers.
+    const servingFailed = async (): Promise<never> => {
+      await operation.change(renderAwsStackPhase(input, { phase: "quiesce", nonce }), native, candidateResolver, async () => {
+        const current = await operation.refresh(native, candidateResolver);
+        return current.tasks.filter((task) => task.status !== "STOPPED").map((task) => task.arn);
+      }, true);
+      throw awsServingFailed();
+    };
     const proved = await beforeDeadline(clock, SERVING_DEADLINE, async () => {
       const found = await servingProof();
       return found !== undefined && await serving.healthy(found.current.albDnsName, input.config.hostname) ? found : undefined;
     });
-    if (proved === undefined) throw awsServingFailed();
+    if (proved === undefined) return servingFailed();
     const dns = await awsPublicDns(serving, input.config, proved.current.albDnsName);
     await ready.revalidate();
     await runtimeConfig.revalidate();
@@ -409,7 +430,7 @@ export async function deployAwsTransaction(
     const verified = await servingProof([proved.task.arn]);
     if (verified === undefined || verified.task.arn !== proved.task.arn || verified.eniId !== proved.eniId ||
         verified.current.albDnsName !== proved.current.albDnsName ||
-        !await serving.healthy(proved.current.albDnsName, input.config.hostname)) throw awsServingFailed();
+        !await serving.healthy(proved.current.albDnsName, input.config.hostname)) return servingFailed();
     await readAwsImages(api.read, verified.current.repository, known, removed);
     // Earlier rolled-back first creates keep their storage until a read shows it gone; the result lists what is still there.
     // The history predates this command's own generation, so the serving stack's id is added by hand.

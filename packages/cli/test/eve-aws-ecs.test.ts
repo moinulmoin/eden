@@ -135,7 +135,7 @@ function candidate() {
     return {
       taskDefinitionArn: `${scope}task-definition/${family}:${revision}`, family, revision, status: "ACTIVE",
       requiresCompatibilities: ["FARGATE"], networkMode: "awsvpc", runtimePlatform: { cpuArchitecture: "X86_64", operatingSystemFamily: "LINUX" },
-      cpu: "256", memory: "512", executionRoleArn: outputs.ExecutionRoleArn, registeredAt: creationTime,
+      cpu: "256", memory: serving ? "1024" : "512", executionRoleArn: outputs.ExecutionRoleArn, registeredAt: creationTime,
       containerDefinitions: [container], placementConstraints: [], compatibilities: ["EC2", "FARGATE"], registeredBy: "AWS CloudFormation",
       requiresAttributes: [{ name: "ecs.capability.execution-role-awslogs" }, { name: "com.amazonaws.ecs.capability.task-eni" }],
       ...(serving ? {

@@ -95,14 +95,9 @@ export interface AwsHarnessTags {
 
 export interface AwsHarnessOptions {
   readonly harnessTags?: AwsHarnessTags;
-  readonly harnessMemoryMiB?: 512 | 1024;
 }
 
-export function validateAwsHarnessOptions({ harnessTags, harnessMemoryMiB }: AwsHarnessOptions): void {
-  if (harnessMemoryMiB !== undefined &&
-      (harnessTags === undefined || (harnessMemoryMiB !== 512 && harnessMemoryMiB !== 1024))) {
-    throw awsFailure("EVE_AWS_CONFIG_INVALID", "The internal AWS harness memory override requires valid harness tags and 512 or 1024 MiB.");
-  }
+export function validateAwsHarnessOptions({ harnessTags }: AwsHarnessOptions): void {
   if (harnessTags === undefined) return;
   if (harnessTags === null || typeof harnessTags !== "object" || typeof harnessTags.runId !== "string" ||
       typeof harnessTags.expiresAt !== "string") {

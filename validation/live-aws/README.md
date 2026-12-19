@@ -117,10 +117,11 @@ steps use on what will exist: the retained log group's tags and events, the
 fixture database, the target group's health, the serving definition, the
 fixture secret value and the registry login.
 
-The trial starts at 512 MiB and repeats at 1 GiB if the smaller trial can't
-prove the capacity gates. For each size, require two starts within 300 seconds
-after image pull, a concurrent Eve plus EFS supervisor sampled peak of at most
-80%, and no OOM or unplanned exits. Sampling is every second from Eve's
+The trial runs at Eden's serving size, 0.25 vCPU with 1 GiB. It requires two
+starts within 300 seconds after image pull, a concurrent Eve plus EFS
+supervisor sampled peak of at most 80%, and no OOM or unplanned exits. Run 12
+measured 82% and 85% at 512 MiB and 35% at 1 GiB, so the harness no longer
+deploys 512 MiB. Sampling is every second from Eve's
 fixture instrumentation, not before the wrapper starts Eve. Absent or
 discontinuous samples don't prove headroom. The runner makes no general
 capacity claim.
@@ -187,7 +188,37 @@ failed step and each failed cleanup keeps the redacted cause of its error in
 the harness evidence folder's `step-causes.log` (`CLEANUP <name>` for a
 cleanup). A provider stack Eden proved destroyed is never listed in
 `cleanup.remaining`; what stays listed is what still exists, such as a
-retained file system or log group. The final
+retained file system or log group. After an ambiguous deploy the runner
+does not call destroy, and Eden's service can still run. Its task
+interfaces carry the fixture's client security group, so CloudFormation
+cannot delete the fixture stack while that service runs (run 12 answered
+`DELETE_FAILED`). In that case cleanup first deletes this run's Eden stack
+by its exact id, once its manager and run tags prove it. Every check that
+the stack can be deleted (settled, known members, storage attachments,
+unchanged identity) passes with its service still running, and the
+repository's own run tag is read, before anything is deleted. The load
+balancer may hold only the service's own tasks: each registered IP and port
+must be the private address of one of the service's tasks at the port the
+service registers; any other registration refuses with
+`ALB_TARGET_FOREIGN`. CloudFormation does not empty a repository, so the
+first DeleteStack ends `DELETE_FAILED` on it. Only when the repository is
+the sole member left, the service and task definitions that pull its images
+already deleted, are the images deleted by digest and the stack deleted
+again. Any other `DELETE_FAILED` keeps the images and refuses with
+`STACK_DELETE_FAILED`. Then the file system and log group the delete
+retained go, the log group's events exported first. Its ECR and
+CloudFormation writes use the deploy identity. The removed members are
+listed in `providerStackRemoved`; the provider stays listed in
+`cleanup.remaining` because Eden never proved it gone, and its INACTIVE task
+definitions stay for the operator. Only then is the fixture stack deleted.
+If more than one other stack carries the run's tags, the repository does not
+carry them, the load balancer holds a foreign registration, the delete fails
+on anything but the repository, or ECR does not confirm an image deleted,
+the `provider-stack` cleanup fails with nothing deleted past that point, and
+`step-causes.log` names the refusal (`RUN_STACK_AMBIGUOUS`,
+`REPOSITORY_UNPROVEN`, `ALB_TARGET_FOREIGN`, `STACK_DELETE_FAILED` or
+`IMAGE_DELETE_UNVERIFIED`); reconcile the exact stack and repository by hand.
+The final
 sweep reports current-run leftovers without deleting them, even when they
 have expired. Use the records for manual reconciliation, not blind retries.
 The runner reports when it cannot preserve safe receipts. An interrupted last

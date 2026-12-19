@@ -107,6 +107,35 @@ test("re-proves native absence on repeated destroy without writing", async () =>
   expect(aws.writes).toHaveLength(before);
 });
 
+test("names the birth its retained list covers; a later birth's destroy does not list an earlier destroyed birth again", async () => {
+  const txn = await transaction();
+  const retainedOf = (result: unknown) => (result as { retained: { id: string }[] }).retained.map(({ id }) => id);
+  const birthOf = (result: unknown) => {
+    const warning = (result as { warnings: { id: string; message: string }[] }).warnings.find(({ id }) => id === "EVE_AWS_DATA_RETAINED");
+    return /The retained list covers birth (\S+) and every rolled-back first create a fresh read still finds; storage an earlier destroy listed for an earlier birth is not listed again\./u
+      .exec(warning?.message ?? "")?.[1];
+  };
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const first = await txn.invoke("destroy");
+  expect(first.result, first.serialized).toMatchObject({ ok: true, status: "destroyed" });
+  const [a] = txn.aws.births;
+  expect(retainedOf(first.result)).toEqual(expect.arrayContaining([a!.fileSystemId, a!.logGroupName]));
+  const firstBirth = birthOf(first.result);
+  expect(firstBirth).toBeDefined();
+
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const second = await txn.invoke("destroy");
+  expect(second.result, second.serialized).toMatchObject({ ok: true, status: "destroyed" });
+  const b = txn.aws.births.at(-1)!;
+  expect(retainedOf(second.result)).toEqual(expect.arrayContaining([b.fileSystemId, b.logGroupName]));
+  expect(retainedOf(second.result)).not.toContain(a!.fileSystemId);
+  expect(birthOf(second.result)).toBeDefined();
+  expect(birthOf(second.result)).not.toBe(firstBirth);
+  const rerun = await txn.invoke("destroy");
+  expect(rerun.result, rerun.serialized).toMatchObject({ ok: true, status: "absent" });
+  expect(birthOf(rerun.result)).toBe(birthOf(second.result));
+});
+
 test("preserves a pinned role mismatch after DeleteStack without clearing CURRENT", async () => {
   const txn = await transaction();
   const { aws } = txn;

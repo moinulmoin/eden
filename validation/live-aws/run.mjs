@@ -21,7 +21,7 @@ import {
   withSecondary,
 } from "./native.mjs";
 import * as probes from "./probes.mjs";
-import { deleteOrphan, sweep } from "./sweep.mjs";
+import { deleteOrphan, deleteRunStack, sweep } from "./sweep.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const internal = join(root, "packages", "cli", "dist", "eve-aws-cli.js");
@@ -29,6 +29,8 @@ const invocation = promisify(execFile);
 const environment = "preview";
 const awsRecords = join(".eden", "eve-deploy", "providers", "aws");
 const blockedNodeEnv = new Set(["NODE_TLS_REJECT_UNAUTHORIZED", "NODE_OPTIONS"]);
+// Eden's serving task size; the trial measures it, it does not choose it.
+const SERVING_MEMORY_MIB = 1024;
 const { measure, scanLogs } = probes;
 const instructions = {
   CONFIG: "Pass --live and --config with the approved sandbox profiles, VPC, subnets and certificate.",
@@ -298,10 +300,10 @@ export async function runHarness(scope, {
     }
   }
 
-  async function eden(command, config, envFile, memoryMiB) {
+  async function eden(command, config, envFile) {
     const args = [command, "--target", "aws", "--aws-config", config, "--project", project,
       "--env", environment, "--name", name, "--json", ...(envFile ? ["--env-file", envFile] : [])];
-    const options = { harnessTags: { runId, expiresAt }, ...(memoryMiB ? { harnessMemoryMiB: memoryMiB } : {}) };
+    const options = { harnessTags: { runId, expiresAt } };
     assertNoSecrets(JSON.stringify([args, options]), needles, "Eden argv");
     const alreadyTouched = providerTouched;
     if (command === "deploy") providerTouched = providerAmbiguous = true;
@@ -347,8 +349,8 @@ export async function runHarness(scope, {
     revision = next;
   }
 
-  async function deploy(memoryMiB) {
-    const result = await eden("deploy", cfg, runtime.env, memoryMiB);
+  async function deploy() {
+    const result = await eden("deploy", cfg, runtime.env);
     if (!result.ok && (providerFailure === "EVE_HEALTH_FAILED" || providerFailure === "EVE_DEPLOYMENT_FAILED" &&
       result.error?.diagnostics?.some(({ code }) => code === "EVE_HEALTH_FAILED"))) providerFailure = "EVE_HEALTH_FAILED";
     assert(result.ok);
@@ -423,10 +425,11 @@ export async function runHarness(scope, {
     await scanLogs(aws, context.log, needles);
   }
 
-  async function trial(memoryMiB) {
+  // One trial at Eden's serving size: two starts, each measured against the memory and boot gates.
+  async function trial() {
     const started = Date.now();
-    if (contexts.length) await setRevision("eden-aws-live-resized");
-    const first = await step("DEPLOY", () => deploy(memoryMiB));
+    const memoryMiB = SERVING_MEMORY_MIB;
+    const first = await step("DEPLOY", () => deploy());
     const ready1 = await step("HEALTH", () => app.health(first.d, needles));
     await step("SECRETS", () => secrets(first, memoryMiB));
     const session = await step("SESSION", () => app.admit(first.d, auth, needles));
@@ -444,8 +447,8 @@ export async function runHarness(scope, {
     const trial = { memoryMiB, stream, starts: [m1], ok: false };
     summary.trials.push(trial);
     const second = await step("UPDATE", async () => {
-      await setRevision("eden-aws-live-replacement-" + memoryMiB);
-      return deploy(memoryMiB);
+      await setRevision("eden-aws-live-replacement");
+      return deploy();
     });
     const ready2 = await step("HEALTH", () => app.health(second.d, needles));
     await step("SECRETS", () => secrets(second, memoryMiB));
@@ -571,18 +574,9 @@ export async function runHarness(scope, {
       assert(inventory.ok);
       assert.deepEqual(inventory.runResources.map(({ id }) => id).sort(), before);
     });
-    let selected;
-    try { selected = await trial(512); } catch (error) {
-      if (summary.error?.providerCode !== "EVE_HEALTH_FAILED") throw error;
-      // A trial that already recorded its measurement keeps one record; a failure before it gets its own.
-      const recorded = summary.trials.findLast((entry) => entry.memoryMiB === 512 && entry.starts.length > 0);
-      if (recorded) Object.assign(recorded, { ok: false, providerCode: "EVE_HEALTH_FAILED" });
-      else summary.trials.push({ memoryMiB: 512, ok: false, starts: [], providerCode: "EVE_HEALTH_FAILED" });
-      delete summary.error;
-    }
-    if (!selected?.ok) selected = await trial(1024);
+    const selected = await trial();
     await step("MEMORY", () => assert(selected.ok));
-    summary.memoryMiB = summary.trials.at(-1).memoryMiB;
+    summary.memoryMiB = SERVING_MEMORY_MIB;
     await step("RESTART", async () => {
       const existing = new Set((await rememberTasks(selected.current)).map(({ taskArn }) => taskArn));
       const window = await restartWindow(aws, scope, selected.current);
@@ -651,9 +645,18 @@ export async function runHarness(scope, {
         }
       }
     }
+    // An ambiguous provider's service can still run with the fixture's client security group on its task interfaces, so the
+    // fixture stack's delete would fail; this run's Eden stack goes first, by its proved tags.
+    const runStackGone = !(providerTouched && providerAmbiguous && tracks.stack?.id) || await cleanup("provider-stack", async () => {
+      const removed = await deleteRunStack(aws, deployAws, scope, { runId, except: tracks.stack.id, ...evidenceOptions() });
+      summary.providerStackRemoved = removed;
+      const left = remaining.filter((item) => item.kind === "provider" || !removed.some(({ id }) => id === item.id));
+      remaining.splice(0, remaining.length, ...left);
+    });
     if (tracks.stack) {
       const receipt = tracks.stack;
-      if (!await cleanup("fixture-stack", () => removeDatabase(aws, scope, receipt))) {
+      // A refused Eden-stack cleanup leaves its service holding the fixture's network, so the fixture stack stays too.
+      if (!runStackGone || !await cleanup("fixture-stack", () => removeDatabase(aws, scope, receipt))) {
         remaining.push({ kind: "stack", id: receipt.id ?? receipt.name });
       }
     }

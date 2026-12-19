@@ -40,6 +40,8 @@ export function awsRetained(config: AwsConfig, resources: readonly AwsNativeIden
 
 export interface AwsDestroyProof {
   readonly status: "destroyed" | "absent";
+  /** The birth whose storage the list covers, with every rolled-back first create; an earlier destroyed birth's is not listed again. */
+  readonly birth: string;
   readonly retained: readonly AwsRetainedItem[];
   /** Resources holding a rolled-back attempt's name or instance tag that are not proved to be this target's. */
   readonly foreign: readonly AwsNativeIdentity[];
@@ -63,8 +65,8 @@ export async function destroyAwsTransaction(
     const reads = await readAwsRolledBackRetained(api.read, input, history.rolledBackCreates,
       new Set([...awsKnownStackIds(history), ...(recovered.active === undefined ? [] : [recovered.active.native.stack.id])]));
     // Every first create after the latest generation that CloudFormation refused, or rolled back and Eden deleted under the
-    // ownership proof, is proved too. A refused create whose retry under the same pinned instance rolled back is covered by
-    // that retry for the log group name and the file system only; its other names are read as before.
+    // ownership proof, is proved too. A rolled-back create, and a refused create whose retry under the same pinned instance
+    // rolled back, hold the log group name and the file system the rollback retained; every other name is read.
     const refused = history.refusedFoundations.filter(({ intent }) =>
       awsCanonical({ scope: intent.scope, network: intent.network }) === awsCanonical(recovered.pins));
     if (tip === undefined && refused.length === 0) {
@@ -73,7 +75,7 @@ export async function destroyAwsTransaction(
     const rolledBackInstances = new Set(history.refusedFoundations
       .filter(({ notLanded }) => notLanded.fields.rolledBackCreate === true).map(({ intent }) => intent.instance));
     const notLanded = refused.filter(({ notLanded }) => notLanded.fields.rolledBackCreate !== true);
-    for (const attempt of notLanded) {
+    for (const attempt of refused) {
       await proveAwsRefusedFoundation(api.read, input, attempt.intent, attempt.notLanded, undefined,
         rolledBackInstances.has(attempt.intent.instance) ? attempt.intent.instance : undefined);
     }
@@ -81,7 +83,7 @@ export async function destroyAwsTransaction(
     const refusedFingerprint = refusedDeploy?.operation === "deploy" ? refusedDeploy.databaseFingerprint : undefined;
     if (tip === undefined) {
       if (await readAwsStack(api.read, config, selector, awsStackName(selector)) !== undefined) ownership("The AWS stack name is in use.");
-      emit({ status: "absent", retained: awsRetained(config, reads.retained, refusedFingerprint), foreign: reads.foreign });
+      emit({ status: "absent", birth: input.identity.instance, retained: awsRetained(config, reads.retained, refusedFingerprint), foreign: reads.foreign });
       return;
     }
     if (tip?.tombstone !== undefined) {
@@ -92,7 +94,7 @@ export async function destroyAwsTransaction(
       if (!await proveAwsDeleted(api.read, input, intent, request.requestToken, tombstone)) {
         ownership("The AWS tombstone does not have fresh exact deletion and native absence evidence.");
       }
-      emit({ status: "absent", retained: awsRetained(config, [...tombstone.retained, ...reads.retained],
+      emit({ status: "absent", birth: intent.instance, retained: awsRetained(config, [...tombstone.retained, ...reads.retained],
         deployed?.operation === "deploy" ? deployed.databaseFingerprint : undefined), foreign: reads.foreign });
       return;
     }
@@ -165,7 +167,7 @@ export async function destroyAwsTransaction(
       },
     });
     await journal.tombstone(tombstone, inspected.history.current?.pointer);
-    emit({ status: "destroyed", retained: awsRetained(config, [...tombstone.retained, ...reads.retained], deployed.databaseFingerprint),
+    emit({ status: "destroyed", birth: intent.instance, retained: awsRetained(config, [...tombstone.retained, ...reads.retained], deployed.databaseFingerprint),
       foreign: reads.foreign });
   });
 }

@@ -708,14 +708,46 @@ CloudFormation retries the security group deletion until the interface is
 gone. If it outlasts the delete observation deadline, destroy reports
 `DEPLOY_INDETERMINATE` and the next run reconciles exact absence. A read
 that fails on a transport error or throttling is retried twice, never once
-the observation deadline has passed; a write is never retried. Activation
+the observation deadline has passed. A write is never retried, with one
+exception: a stack update that gets no AWS answer. Eden then reads the
+stack and its events in the same command. Any event carrying the request's
+token, a child resource's included, means the update landed, and Eden
+observes it as usual. A stack still settled on its previous committed
+state, under the same nonce and desired count, with no event under the
+token, allows exactly one resend under the same token, which
+[UpdateStack](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStack.html)
+deduplicates. The full original guard (native refresh, stack policy,
+images and certificate) runs again first and must find the state the
+request recorded, or nothing is sent and the command ends
+`DEPLOY_INDETERMINATE`, naming the guard's refusal and saying the first
+write may still land. If the resend also gets no answer, or AWS refuses it,
+the command ends `DEPLOY_INDETERMINATE` with one `AWS-WRITE-FAILED`
+diagnostic per attempt, naming the action and the failure's kind from a
+fixed list (for example `TimeoutError`) or the service code and HTTP status,
+never the error text; a refused resend does not show whether the first
+send lands. Any other failure after a write that got no AWS answer, before
+reads prove its outcome (a credential failure on the resend, a refused
+scope check, a failing read), also ends the command `DEPLOY_INDETERMINATE`:
+the message says the write may still land and names the later failure's
+code, and the first send's diagnostic is kept. The journal keeps the first
+send's kind with the resend's answer, or the resend's acknowledgement.
+Missing events and quiet
+time are never proof that a write did not land: the next command reads
+again and stays indeterminate until a read proves the outcome. A first
+create is never resent: there is no stack to read. Activation
 still needs a successful deployment, so a failed one is never promoted. Once
 the activation's stack update returns, Eden gives the new task up to 300
 seconds to be the sole healthy backend behind the load balancer and to pass
 TLS health through it; a slower start fails as `EVE_HEALTH_FAILED`, whose
-remediation names the task, target health and endpoint to inspect. Live runs
+remediation names the task, target health and endpoint to inspect. Before
+that answer Eden quiesces the candidate to desired 0 and proves its task
+network drained, so a revision that was never promoted does not keep
+serving or billing. Live runs
 measured 150 to 227 seconds from the image pull's end to the first admitted
-request at 512 MiB and 1 GiB alike. If an outcome is unknown, Eden
+request at 512 MiB and 1 GiB alike. The serving task runs on 0.25 vCPU with
+1 GiB of memory; at 512 MiB a live run measured 82% and 85% of the limit
+(Eve plus the Fargate EFS supervisor), at 1 GiB 35%. The connectivity and
+migration jobs run on 0.25 vCPU with 512 MiB. If an outcome is unknown, Eden
 keeps the journal and stops; preflight reports the
 interruption instead of taking the lock. If a read finishes after the
 observation deadline, Eden leaves that request pending for the next
@@ -731,6 +763,23 @@ stack inventory recorded its physical id, or CloudFormation's stack-id tag
 and Eden's identity tags on it name the attempt. A resource that merely
 holds the name or carries the instance tag is reported as
 `EVE_AWS_FOREIGN_OCCUPANT`, never listed as retained and never deleted.
+
+Destroy's retained list covers one birth: the one it destroys (or, on a
+rerun, the one it destroyed), plus every rolled-back first create a fresh
+read still finds. Storage an earlier destroy listed for an earlier birth is
+not listed again. The `EVE_AWS_DATA_RETAINED` warning names the covered
+birth by its pinned instance ID.
+
+The first CreateStack of a birth is preceded by a fresh `DescribeSubnets`
+read: each configured subnet must be a /27 or larger with at least 8 free
+IPv4 addresses, as AWS asks for a load balancer, or Eden answers
+`EVE_AWS_NETWORK_INVALID`. The check runs on every path to that create,
+including a target reconciled to empty and a refused create proved not
+landed, before the deploy's intent is opened, so a refusal leaves nothing
+that pins the refused subnets: choose other subnets and run preflight and
+deploy again. The refusal sends no CreateStack. One write can come before
+it: when the target held a rolled-back first create, reconciliation first
+sends its owned recovery DeleteStack.
 
 Eden sends each stack phase as an inline CloudFormation template and
 refuses one over CloudFormation's 51,200-byte limit before any write. The

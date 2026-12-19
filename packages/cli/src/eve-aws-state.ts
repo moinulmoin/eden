@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { link, mkdir, lstat, readdir, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 
-import { AWS_ERROR_CODE, type AwsWriteResponse, isAwsStackRefusal } from "./eve-aws-api.js";
+import { AWS_ERROR_CODE, type AwsWriteResponse, isAwsFailureShown, isAwsStackRefusal } from "./eve-aws-api.js";
 import { awsPartition, isAwsHostname, parseAwsConfig, type AwsConfig } from "./eve-aws-config.js";
 import {
   AWS_DIGEST, AWS_GENERATION_ID, AWS_PROJECT_ID, AWS_ROLE_ID, AWS_UUID, assertAwsSelector, awsFailure, awsIdentityTags,
@@ -435,15 +435,25 @@ function requestIdentity(intent: AwsIntent, request: AwsPhaseReceipt) {
   };
 }
 
-function responseEvidence(intent: AwsIntent, request: AwsPhaseReceipt, response: AwsWriteResponse) {
+function responseShape(response: AwsWriteResponse, resend: boolean): Record<string, unknown> {
   const { kind } = response;
-  const exact = requestIdentity(intent, request);
-  if (kind === "acknowledged" || kind === "unknown") return { ...exact, response: { kind } };
+  if (kind === "acknowledged" && !resend) return { kind };
+  if (kind === "unknown") {
+    if (response.failure !== undefined && !isAwsFailureShown(response.failure)) unproven("The AWS response does not have an exact safe outcome.");
+    // Only a first send with no AWS answer can carry the answer to its one same-token resend.
+    if (response.resend !== undefined && resend) unproven("The AWS response does not have an exact safe outcome.");
+    return { kind, ...(response.failure === undefined ? {} : { failure: response.failure }),
+      ...(response.resend === undefined ? {} : { resend: responseShape(response.resend, true) }) };
+  }
   if (kind !== "service-error" || !matches(response.code, AWS_ERROR_CODE) || !Number.isInteger(response.httpStatus) ||
       response.httpStatus < 400 || response.httpStatus > 599 || (response.fault !== "client" && response.fault !== "server") ||
       (response.retryable !== undefined && response.retryable !== true)) unproven("The AWS response does not have an exact safe outcome.");
-  return { ...exact, response: { kind, code: response.code, httpStatus: response.httpStatus, fault: response.fault,
-    ...(response.retryable === undefined ? {} : { retryable: true }) } };
+  return { kind, code: response.code, httpStatus: response.httpStatus, fault: response.fault,
+    ...(response.retryable === undefined ? {} : { retryable: true }) };
+}
+
+function responseEvidence(intent: AwsIntent, request: AwsPhaseReceipt, response: AwsWriteResponse) {
+  return { ...requestIdentity(intent, request), response: responseShape(response, false) };
 }
 
 function promotionEvidence(intent: AwsIntent, promotion: AwsPromotion): AwsPromotion {
@@ -503,6 +513,7 @@ function followsAwsReceipt(intent: AwsIntent, previous: AwsPhaseReceipt | undefi
     case "candidate": return next.phase === "connectivity";
     case "connectivity": return previous.fields.exitCode === 0 && next.phase === "migration";
     case "migration": return previous.fields.exitCode === 0 && next.phase === "activate";
+    case "activate": return next.phase === "quiesce" && next.fields.desiredCount === 0;
     default: return false;
   }
 }

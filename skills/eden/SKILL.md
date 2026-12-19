@@ -451,6 +451,17 @@ the agent sleeps takes about 10–15 seconds.
   `AWS-STACK-STATUS`, the rollback failed, was still running, or its events
   do not carry the request's token (`AWS-STACK-EVENT` lists what was seen);
   run the same command again and keep the journal.
+- An AWS `DEPLOY_INDETERMINATE` with `AWS-WRITE-FAILED` means an AWS write
+  got no AWS answer; the diagnostic names the action and the failure's kind.
+  Eden resends only an `UpdateStack`, at most once under the same token. If
+  the message names a later failure's code (a refused guard, credentials, a
+  failing read), fix that as its remediation says; the write may still land.
+  Keep the journal and run the same command again; it reads the write's own
+  result (a stack's events, a job's task), never assumes it did not land.
+  For other actions, follow that action's row in docs/troubleshooting.md.
+- An AWS `EVE_HEALTH_FAILED` quiesces the candidate to desired 0 before it
+  answers; `CURRENT` keeps the previous release. Inspect the named task and
+  target health, then deploy again or destroy.
 - Internal AWS destroy keeps proved `destroyed` or `absent` status when
   local cleanup fails. It still reports `ok: false`, exit 1 and
   `CLEANUP_UNVERIFIED`. Recover the exact local artifact or operation lock;

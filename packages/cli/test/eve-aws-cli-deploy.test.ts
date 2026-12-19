@@ -37,6 +37,18 @@ test("creates an exact AWS deployment without replaying lost writes", async () =
     [action, aws.control.lose.has(phase) ? "unknown" : "acknowledged"]));
 });
 
+test("a rollback proved before the create's deadline still answers EVE_AWS_CREATE_ROLLED_BACK when its delete ends after it", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  txn.aws.control.mutation = async (_phase, action) => {
+    if (action === "DeleteStack") await txn.aws.clock.sleep(15 * 60_000);
+  };
+  const first = await txn.invoke("deploy");
+  expect(first.result, first.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  expect(first.result.error!.diagnostics.map(({ code }) => code)).toEqual(["AWS-STACK-ROLLED-BACK", "AWS-RETAINED", "AWS-RETAINED"]);
+  expect(phases(txn)).toEqual(["create", "DeleteStack"]);
+});
+
 test("a first create CloudFormation rolls back is deleted under the ownership proof and deploys fresh next", async () => {
   const txn = await transaction();
   txn.aws.control.rollback = "create";
@@ -680,7 +692,8 @@ test.each(["wrong-token", "foreign-nonce"] as const)("does not accept %s as the 
   };
   const result = await txn.invoke("deploy");
   expect(result.code).toBe(1);
-  expect(result.result).toMatchObject({ ok: false, error: { code: mode === "wrong-token" ? "DEPLOY_INDETERMINATE" : "EVE_DEPLOY_BUSY" } });
+  expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE", ...(mode === "wrong-token" ? {} : {
+    message: expect.stringContaining("CreateStack got no AWS answer and may still land; the reads did not prove its outcome: EVE_DEPLOY_BUSY:") }) } });
   expect(phases(txn)).toEqual(["create"]);
   expect(await readlink(txn.current).catch(() => null)).toBeNull();
 });
@@ -706,6 +719,155 @@ test.each(["PutSecretValue", "migration"] as const)("does not replay %s when its
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
 });
 
+const quiesceTokens = (txn: Awaited<ReturnType<typeof transaction>>) =>
+  txn.aws.writes.filter(({ phase }) => phase === "quiesce").map(({ request }) => request.ClientRequestToken);
+
+test("resends once, under the same token and the full guard, a stack update that got no AWS answer on a settled stack with no event under its token", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  let sent = 0;
+  const readsAt: number[] = [];
+  txn.aws.control.mutation = async (phase) => {
+    if (phase !== "quiesce") return;
+    readsAt.push(txn.aws.reads.length);
+    if (sent++ === 0) txn.aws.control.drop.add("quiesce");
+    else txn.aws.control.drop.delete("quiesce");
+  };
+  const second = await txn.invoke("deploy");
+  expect(second.result, second.serialized).toMatchObject({ ok: true });
+  const [token, resent] = quiesceTokens(txn);
+  expect(quiesceTokens(txn)).toHaveLength(2);
+  expect(resent).toBe(token);
+  const guardedBetween = txn.aws.reads.slice(readsAt[0], readsAt[1]).map(({ action }) => action);
+  expect(guardedBetween).toEqual(expect.arrayContaining(["DescribeStackEvents", "GetStackPolicy", "GetTemplate", "DescribeServices", "DescribeCertificate"]));
+  // The resend's acknowledgement is the recorded response.
+  const responses = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-quiesce-response.json")))
+    .map((text) => (JSON.parse(text) as { response: unknown }).response);
+  expect(responses).toEqual([{ kind: "acknowledged" }]);
+});
+
+test("ends DEPLOY_INDETERMINATE when the update and its one resend get no AWS answer, and the next command does not infer it never landed", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const serving = await readlink(txn.current);
+  txn.aws.control.drop.add("quiesce");
+  const failed = await txn.invoke("deploy");
+  expect(failed.code).toBe(1);
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringContaining("UpdateStack got no AWS answer when sent, nor when resent once under the same ClientRequestToken"),
+    diagnostics: [{ code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" },
+      { code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" }] } });
+  expect(failed.serialized).not.toContain("mock private AWS diagnostic");
+  expect(quiesceTokens(txn)).toHaveLength(2);
+  expect(new Set(quiesceTokens(txn)).size).toBe(1);
+  expect(txn.aws.desired).toBe(1);
+  expect(await readlink(txn.current)).toBe(serving);
+  const responses = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-quiesce-response.json")))
+    .map((text) => (JSON.parse(text) as { response: unknown }).response);
+  expect(responses).toEqual([{ kind: "unknown", failure: "TimeoutError", resend: { kind: "unknown", failure: "TimeoutError" } }]);
+  expect(await txn.evidenceFiles("terminal")).not.toContainEqual(expect.stringContaining("not-landed"));
+
+  txn.aws.control.drop.clear();
+  const writes = txn.aws.writes.length;
+  const next = await txn.invoke("deploy");
+  expect(next.result, next.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(txn.aws.writes).toHaveLength(writes);
+  expect(await readlink(txn.current)).toBe(serving);
+});
+
+test("an event under the token from a child resource alone proves a stack update with no AWS answer landed; it is observed, never resent", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const priorNonce = txn.aws.nonce;
+  txn.aws.control.lose.add("quiesce");
+  // The first reads after the lost reply see the stack still on its committed state and only a child resource's event
+  // under the request's token.
+  let window: "stack" | "events" | "closed" = "stack";
+  txn.aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (window === "closed" || phases(txn).at(-1) !== "quiesce") return reply;
+    const token = txn.aws.writes.at(-1)!.request.ClientRequestToken;
+    if (action === "DescribeStacks") {
+      if (window === "events") {
+        window = "closed";
+        return reply;
+      }
+      window = "events";
+      const [stack] = reply.Stacks as AwsData[];
+      return { Stacks: [{ ...stack, Parameters: [{ ParameterKey: "OperationNonce", ParameterValue: priorNonce },
+        { ParameterKey: "DesiredCount", ParameterValue: "1" }] }] };
+    }
+    if (action === "DescribeStackEvents") {
+      const events = (reply.StackEvents as AwsData[]).filter((event) => event.ClientRequestToken !== token);
+      return { ...reply, StackEvents: [{ StackId: txn.aws.stackId, ClientRequestToken: token, LogicalResourceId: "Service",
+        ResourceType: "AWS::ECS::Service", ResourceStatus: "UPDATE_IN_PROGRESS", PhysicalResourceId: "service" }, ...events] };
+    }
+    return reply;
+  };
+  const second = await txn.invoke("deploy");
+  expect(second.result, second.serialized).toMatchObject({ ok: true });
+  expect(window).toBe("closed");
+  expect(quiesceTokens(txn)).toHaveLength(1);
+});
+
+test("sends nothing more, and says the first write may still land, when the full guard refuses after a stack update got no AWS answer", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  txn.aws.control.drop.add("quiesce");
+  txn.aws.control.readback = async (action, _request, original) =>
+    action === "GetStackPolicy" && phases(txn).at(-1) === "quiesce" ? { StackPolicyBody: "{}" } : original();
+  const failed = await txn.invoke("deploy");
+  expect(failed.code).toBe(1);
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringMatching(/^UpdateStack got no AWS answer and may still land; it was not resent because its guard refused: EVE_AWS_DRIFT: /u),
+    remediation: expect.stringMatching(/the unanswered UpdateStack may still land\. For EVE_AWS_DRIFT: .+ Then run the same command again/u),
+    diagnostics: [{ code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" }] } });
+  expect(quiesceTokens(txn)).toHaveLength(1);
+  expect(txn.aws.desired).toBe(1);
+  const responses = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-quiesce-response.json")))
+    .map((text) => (JSON.parse(text) as { response: unknown }).response);
+  expect(responses).toEqual([{ kind: "unknown", failure: "TimeoutError" }]);
+});
+
+test("stays DEPLOY_INDETERMINATE without a resend when reads cannot settle a stack update with no AWS answer", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  txn.aws.control.drop.add("quiesce");
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action === "DescribeStackEvents" && phases(txn).at(-1) === "quiesce") {
+      throw new AwsRequestFailure({ name: "TimeoutError", message: "private interrupted reply" });
+    }
+    return original();
+  };
+  const failed = await txn.invoke("deploy");
+  expect(failed.code).toBe(1);
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    diagnostics: [{ code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" }] } });
+  expect(quiesceTokens(txn)).toHaveLength(1);
+  expect(txn.aws.desired).toBe(1);
+});
+
+test("a stack read that fails after a stack update got no AWS answer still answers that the update may land", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  txn.aws.control.drop.add("quiesce");
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action === "DescribeStacks" && phases(txn).at(-1) === "quiesce") {
+      throw new AwsRequestFailure({ name: "TimeoutError", message: "private interrupted reply" });
+    }
+    return original();
+  };
+  const failed = await txn.invoke("deploy");
+  expect(failed.code).toBe(1);
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringMatching(/^UpdateStack got no AWS answer and may still land; the reads did not prove its outcome: an AWS read failed \(DescribeStacks: TimeoutError\)/u),
+    remediation: expect.stringContaining("the unanswered UpdateStack may still land"),
+    diagnostics: [{ code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" },
+      { code: "AWS-READ-FAILED", source: "aws", message: "DescribeStacks: TimeoutError" }] } });
+  expect(failed.serialized).not.toContain("private interrupted reply");
+  expect(quiesceTokens(txn)).toHaveLength(1);
+});
+
 test.each(["arn", "image", "startedBy"] as const)("refuses a lost job when the exact %s cannot be proved", async (mode) => {
   const txn = await transaction();
   txn.aws.control.lose.add("connectivity");
@@ -719,8 +881,8 @@ test.each(["arn", "image", "startedBy"] as const)("refuses a lost job when the e
     }) };
   };
   const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: false,
-    error: { code: mode === "startedBy" ? "DEPLOY_INDETERMINATE" : "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE", ...(mode === "startedBy" ? {} : {
+    message: expect.stringContaining("RunTask got no AWS answer and may still land; the reads did not prove its outcome: EVE_AWS_OWNERSHIP_UNPROVEN:") }) } });
   expect(phases(txn).at(-1)).toBe("connectivity");
   expect(phases(txn).filter((write) => write === "connectivity")).toHaveLength(1);
   expect(txn.aws.desired).toBe(0);

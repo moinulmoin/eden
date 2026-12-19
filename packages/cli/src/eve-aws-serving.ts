@@ -11,7 +11,8 @@ import { EveCliError } from "./eve.js";
 
 export function awsServingFailed(): EveCliError {
   return new EveCliError({
-    code: "EVE_HEALTH_FAILED", source: "aws", message: "The exact AWS service did not prove its sole healthy task through the load balancer.",
+    code: "EVE_HEALTH_FAILED", source: "aws",
+    message: "The exact AWS service did not prove its sole healthy task through the load balancer. Eden quiesced the candidate to desired 0; it is not serving.",
     remediation: "Inspect the recorded ECS task, target health and configured HTTPS endpoint before deploying again.",
   });
 }
