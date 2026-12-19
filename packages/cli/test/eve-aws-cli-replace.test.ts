@@ -25,6 +25,88 @@ test("replaces an exact AWS deployment twice without replaying lost writes", asy
   expect(await readlink(current)).not.toBe(oldPointer);
 });
 
+test("a candidate update CloudFormation rolls back answers a definite code and the next deploy succeeds", async () => {
+  const txn = await transaction();
+  const first = await txn.invoke("deploy");
+  expect(first.result.ok, first.serialized).toBe(true);
+  const previous = await readlink(txn.current);
+  const definitions = txn.aws.resources;
+  txn.aws.control.rollback = "candidate";
+  const start = txn.aws.writes.length;
+  const second = await txn.invoke("deploy");
+  expect(second.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_UPDATE_ROLLED_BACK", source: "aws", diagnostics: [
+      { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "MigrationDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
+      { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "ConnectivityDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
+      { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "ServiceDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
+    ],
+  } });
+  expect(second.serialized).not.toContain("Resource creation cancelled");
+  expect(second.result.error?.remediation).toContain("eden deploy --target aws");
+  expect(phases(txn).slice(start).at(-1)).toBe("candidate");
+  expect(txn.aws.desired).toBe(0);
+  expect(txn.aws.status).toBe("UPDATE_ROLLBACK_COMPLETE");
+  expect(txn.aws.resources.ServiceDefinition).toBe(definitions.ServiceDefinition);
+  expect(await readlink(txn.current)).toBe(previous);
+  expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"rolledBack": true/));
+  txn.aws.control.rollback = undefined;
+  const third = await txn.invoke("deploy");
+  expect(third.result.ok, third.serialized).toBe(true);
+  expect(phases(txn).slice(-4)).toEqual(["candidate", "connectivity", "migration", "activate"]);
+  expect(txn.aws.desired).toBe(1);
+  expect(txn.aws.resources.ServiceDefinition).not.toBe(definitions.ServiceDefinition);
+});
+
+test("a candidate update whose rollback fails stays indeterminate with its diagnostic", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const previous = await readlink(txn.current);
+  txn.aws.control.rollback = "candidate-failed";
+  const second = await txn.invoke("deploy");
+  expect(second.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE", source: "aws" } });
+  expect(second.result.error?.diagnostics?.slice(0, 2)).toEqual([
+    { code: "AWS-STACK-STATUS", source: "aws", message: "UPDATE_ROLLBACK_FAILED" },
+    { code: "AWS-STACK-UNPROVEN", source: "aws", message: "MigrationDefinition AWS::ECS::TaskDefinition UPDATE_ROLLBACK_FAILED" },
+  ]);
+  expect(second.result.error?.diagnostics).toEqual(expect.arrayContaining([
+    { code: "AWS-STACK-UNPROVEN", source: "aws", message: "ServiceDefinition AWS::ECS::TaskDefinition UPDATE_ROLLBACK_FAILED" },
+    { code: "AWS-STACK-UNPROVEN", source: "aws", message: "MigrationDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
+  ]));
+  expect(second.serialized).not.toContain("Resource restoration failed");
+  expect(await txn.evidenceFiles("terminal")).not.toContainEqual(expect.stringContaining("rolledBack"));
+  expect(await readlink(txn.current)).toBe(previous);
+});
+
+test("a rollback still in progress at the deadline stays indeterminate with its diagnostic", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const start = txn.aws.writes.length;
+  txn.aws.control.rollback = "candidate-stuck";
+  const second = await txn.invoke("deploy");
+  expect(second.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(second.result.error?.diagnostics).toEqual(expect.arrayContaining([
+    { code: "AWS-STACK-STATUS", source: "aws", message: "UPDATE_ROLLBACK_IN_PROGRESS" },
+    expect.objectContaining({ code: "AWS-STACK-UNPROVEN", message: "ServiceDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" }),
+  ]));
+  expect(txn.aws.clock.now() - txn.aws.writes[start]!.time).toBeGreaterThanOrEqual(15 * 60_000);
+});
+
+test("a stack created with rollback disabled refuses the replacement update the way CloudFormation does", async () => {
+  const txn = await transaction();
+  txn.aws.control.mutation = async (_phase, action, request) => {
+    if (action === "CreateStack") request.DisableRollback = true;
+  };
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const second = await txn.invoke("deploy");
+  expect(second.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE", source: "aws" } });
+  expect(second.result.error?.diagnostics?.[0]).toEqual({ code: "AWS-STACK-STATUS", source: "aws", message: "UPDATE_FAILED" });
+  expect(second.result.error?.diagnostics).toEqual(expect.arrayContaining([
+    { code: "AWS-STACK-UNPROVEN", source: "aws", message: "ServiceDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
+  ]));
+  expect(txn.aws.writes.find(({ action }) => action === "CreateStack")?.request).not.toHaveProperty("DisableRollback");
+  expect(txn.aws.status).toBe("UPDATE_FAILED");
+});
+
 test.each(["current-changed", "promotion-exists"] as const)("refuses to publish a deployment when %s", async (mode) => {
   const txn = await transaction();
   const first = await txn.invoke("deploy");

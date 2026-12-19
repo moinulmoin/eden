@@ -1,4 +1,5 @@
 import { AwsRequestFailure, type AwsRead, inventoryPages, object, ownership, pages, rows } from "./eve-aws-api.js";
+import type { EveCliDiagnostic } from "./eve.js";
 import { awsPartition, type AwsConfig } from "./eve-aws-config.js";
 import { AWS_UUID, awsFailure, awsStackName, awsTags, type AwsTargetIdentity } from "./eve-aws-contract.js";
 import type { AwsNativeIdentity } from "./eve-aws-state.js";
@@ -87,9 +88,73 @@ export function proveStackOwner(stack: AwsStack, input: AwsStackInput): void {
   }
 }
 
+// A stack on a committed template that no operation is changing: complete, or back on its previous template after a rollback.
 export function isStableAwsStack(status: string): boolean {
-  return status === "CREATE_COMPLETE" || status === "UPDATE_COMPLETE";
+  return status === "CREATE_COMPLETE" || status === "UPDATE_COMPLETE" || status === "UPDATE_ROLLBACK_COMPLETE";
 }
+
+// What a stack status that is not stable and not still working means for a create or an update. CloudFormation rolls a
+// failed operation back unless rollback is disabled: the rollback ends on the previous template, or fails, or is still running.
+export type AwsStackOutcome = "rolling-back" | "rolled-back" | "failed";
+
+export function awsStackOutcome(status: string, create: boolean): AwsStackOutcome | undefined {
+  if (status === (create ? "ROLLBACK_COMPLETE" : "UPDATE_ROLLBACK_COMPLETE")) return "rolled-back";
+  if (status.endsWith("_ROLLBACK_IN_PROGRESS") || status.endsWith("_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS")) return "rolling-back";
+  if (status.endsWith("_FAILED")) return "failed";
+  return undefined;
+}
+
+export interface AwsStackEventFailure {
+  readonly logicalId: string;
+  readonly type: string;
+  readonly status: string;
+}
+
+// The fixed fields of every resource event a request token ended badly for: logical id, resource type and status, never
+// CloudFormation's reason text.
+export async function readAwsStackEventFailures(
+  read: AwsRead, stackId: string, token: string, statuses: readonly string[],
+): Promise<readonly AwsStackEventFailure[]> {
+  const failures = new Map<string, AwsStackEventFailure>();
+  for await (const page of inventoryPages(read, "DescribeStackEvents", { StackName: stackId }, "StackEvents")) {
+    for (const event of page) {
+      if (event.StackId !== stackId || event.ClientRequestToken !== token || event.ResourceType === "AWS::CloudFormation::Stack" ||
+          !statuses.includes(String(event.ResourceStatus)) || typeof event.LogicalResourceId !== "string" ||
+          !/^[A-Za-z][A-Za-z0-9]{0,254}$/u.test(event.LogicalResourceId) || typeof event.ResourceType !== "string" ||
+          !/^(?:AWS|Custom)::[A-Za-z0-9:]{1,128}$/u.test(event.ResourceType)) continue;
+      const failure = { logicalId: event.LogicalResourceId, type: event.ResourceType, status: String(event.ResourceStatus) };
+      failures.set(`${failure.logicalId}\0${failure.status}`, failure);
+      if (failures.size >= 12) return [...failures.values()];
+    }
+  }
+  return [...failures.values()];
+}
+
+const FAILED_STATUSES = ["CREATE_FAILED", "UPDATE_FAILED", "DELETE_FAILED"] as const;
+const UNPROVEN_STATUSES = [...FAILED_STATUSES, "UPDATE_ROLLBACK_IN_PROGRESS", "UPDATE_ROLLBACK_FAILED", "ROLLBACK_IN_PROGRESS",
+  "ROLLBACK_FAILED", "DELETE_ROLLBACK_IN_PROGRESS", "DELETE_ROLLBACK_FAILED"] as const;
+
+function stackDiagnostics(code: "AWS-STACK-ROLLED-BACK" | "AWS-STACK-UNPROVEN", failures: readonly AwsStackEventFailure[]): EveCliDiagnostic[] {
+  return failures.map((failure) => ({ code, source: "aws", message: `${failure.logicalId} ${failure.type} ${failure.status}` }));
+}
+
+// The resources a request ended on before CloudFormation rolled the stack back, by fixed fields only.
+export async function awsRolledBackDiagnostics(read: AwsRead, stack: AwsStack, token: string): Promise<EveCliDiagnostic[]> {
+  const diagnostics = stackDiagnostics("AWS-STACK-ROLLED-BACK", await readAwsStackEventFailures(read, stack.id, token, FAILED_STATUSES));
+  return diagnostics.length === 0
+    ? [{ code: "AWS-STACK-ROLLED-BACK", source: "aws", message: `AWS::CloudFormation::Stack ${/^[A-Z_]+$/u.test(stack.status) ? stack.status : "unknown"}` }]
+    : diagnostics;
+}
+
+// A stack CloudFormation neither committed nor rolled back cleanly: its status and the resources stuck failed or rolling back.
+export async function awsUnprovedDiagnostics(read: AwsRead, stack: AwsStack, token: string): Promise<EveCliDiagnostic[]> {
+  const failures = await readAwsStackEventFailures(read, stack.id, token, UNPROVEN_STATUSES);
+  return [
+    { code: "AWS-STACK-STATUS", source: "aws", message: /^[A-Z_]+$/u.test(stack.status) ? stack.status : "unknown" },
+    ...stackDiagnostics("AWS-STACK-UNPROVEN", failures),
+  ];
+}
+
 
 export async function readAwsTemplate(read: AwsRead, stackId: string, expectedDigest: string): Promise<AwsCfnTemplate> {
   const result = await read("GetTemplate", { StackName: stackId, TemplateStage: "Original" });
@@ -114,7 +179,8 @@ export async function readAwsStackMembers(
     const { LogicalResourceId: logicalId, ResourceType: kind, PhysicalResourceId: id, ResourceStatus: status } = row;
     if (typeof logicalId !== "string" || typeof kind !== "string" || typeof id !== "string" || id.length === 0 ||
         !Object.hasOwn(template.Resources, logicalId) || kind !== template.Resources[logicalId]?.Type ||
-        Object.hasOwn(result, logicalId) || (status !== "CREATE_COMPLETE" && status !== "UPDATE_COMPLETE")) {
+        Object.hasOwn(result, logicalId) ||
+        (status !== "CREATE_COMPLETE" && status !== "UPDATE_COMPLETE" && status !== "UPDATE_ROLLBACK_COMPLETE")) {
       ownership("The stack member inventory has an unknown, duplicate or uncommitted identity.");
     }
     result[logicalId] = { logicalId, kind: kind as AwsNativeIdentity["kind"], id };

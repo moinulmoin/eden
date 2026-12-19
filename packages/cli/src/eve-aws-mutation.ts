@@ -4,14 +4,17 @@ import {
   type AwsApi, type AwsClock, type AwsData, AwsRequestFailure, type AwsWriteResponse, beforeDeadline, isAwsStackRefusal, ownership,
 } from "./eve-aws-api.js";
 import type { AwsIntent, AwsPhaseReceipt, AwsReceiptFields, openAwsJournal } from "./eve-aws-state.js";
-import { EveCliError } from "./eve.js";
+import { type EveCliDiagnostic, EveCliError } from "./eve.js";
 
 export type AwsJournal = Awaited<ReturnType<typeof openAwsJournal>>;
 
-export function awsIndeterminate(message = "AWS did not prove the outcome of the recorded request."): EveCliError {
+export function awsIndeterminate(
+  message = "AWS did not prove the outcome of the recorded request.", diagnostics?: readonly EveCliDiagnostic[],
+): EveCliError {
   return new EveCliError({
     code: "DEPLOY_INDETERMINATE", message, source: "aws",
     remediation: "Keep AWS CURRENT and the journal. Follow the AWS reconciliation steps in docs/troubleshooting.md before running deploy or destroy again.",
+    ...(diagnostics === undefined ? {} : { diagnostics }),
   });
 }
 
@@ -29,8 +32,8 @@ export function awsCleanup(): EveCliError {
   });
 }
 
-export function awsMutations(api: AwsApi, clock: AwsClock, journal: AwsJournal, intent: AwsIntent) {
-  let sequence = 0;
+export function awsMutations(api: AwsApi, clock: AwsClock, journal: AwsJournal, intent: AwsIntent, after = 0) {
+  let sequence = after;
   const tokens = new Set<string>();
   return async function mutate<T>(request: {
     readonly phase: AwsPhaseReceipt["phase"];

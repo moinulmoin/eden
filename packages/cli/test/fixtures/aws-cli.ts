@@ -197,7 +197,8 @@ export async function transaction(selected = transactionConfig, entry: "stub" | 
     return (await Promise.all(directories.map(async (name) => {
       const folder = join(generations, name, records === "receipts" ? "receipts" : "");
       const files = (await readdir(folder).catch(() => [])).sort().filter((file) => records === "receipts" ||
-        file === "intent.json" || file === "promotion.json" || file === "tombstone.json" || file === "abort.json" || file === "not-landed.json");
+        file === "intent.json" || file === "promotion.json" || file === "tombstone.json" || file === "abort.json" ||
+        file === "not-landed.json" || file === "rolled-back.json");
       const paths = files.map((file) => join(folder, file));
       return Promise.all((include === undefined ? paths : paths.filter(include)).map((path) => readFile(path, "utf8")));
     }))).flat();

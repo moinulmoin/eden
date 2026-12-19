@@ -5,7 +5,7 @@ import { expect, test } from "vitest";
 
 import { EVE_AWS_ENTRY_SOURCE } from "../dist/eve-aws-entry.js";
 import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
-import { awsFailure } from "../src/eve-aws-contract.js";
+import { type AwsDeployment, awsFailure } from "../src/eve-aws-contract.js";
 import {
   canary, imageId, phases, prepareAwsRuntime, transaction, transactionConfig, transactionWithLostReplies,
 } from "./fixtures/aws-cli.js";
@@ -35,6 +35,30 @@ test("creates an exact AWS deployment without replaying lost writes", async () =
     .map((text) => JSON.parse(text) as { response: { kind: string }; action: string });
   expect(responses.map(({ response, action }) => [action, response.kind])).toEqual(aws.writes.map(({ phase, action }) =>
     [action, aws.control.lose.has(phase) ? "unknown" : "acknowledged"]));
+});
+
+test("a first create CloudFormation rolls back is deleted under the ownership proof and deploys fresh next", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  const first = await txn.invoke("deploy");
+  expect(first.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK", source: "aws", diagnostics: [
+    { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "Service AWS::ECS::Service CREATE_FAILED" },
+  ] } });
+  expect(first.serialized).not.toContain("Resource creation cancelled");
+  expect(first.result.error?.remediation).toContain("eden deploy --target aws");
+  expect(phases(txn)).toEqual(["create", "DeleteStack"]);
+  expect(txn.aws.writes[1]?.request).toMatchObject({ StackName: txn.aws.stackId });
+  expect(txn.aws.status).toBe("DELETE_COMPLETE");
+  await expect(readlink(txn.current)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"reason": "rolled-back-create"/));
+  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "absent" } });
+  const rolledBack = txn.aws.stackId;
+  txn.aws.control.rollback = undefined;
+  const second = await txn.invoke("deploy");
+  expect(second.result.ok, second.serialized).toBe(true);
+  expect(phases(txn).slice(2)[0]).toBe("create");
+  expect(second.result).toMatchObject({ deployment: { stackId: expect.any(String) } });
+  expect((second.result as { deployment: AwsDeployment }).deployment.stackId).not.toBe(rolledBack);
 });
 
 test("deploys with the shipped entry, which the candidate template carries once", async () => {

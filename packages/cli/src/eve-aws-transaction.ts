@@ -10,19 +10,25 @@ import {
   inspectAwsTarget, readAwsTarget, requireAwsVersions,
 } from "./eve-aws-inspect.js";
 import { type AwsJournal, awsBusy, awsCleanup, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
-import { type AwsNative, type AwsTaskResolver, awsTaskReceipt, compareAwsMembers, inspectAwsNative, isAwsDrained, readAwsOwnedRepository } from "./eve-aws-native.js";
+import {
+  type AwsNative, type AwsTaskResolver, awsTaskReceipt, compareAwsMembers, inspectAwsNative, isAwsDrained, proveAwsRolledBackUpdate,
+  readAwsOwnedRepository,
+} from "./eve-aws-native.js";
 import { verifyAwsCertificate } from "./eve-aws-network.js";
-import { reconcileAwsTarget } from "./eve-aws-reconcile.js";
+import { deleteAwsRolledBackCreate, reconcileAwsTarget } from "./eve-aws-reconcile.js";
 import { publishAwsImage, readAwsImages, type AwsMutation } from "./eve-aws-registry.js";
 import { proveAwsSecretAbsent, readAwsSecret } from "./eve-aws-secret.js";
 import { type AwsServingTransport, awsPublicDns, awsServingFailed, proveAwsServingEni, rejectAwsFenceExit } from "./eve-aws-serving.js";
-import { type AwsStack, isStableAwsStack, proveStackOwner, readAwsCommitEvents, readAwsStack } from "./eve-aws-stack.js";
 import {
-  type AwsIntent, type AwsPromotion, acquireAwsTargetLock, openAwsJournal, releaseAwsTargetLock,
+  type AwsStack, awsRolledBackDiagnostics, awsStackOutcome, awsUnprovedDiagnostics, isStableAwsStack, proveStackOwner,
+  readAwsCommitEvents, readAwsStack,
+} from "./eve-aws-stack.js";
+import {
+  type AwsIntent, type AwsPromotion, type AwsReceiptFields, acquireAwsTargetLock, openAwsJournal, releaseAwsTargetLock,
 } from "./eve-aws-state.js";
 import { type AwsStackChange, type AwsStackInput, awsTemplateDigest, renderAwsStackPhase } from "./eve-aws-template.js";
 import type { EveRuntimeConfig } from "./eve-runtime-config.js";
-import { EveCliError } from "./eve.js";
+import { type EveCliDiagnostic, EveCliError } from "./eve.js";
 import { AWS_JOB_OBSERVATION_MS, readAwsJobExit } from "./eve-aws-jobs.js";
 
 const STACK_TIMEOUT = 15 * 60_000;
@@ -64,7 +70,9 @@ export function awsIntentBase(
   };
 }
 
-export function awsStackOperation(remote: AwsRemote, input: AwsStackInput, journal: AwsJournal, intent: AwsIntent) {
+export function awsStackOperation(
+  remote: AwsRemote, input: AwsStackInput, journal: AwsJournal, intent: AwsIntent, pointer: string | undefined,
+) {
   const { api, clock } = remote;
   const mutate = awsMutations(api, clock, journal, intent);
   const names = awsResourceNames(input.identity);
@@ -93,18 +101,22 @@ export function awsStackOperation(remote: AwsRemote, input: AwsStackInput, journ
     if (create === (prior !== undefined)) ownership("The stack request does not match its recorded create or update phase.");
     const template = "template" in change ? { TemplateBody: JSON.stringify(change.template) } : { UsePreviousTemplate: true };
     const digest = "template" in change ? awsTemplateDigest(change.template) : prior!.digest;
-    const wanted = change.phase === "activate" ? 1 : 0;
+    const wanted: 0 | 1 = change.phase === "activate" ? 1 : 0;
     const exactTasks = new Set(prior?.tasks.filter((task) => task.status !== "STOPPED").map((task) => task.arn));
-    return mutate({
+    const fields: AwsReceiptFields = {
+      ...(prior === undefined ? {} : { stackId: prior.stack.id }), templateDigest: digest, desiredCount: wanted,
+    };
+    let rollingBack: readonly EveCliDiagnostic[] | undefined;
+    const send = () => mutate({
       phase: change.phase, action: create ? "CreateStack" : "UpdateStack", timeout: STACK_TIMEOUT,
       guard: async () => {
         const predecessors = await guard();
         if (drain && predecessors !== undefined) for (const arn of predecessors) exactTasks.add(arn);
         if (change.phase === "quiesce") return { predecessorTaskArns: [...exactTasks].sort() };
       },
-      fields: { ...(prior === undefined ? {} : { stackId: prior.stack.id }), templateDigest: digest, desiredCount: wanted },
+      fields,
       send: (token) => api.write(create ? "CreateStack" : "UpdateStack", {
-        StackName: identifier, ClientRequestToken: token, DisableRollback: true, Parameters: change.parameters, ...template,
+        StackName: identifier, ClientRequestToken: token, Parameters: change.parameters, ...template,
         ...(input.config.cfnRoleArn === undefined ? {} : { RoleARN: input.config.cfnRoleArn }),
         ...(create ? { Tags: change.tags } : {}),
         ...("stackPolicy" in change ? { StackPolicyBody: JSON.stringify(change.stackPolicy) } : {}),
@@ -118,7 +130,13 @@ export function awsStackOperation(remote: AwsRemote, input: AwsStackInput, journ
         }
         proveStackOwner(stack, input);
         if (stack.nonce !== intent.operationNonce && stack.nonce !== prior?.stack.nonce) throw awsBusy();
-        if (/(?:FAILED|ROLLBACK)/u.test(stack.status)) throw awsIndeterminate();
+        const outcome = awsStackOutcome(stack.status, create);
+        if (outcome === "rolled-back") throw await awsRolledBack(stack, token, fields, prior?.digest ?? digest, change.phase);
+        if (outcome === "failed") throw awsIndeterminate(undefined, await awsUnprovedDiagnostics(read, stack, token));
+        if (outcome === "rolling-back") {
+          rollingBack = await awsUnprovedDiagnostics(read, stack, token);
+          return undefined;
+        }
         const commit = create ? "CREATE_COMPLETE" : "UPDATE_COMPLETE";
         if (stack.nonce !== intent.operationNonce || stack.status !== commit || stack.desired !== wanted ||
             !await readAwsCommitEvents(read, stack.id, token, commit)) return undefined;
@@ -133,6 +151,35 @@ export function awsStackOperation(remote: AwsRemote, input: AwsStackInput, journ
         return { result, fields: { stackId: stack.id, resources: drain ? [...result.resources, ...awsTaskReceipt(result)] : result.resources } };
       },
     });
+    try {
+      return await send();
+    } catch (error) {
+      if (rollingBack === undefined || !(error instanceof EveCliError) || error.code !== "DEPLOY_INDETERMINATE") throw error;
+      throw awsIndeterminate(error.message, [...error.diagnostics, ...rollingBack]);
+    }
+  };
+  // CloudFormation rolled the request back. A first create is deleted under the ownership proof; an update is proved back on
+  // the committed template and policy, and its generation recorded as not landed. Both answer a definite code.
+  const awsRolledBack = async (
+    stack: AwsStack, token: string, fields: AwsReceiptFields, digest: string, phase: AwsStackChange["phase"],
+  ): Promise<EveCliError> => {
+    const diagnostics = await awsRolledBackDiagnostics(read, stack, token);
+    if (fields.stackId === undefined) {
+      await deleteAwsRolledBackCreate(api, clock, input, journal, intent, stack, {
+        phase: "foundation", action: "CreateStack", sequence: 1, requestToken: token, fields,
+      });
+      await journal.rolledBack(pointer);
+      const occupied = await proveAwsNamesFree(input.config, input.identity, read, (name, arn) => proveAwsSecretAbsent(read, input.config, name, arn))
+        .then(() => [], (error: unknown) => error instanceof EveCliError ? [{ code: "AWS-NAMES-OCCUPIED", source: "aws", message: error.message }] : []);
+      return awsFailure("EVE_AWS_CREATE_ROLLED_BACK",
+        "CloudFormation rolled back the first stack creation and Eden deleted the rolled-back stack under its ownership proof.",
+        [...diagnostics, ...occupied]);
+    }
+    await proveAwsRolledBackUpdate(read, stack, digest);
+    await journal.markNotLanded(pointer);
+    return awsFailure("EVE_AWS_UPDATE_ROLLED_BACK", phase === "candidate"
+      ? "CloudFormation rolled back the candidate update. The previous revision stays at desired 0 and is not serving."
+      : "CloudFormation rolled back the quiesce. The previous revision stays at desired 1.", diagnostics);
   };
   const registryMutation = (phase: "image" | "untag", guard: (action: string) => Promise<void>): AwsMutation =>
     (action, request, fields, evidence) => mutate({
@@ -195,7 +242,7 @@ export async function deployAwsTransaction(
       databaseFingerprint: configuration.databaseFingerprint, secretVersion, secretKeys: configuration.secretKeys,
     };
     const journal = await openAwsJournal(layout, intent, "start");
-    const operation = awsStackOperation(remote, input, journal, intent);
+    const operation = awsStackOperation(remote, input, journal, intent, inspected.history.current?.pointer);
     const jobs = new Map<string, string>();
     const { known, removed } = awsKnownImages(chain);
     const oldSecret = awsLatestVersion(chain);

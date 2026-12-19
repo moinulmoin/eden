@@ -83,7 +83,7 @@ export async function destroyAwsTransaction(
       operation: "destroy", stackId: active.native.stack.id,
     };
     const journal = await openAwsJournal(layout, intent, "start");
-    const operation = awsStackOperation(remote, input, journal, intent);
+    const operation = awsStackOperation(remote, input, journal, intent, inspected.history.current?.pointer);
     const resolver = awsTaskResolver(chain);
     const { known, removed } = awsKnownImages(chain);
     const version = awsLatestVersion(chain);

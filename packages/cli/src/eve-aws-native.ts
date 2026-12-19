@@ -39,6 +39,11 @@ export async function verifyAwsStackPolicy(read: AwsRead, stack: AwsStack, templ
   }
 }
 
+// Proves a rolled-back update left the stack on exactly the committed template under the committed policy.
+export async function proveAwsRolledBackUpdate(read: AwsRead, stack: AwsStack, committedDigest: string): Promise<void> {
+  await verifyAwsStackPolicy(read, stack, await readAwsTemplate(read, stack.id, committedDigest));
+}
+
 export async function readAwsOwnedRepository(input: AwsStackInput, read: AwsRead, member: AwsNativeIdentity) {
   const name = awsResourceNames(input.identity).repository;
   const arn = awsArn(input.config, "ecr", `repository/${name}`);

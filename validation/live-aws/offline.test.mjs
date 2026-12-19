@@ -993,7 +993,8 @@ test("without the provider the harness reaches deploy, fails with its stable cod
 });
 
 for (const scenario of [
-  "definition", "override", "image", "failed admission", "unproved absence", "disk", "removal", "pull failure", "survivor",
+  "definition", "override", "image", "failed admission", "unproved absence", "disk", "removal", "pull failure", "listing failure",
+  "shared reference", "survivor",
 ]) {
   test(`teardown after a simulated deploy: ${scenario}`, async (t) => {
     const repository = "disposable";
@@ -1024,10 +1025,13 @@ for (const scenario of [
     const imageDigest = "sha256:" + createHash("sha256").update(imageManifest).digest("hex");
     const reference = `${registry}/${repository}@${imageDigest}`;
     const unproved = scenario === "unproved absence";
-    const safeEnvironment = ["failed admission", "unproved absence", "survivor"].includes(scenario);
-    const refusal = ["disk", "removal", "pull failure", "survivor"].includes(scenario) ? scenario : undefined;
+    const safeEnvironment = ["failed admission", "unproved absence", "shared reference", "survivor"].includes(scenario);
+    const refusal = ["disk", "removal", "pull failure", "listing failure", "survivor"].includes(scenario) ? scenario : undefined;
     const commands = [], inspected = [], scanned = [], pulled = [], removed = [], capacity = [], configs = [];
     const engine = new Set(), references = new Set();
+    // A reference the engine already held before the pull is never removed afterwards.
+    const sharedReference = scenario === "shared reference";
+    if (sharedReference) { engine.add(imageId); references.add(reference); }
     let stackId, taskTags, fixtureId, scratch, watch, stopped = false;
     const sim = simulation({
       intercept({ operation, input }) {
@@ -1192,10 +1196,14 @@ for (const scenario of [
                 pulled.push(reference);
                 engine.add(imageId);
                 references.add(reference);
-                if (refusal === "pull failure") throw new Error("simulated pull failure after the image landed");
+                if (["pull failure", "listing failure"].includes(refusal)) throw new Error("simulated pull failure after the image landed");
                 return imageDigest;
               }
               assert(!args.includes("--host"), "Removal keeps the user's engine configuration.");
+              if (args[0] === "image" && args[1] === "ls") {
+                assert.deepEqual(args, ["image", "ls", "--digests", "--format", "{{.Repository}}@{{.Digest}}"]);
+                return [...references].join("\n");
+              }
               if (args[2] === reference) {
                 assert.deepEqual(args, ["image", "rm", reference]);
                 if (refusal === "removal") throw new Error("simulated removal failure");
@@ -1211,6 +1219,8 @@ for (const scenario of [
             },
             async list(kind) {
               assert.equal(kind, "image");
+              // After a failed pull, the listing that proves the image's presence can fail too.
+              if (refusal === "listing failure" && pulled.length > 0) throw new Error("simulated listing failure");
               return new Set(engine);
             },
           },
@@ -1309,13 +1319,17 @@ for (const scenario of [
     assert.deepEqual(commands, ["preflight", "preflight", "deploy", "destroy", "destroy"]);
     assert.deepEqual(inspected, ["image", "removal"].includes(scenario) || safeEnvironment ? [{ kind: "image", id: imageId }] : []);
     assert.deepEqual(scanned, safeEnvironment ? [imageId] : []);
-    const pullExpected = ["image", "removal", "failed admission", "unproved absence", "pull failure", "survivor"].includes(scenario);
+    const pullExpected = ["image", "removal", "failed admission", "unproved absence", "pull failure", "listing failure",
+      "shared reference", "survivor"].includes(scenario);
     assert.deepEqual(pulled, pullExpected ? [reference] : []);
-    // Removing the pull's only reference deletes the image with it, as on the engine; the id itself is never removed directly here.
+    // Removing the pull's only reference deletes the image with it, as on the engine; the id itself is never removed directly
+    // here, and a reference the engine already held is never removed.
     assert.deepEqual(removed, ["image", "failed admission", "unproved absence", "survivor", "pull failure"].includes(scenario)
       ? [reference] : []);
-    // The image is gone unless its removal itself failed, which the step then reports; the private config never outlives the step.
-    assert.deepEqual([...engine], refusal === "removal" ? [imageId] : []);
+    if (sharedReference) assert(references.has(reference) && engine.has(imageId));
+    // The image is gone unless its removal failed or could not be proved, which the step then reports, or it was the engine's
+    // own; the private config never outlives the step.
+    assert.deepEqual([...engine], ["removal", "listing failure"].includes(refusal) || sharedReference ? [imageId] : []);
     for (const file of configs) await assert.rejects(stat(file), { code: "ENOENT" });
     assert.deepEqual(capacity, pullExpected || refusal === "disk" ? [scratch] : []);
     if (refusal !== undefined) {
@@ -1324,6 +1338,7 @@ for (const scenario of [
         disk: /^\S+ SECRETS AssertionError: The scratch volume has less than 8 GiB free before the image pull\.$/mu,
         removal: /^\S+ SECRETS AssertionError: [\s\S]*Also: simulated removal failure$/mu,
         "pull failure": /^\S+ SECRETS Error: simulated pull failure after the image landed$/mu,
+        "listing failure": /^\S+ SECRETS Error: simulated pull failure after the image landed Also: simulated listing failure$/mu,
         survivor: /^\S+ CLEANUP provider-destroy Error: Native absence is not proved for AccessPoint\.$/mu,
       }[refusal];
       assert.match(causes, expected);
