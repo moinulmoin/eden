@@ -193,10 +193,15 @@ does not call destroy, and Eden's service can still run. Its task
 interfaces carry the fixture's client security group, so CloudFormation
 cannot delete the fixture stack while that service runs (run 12 answered
 `DELETE_FAILED`). In that case cleanup first deletes this run's Eden stack
-by its exact id, once its manager and run tags prove it: the repository's
-images by digest after the repository's own run tag is read, then the stack
-with its service still running, then the file system and log group the
-delete retained, the log group's events exported first. Its ECR and
+by its exact id, once its manager and run tags prove it. Every check that
+the stack can be deleted (settled, known members, load balancer and storage
+attachments, unchanged identity) passes, with its service still running and
+its target still registered, and the repository's own run tag is read,
+before anything is deleted. The repository's images go by digest only once
+DeleteStack is accepted; CloudFormation does not empty a repository, and
+deletes it after the service and task definitions that use it. Then the
+file system and log group the delete retained go, the log group's events
+exported first. Its ECR and
 CloudFormation writes use the deploy identity. The removed members are
 listed in `providerStackRemoved`; the provider stays listed in
 `cleanup.remaining` because Eden never proved it gone, and its INACTIVE task

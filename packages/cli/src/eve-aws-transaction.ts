@@ -9,7 +9,7 @@ import {
   type AwsKnownRelease, type AwsTargetInspection, awsKnownImages, awsLatestVersion, awsTaskResolver,
   inspectAwsTarget, readAwsTarget, requireAwsVersions,
 } from "./eve-aws-inspect.js";
-import { type AwsJournal, AwsWriteUnreceived, awsBusy, awsCleanup, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
+import { type AwsJournal, awsBusy, awsCleanup, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
 import {
   type AwsNative, type AwsTaskResolver, awsTaskReceipt, compareAwsMembers, inspectAwsNative, isAwsDrained, proveAwsRolledBackUpdate,
   readAwsOwnedRepository,
@@ -132,14 +132,13 @@ export function awsStackOperation(
         ...("stackPolicy" in change ? { StackPolicyBody: JSON.stringify(change.stackPolicy) } : {}),
         Capabilities: ["CAPABILITY_NAMED_IAM"],
       }),
-      // An update AWS received changes the stack under its token at once; a settled stack still on the prior committed state
-      // with no event under the token has not received it. A first create has no stack to read, so it is never resent.
-      ...(prior === undefined ? {} : { unreceived: async (token: string) => {
+      // An update with no AWS answer may be resent once when the stack is still settled on the prior committed state and no
+      // event of the stack carries the token. A first create has no stack to read, so it is never resent.
+      ...(prior === undefined ? {} : { resendable: async (token: string) => {
         const live = await readAwsStack(read, input.config, input.identity, prior.stack.id);
         if (live === undefined || live.id !== prior.stack.id || live.nonce !== prior.stack.nonce || !isStableAwsStack(live.status) ||
             live.status !== prior.stack.status || live.desired !== prior.stack.desired) return false;
-        const events = await readAwsRequestEvents(read, live.id, token);
-        return events.statuses.length === 0 && events.failures.length === 0;
+        return !(await readAwsRequestEvents(read, live.id, token)).matched;
       } }),
       observe: async (reply, token) => {
         const stack = await readAwsStack(read, input.config, input.identity, identifier);
@@ -180,14 +179,6 @@ export function awsStackOperation(
     try {
       return await send();
     } catch (error) {
-      if (error instanceof AwsWriteUnreceived) {
-        await journal.markNotLanded(pointer, true);
-        const stays = change.phase === "quiesce" ? `The stack stays on its committed state at desired ${prior!.stack.desired}.`
-          : change.phase === "activate" ? "The new revision stays at desired 0 and is not serving."
-            : prior!.stack.status === "CREATE_COMPLETE" ? "The stack stays on its first create and is not serving."
-              : "The previous revision stays at desired 0 and is not serving.";
-        throw awsFailure("EVE_AWS_UPDATE_UNRECEIVED", `CloudFormation never received the ${change.phase} update. ${stays}`, error.diagnostics);
-      }
       if (rollingBack === undefined || !(error instanceof EveCliError) || error.code !== "DEPLOY_INDETERMINATE") throw error;
       throw awsIndeterminate(error.message, [...error.diagnostics, ...rollingBack]);
     }
@@ -297,6 +288,8 @@ export async function deployAwsTransaction(
           ownership("The stack name is no longer free.");
         }
         // Every path to a first CreateStack passes here, a reconciled-empty target and a refused create proved not landed too.
+        // Reconciliation above may already have sent the owned recovery DeleteStack of a rolled-back first create; that delete
+        // is accepted before this refusal, which only keeps a new create from being sent.
         requireAwsAlbCapacity(await readAwsSubnetCapacity(input.config, api.read));
         await proveAwsNamesFree(input.config, input.identity, api.read, (name, arn) => proveAwsSecretAbsent(api.read, input.config, name, arn));
       } else {

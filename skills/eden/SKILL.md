@@ -451,11 +451,11 @@ the agent sleeps takes about 10–15 seconds.
   `AWS-STACK-STATUS`, the rollback failed, was still running, or its events
   do not carry the request's token (`AWS-STACK-EVENT` lists what was seen);
   run the same command again and keep the journal.
-- `EVE_AWS_UPDATE_UNRECEIVED` means a stack update and its one resend under
-  the same token failed at the transport and reads proved CloudFormation
-  never received it; the message says where the stack stays.
-  `AWS-WRITE-FAILED` names the action and the failure's kind. Check the
-  host's reach to CloudFormation, then run deploy again or destroy.
+- An AWS `DEPLOY_INDETERMINATE` with `AWS-WRITE-FAILED` means a stack write
+  got no AWS answer; the diagnostic names the action and the failure's kind.
+  Eden resent it at most once under the same token. Keep the journal, check
+  the host's reach to CloudFormation and run the same command again; it
+  reads the request's events, never assumes the write did not land.
 - An AWS `EVE_HEALTH_FAILED` quiesces the candidate to desired 0 before it
   answers; `CURRENT` keeps the previous release. Inspect the named task and
   target health, then deploy again or destroy.

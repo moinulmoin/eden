@@ -558,18 +558,14 @@ async function readAwsReceipts(root: string, intent: AwsIntent) {
   return { receipts: results, pending: request, response };
 }
 
-// A stack request that did not land: CloudFormation refused it, accepted it and then rolled it back, or never received an
-// update whose sending failed with no AWS answer. Eden proves each live before writing this record.
-function notLandedEvidence(
-  intent: AwsIntent, { pending, response }: Awaited<ReturnType<typeof readAwsReceipts>>, unreceived = false,
-) {
+// A stack request that did not land: CloudFormation refused it, or accepted it and then rolled it back, which Eden proves
+// live before writing this record.
+function notLandedEvidence(intent: AwsIntent, { pending, response }: Awaited<ReturnType<typeof readAwsReceipts>>) {
   if (pending === undefined || (!isAwsStackRefusal(pending.action, response) &&
-      pending.action !== "CreateStack" && pending.action !== "UpdateStack") ||
-      (unreceived && (pending.action !== "UpdateStack" || (response !== undefined && response.kind !== "unknown")))) {
+      pending.action !== "CreateStack" && pending.action !== "UpdateStack")) {
     unproven("The AWS not-landed record has no matching CloudFormation create or update request.");
   }
-  return { ...requestIdentity(intent, pending),
-    ...(unreceived ? { unreceived: true } : isAwsStackRefusal(pending.action, response) ? {} : { rolledBack: true }) };
+  return { ...requestIdentity(intent, pending), ...(isAwsStackRefusal(pending.action, response) ? {} : { rolledBack: true }) };
 }
 
 function abortEvidence(intent: AwsIntent, { receipts, pending }: Awaited<ReturnType<typeof readAwsReceipts>>) {
@@ -657,8 +653,7 @@ export async function readAwsHistory(layout: AwsStateLayout): Promise<{
       }
       const evidence = await readAwsReceipts(root, intent);
       const { pending, receipts, response } = evidence;
-      if (notLandedText !== undefined && notLandedText !== json(notLandedEvidence(intent, evidence,
-        (JSON.parse(notLandedText) as { unreceived?: unknown }).unreceived === true))) throw new Error();
+      if (notLandedText !== undefined && notLandedText !== json(notLandedEvidence(intent, evidence))) throw new Error();
       const last = evidence.receipts.at(-1);
       if ((promotion !== undefined && (evidence.pending !== undefined || last?.phase !== "activate" ||
               last.fields.stackId !== promotion.deployment.stackId || last.fields.templateDigest !== promotion.templateDigest)) ||
@@ -800,9 +795,9 @@ export async function openAwsJournal(layout: AwsStateLayout, input: AwsIntent, m
       }
       await write(journal, `${stem}-response.json`, responseEvidence(intent, receipt, response));
     },
-    async markNotLanded(expectedPointer: string | undefined, unreceived = false): Promise<void> {
+    async markNotLanded(expectedPointer: string | undefined): Promise<void> {
       await requirePointer(expectedPointer);
-      await writeTerminal("not-landed.json", notLandedEvidence(intent, await readAwsReceipts(root, intent), unreceived));
+      await writeTerminal("not-landed.json", notLandedEvidence(intent, await readAwsReceipts(root, intent)));
     },
     async abort(expectedPointer: string | undefined): Promise<void> {
       await requirePointer(expectedPointer);

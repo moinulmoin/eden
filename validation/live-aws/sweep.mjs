@@ -238,7 +238,7 @@ async function assertDrainedServices(aws, scope, members) {
   }
 }
 
-async function assertAlbAttachments(aws, scope, members) {
+async function assertAlbAttachments(aws, scope, members, { running = false } = {}) {
   const contains = (type, id) => members.some((member) => member.type === "AWS::ElasticLoadBalancingV2::" + type && member.id === id);
   for (const { id } of members.filter(({ type }) => type === "AWS::ElasticLoadBalancingV2::LoadBalancer")) {
     requireProof(arnSuffix(scope, "elasticloadbalancing", id, /^loadbalancer\/app\/[\w-]+\/[0-9a-f]+$/u), "ALB_ID_INVALID");
@@ -260,7 +260,8 @@ async function assertAlbAttachments(aws, scope, members) {
     requireProof(arnSuffix(scope, "elasticloadbalancing", id, /^targetgroup\/[\w-]+\/[0-9a-f]+$/u), "ALB_ID_INVALID");
     const health = await aws.call("elb", "describeTargetHealth", { TargetGroupArn: id });
     requireProof(Array.isArray(health?.TargetHealthDescriptions), "ALB_HEALTH_UNPROVEN");
-    requireProof(health.TargetHealthDescriptions.length === 0, "ALB_TARGET_REGISTERED");
+    // A service still running keeps its task registered; CloudFormation deregisters it while it deletes the stack.
+    requireProof(running || health.TargetHealthDescriptions.length === 0, "ALB_TARGET_REGISTERED");
   }
 }
 
@@ -292,14 +293,16 @@ async function assertNativeAttachments(aws, scope, kind, id, members = []) {
   }
 }
 
-export async function deleteStack(aws, scope, receipt, { running = false } = {}) {
+// With running, the service and its registered target are expected and left for CloudFormation to stop; accepted runs once
+// the exact DeleteStack is accepted, after every check above has passed and before the deletion is confirmed.
+export async function deleteStack(aws, scope, receipt, { running = false, accepted } = {}) {
   requireProof(deletableStacks.has(receipt.state), "STACK_NOT_SETTLED");
   await pinScope(aws, scope);
   const members = await stackMembers(aws, receipt.id);
   requireProof(members.every((member) => stackKinds.has(member.type)), "STACK_KIND_UNKNOWN");
   const active = members.filter(({ status }) => !["DELETE_COMPLETE", "DELETE_SKIPPED"].includes(status));
   if (!running) await assertDrainedServices(aws, scope, active);
-  await assertAlbAttachments(aws, scope, active);
+  await assertAlbAttachments(aws, scope, active, { running });
   for (const { type, id } of active) {
     if (!id) continue;
     if (type === "AWS::EFS::FileSystem") await assertNativeAttachments(aws, scope, "efs", id, members);
@@ -312,6 +315,7 @@ export async function deleteStack(aws, scope, receipt, { running = false } = {})
   requireProof(!exact.row.ParentId && !exact.row.RootId, "STACK_NESTED");
   requireProof(exact.row.EnableTerminationProtection !== true, "STACK_TERMINATION_PROTECTED");
   await aws.call("cfn", "deleteStack", { StackName: exact.id, ClientRequestToken: token });
+  await accepted?.();
   await confirmDeletion("STACK_DELETE_UNVERIFIED", async () => {
     const current = await readStack(aws, scope, exact.id);
     requireProof(current?.state !== "DELETE_FAILED", "STACK_DELETE_FAILED");
@@ -332,9 +336,11 @@ export async function deleteStack(aws, scope, receipt, { running = false } = {})
 
 // After an ambiguous deploy Eden's service can still run, and its task interfaces hold the fixture's client security group, so
 // the fixture stack cannot be deleted first. This run's own Eden stack goes before it, by its exact id once its tags prove the
-// run: its images by digest once the repository's tags prove the run (CloudFormation does not empty a repository), then the
-// stack with its service still running, then the file system and log group the delete retained, the log group's events
-// exported first. Reads use the fixture identity; the ECR and CloudFormation writes use the deploy identity, which owns them.
+// run. Every check that the stack can be deleted (settled, known members, load balancer and storage attachments, unchanged
+// identity) passes and the repository's own run tag is read before anything is deleted. The images go by digest only once
+// the DeleteStack is accepted (CloudFormation does not empty a repository, and deletes it after the service and task
+// definitions that use it). Then the file system and log group the delete retained, the log group's events exported first.
+// Reads use the fixture identity; the ECR and CloudFormation writes use the deploy identity, which owns them.
 export async function deleteRunStack(aws, privileged, scope, { runId, except, exportTo, redact, exported }) {
   await pinScope(aws, scope);
   const stacks = [];
@@ -346,24 +352,28 @@ export async function deleteRunStack(aws, privileged, scope, { runId, except, ex
   requireProof(stacks.length <= 1, "RUN_STACK_AMBIGUOUS");
   const [stack] = stacks;
   if (!stack) return [];
-  const members = await stackMembers(aws, stack.id);
-  for (const { type, id, status } of members) {
+  const repositories = [];
+  for (const { type, id, status } of await stackMembers(aws, stack.id)) {
     if (type !== "AWS::ECR::Repository" || !id || status === "DELETE_COMPLETE") continue;
     await pinScope(privileged, scope);
     const resourceArn = `arn:aws:ecr:${scope.region}:${scope.account}:repository/${id}`;
     const tags = readTags(tagsOf, (await privileged.call("ecr", "listTagsForResource", { resourceArn }))?.tags);
     requireProof(tags[runKey] === runId && tags[managerKey] === managerValue, "REPOSITORY_UNPROVEN");
-    const images = await pages(privileged, "ecr", "describeImages", { repositoryName: id }, "imageDetails", "nextToken");
-    const digests = [...new Set(images.map(({ imageDigest }) => imageDigest))];
-    requireProof(digests.every((digest) => typeof digest === "string" && /^sha256:[0-9a-f]{64}$/u.test(digest)), "REPOSITORY_UNPROVEN");
-    for (let start = 0; start < digests.length; start += 100) {
-      const imageIds = digests.slice(start, start + 100).map((imageDigest) => ({ imageDigest }));
-      const reply = await privileged.call("ecr", "batchDeleteImage", { repositoryName: id, imageIds });
-      requireProof(Array.isArray(reply?.failures) && reply.failures.length === 0 && reply.imageIds?.length >= imageIds.length,
-        "IMAGE_DELETE_UNVERIFIED");
-    }
+    repositories.push(id);
   }
-  await deleteStack(privileged, scope, stack, { running: true });
+  await deleteStack(privileged, scope, stack, { running: true, async accepted() {
+    for (const repositoryName of repositories) {
+      const images = await pages(privileged, "ecr", "describeImages", { repositoryName }, "imageDetails", "nextToken");
+      const digests = [...new Set(images.map(({ imageDigest }) => imageDigest))];
+      requireProof(digests.every((digest) => typeof digest === "string" && /^sha256:[0-9a-f]{64}$/u.test(digest)), "REPOSITORY_UNPROVEN");
+      for (let start = 0; start < digests.length; start += 100) {
+        const imageIds = digests.slice(start, start + 100).map((imageDigest) => ({ imageDigest }));
+        const reply = await privileged.call("ecr", "batchDeleteImage", { repositoryName, imageIds });
+        requireProof(Array.isArray(reply?.failures) && reply.failures.length === 0 && reply.imageIds?.length >= imageIds.length,
+          "IMAGE_DELETE_UNVERIFIED");
+      }
+    }
+  } });
   const removed = [{ kind: "stack", id: stack.id }];
   for (const { type, id, status } of await stackMembers(aws, stack.id)) {
     if (status !== "DELETE_SKIPPED" || !id) continue;

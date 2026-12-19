@@ -57,11 +57,23 @@ const stackMember = (LogicalResourceId, ResourceType, PhysicalResourceId) => ({
   LogicalResourceId, ResourceType, PhysicalResourceId, ResourceStatus: "CREATE_COMPLETE",
 });
 
-// An Eden stack left by an ambiguous deploy: its service still runs and its repository still holds its images.
+// An Eden stack left by an ambiguous deploy: its service still runs, its task is registered behind the load balancer,
+// and its repository still holds its images.
 const edenImages = ["a", "b"].map((c) => "sha256:" + c.repeat(64));
+const edenAlb = elbArn("loadbalancer/app/eden-preview-live/0123456789abcdef");
+const edenListener = elbArn("listener/app/eden-preview-live/0123456789abcdef/fedcba9876543211");
+const edenTargets = elbArn("targetgroup/eden-preview-live/0123456789abcdee");
 function edenRepository(runTags) {
   const images = new Set(edenImages);
   return ({ operation, input }) => {
+    if (operation === "describeListeners") return { Listeners: [{ LoadBalancerArn: edenAlb, ListenerArn: edenListener }] };
+    if (operation === "describeTargetGroups") return { TargetGroups: [{ TargetGroupArn: edenTargets }] };
+    if (operation === "describeRules") {
+      return { Rules: [{ IsDefault: true, RuleArn: edenListener.replace(":listener/", ":listener-rule/") + "/0000000000000001" }] };
+    }
+    if (operation === "describeTargetHealth") {
+      return { TargetHealthDescriptions: [{ Target: { Id: "10.0.1.9", Port: 8080 }, TargetHealth: { State: "healthy" } }] };
+    }
     if (operation === "listTagsForResource" && input.resourceArn.includes(":repository/")) {
       return { tags: Object.entries(runTags).map(([Key, Value]) => ({ Key, Value })) };
     }
@@ -83,6 +95,9 @@ function addEdenStack(sim, runTags, name = "eden-preview-live") {
     stackMember("Service", "AWS::ECS::Service", ecsArn(`service/${name}/${name}`)),
     stackMember("FileSystem", "AWS::EFS::FileSystem", file),
     stackMember("LogGroup", "AWS::Logs::LogGroup", "/eden/" + name),
+    stackMember("LoadBalancer", "AWS::ElasticLoadBalancingV2::LoadBalancer", edenAlb),
+    stackMember("Listener", "AWS::ElasticLoadBalancingV2::Listener", edenListener),
+    stackMember("TargetGroup", "AWS::ElasticLoadBalancingV2::TargetGroup", edenTargets),
   ]);
 }
 
@@ -544,7 +559,7 @@ test("apply does not hide a partial-tag resource from the current-run census", a
   assert.deepEqual(sim.sent, []);
 });
 
-test("an ambiguous provider's Eden stack is deleted by its proved run tags, images by digest first, never the fixture or another run's", async (t) => {
+test("an ambiguous provider's Eden stack is deleted by its proved run tags, its images by digest once the delete is accepted, never the fixture or another run's", async (t) => {
   const runTags = harnessTags(uuid, "2999-01-01T00:00:00.000Z");
   const sim = simulation({ intercept: edenRepository(runTags) });
   const fixture = sim.addStack("eden-aws-live-fixture", runTags);
@@ -558,11 +573,12 @@ test("an ambiguous provider's Eden stack is deleted by its proved run tags, imag
     { runId: uuid, except: fixture, exportTo: directory, redact: (text) => text, exported: (path) => kept.push(path) });
   assert.deepEqual(removed, [{ kind: "stack", id: eden }, { kind: "efs", id: "fs-0123456789abcdef9" },
     { kind: "logs", id: groupArn("/eden/eden-preview-live") }]);
+  // The stack's delete is accepted, with its service running and its target registered, before any image goes.
   assert.deepEqual(sim.sent.map(({ operation, input }) => [operation, input.StackName ?? input.repositoryName ?? input.FileSystemId ?? input.logGroupName]), [
-    ["batchDeleteImage", "eden-preview-live"], ["deleteStack", eden], ["deleteFileSystem", "fs-0123456789abcdef9"],
+    ["deleteStack", eden], ["batchDeleteImage", "eden-preview-live"], ["deleteFileSystem", "fs-0123456789abcdef9"],
     ["deleteLogGroup", "/eden/eden-preview-live"],
   ]);
-  assert.deepEqual(sim.sent[0].input.imageIds, edenImages.map((imageDigest) => ({ imageDigest })));
+  assert.deepEqual(sim.sent[1].input.imageIds, edenImages.map((imageDigest) => ({ imageDigest })));
   assert.equal(kept.length, 1);
   assert.deepEqual([...sim.stacks.keys()], [fixture, other]);
 
@@ -572,6 +588,14 @@ test("an ambiguous provider's Eden stack is deleted by its proved run tags, imag
   await assert.rejects(deleteRunStack(foreign.aws(), foreign.aws("AROADEPLOY"), scope, { runId: uuid }), { message: "REPOSITORY_UNPROVEN" });
   assert.deepEqual(foreign.sent, []);
   assert(foreign.stacks.has(kept2));
+
+  // A stack that cannot be deleted yet keeps its images: nothing is deleted.
+  const changing = simulation({ intercept: edenRepository(runTags) });
+  const busy = addEdenStack(changing, runTags);
+  changing.stacks.get(busy).StackStatus = "UPDATE_IN_PROGRESS";
+  await assert.rejects(deleteRunStack(changing.aws(), changing.aws("AROADEPLOY"), scope, { runId: uuid }), { message: "STACK_NOT_SETTLED" });
+  assert.deepEqual(changing.sent, []);
+  assert(changing.stacks.has(busy));
 });
 
 test("end reconciliation never sweeps the current run even when it is expired", async () => {
@@ -976,7 +1000,7 @@ test("an indeterminate provider result preserves checked receipts but not runtim
   assert.deepEqual(writesSeen, ["deploy"]);
   const deleted = sim.sent.filter(({ operation }) => operation === "deleteStack" || operation === "batchDeleteImage")
     .map(({ operation, input }) => [operation, input.StackName ?? "images"]);
-  assert.deepEqual(deleted, [["batchDeleteImage", "images"], ["deleteStack", eden], ["deleteStack", result.fixtureStackId]]);
+  assert.deepEqual(deleted, [["deleteStack", eden], ["batchDeleteImage", "images"], ["deleteStack", result.fixtureStackId]]);
   assert.equal(result.providerStackRemoved[0].id, eden);
   assert.equal((await stat(recovery)).mode & 0o777, 0o700);
   assert.deepEqual(JSON.parse(await readFile(join(recovery, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")), {

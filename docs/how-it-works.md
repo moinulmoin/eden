@@ -709,19 +709,23 @@ gone. If it outlasts the delete observation deadline, destroy reports
 `DEPLOY_INDETERMINATE` and the next run reconciles exact absence. A read
 that fails on a transport error or throttling is retried twice, never once
 the observation deadline has passed. A write is never retried, with one
-exception: a stack update that fails at the transport with no AWS answer.
-Eden then reads the stack and the request's own events by its token in the
-same command. A stack still settled on its previous committed state, under
-the same nonce and desired count, with no event under the token, has not
-received the update, so Eden resends it once under the same token. If that
-fails at the transport too, Eden waits 10 seconds and reads again; still
-nothing under the token answers `EVE_AWS_UPDATE_UNRECEIVED`, and the
-generation is recorded as not landed. A read that cannot settle it stays
-`DEPLOY_INDETERMINATE`, and the next command proves the same way that it
-never landed. The journal keeps the failure's kind from a fixed list (for
-example `TimeoutError`), and the diagnostic `AWS-WRITE-FAILED` names the
-action and that kind, never the error text. A first create is never
-resent: there is no stack to read. Activation
+exception: a stack update that gets no AWS answer. Eden then reads the
+stack and its events in the same command. Any event carrying the request's
+token, a child resource's included, means the update landed, and Eden
+observes it as usual. A stack still settled on its previous committed
+state, under the same nonce and desired count, with no event under the
+token, allows exactly one resend under the same token, which
+[UpdateStack](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStack.html)
+deduplicates. The full original guard (native refresh, stack policy,
+images and certificate) runs again first and must find the state the
+request recorded, or nothing is sent. If the resend also gets no answer,
+the command ends `DEPLOY_INDETERMINATE` with one `AWS-WRITE-FAILED`
+diagnostic per attempt, naming the action and the failure's kind from a
+fixed list (for example `TimeoutError`), never the error text. The journal
+keeps that kind, or the resend's acknowledgement. Missing events and quiet
+time are never proof that a write did not land: the next command reads
+again and stays indeterminate until a read proves the outcome. A first
+create is never resent: there is no stack to read. Activation
 still needs a successful deployment, so a failed one is never promoted. Once
 the activation's stack update returns, Eden gives the new task up to 300
 seconds to be the sole healthy backend behind the load balancer and to pass

@@ -39,19 +39,6 @@ function awsWriteDiagnostic(action: string, response: AwsWriteResponse): EveCliD
       : response.kind === "service-error" ? `${response.code} HTTP ${response.httpStatus}` : response.kind}` };
 }
 
-/** Reads proved, after the request and its one resend under the same token failed at the transport, that AWS never received it. */
-export class AwsWriteUnreceived extends Error {
-  readonly diagnostics: readonly EveCliDiagnostic[];
-  constructor(diagnostics: readonly EveCliDiagnostic[]) {
-    super("AWS never received the request.");
-    this.name = "AwsWriteUnreceived";
-    this.diagnostics = diagnostics;
-  }
-}
-
-// How long after a failed resend the reads wait before they may prove the request never landed.
-const UNRECEIVED_SETTLE_MS = 10_000;
-
 export function awsMutations(api: AwsApi, clock: AwsClock, journal: AwsJournal, intent: AwsIntent, after = 0) {
   let sequence = after;
   const tokens = new Set<string>();
@@ -63,8 +50,8 @@ export function awsMutations(api: AwsApi, clock: AwsClock, journal: AwsJournal, 
     readonly token?: string;
     readonly guard: () => Promise<AwsReceiptFields | void>;
     readonly send: (token: string) => Promise<AwsData>;
-    /** For a request AWS deduplicates by its token: reads that prove AWS has not received it, so it may be resent once. */
-    readonly unreceived?: (token: string) => Promise<boolean>;
+    /** For a request AWS deduplicates by its token: whether reads find the target settled with no event under the token. */
+    readonly resendable?: (token: string) => Promise<boolean>;
     readonly observe: (reply: AwsData | undefined, token: string) => Promise<{
       readonly result: T;
       readonly fields?: AwsReceiptFields;
@@ -80,43 +67,53 @@ export function awsMutations(api: AwsApi, clock: AwsClock, journal: AwsJournal, 
     } as AwsPhaseReceipt;
     await journal.writeReceipt("request", receipt);
     let reply: AwsData | undefined;
-    let responded = false;
     const failures: EveCliDiagnostic[] = [];
-    const refused = (response: AwsWriteResponse) => {
-      if (response.kind === "service-error" && isAwsStackRefusal(request.action, response)) {
-        throw awsIndeterminate(`AWS refused ${request.action} (${response.code}) for ${intent.stackId ?? intent.stackName} (request ${requestToken}).`);
-      }
-    };
+    const answered = (error: unknown): AwsWriteResponse =>
+      error instanceof AwsRequestFailure ? error.response : { kind: "unknown", failure: "unlisted error" };
     try {
       reply = await request.send(requestToken);
     } catch (error: unknown) {
-      const response: AwsWriteResponse = error instanceof AwsRequestFailure ? error.response : { kind: "unknown", failure: "unlisted error" };
-      await journal.writeResponse(receipt, response);
-      responded = true;
-      refused(response);
-      if (error instanceof EveCliError) throw error;
+      const response = answered(error);
       failures.push(awsWriteDiagnostic(request.action, response));
-      if (!(error instanceof AwsRequestFailure)) throw awsIndeterminate(undefined, failures);
-      // With no AWS answer, reads decide: a request AWS has not received is resent once under the same token, which AWS
-      // deduplicates; if that fails too and the reads still find nothing of it, it never landed.
-      // A read that fails here cannot settle it, so the request stays to the observation below and, unproved, indeterminate.
-      const unreceived = async () => request.unreceived !== undefined && await request.unreceived(requestToken).catch(() => false);
-      if (response.kind === "unknown" && await unreceived()) {
+      // With no AWS answer, reads decide. An event under the token means the request landed and is observed as usual; a
+      // settled target with none allows exactly one resend under the same token, which CloudFormation deduplicates: "Specify
+      // this token if you plan to retry requests so that CloudFormation knows that you're not attempting to update a stack
+      // with the same name. You might retry UpdateStack requests to ensure that CloudFormation successfully received them."
+      // (https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStack.html). Missing events are never
+      // taken as proof that it did not land, and a read that fails keeps the request to the observation below.
+      const resend = error instanceof AwsRequestFailure && response.kind === "unknown" && request.resendable !== undefined &&
+        await request.resendable(requestToken).catch(() => false);
+      if (!resend) {
+        await journal.writeResponse(receipt, response);
+        if (response.kind === "service-error" && isAwsStackRefusal(request.action, response)) {
+          throw awsIndeterminate(`AWS refused ${request.action} (${response.code}) for ${intent.stackId ?? intent.stackName} (request ${requestToken}).`);
+        }
+        if (error instanceof EveCliError) throw error;
+        if (!(error instanceof AwsRequestFailure)) throw awsIndeterminate(undefined, failures);
+      } else {
+        // The resend goes out under the full original guard, which must find the state the request recorded; any failure
+        // sends nothing.
+        try {
+          await api.assertScope();
+          const guardedAgain = await request.guard();
+          if (JSON.stringify({ ...request.fields, ...guardedAgain }) !== JSON.stringify(receipt.fields)) {
+            throw awsIndeterminate(`The guarded state changed after ${request.action} got no AWS answer; it was not resent (request ${requestToken}).`, failures);
+          }
+        } catch (cause: unknown) {
+          await journal.writeResponse(receipt, response);
+          throw cause;
+        }
         try {
           reply = await request.send(requestToken);
         } catch (again: unknown) {
+          await journal.writeResponse(receipt, response);
           if (again instanceof EveCliError) throw again;
-          const second: AwsWriteResponse = again instanceof AwsRequestFailure ? again.response : { kind: "unknown", failure: "unlisted error" };
-          refused(second);
-          failures.push(awsWriteDiagnostic(request.action, second));
-          if (second.kind === "unknown") {
-            await clock.sleep(UNRECEIVED_SETTLE_MS);
-            if (await unreceived()) throw new AwsWriteUnreceived(failures);
-          }
+          failures.push(awsWriteDiagnostic(request.action, answered(again)));
+          throw awsIndeterminate(`${request.action} got no AWS answer when sent and when resent once with the same request token, ${requestToken}.`, failures);
         }
       }
     }
-    if (reply !== undefined && !responded) await journal.writeResponse(receipt, { kind: "acknowledged" });
+    if (reply !== undefined) await journal.writeResponse(receipt, { kind: "acknowledged" });
     const proved = await beforeDeadline(clock, request.timeout, () => request.observe(reply, requestToken));
     if (proved === undefined) throw awsIndeterminate(undefined, failures.length === 0 ? undefined : failures);
     await journal.writeReceipt("result", { ...receipt, fields: { ...receipt.fields, ...proved.fields } });

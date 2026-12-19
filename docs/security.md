@@ -778,12 +778,12 @@ Reconciliation reads secret version metadata, not the values. The journal
 records AWS error codes and HTTP outcome metadata, not response text or
 bodies. Eden does not adopt resources from a matching name or tag alone,
 resend an unproved request, or restart an older task revision. The one
-exception is a stack update that failed at the transport with no AWS answer:
-when the stack is settled on its previous committed state and has no event
-under the request's token, Eden resends it once under the same token, which
-CloudFormation deduplicates. The journal and the `AWS-WRITE-FAILED`
-diagnostic record only the transport failure's kind from a fixed list,
-never its text. Keep the
+exception is a stack update that got no AWS answer: when the stack is
+settled on its previous committed state, no event carries the request's
+token and the full original guard passes again, Eden resends it once under
+the same token, which CloudFormation deduplicates. The journal and the
+`AWS-WRITE-FAILED` diagnostic record only the failure's kind from a fixed
+list, never its text. Keep the
 local journal even when a stack is no longer serving; it records what a
 later operation may change.
 

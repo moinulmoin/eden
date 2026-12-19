@@ -117,6 +117,9 @@ const UNPROVEN_STATUSES: readonly string[] = [...FAILED_STATUSES, "UPDATE_ROLLBA
 const STACK_STATUS = /^[A-Z][A-Z_]{2,63}$/u;
 
 export interface AwsRequestEvents {
+  // Whether any event of the stack, a child resource's included, carries this exact request token: CloudFormation tags
+  // every event an operation triggers with its token, so one is proof the request landed.
+  readonly matched: boolean;
   // The stack statuses CloudFormation recorded for this exact request token, in event order.
   readonly statuses: readonly string[];
   // The resources the request left failed or still rolling back, by fixed fields: logical id, resource type and status,
@@ -127,14 +130,18 @@ export interface AwsRequestEvents {
 export async function readAwsRequestEvents(read: AwsRead, stackId: string, token: string): Promise<AwsRequestEvents> {
   const statuses = new Set<string>();
   const failures = new Map<string, AwsStackEventFailure>();
+  let matched = false;
+  const found = () => ({ matched, statuses: [...statuses], failures: [...failures.values()].slice(0, 12) });
   for await (const page of inventoryPages(read, "DescribeStackEvents", { StackName: stackId }, "StackEvents")) {
     for (const event of page) {
-      if (event.StackId !== stackId || typeof event.ResourceStatus !== "string") continue;
+      if (event.StackId !== stackId) continue;
+      if (event.ClientRequestToken === token) matched = true;
+      if (typeof event.ResourceStatus !== "string") continue;
       // Events come newest first and CloudFormation runs one operation per stack at a time: once this request's own events
       // were seen, the next stack event under another token is the boundary of the operation before it, and everything
       // older is unrelated, however many pages it fills.
       if (event.ClientRequestToken !== token) {
-        if (statuses.size > 0 && event.ResourceType === "AWS::CloudFormation::Stack") return { statuses: [...statuses], failures: [...failures.values()].slice(0, 12) };
+        if (statuses.size > 0 && event.ResourceType === "AWS::CloudFormation::Stack") return found();
         continue;
       }
       const status = event.ResourceStatus;
@@ -149,7 +156,7 @@ export async function readAwsRequestEvents(read: AwsRead, stackId: string, token
       failures.set(`${failure.logicalId}\0${failure.status}`, failure);
     }
   }
-  return { statuses: [...statuses], failures: [...failures.values()].slice(0, 12) };
+  return found();
 }
 
 // What a rolled-back first create left in place: the members CloudFormation skipped deleting, from the stack's own
