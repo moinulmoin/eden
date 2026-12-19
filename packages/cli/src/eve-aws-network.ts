@@ -37,6 +37,14 @@ function invalid(message = "AWS returned incomplete or ambiguous network evidenc
   throw awsFailure("EVE_AWS_NETWORK_INVALID", message);
 }
 
+function routeInvalid(message: string): never {
+  throw new EveCliError({
+    code: "EVE_AWS_NETWORK_INVALID", source: "aws", message,
+    remediation: "Eden never changes routes. Change or remove the named route, or choose subnets whose route tables meet " +
+      "\"AWS routes Eden accepts\" in docs/troubleshooting.md, then rerun eden preflight --target aws with the same AWS config and selectors.",
+  });
+}
+
 function record(value: unknown): Row {
   if (value === null || typeof value !== "object" || Array.isArray(value)) invalid();
   return value as Row;
@@ -192,18 +200,18 @@ function subnetReturnRoutes(table: string, routes: readonly Row[]): string {
     if (target.kind === "ipv6" || (target.kind === "ipv4" && target.text === "0.0.0.0/0")) continue;
     if (target.kind === "prefix-list") {
       if (onlyGateway(route, VPC_ENDPOINT_ID)) continue;
-      invalid(`Route table ${table} of a configured subnet sends a prefix list to a target other than a gateway endpoint, so replies to public clients are not proved to reach the internet gateway.`);
+      routeInvalid(`Route table ${table} of a configured subnet sends a prefix list to a target other than a gateway endpoint, so replies to public clients are not proved to reach the internet gateway.`);
     }
     if (onlyGateway(route, "local")) {
       if (route.State === "active") continue;
-      invalid(`Route table ${table} of a configured subnet has a local route for ${target.text} that is not active.`);
+      routeInvalid(`Route table ${table} of a configured subnet has a local route for ${target.text} that is not active.`);
     }
     if (local.some((range) => overlaps(target.cidr, range))) {
-      invalid(`Route table ${table} of a configured subnet sends VPC addresses in ${target.text} somewhere other than the local route.`);
+      routeInvalid(`Route table ${table} of a configured subnet sends VPC addresses in ${target.text} somewhere other than the local route.`);
     }
     if (route.State === "active" && onlyGateway(route, gateway)) continue;
     if (NON_PUBLIC.some((range) => within(target.cidr, cidr(range)))) continue;
-    invalid(`Route table ${table} of a configured subnet sends replies for ${target.text} somewhere other than the internet gateway, so public clients in that range would get no answer.`);
+    routeInvalid(`Route table ${table} of a configured subnet sends replies for ${target.text} somewhere other than the internet gateway, so public clients in that range would get no answer.`);
   }
   return gateway;
 }
@@ -214,17 +222,17 @@ function gatewayIngressRoutes(table: string, routes: readonly Row[], subnets: re
   for (const route of routes) {
     const target = destination(route);
     if (target.kind === "ipv6") continue;
-    if (target.kind === "prefix-list") invalid(`The internet gateway's edge route table ${table} has a prefix-list route, so its ingress path to the configured subnets is not proved.`);
+    if (target.kind === "prefix-list") routeInvalid(`The internet gateway's edge route table ${table} has a prefix-list route, so its ingress path to the configured subnets is not proved.`);
     if (onlyGateway(route, "local") && route.State === "active") continue;
     if (subnets.some((subnet) => overlaps(target.cidr, subnet))) {
-      invalid(`The internet gateway's edge route table ${table} sends ingress for ${target.text} to a target other than the local route.`);
+      routeInvalid(`The internet gateway's edge route table ${table} sends ingress for ${target.text} to a target other than the local route.`);
     }
   }
   for (const subnet of subnets) {
     if (!routes.some((route) => {
       const target = destination(route);
       return target.kind === "ipv4" && isLocal(route) && within(subnet, target.cidr);
-    })) invalid(`The internet gateway's edge route table ${table} has no active local route covering a configured subnet.`);
+    })) routeInvalid(`The internet gateway's edge route table ${table} has no active local route covering a configured subnet.`);
   }
 }
 
@@ -314,7 +322,7 @@ export interface AwsSubnetCapacity {
   readonly available: number | undefined;
 }
 
-// AWS asks for a /27 or larger subnet with at least eight free addresses per subnet when it creates a load balancer.
+// AWS asks for a /27 or larger subnet with at least eight free addresses so a load balancer can scale and replace nodes.
 // An existing load balancer already holds its addresses, so this applies only where preflight proved a first creation.
 export function requireAwsAlbCapacity(subnets: readonly AwsSubnetCapacity[]): void {
   for (const { id, prefix, available } of subnets) {
@@ -322,8 +330,10 @@ export function requireAwsAlbCapacity(subnets: readonly AwsSubnetCapacity[]): vo
     throw new EveCliError({
       code: "EVE_AWS_NETWORK_INVALID", source: "aws",
       message: `Subnet ${id} is a /${prefix} with ${available === undefined ? "an unreported number of" : available} free IPv4 addresses; ` +
-        `a new load balancer needs a /${ALB_MAX_PREFIX} or larger subnet with at least ${ALB_MIN_FREE} free addresses.`,
-      remediation: `Choose two public subnets of /${ALB_MAX_PREFIX} or larger with at least ${ALB_MIN_FREE} free IPv4 addresses each in different availability zones, set subnets in the AWS config, then rerun eden preflight --target aws.`,
+        `AWS asks for a /${ALB_MAX_PREFIX} or larger subnet with at least ${ALB_MIN_FREE} free addresses so a load balancer can scale and replace its nodes, ` +
+        "and Eden creates one only on subnets that meet it.",
+      remediation: `Choose two public subnets of /${ALB_MAX_PREFIX} or larger with at least ${ALB_MIN_FREE} free IPv4 addresses each in different availability zones, ` +
+        "set subnets in the AWS config, then rerun eden preflight --target aws with the same selectors.",
     });
   }
 }

@@ -43,12 +43,12 @@ const REMEDIATIONS = {
     "A transaction pooler can end a holder with EDEN_AWS_FENCE_LOST and leave a direct retry BUSY until it closes the old session. " +
     "Wait for its configured server lifetime or arrange a safe pooler restart. " +
     "Correct the indicated problem. Do not steal the lock. Run deploy to reconcile or destroy with the same AWS config and selectors.",
-  EVE_AWS_IMAGE_TOO_LARGE: "Reduce the image's uncached layer data, for example by removing large files from the project or its dependencies, then rerun eden deploy --target aws.",
+  EVE_AWS_IMAGE_TOO_LARGE: "Reduce the image's uncached layer data, for example by removing large files from the project or its dependencies, then rerun eden deploy --target aws with the same AWS config and selectors.",
   EVE_AWS_NETWORK_INVALID: "Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight.",
   EVE_AWS_OWNERSHIP_UNPROVEN: "Keep the AWS journal. Use the exact-resource checks in docs/troubleshooting.md to reconcile before retrying.",
   EVE_AWS_PUBLIC_ACCESS_BLOCKED: "Eden never changes VPC Block Public Access or its exclusions. The account owner decides: turn the region's block off, " +
     "or add an allow-bidirectional exclusion for the configured VPC or both subnets, or choose subnets that already have one. " +
-    "Wait for any pending update to finish, then rerun eden preflight --target aws.",
+    "Wait for any pending update to finish, then rerun eden preflight --target aws with the same AWS config and selectors.",
   EVE_AWS_POSTGRES_UNAVAILABLE: "Supply a direct TLS Postgres endpoint reachable from both task subnets, then deploy again.",
   EVE_AWS_SCOPE_MISMATCH: "Select the recorded AWS account, region and role before retrying.",
   EVE_AWS_WORLD_REQUIRED: "Configure compiled @workflow/world-postgres paired with Eve and rerun preflight.",

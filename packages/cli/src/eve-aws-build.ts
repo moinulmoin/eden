@@ -58,7 +58,7 @@ function postgresFingerprint(value: string | undefined): string {
     throw new EveCliError({
       code: "EVE_AWS_POSTGRES_UNAVAILABLE", source: "aws",
       message: "WORKFLOW_POSTGRES_URL is not an accepted direct Postgres URL for AWS.",
-      remediation: "Set a direct DNS hostname, username, password and database in WORKFLOW_POSTGRES_URL. Use sslmode=verify-full, give sslrootcert as an absolute path or omit it, remove sslnegotiation, keepAlive and keepAliveInitialDelayMillis, write sslmode and sslrootcert in lower case, percent-encode non-ASCII characters and every % as %25, then rerun eden preflight --target aws.",
+      remediation: "Set a direct DNS hostname, username, password and database in WORKFLOW_POSTGRES_URL. Use sslmode=verify-full, give sslrootcert as an absolute path or omit it, remove sslnegotiation, keepAlive and keepAliveInitialDelayMillis, write sslmode and sslrootcert in lower case, percent-encode non-ASCII characters, encode a literal % as %25 and keep existing %XX escapes, then rerun eden preflight --target aws.",
     });
   }
 }

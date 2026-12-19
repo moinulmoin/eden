@@ -6,7 +6,7 @@ import { EveCliError } from "../src/eve.js";
 import { AwsRequestFailure } from "../src/eve-aws-api.js";
 import { AWS_FENCE_REFUSED_ENV_KEYS, AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure, type AwsDeployment } from "../src/eve-aws-contract.js";
 import {
-  canary, dbUrl, evidence, fakeProvider, fixture, imageId, invoke, jsonOutcome, prepareAwsRuntime, transaction, type Provider, unexpected,
+  canary, dbUrl, evidence, fakeProvider, fixture, imageId, invoke, jsonOutcome, password, prepareAwsRuntime, transaction, type Provider, unexpected,
 } from "./fixtures/aws-cli.js";
 
 const retained = [{ id: "fs-11223344", reason: "The owned file system is retained." }];
@@ -168,6 +168,7 @@ test.each([
 test.each([
   ["an absolute", dbUrl],
   ["no", dbUrl.replace("&sslrootcert=%2Fworkspace%2Frds-roots.crt", "")],
+  ["an already encoded password and an encoded absolute", dbUrl.replace(password, "p%40ss")],
 ])("preflight accepts %s sslrootcert in the database URL", async (_case, url) => {
   const { settings } = await fixture(`WORKFLOW_POSTGRES_URL=${url}\n`);
   const provider = fakeProvider();
@@ -190,18 +191,25 @@ test("a relative sslrootcert stops an update before AWS drains the serving relea
 });
 
 test.each([
-  ["a stray % in a query value", `${dbUrl}&application_name=50%`],
-  ["an upper-case relative SSLROOTCERT", dbUrl.replace("sslrootcert=%2Fworkspace%2Frds-roots.crt", "SSLROOTCERT=rds-roots.crt")],
-])("%s stops an update before AWS drains the serving release", async (_case, url) => {
+  ["a stray % in a query value", `${dbUrl}&application_name=50%`, false],
+  ["a bare % in the password", dbUrl.replace(password, "pa%ss"), false],
+  ["an upper-case relative SSLROOTCERT", dbUrl.replace("sslrootcert=%2Fworkspace%2Frds-roots.crt", "SSLROOTCERT=rds-roots.crt"), false],
+  ["an already encoded password with an encoded absolute sslrootcert", dbUrl.replace(password, "p%40ss"), true],
+] as const)("%s on an update (accepted: %s)", async (_case, url, accepted) => {
   const txn = await transaction();
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
   const serving = await readlink(txn.current);
   const writes = txn.aws.writes.length;
   await writeFile(join(txn.root, "runtime.input"), `WORKFLOW_POSTGRES_URL=${url}\n`);
   const outcome = await txn.invoke("deploy");
+  if (accepted) {
+    expect(outcome.result, outcome.serialized).toMatchObject({ ok: true });
+    expect(outcome.serialized).not.toContain("p%40ss");
+    return;
+  }
   expect(outcome.code).toBe(1);
   expect(outcome.result).toMatchObject({ ok: false, error: {
-    code: "EVE_AWS_POSTGRES_UNAVAILABLE", remediation: expect.stringMatching(/sslmode and sslrootcert in lower case.*every % as %25/u),
+    code: "EVE_AWS_POSTGRES_UNAVAILABLE", remediation: expect.stringMatching(/sslmode and sslrootcert in lower case.*encode a literal % as %25 and keep existing %XX escapes/u),
   } });
   expect(txn.aws.writes).toHaveLength(writes);
   expect(txn.aws.desired).toBe(1);

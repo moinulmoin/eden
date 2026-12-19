@@ -781,7 +781,8 @@ redirects the subnets' inbound traffic to an appliance, is refused as
 `EVE_AWS_NETWORK_INVALID`; [the troubleshooting guide](./troubleshooting.md#aws-routes-eden-accepts)
 lists the rule. When the exact AWS names are proved free, so the deploy
 would create the load balancer, each subnet must be a `/27` or larger with at
-least 8 free IPv4 addresses. An existing stack skips that check. A
+least 8 free IPv4 addresses, as AWS recommends for a load balancer to scale and
+replace its nodes. An existing stack skips that check. A
 structured ACM `ResourceNotFoundException` for the configured certificate
 asks for a corrected `certificateArn`; other certificate read failures keep
 the retry guidance.

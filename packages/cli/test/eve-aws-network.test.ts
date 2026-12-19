@@ -253,9 +253,11 @@ test.each<[string, Overrides, RegExp]>([
     RouteTableId: "rtb-99887766", VpcId: config.vpc, Routes: [local],
     Associations: [{ Main: false, GatewayId: gatewayId, AssociationState: { State: "associating" } }],
   }] } }, /incomplete or ambiguous/u],
-])("refuses %s", async (_label, overrides, message) => {
+])("refuses %s", async (label, overrides, message) => {
   const read = fakeRead(overrides);
-  await expect(verifyAwsNetwork(config, read, () => now)).rejects.toMatchObject({ ...refusal, message: expect.stringMatching(message) });
+  const remediation = label === "an edge association still associating" ? refusal.remediation
+    : expect.stringMatching(/^Eden never changes routes\..*"AWS routes Eden accepts" in docs\/troubleshooting\.md.*same AWS config and selectors\.$/u);
+  await expect(verifyAwsNetwork(config, read, () => now)).rejects.toMatchObject({ ...refusal, remediation, message: expect.stringMatching(message) });
   expect(read.mock.calls.map(([action]) => action)).not.toContain("DescribeCertificate");
 });
 
