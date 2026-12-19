@@ -83,9 +83,7 @@
       "Resource": "*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestedRegion": "AWS_REGION",
-          "aws:RequestTag/dev.eden.manager": "eden",
-          "aws:RequestTag/dev.eden.provider": "aws"
+          "aws:RequestedRegion": "AWS_REGION"
         },
         "Bool": {
           "elasticfilesystem:Encrypted": "true"
@@ -98,7 +96,22 @@
       }
     },
     {
-      "Sid": "CfnFileSystemTagOnCreate",
+      "Sid": "CfnFileSystemPolicy",
+      "Effect": "Allow",
+      "Action": [
+        "elasticfilesystem:PutFileSystemPolicy"
+      ],
+      "Resource": "arn:aws:elasticfilesystem:AWS_REGION:AWS_ACCOUNT_ID:file-system/*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:CalledVia": [
+            "cloudformation.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "CfnFileSystemTag",
       "Effect": "Allow",
       "Action": [
         "elasticfilesystem:TagResource"
@@ -110,11 +123,7 @@
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/dev.eden.manager": "eden",
-          "aws:RequestTag/dev.eden.provider": "aws",
-          "elasticfilesystem:CreateAction": [
-            "CreateFileSystem",
-            "CreateAccessPoint"
-          ]
+          "aws:RequestTag/dev.eden.provider": "aws"
         },
         "ForAnyValue:StringEquals": {
           "aws:CalledVia": [
@@ -128,12 +137,10 @@
       "Effect": "Allow",
       "Action": [
         "elasticfilesystem:CreateAccessPoint",
-        "elasticfilesystem:PutFileSystemPolicy",
         "elasticfilesystem:CreateMountTarget",
         "elasticfilesystem:DeleteMountTarget",
         "elasticfilesystem:ModifyMountTargetSecurityGroups",
         "elasticfilesystem:DeleteAccessPoint",
-        "elasticfilesystem:TagResource",
         "elasticfilesystem:UntagResource"
       ],
       "Resource": [
