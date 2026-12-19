@@ -16,7 +16,10 @@ import {
   assertLookalikes, createLookalike, fixtureCa, readDatabase, removeDatabase, removeLookalike,
   startDatabase, writeRuntimeFiles,
 } from "./fixture.mjs";
-import { capture, definition, localImage, manifestDigest, proveDestroyed, pullPushedImage, restart, taskInventory, withSecondary } from "./native.mjs";
+import {
+  capture, definition, localImage, manifestDigest, proveDestroyed, proveReaders, pullPushedImage, restart, restartWindow, taskInventory,
+  withSecondary,
+} from "./native.mjs";
 import * as probes from "./probes.mjs";
 import { deleteOrphan, sweep } from "./sweep.mjs";
 
@@ -37,6 +40,7 @@ const instructions = {
   PREFLIGHT_SCOPE: "Check the AWS preflight scope refusal against the internal CLI contract.",
   PREFLIGHT_DB: "Check the AWS preflight refusal for a missing direct Postgres URL.",
   PREFLIGHT_ABSENCE: "Inspect the exact stack, EFS and log groups after both preflight refusals.",
+  PREFLIGHT_READERS: "Exercise every absence reader under the identity that will call it, before any resource exists.",
   DEPLOY: "Build Eden with the internal AWS provider and inspect its stable deploy result before retrying.",
   HEALTH: "Check the exact serving task, target group and ACM hostname via the ALB address.",
   SESSION: "Check unauthenticated and bearer-authenticated session admission at the ALB.",
@@ -500,7 +504,7 @@ export async function runHarness(scope, {
   // The native proof names every member still present on its error; those stay listed in cleanup.remaining.
   async function proveAbsence() {
     try {
-      return await proveDestroyed(aws, scope, contexts, absenceTimeout === undefined ? {} : { timeout: absenceTimeout });
+      return await proveDestroyed(aws, scope, contexts, { privileged: deployAws, ...(absenceTimeout === undefined ? {} : { timeout: absenceTimeout }) });
     } catch (cause) {
       nativeSurvivors.push(...(Array.isArray(cause?.survivors) ? cause.survivors : []));
       throw cause;
@@ -522,6 +526,9 @@ export async function runHarness(scope, {
       scratch = await mkdtemp(join(tmpdir(), "eden-live-aws-"));
       project = await prepare(scratch, scope.region);
       revision = "eden-aws-live-initial";
+    });
+    await step("PREFLIGHT_READERS", async () => {
+      summary.readers = await proveReaders(aws, deployAws, scope);
     });
     await step("START_SWEEP", async () => {
       summary.startSweep = await sweep(aws, scope, { apply: true });
@@ -578,7 +585,8 @@ export async function runHarness(scope, {
     summary.memoryMiB = summary.trials.at(-1).memoryMiB;
     await step("RESTART", async () => {
       const existing = new Set((await rememberTasks(selected.current)).map(({ taskArn }) => taskArn));
-      const replacement = await restart(aws, scope, selected.current);
+      const window = await restartWindow(aws, scope, selected.current);
+      const replacement = await restart(aws, scope, selected.current, { window });
       const context = { ...selected.current, active: replacement };
       contexts.push(context);
       await app.health(context.d, needles);
@@ -587,7 +595,7 @@ export async function runHarness(scope, {
       assert(restarted.every(({ taskArn }) => existing.has(taskArn) || taskArn === replacement.taskArn) &&
         memoryTaskOk(observed.get(selected.current.active.taskArn)) && memoryTaskOk(observed.get(replacement.taskArn)));
       await untilRestartLogs(context);
-      summary.restart = { before: selected.current.active.taskArn, after: replacement.taskArn };
+      summary.restart = { before: selected.current.active.taskArn, after: replacement.taskArn, window };
     });
     await step("DESTROY", destroy);
     await step("DESTROY_REPEAT", repeatDestroy);

@@ -11,7 +11,7 @@ import { fileURLToPath, URL } from "node:url";
 import { promisify } from "node:util";
 import { expiryKey, harnessTags, managerKey, managerValue, runKey } from "./aws.mjs";
 import { assertCleanRecords } from "../live-docker/secrets.mjs";
-import { restart } from "./native.mjs";
+import { proveReaders, restart, restartWindow } from "./native.mjs";
 import { launchProvider, runHarness } from "./run.mjs";
 import { sweep } from "./sweep.mjs";
 
@@ -37,6 +37,22 @@ const secretArn = `arn:aws:secretsmanager:${scope.region}:${scope.account}:secre
 const fault = (name, status, message) => Object.assign(new Error(message ?? "stub fault"), {
   name, $metadata: { httpStatusCode: status },
 });
+// PREFLIGHT_READERS exercises every absence reader with resources that cannot exist; each kind answers as AWS does.
+const readerProbes = {
+  describeSecurityGroups: ["InvalidGroup.NotFound", 400], describeSecurityGroupRules: ["InvalidSecurityGroupRuleId.NotFound", 400],
+  describeRepositories: ["RepositoryNotFoundException", 400], describeAccessPoints: ["AccessPointNotFound", 404],
+  describeMountTargets: ["MountTargetNotFound", 404], describeLoadBalancers: ["LoadBalancerNotFound", 400],
+  describeTargetGroups: ["TargetGroupNotFound", 400], describeListeners: ["ListenerNotFound", 400], describeRules: ["RuleNotFound", 400],
+  getRole: ["NoSuchEntity", 404], getRolePolicy: ["NoSuchEntityException", 404], describeSecret: ["ResourceNotFoundException", 400],
+  describeFileSystems: ["FileSystemNotFound", 404], describeServices: ["ClusterNotFoundException", 400],
+  listTagsForResource: ["ResourceNotFoundException", 400], filterLogEvents: ["ResourceNotFoundException", 400],
+  describeDBInstances: ["DBInstanceNotFoundFault", 404], describeTargetHealth: ["TargetGroupNotFound", 400],
+  describeTaskDefinition: ["ClientException", 400], getSecretValue: ["ResourceNotFoundException", 400],
+};
+const readerProbe = (operation, input) => ["eden-live-absent-reader", "fedcba9876543210", "sg-00703b38a4671f7a7"].some((mark) =>
+  JSON.stringify(input).includes(mark))
+    ? readerProbes[operation] ?? (["describeClusters", "listTaskDefinitions", "describeLogGroups"].includes(operation) ? "empty" : undefined)
+    : undefined;
 const stackMember = (LogicalResourceId, ResourceType, PhysicalResourceId) => ({
   LogicalResourceId, ResourceType, PhysicalResourceId, ResourceStatus: "CREATE_COMPLETE",
 });
@@ -82,12 +98,22 @@ function simulation({
       async call(service, operation, input) {
         calls.push({ service, operation, input });
         if (writes.has(operation)) sent.push({ operation, input });
+        const probe = readerProbe(operation, input);
+        if (probe) {
+          if (probe === "empty") {
+            return operation === "describeClusters" ? { clusters: [], failures: [{ arn: input.clusters[0], reason: "MISSING" }] }
+              : operation === "listTaskDefinitions" ? { taskDefinitionArns: [] } : { logGroups: [] };
+          }
+          throw fault(probe[0], probe[1]);
+        }
         const override = await intercept({ service, operation, input, state });
         if (override !== skip) return override;
         if (operation === "getCallerIdentity") return {
           Account: account, Arn: `arn:aws:sts::${account}:assumed-role/${principal}/test`, UserId: principal + ":test",
         };
         switch (operation) {
+        case "getAuthorizationToken":
+          return { authorizationData: [{ authorizationToken: Buffer.from("AWS:token").toString("base64"), proxyEndpoint: "https://token.dkr.ecr.example" }] };
         case "listStacks":
           return { StackSummaries: entries(stacks) };
         case "describeStacks": {
@@ -639,6 +665,17 @@ for (const scenario of ["service has work", "target group still has a registrati
   });
 }
 
+// The target group and definition the restart window is derived from: a 300 s deregistration delay, 30 s health checks
+// with 2 healthy and 5 s timeout, a 60 s stop timeout.
+const windowReads = (operation) => {
+  if (operation === "describeTargetGroupAttributes") return { Attributes: [{ Key: "deregistration_delay.timeout_seconds", Value: "300" }] };
+  if (operation === "describeTargetGroups") return { TargetGroups: [{
+    TargetGroupArn: "disposable-tg", HealthCheckIntervalSeconds: 30, HealthyThresholdCount: 2, HealthCheckTimeoutSeconds: 5,
+  }] };
+  if (operation === "describeTaskDefinition") return { taskDefinition: { taskDefinitionArn: "definition", containerDefinitions: [{ name: "eve", stopTimeout: 60 }] } };
+  return skip;
+};
+
 for (const scenario of ["exact listed replacement", "unrequested task miss", "duplicate ECS tag", "foreign ECS tag"]) {
   test(`restart checks exact task identity: ${scenario}`, async () => {
     const cluster = ecsArn("cluster/disposable");
@@ -682,13 +719,16 @@ for (const scenario of ["exact listed replacement", "unrequested task miss", "du
         if (operation === "describeTargetHealth") return { TargetHealthDescriptions: [{
           Target: { Id: "192.0.2.10", Port: 8080 }, TargetHealth: { State: "healthy" },
         }] };
+        if (operation === "describeTaskDefinition") {
+          return { taskDefinition: { taskDefinitionArn: definition, containerDefinitions: [{ name: "eve", stopTimeout: 60 }] }, tags: [] };
+        }
         if (operation === "stopTask") {
           assert.equal(input.cluster, cluster);
           assert.equal(input.task, old);
           stopped = true;
           return { task: { taskArn: old } };
         }
-        return skip;
+        return windowReads(operation);
       },
     });
     const id = sim.addStack("disposable");
@@ -698,13 +738,44 @@ for (const scenario of ["exact listed replacement", "unrequested task miss", "du
       stack: { id, birth: row.CreationTime.getTime(), state: row.StackStatus, tags }, out, expectedTags: tags,
       active: { taskArn: old }, d: { taskDefinitionArn: definition, imageDigest },
     });
-    if (scenario === "exact listed replacement") assert.equal((await result).taskArn, replacement);
-    else await assert.rejects(result, { code: "ERR_ASSERTION" });
+    if (scenario === "exact listed replacement") {
+      assert.equal((await result).taskArn, replacement);
+      // The window is the stack's own stop path, read before the stop: 300 s drain + 60 s stop timeout + the 300 s boot
+      // gate + 2 × 30 s + 5 s health checks + the margin, never a constant.
+      const context = { out, d: { taskDefinitionArn: definition, imageDigest } };
+      assert.deepEqual(await restartWindow(sim.aws(), scope, context), {
+        deregistrationDelayMs: 300_000, stopTimeoutMs: 60_000, bootGateMs: 300_000, healthMs: 65_000, marginMs: 120_000, totalMs: 845_000,
+      });
+      const order = sim.calls.map(({ operation }) => operation);
+      for (const read of ["describeTargetGroupAttributes", "describeTargetGroups", "describeTaskDefinition"]) {
+        assert(order.indexOf(read) < order.indexOf("stopTask"), `${read} precedes the stop`);
+      }
+    } else await assert.rejects(result, { code: "ERR_ASSERTION" });
     const mayStop = !scenario.endsWith("ECS tag");
     assert.equal(seenMissing, mayStop);
     assert.deepEqual(sim.sent.map(({ operation }) => operation), mayStop ? ["stopTask"] : []);
   });
 }
+
+test("the readers dry pass exercises every absence reader under the identity that will call it, and names a denied one", async () => {
+  const sim = simulation();
+  const denied = () => Object.assign(new Error("denied"), { name: "AccessDenied", $metadata: { httpStatusCode: 403 } });
+  // Like the live account: the fixture identity is refused IAM, the deploy identity is not.
+  const fixture = { region: scope.region, call: (service, operation, input) =>
+    service === "iam" ? Promise.reject(denied()) : sim.aws().call(service, operation, input) };
+  const deploy = { region: scope.region, call: (service, operation, input) => sim.aws("AROADEPLOY").call(service, operation, input) };
+  assert.equal((await proveReaders(fixture, deploy, scope)).length, 23);
+  // The IAM reads reached the account through the deploy identity only: the fixture wrapper refuses them before recording.
+  assert.deepEqual(sim.calls.filter(({ service }) => service === "iam").map(({ operation }) => operation), ["getRole", "getRolePolicy"]);
+  const deployDenied = { region: scope.region, call: (service, operation, input) =>
+    operation === "getCallerIdentity" ? sim.aws("AROADEPLOY").call(service, operation, input) : Promise.reject(denied()) };
+  await assert.rejects(proveReaders(fixture, deployDenied, scope),
+    /AWS::IAM::Role absence read under the deploy identity did not answer as missing: AccessDenied/u);
+  const fixtureDenied = { region: scope.region, call: (service, operation, input) =>
+    operation === "getCallerIdentity" ? sim.aws().call(service, operation, input) : Promise.reject(denied()) };
+  await assert.rejects(proveReaders(fixtureDenied, deploy, scope),
+    /AWS::EC2::SecurityGroup absence read under the fixture identity did not answer as missing: AccessDenied/u);
+});
 
 test("apply refuses a native object claimed by a live stack, even when the stack itself is not tagged", async () => {
   const sim = simulation();
@@ -779,7 +850,7 @@ test("a lost fixture create response is cleaned only with the exact create token
   assert.equal(result.error.code, "AWS_LIVE_FIXTURE");
   assert.deepEqual(result.cleanup, { ok: true });
   assert.equal(sim.stacks.size + sim.databases.size, 0);
-  assert(!sim.calls.some(({ operation }) => operation === "getSecretValue"));
+  assert(!sim.calls.some(({ operation, input }) => operation === "getSecretValue" && !String(input.SecretId).includes("eden-live-absent-reader")));
   assert.deepEqual(sim.sent.map(({ operation }) => operation), ["createStack", "deleteStack"]);
   assert.equal(sim.sent[1].input.StackName, [...sim.removed.keys()][0]);
 });
@@ -1037,7 +1108,8 @@ for (const scenario of [
       intercept({ operation, input }) {
         switch (operation) {
         case "getAuthorizationToken":
-          assert(scenario !== "disk", "No login is requested without the disk floor.");
+          // The readers' preflight login happens before any disk check; the pull's own login needs the disk floor first.
+          assert(scenario !== "disk" || capacity.length === 0, "No login is requested without the disk floor.");
           assert.deepEqual(input, {});
           return { authorizationData: [{ proxyEndpoint: "https://" + registry,
             authorizationToken: Buffer.from("AWS:" + registryToken).toString("base64") }] };
@@ -1122,12 +1194,15 @@ for (const scenario of [
           if (input.RuleArns === undefined) return skip;
           assert(stopped && input.RuleArns.length === 1 && input.RuleArns[0] === rule);
           throw fault("RuleNotFound", 400);
+        // IAM is readable only under the deploy identity, as the fixture identity carries no IAM permissions.
         case "getRole":
+          if (input.deployIdentity !== true) throw fault("AccessDenied", 403);
           assert(stopped && [executionRole, taskRole].includes(input.RoleName));
           throw fault("NoSuchEntity", 404, "Role not found for " + input.RoleName);
         case "getRolePolicy":
+          if (input.deployIdentity !== true) throw fault("AccessDenied", 403);
           assert(stopped && input.RoleName === taskRole && input.PolicyName === "eden-sessions");
-          throw fault("NoSuchEntity", 404, "The policy with name eden-sessions cannot be found.");
+          throw fault("NoSuchEntityException", 404, "The policy with name eden-sessions cannot be found.");
         case "describeSecurityGroupRules":
           if (input.SecurityGroupRuleIds === undefined) return skip;
           assert(stopped && input.SecurityGroupRuleIds.length === 1 && /^sgr-[0-9a-f]+$/u.test(input.SecurityGroupRuleIds[0]));
@@ -1158,7 +1233,10 @@ for (const scenario of [
     });
     const foreign = sim.addGroup("/other/application", {});
     const result = await runHarness(scope, {
-      aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), absenceTimeout: 300,
+      aws: sim.aws(),
+      deployAws: { region: scope.region, call: (service, operation, input) =>
+        sim.aws("AROADEPLOY").call(service, operation, service === "iam" ? { ...input, deployIdentity: true } : input) },
+      absenceTimeout: 300,
       app: {
         health: () => Date.now(),
         admit: () => { throw new Error("Simulated admission refusal after deploy."); },

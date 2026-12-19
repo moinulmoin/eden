@@ -5,6 +5,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { arnSuffix, EvidenceTimeout, isAwsError, pages, pinScope, refersTo, sameTags, tagsOf, until } from "./aws.mjs";
 import { stackOutputs } from "./fixture.mjs";
+import { bootGateMs } from "./probes.mjs";
 import { logArn, readFileSystem, readLogGroup, readStack, stackMembers } from "./sweep.mjs";
 
 export const manifestDigest = /^sha256:[0-9a-f]{64}$/u;
@@ -117,7 +118,40 @@ async function servingTask(aws, scope, context, { expected, tasks } = {}) {
   return task;
 }
 
-export async function restart(aws, scope, context) {
+// The proof window of a restart is the stack's own stop path, read from the stack before anything is stopped: ECS waits
+// out the target group's deregistration delay before SIGTERM, the definition's stop timeout bounds the graceful stop, the
+// boot gate bounds the replacement's start, the target group's health check bounds "healthy" after that, and a margin
+// covers ECS's own scheduling latency. A constant shorter than that path (run 11: 360 s) fails a restart that happened.
+export async function restartWindow(aws, scope, context) {
+  const { TargetGroupArn } = context.out;
+  const [{ Attributes }, { TargetGroups }] = await Promise.all([
+    aws.call("elb", "describeTargetGroupAttributes", { TargetGroupArn }),
+    aws.call("elb", "describeTargetGroups", { TargetGroupArns: [TargetGroupArn] }),
+  ]);
+  const [group] = TargetGroups ?? [];
+  assert(group?.TargetGroupArn === TargetGroupArn, "The target group was not read.");
+  const attributes = Object.fromEntries((Attributes ?? []).map(({ Key, Value }) => [Key, Value]));
+  const seconds = (value, name) => {
+    assert(typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 3600, `The target group's ${name} was not read.`);
+    return value;
+  };
+  // The values are read, not assumed: a missing attribute or health setting stops the step before anything is stopped.
+  const delay = attributes["deregistration_delay.timeout_seconds"];
+  assert(typeof delay === "string" && /^\d{1,5}$/u.test(delay), "The target group's deregistration delay was not read.");
+  const serving = await definition(aws, scope, context.d.taskDefinitionArn);
+  const parts = {
+    deregistrationDelayMs: Number(delay) * 1000,
+    // ECS's own default when a container definition names no stop timeout is 30 seconds.
+    stopTimeoutMs: Math.max(30, ...serving.containerDefinitions.map(({ stopTimeout }) => stopTimeout ?? 30)) * 1000,
+    bootGateMs,
+    healthMs: (seconds(group.HealthCheckIntervalSeconds, "health check interval") *
+      seconds(group.HealthyThresholdCount, "healthy threshold") + seconds(group.HealthCheckTimeoutSeconds, "health check timeout")) * 1000,
+    marginMs: 120_000,
+  };
+  return { ...parts, totalMs: Object.values(parts).reduce((sum, ms) => sum + ms, 0) };
+}
+
+export async function restart(aws, scope, context, { window } = {}) {
   await pinScope(aws, scope);
   const now = await readStack(aws, scope, context.stack.id);
   assert(now && now.birth === context.stack.birth && now.changed === context.stack.changed &&
@@ -125,6 +159,7 @@ export async function restart(aws, scope, context) {
     stackOutputs(now).OperationNonce === context.out.OperationNonce);
   const old = await servingTask(aws, scope, context, { expected: context.active.taskArn });
   assert(old);
+  const bound = window ?? await restartWindow(aws, scope, context);
   await pinScope(aws, scope);
   const reply = await aws.call("ecs", "stopTask", {
     cluster: context.out.ClusterArn, task: old.taskArn, reason: "Eden live harness controlled restart",
@@ -135,7 +170,7 @@ export async function restart(aws, scope, context) {
     if (!tasks?.some((task) => task.taskArn === old.taskArn && task.lastStatus === "STOPPED" && task.stopCode === "UserInitiated")) return false;
     const task = await servingTask(aws, scope, context, { tasks });
     return task && task.taskArn !== old.taskArn && task;
-  }, { timeout: 360_000, interval: 3000 });
+  }, { timeout: bound.totalMs, interval: 3000 });
 }
 
 export async function definition(aws, scope, id) {
@@ -239,7 +274,9 @@ const absentReaders = {
 };
 const arnReference = /\barn:aws:[^\s"']+/gu;
 
-async function nativeGone(aws, scope, context, { type, id }) {
+// IAM reads run under the deploy identity: the fixture identity carries no IAM permissions and is not widened.
+async function nativeGone(aws, scope, context, { type, id }, privileged = aws) {
+  if (type === "AWS::IAM::Role" || type === "AWS::IAM::RolePolicy") aws = privileged;
   if (type === "AWS::ECS::Cluster") {
     const result = await aws.call("ecs", "describeClusters", { clusters: [id] });
     return exactMissing(result, "clusters", id) || result.failures?.length === 0 &&
@@ -270,7 +307,8 @@ async function nativeGone(aws, scope, context, { type, id }) {
     try {
       await aws.call("iam", "getRolePolicy", { RoleName: parts[1], PolicyName: parts[0] });
     } catch (error) {
-      if (isAwsError(error, "NoSuchEntity", 404) && refersTo(error, rolePolicyReference, parts[0])) return true;
+      if ((isAwsError(error, "NoSuchEntity", 404) || isAwsError(error, "NoSuchEntityException", 404)) &&
+          refersTo(error, rolePolicyReference, parts[0])) return true;
       throw error;
     }
     return false;
@@ -289,7 +327,7 @@ async function nativeGone(aws, scope, context, { type, id }) {
 }
 
 // Every member that is still there after its wait is named on the error (`survivors`), so cleanup lists what it must.
-export async function proveDestroyed(aws, scope, contexts, { timeout = 45_000 } = {}) {
+export async function proveDestroyed(aws, scope, contexts, { timeout = 45_000, privileged = aws } = {}) {
   const last = contexts.at(-1);
   await pinScope(aws, scope);
   assert((await readStack(aws, scope, last.stack.id))?.state === "DELETE_COMPLETE",
@@ -300,7 +338,7 @@ export async function proveDestroyed(aws, scope, contexts, { timeout = 45_000 } 
   const survivors = [];
   for (const member of all.values()) {
     try {
-      await until(() => nativeGone(aws, scope, last, member), { timeout });
+      await until(() => nativeGone(aws, scope, last, member, privileged), { timeout });
     } catch (error) {
       if (!(error instanceof EvidenceTimeout)) throw error;
       survivors.push({ kind: "native", type: member.type, logical: member.logical, id: member.id });
@@ -314,4 +352,78 @@ export async function proveDestroyed(aws, scope, contexts, { timeout = 45_000 } 
   assert(efs?.birth === last.efs.birth && log?.birth === last.log.birth &&
     sameTags(efs.tags, last.efs.tags) && sameTags(log.tags, last.log.tags));
   return { efs, log };
+}
+
+// Every absence reader a later step depends on, exercised now under the identity that will call it, against the account
+// as it is: each read names a resource that cannot exist and must be refused as missing, never as denied, so no reader is
+// first tried live at minute 100 (run 11: the IAM reads were refused under the fixture identity after the destroy).
+export async function proveReaders(aws, privileged, scope) {
+  await Promise.all([pinScope(aws, scope), pinScope(privileged, scope)]);
+  const { account, region } = scope;
+  const none = "eden-live-absent-reader";
+  // Well-formed ids of resources that cannot exist: AWS answers "not found" only for a well-formed id, and EC2 accepts
+  // only ids in its own encoding (a former run's security group id with its last digit changed holds that encoding).
+  const hex = "fedcba9876543210";
+  const long = (prefix) => `${prefix}-${hex}f`;
+  const securityGroup = "sg-00703b38a4671f7a7";
+  const elb = (kind) => `arn:aws:elasticloadbalancing:${region}:${account}:${kind}/${none}/${hex}`;
+  const listener = elb("listener/app");
+  const members = [
+    { type: "AWS::EC2::SecurityGroup", id: securityGroup },
+    { type: "AWS::EC2::SecurityGroupEgress", id: long("sgr") },
+    { type: "AWS::EC2::SecurityGroupIngress", id: long("sgr") },
+    { type: "AWS::ECR::Repository", id: none },
+    { type: "AWS::EFS::AccessPoint", id: long("fsap") },
+    { type: "AWS::EFS::MountTarget", id: long("fsmt") },
+    { type: "AWS::ElasticLoadBalancingV2::LoadBalancer", id: elb("loadbalancer/app") },
+    { type: "AWS::ElasticLoadBalancingV2::TargetGroup", id: elb("targetgroup") },
+    { type: "AWS::ElasticLoadBalancingV2::Listener", id: `${listener}/${hex}` },
+    { type: "AWS::ElasticLoadBalancingV2::ListenerRule", id: `${elb("listener-rule/app")}/${hex}/${hex}` },
+    { type: "AWS::IAM::Role", id: none, deploy: true },
+    { type: "AWS::IAM::RolePolicy", id: `${none}|${none}`, deploy: true },
+    { type: "AWS::SecretsManager::Secret", id: `arn:aws:secretsmanager:${region}:${account}:secret:${none}` },
+    { type: "AWS::ECS::Cluster", id: `arn:aws:ecs:${region}:${account}:cluster/${none}` },
+    { type: "AWS::ECS::Service", id: `arn:aws:ecs:${region}:${account}:service/${none}/${none}` },
+    { type: "AWS::ECS::TaskDefinition", id: `arn:aws:ecs:${region}:${account}:task-definition/${none}:1` },
+  ];
+  const context = { out: { ClusterArn: `arn:aws:ecs:${region}:${account}:cluster/${none}` } };
+  for (const member of members) {
+    const identity = member.deploy ? "deploy" : "fixture";
+    let gone;
+    try {
+      gone = await nativeGone(member.deploy ? privileged : aws, scope, context, member);
+    } catch (error) {
+      throw new Error(`${member.type} absence read under the ${identity} identity did not answer as missing: ${error.name}.`);
+    }
+    assert(gone === true, `${member.type} absence read under the ${identity} identity did not prove a resource that cannot exist absent.`);
+  }
+  assert(await readFileSystem(aws, scope, long("fs")) === null &&
+    await readLogGroup(aws, scope, `arn:aws:logs:${region}:${account}:log-group:/eden/live/${none}`) === null,
+  "The retained-member reads did not answer as missing.");
+  // The readers the later steps use on resources that will exist: the retained log group's tags and events, the fixture
+  // database, the target group's health, the serving definition, the runtime secret, and the registry login of the pull.
+  // The fixture identity may read secret values only under the fixture's own secret prefix, so that probe stays inside it.
+  const fixtureSecret = `arn:aws:secretsmanager:${region}:${account}:secret:rds!${none}-AbCdEf`;
+  const missing = [
+    ["logs", "listTagsForResource", { resourceArn: `arn:aws:logs:${region}:${account}:log-group:/eden/live/${none}` }, "ResourceNotFoundException", 400, aws, "fixture"],
+    ["logs", "filterLogEvents", { logGroupIdentifier: `/eden/live/${none}` }, "ResourceNotFoundException", 400, aws, "fixture"],
+    ["rds", "describeDBInstances", { DBInstanceIdentifier: none }, "DBInstanceNotFound", 404, aws, "fixture"],
+    ["elb", "describeTargetHealth", { TargetGroupArn: elb("targetgroup") }, "TargetGroupNotFound", 400, aws, "fixture"],
+    ["ecs", "describeTaskDefinition", { taskDefinition: `arn:aws:ecs:${region}:${account}:task-definition/${none}:1` }, "ClientException", 400, aws, "fixture"],
+    ["secrets", "getSecretValue", { SecretId: fixtureSecret }, "ResourceNotFoundException", 400, aws, "fixture"],
+  ];
+  for (const [service, operation, input, code, status, client, identity] of missing) {
+    try {
+      await client.call(service, operation, input);
+    } catch (error) {
+      // SDKs name a modelled fault with its own suffix: Exception, Fault, or none.
+      if ([code, code + "Exception", code + "Fault"].some((name) => isAwsError(error, name, status))) continue;
+      throw new Error(`${operation} under the ${identity} identity did not answer ${code}: ${error.name}.`);
+    }
+    throw new Error(`${operation} under the ${identity} identity answered for a resource that cannot exist.`);
+  }
+  const { authorizationData } = await privileged.call("ecr", "getAuthorizationToken", {});
+  assert(authorizationData?.length === 1 && typeof authorizationData[0].authorizationToken === "string",
+    "The registry login under the deploy identity did not answer.");
+  return [...members.map(({ type }) => type), ...missing.map(([, operation]) => operation), "getAuthorizationToken"];
 }

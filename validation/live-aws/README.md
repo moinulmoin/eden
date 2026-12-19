@@ -87,7 +87,10 @@ The runner checks scoped preflight refusals, real Eve 401/202 and the exact
 persisted Postgres run over TLS, seven paced SSE frames spanning more than 30
 seconds, and a replacement digest at the same origin with the same EFS
 sentinel. It stops the exact serving ECS task and checks a healthy same-revision
-replacement. It scans CLI output, Docker argv and layers, provider records,
+replacement within a window read from the stack before the stop: the target
+group's deregistration delay ECS waits out before SIGTERM, the definition's
+stop timeout, the 300 s boot gate, the target group's health checks and a
+margin (`restart.window`), never a constant. It scans CLI output, Docker argv and layers, provider records,
 native definitions, and application logs for the fixture canaries. It rejects
 `NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_OPTIONS` in task environments,
 secret names, task overrides, or the image config matched to the
@@ -103,11 +106,19 @@ aren't visible in those reads. It removes the runtime env files and canary
 list before calling destroy twice, records every destroy result in
 `destroyResults` (the rerun must answer `absent` for the same retained
 items), checks native absence and retentions, and verifies both look-alikes
-before removing them. A native resource the absence proof still finds is
-named on the step and listed in `cleanup.remaining`.
+before removing them. IAM reads of the absence proof run under the deploy
+identity: the fixture identity carries no IAM permissions and is not widened.
+A native resource the absence proof still finds is named on the step and
+listed in `cleanup.remaining`. Before anything is created,
+`PREFLIGHT_READERS` exercises every absence reader a later step depends on
+under the identity that will call it, with resources that cannot exist; each
+must answer missing, never denied (`readers`), as must the readers the later
+steps use on what will exist: the retained log group's tags and events, the
+fixture database, the target group's health, the serving definition, the
+fixture secret value and the registry login.
 
 The trial starts at 512 MiB and repeats at 1 GiB if the smaller trial can't
-prove the capacity gates. For each size, require two starts within 180 seconds
+prove the capacity gates. For each size, require two starts within 300 seconds
 after image pull, a concurrent Eve plus EFS supervisor sampled peak of at most
 80%, and no OOM or unplanned exits. Sampling is every second from Eve's
 fixture instrumentation, not before the wrapper starts Eve. Absent or
@@ -204,6 +215,7 @@ applying again.
 | `AWS_LIVE_SCOPE` | Use the approved sandbox profiles and remove endpoint, region or certificate overrides. |
 | `AWS_LIVE_SETUP`, `AWS_LIVE_FIXTURE`, `AWS_LIVE_DOCKER` | Check private scratch space, the pinned root, fixture permissions and DB capacity, or the local Docker context. |
 | `AWS_LIVE_START_SWEEP` | Read `startSweep.error` and run sweep without `--apply` to reconcile the exact remaining identities. |
+| `AWS_LIVE_PREFLIGHT_READERS` | The named read was refused under the named identity. Give that identity the read or stop; the fixture role is not widened. |
 | `AWS_LIVE_PREFLIGHT_SCOPE`, `AWS_LIVE_PREFLIGHT_DB`, `AWS_LIVE_PREFLIGHT_ABSENCE` | Compare the refusal and native census with the internal provider contract. |
 | `AWS_LIVE_DEPLOY`, `AWS_LIVE_UPDATE` | Build the internal provider if `providerCode` is `INTERNAL_PROVIDER_NOT_BUILT`; otherwise reconcile the provider's stable result and exact resource IDs. |
 | `AWS_LIVE_HEALTH`, `AWS_LIVE_SESSION`, `AWS_LIVE_PERSISTENCE`, `AWS_LIVE_SSE` | Check the exact ALB target, certificate, Eve admission, direct TLS Postgres path, or paced stream. |

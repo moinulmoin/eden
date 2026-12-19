@@ -4,14 +4,16 @@ import type { AwsConfig } from "./eve-aws-config.js";
 import {
   AWS_CHECK, AWS_ROLE_ID, awsFailure, awsProjectId, awsWarning, type AwsCommandResult, type AwsHarnessOptions,
 } from "./eve-aws-contract.js";
-import { destroyAwsTransaction } from "./eve-aws-destroy.js";
+import { awsRetained, destroyAwsTransaction } from "./eve-aws-destroy.js";
 import { awsNeedsRecovery, inspectAwsTarget, readAwsTarget, type AwsTargetInspection } from "./eve-aws-inspect.js";
+import type { AwsNativeIdentity } from "./eve-aws-state.js";
 import { verifyAwsNetwork } from "./eve-aws-network.js";
 import { awsServingTransport, type AwsServingTransport } from "./eve-aws-serving.js";
 import { deployAwsTransaction, type AwsRemote } from "./eve-aws-transaction.js";
 import { check } from "./eve-checks.js";
 import { selectDockerEngine, type DockerEngine } from "./eve-docker-engine.js";
 import type { EveTargetProvider } from "./eve-provider.js";
+import type { EvePreflightWarning } from "./eve-control-plane.js";
 import { EveCliError } from "./eve.js";
 
 export interface AwsAccess {
@@ -39,6 +41,20 @@ async function installedEntry(): Promise<string> {
     throw awsFailure("EVE_AWS_FENCE_FAILED", "This build does not contain the reviewed AWS fencing entry. Use an Eden build containing the AWS wrapper.");
   }
   return module.EVE_AWS_ENTRY_SOURCE;
+}
+
+// A resource holding a rolled-back attempt's name or instance tag without the proof of birth is named, never claimed.
+const RETAINED_STORAGE = new Set(["Encrypted session storage was retained and can still incur charges.", "The log group was retained."]);
+
+function foreignOccupant({ logicalId, kind, id }: AwsNativeIdentity): EvePreflightWarning {
+  return awsWarning("EVE_AWS_FOREIGN_OCCUPANT", `${logicalId} (${kind}) ${id} holds this target's name or instance tag but is not proved to be its own.`);
+}
+
+function retainedWarnings(retained: readonly AwsNativeIdentity[], foreign: readonly AwsNativeIdentity[]): EvePreflightWarning[] {
+  return [
+    ...(retained.length === 0 ? [] : [awsWarning("EVE_AWS_DATA_RETAINED", "Storage that earlier rolled-back first creates retained is still there and listed.")]),
+    ...foreign.map(foreignOccupant),
+  ];
 }
 
 export function createAwsProvider(
@@ -140,14 +156,14 @@ export function createAwsProvider(
       const entry = await (deps.entry ?? installedEntry)();
       let outcome: AwsCommandResult | undefined;
       try {
-        await deployAwsTransaction(remote(target.api), target, runtime, runtimeConfig, result.candidate, configuration, entry, ({ promotion }) => {
-          const warnings = [...result.warnings];
+        await deployAwsTransaction(remote(target.api), target, runtime, runtimeConfig, result.candidate, configuration, entry, ({ promotion, retained, foreign }) => {
+          const warnings = [...result.warnings, ...retainedWarnings(retained, foreign)];
           if (promotion.deployment.dns.status === "pending") {
             warnings.push(awsWarning("EVE_AWS_DNS_PENDING", "ALB serving is proved. The public hostname's CNAME or health is not yet verified."));
           }
           outcome = {
             ...result, command: "eden deploy", candidate: { ...result.candidate, imageDigest: promotion.deployment.imageDigest },
-            deployment: promotion.deployment, retained: [], warnings,
+            deployment: promotion.deployment, retained: awsRetained(config, retained, undefined), warnings,
             checks: [...result.checks,
               check(AWS_CHECK.fence, "passed", "The exact connectivity and fenced migration jobs finished successfully before serving."),
               check(AWS_CHECK.serving, "passed", "The exact task is the sole healthy backend and passed TLS health through the ALB.")],
@@ -165,12 +181,17 @@ export function createAwsProvider(
       const api = await credentials();
       checks.push(check(AWS_CHECK.access, "passed", "The selected AWS scope is pinned."));
       try {
-        await destroyAwsTransaction(remote(api), config, request, options, ({ status, retained }) => {
-          checks.push(check(AWS_CHECK.ownership, "passed", "CloudFormation and native reads proved the exact target absent."));
+        await destroyAwsTransaction(remote(api), config, request, options, ({ status, retained, foreign }) => {
+          // The check claims what was read: the stack is absent; retained storage is listed, not claimed gone.
+          const kept = retained.filter(({ reason }) => RETAINED_STORAGE.has(reason)).length;
+          checks.push(check(AWS_CHECK.ownership, "passed", kept === 0 ? "CloudFormation and native reads proved the exact target absent."
+            : `CloudFormation and native reads proved the exact target absent; ${kept} retained storage member(s) are listed.`));
           emit({
             command: "eden destroy", ok: true, target: "aws", environment: request.environment, name: request.name,
-            status, retained, checks, warnings: [awsWarning("EVE_AWS_DATA_RETAINED", "Eden retained storage, logs, metadata and external resources.")],
-          });
+            status, retained, checks, warnings: [
+            awsWarning("EVE_AWS_DATA_RETAINED", "Eden retained storage, logs, metadata and external resources."),
+            ...foreign.map(foreignOccupant),
+          ]});
         });
       } catch (error: unknown) {
         if (error instanceof AwsRequestFailure) unconfirmedRead("A required exact AWS inventory could not be read during destroy.", error);

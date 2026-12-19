@@ -76,6 +76,171 @@ test("a first create CloudFormation rolls back is deleted under the ownership pr
   expect((second.result as { deployment: AwsDeployment }).deployment.stackId).not.toBe(rolledBack);
 });
 
+const storage = "Encrypted session storage was retained and can still incur charges.";
+const retainedOf = (result: { error?: { diagnostics?: { code: string; message: string }[] } }) => {
+  const { diagnostics } = result.error!;
+  return { fileSystem: diagnostics[1]!.message.split(" ").at(-1)!, logGroup: diagnostics[2]!.message.split(" ").at(-1)! };
+};
+const retainedIds = (result: { retained?: { id: string; reason: string }[] }, reason: string) =>
+  (result.retained ?? []).filter((item) => item.reason === reason).map(({ id }) => id).sort();
+
+test("destroy lists the storage every rolled-back first create retained, by fresh reads", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  const first = await txn.invoke("deploy");
+  expect(first.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  const firstRetained = retainedOf(first.result);
+  // The operator removed the first attempt's log group only; its file system still costs money.
+  txn.aws.forgetRetained("log group");
+  const second = await txn.invoke("deploy");
+  expect(second.result, second.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  const secondRetained = retainedOf(second.result);
+  expect(secondRetained.fileSystem).not.toBe(firstRetained.fileSystem);
+  const destroyed = await txn.invoke("destroy");
+  expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "absent", retained: expect.arrayContaining([
+    { id: firstRetained.fileSystem, reason: storage },
+    { id: secondRetained.fileSystem, reason: storage },
+    { id: secondRetained.logGroup, reason: "The log group was retained." },
+  ]) });
+  expect(retainedIds(destroyed.result, storage)).toEqual([firstRetained.fileSystem, secondRetained.fileSystem].sort());
+  // The removed log group is not listed: what AWS still holds is what is named.
+  expect(retainedIds(destroyed.result, "The log group was retained.")).toEqual([secondRetained.logGroup]);
+});
+
+test("destroy lists a later rolled-back first create's storage beside the tombstone's", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const destroyed = await txn.invoke("destroy");
+  expect(destroyed.result).toMatchObject({ ok: true, status: "destroyed" });
+  const [tombstoneStorage] = retainedIds(destroyed.result, storage);
+  expect(tombstoneStorage).toMatch(/^fs-/u);
+  txn.aws.control.rollback = "create";
+  const later = await txn.invoke("deploy");
+  expect(later.result, later.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  const laterRetained = retainedOf(later.result);
+  expect(laterRetained.fileSystem).not.toBe(tombstoneStorage);
+  const absent = await txn.invoke("destroy");
+  expect(absent.result, absent.serialized).toMatchObject({ ok: true, status: "absent", retained: expect.arrayContaining([
+    { id: tombstoneStorage, reason: storage },
+    { id: laterRetained.fileSystem, reason: storage },
+    { id: laterRetained.logGroup, reason: "The log group was retained." },
+  ]) });
+  expect(retainedIds(absent.result, storage)).toEqual([tombstoneStorage, laterRetained.fileSystem].sort());
+});
+
+test("destroy reads the retained storage natively instead of recalling the recorded inventory", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  // Like a recorded inventory that lost a row: the delete's ListStackResources never names the file system.
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action !== "ListStackResources") return original();
+    const page = await original();
+    return { ...page, StackResourceSummaries: (page.StackResourceSummaries as AwsData[]).filter((row) => row.LogicalResourceId !== "FileSystem") };
+  };
+  const first = await txn.invoke("deploy");
+  expect(first.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  // The rollback's own diagnostics, built from the same inventory, name the log group only.
+  expect(first.result.error!.diagnostics!.filter(({ code }) => code === "AWS-RETAINED")).toHaveLength(1);
+  const [{ fileSystemId, logGroupName }] = txn.aws.births;
+  txn.aws.control.readback = undefined;
+  const readsBefore = txn.aws.reads.length;
+  const destroyed = await txn.invoke("destroy");
+  expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "absent", retained: expect.arrayContaining([
+    { id: fileSystemId, reason: storage }, { id: logGroupName, reason: "The log group was retained." },
+  ]) });
+  expect(txn.aws.reads.slice(readsBefore).map(({ action }) => action)).toEqual(expect.arrayContaining(["DescribeFileSystems", "DescribeLogGroups"]));
+});
+
+test("an earlier rolled-back create's file system is listed by the later deploy, by destroy and by its rerun until a read shows it gone", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  const first = await txn.invoke("deploy");
+  const firstRetained = retainedOf(first.result);
+  txn.aws.control.rollback = undefined;
+  txn.aws.forgetRetained("log group");
+  const second = await txn.invoke("deploy");
+  expect(second.result.ok, second.serialized).toBe(true);
+  const { FileSystem: fileSystem, LogGroup: logGroup } = txn.aws.resources;
+  expect(second.result).toMatchObject({ retained: expect.arrayContaining([{ id: firstRetained.fileSystem, reason: storage }]),
+    warnings: expect.arrayContaining([expect.objectContaining({ id: "EVE_AWS_DATA_RETAINED" })]) });
+  expect(retainedIds(second.result, storage)).toEqual([firstRetained.fileSystem]);
+  // The live stack's own file system and log group under the same instance are not foreign occupants.
+  const foreignIds = (result: { warnings?: { id: string }[] }) => (result.warnings ?? []).filter(({ id }) => id === "EVE_AWS_FOREIGN_OCCUPANT").length;
+  expect(foreignIds(second.result), second.serialized).toBe(0);
+  const destroyed = await txn.invoke("destroy");
+  expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "destroyed", retained: expect.arrayContaining([
+    { id: firstRetained.fileSystem, reason: storage }, { id: fileSystem, reason: storage }, { id: logGroup, reason: "The log group was retained." },
+  ]) });
+  expect(foreignIds(destroyed.result)).toBe(0);
+  expect(retainedIds(destroyed.result, storage)).toEqual([firstRetained.fileSystem, fileSystem].sort());
+  const again = await txn.invoke("destroy");
+  expect(again.result, again.serialized).toMatchObject({ ok: true, status: "absent" });
+  expect(retainedIds(again.result, storage)).toEqual([firstRetained.fileSystem, fileSystem].sort());
+  expect(retainedIds(again.result, "The log group was retained.")).toEqual([logGroup]);
+  // The operator removes the first attempt's file system: the next reads show it gone and it is no longer listed.
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action !== "DescribeFileSystems") return original();
+    const page = await original();
+    return { ...page, FileSystems: (page.FileSystems as AwsData[]).filter(({ FileSystemId }) => FileSystemId !== firstRetained.fileSystem) };
+  };
+  const cleared = await txn.invoke("destroy");
+  expect(cleared.result).toMatchObject({ ok: true, status: "absent" });
+  expect(retainedIds(cleared.result, storage)).toEqual([fileSystem]);
+  expect(retainedIds(cleared.result, "The log group was retained.")).toEqual([logGroup]);
+});
+
+test("a same-name log group or a file system with a copied instance tag that are not proved ours are foreign occupants, never retained", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  const first = await txn.invoke("deploy");
+  const firstRetained = retainedOf(first.result);
+  const [{ instance }] = txn.aws.births;
+  const copied = "fs-" + "f".repeat(17);
+  const { account, region } = transactionConfig;
+  txn.aws.control.readback = async (action, _request, original) => {
+    // A replacement log group under the same name carrying someone else's tags, and a file system that merely carries
+    // the instance tag.
+    if (action === "CloudWatchLogs:ListTagsForResource") return { tags: { Team: "someone-else" } };
+    if (action === "DescribeFileSystems") {
+      const page = await original();
+      return { ...page, FileSystems: [...(page.FileSystems as AwsData[]), {
+        OwnerId: account, FileSystemId: copied, NumberOfMountTargets: 0, LifeCycleState: "available",
+        FileSystemArn: `arn:aws:elasticfilesystem:${region}:${account}:file-system/${copied}`,
+        Tags: [{ Key: "dev.eden.instance", Value: instance }],
+      }] };
+    }
+    return original();
+  };
+  const writes = txn.aws.writes.length;
+  const destroyed = await txn.invoke("destroy");
+  expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "absent", retained: expect.arrayContaining([
+    { id: firstRetained.fileSystem, reason: storage },
+  ]) });
+  expect(retainedIds(destroyed.result, storage)).toEqual([firstRetained.fileSystem]);
+  expect(retainedIds(destroyed.result, "The log group was retained.")).toEqual([]);
+  const occupants = (destroyed.result as { warnings: { id: string; message: string }[] }).warnings.filter(({ id }) => id === "EVE_AWS_FOREIGN_OCCUPANT");
+  expect(occupants.map(({ message }) => message.split(" ")[0])).toEqual(["FileSystem", "LogGroup"]);
+  expect(occupants.map(({ message }) => message.split(" ")[2])).toEqual([copied, firstRetained.logGroup]);
+  expect(occupants.every(({ remediation }) => remediation.includes("neither lists it as retained nor deletes it"))).toBe(true);
+  expect(txn.aws.writes).toHaveLength(writes);
+});
+
+test("destroy does not claim proved absence when the retained-storage reads fail", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  expect((await txn.invoke("deploy")).result.ok).toBe(false);
+  txn.aws.control.rollback = undefined;
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action === "DescribeFileSystems") throw new Error("simulated EFS read failure");
+    return original();
+  };
+  const destroyed = await txn.invoke("destroy");
+  expect(destroyed.result.ok).toBe(false);
+  expect(destroyed.serialized).not.toContain('"status":"absent"');
+  expect(txn.aws.fixtureErrors).toEqual([expect.stringContaining("DescribeFileSystems: ")]);
+  expect(txn.aws.fixtureErrors[0]).toContain("simulated EFS read failure");
+});
+
 const rolledBackCandidate = [
   { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "MigrationDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
   { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "ConnectivityDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
