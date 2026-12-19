@@ -427,10 +427,11 @@ the agent sleeps takes about 10–15 seconds.
   predecessors and drain proof. Do not replay the request or start the old task. Only the AWS
   account owner can handle a dropped delete outside Eden as documented,
   after verifying the recorded role ARN and role ID if one was set. For the
-  diagnostic `AWS-READ-FAILED`, a native read failed after two retries on a
-  transport error or throttling; the diagnostic names the read and the error
-  kind with its HTTP status. Check that this host reaches AWS over HTTPS,
-  then rerun the same command.
+  diagnostic `AWS-READ-FAILED`, a native read failed; the diagnostic names
+  the read and the error kind with its HTTP status. A transport error or
+  throttling was retried twice first; a 4xx refusal was not. Check the
+  host's reachability to AWS for the former and the exact-resource checks
+  for the latter, then rerun the same command.
 - Internal AWS destroy keeps proved `destroyed` or `absent` status when
   local cleanup fails. It still reports `ok: false`, exit 1 and
   `CLEANUP_UNVERIFIED`. Recover the exact local artifact or operation lock;

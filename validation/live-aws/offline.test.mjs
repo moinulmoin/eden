@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
@@ -504,10 +504,16 @@ test("end reconciliation never sweeps the current run even when it is expired", 
   assert.deepEqual(sim.sent.map(({ operation }) => operation), ["deleteLogGroup"]);
 });
 
-test("sweep keeps a log group's events, redacted, before it deletes the group", async (t) => {
-  const sim = simulation();
+test("sweep keeps a log group's events, redacted and whole, before it deletes the group", async (t) => {
+  const group = groupArn("/unrelated-looking/expired");
   const events = [{ timestamp: 1770000000000, message: "eve listening with " + fixturePassword, logStreamName: "eve/" + "1".repeat(32) }];
-  const group = sim.addGroup("/unrelated-looking/expired", tags, events);
+  let pages = 0;
+  const sim = simulation({ intercept({ operation, input }) {
+    if (operation !== "filterLogEvents") return skip;
+    assert.deepEqual(input.logGroupIdentifier, group);
+    return ++pages === 1 ? { events: [], nextToken: "page-2" } : { events };
+  } });
+  sim.addGroup("/unrelated-looking/expired", tags);
   const directory = await mkdtemp(join(tmpdir(), "eden-live-aws-sweep-export-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const kept = [];
@@ -515,12 +521,15 @@ test("sweep keeps a log group's events, redacted, before it deletes the group", 
     exported: (path) => kept.push(path) });
   assert.equal(output.ok, true, JSON.stringify(output.error));
   assert.deepEqual(output.removed, [{ kind: "logs", id: group }]);
-  assert.deepEqual(kept, [join(directory, `log-events-${group.replace(/[^A-Za-z0-9._-]/gu, "_")}.json`)]);
+  assert.equal(pages, 2);
+  const [file] = kept;
+  assert.match(file, /log-events-[^/]+-[0-9a-f]{16}\.json$/u);
+  assert(file.length < directory.length + 120);
   const exported = JSON.parse(await readFile(kept[0], "utf8"));
   assert.equal(exported.logGroup, group);
   assert.deepEqual(exported.events, [{ ...events[0], message: "eve listening with <redacted>" }]);
   const order = sim.calls.filter(({ operation }) => operation === "filterLogEvents" || operation === "deleteLogGroup").map(({ operation }) => operation);
-  assert.deepEqual(order, ["filterLogEvents", "deleteLogGroup"]);
+  assert.deepEqual(order, ["filterLogEvents", "filterLogEvents", "deleteLogGroup"]);
   assert.equal(sim.groups.size, 0);
 });
 
@@ -1184,7 +1193,7 @@ for (const scenario of ["definition", "override", "image", "failed admission", "
       assert.deepEqual(result.endSweep.runResources, []);
       assert.deepEqual(deletedGroups, [logName, ...lookalikes]);
       const harness = result.evidence.find(({ command }) => command === "harness");
-      const exported = harness && JSON.parse(await readFile(join(harness.path, `log-events-${log.replace(/[^A-Za-z0-9._-]/gu, "_")}.json`), "utf8"));
+      const exported = harness && JSON.parse(await readFile(join(harness.path, (await readdir(harness.path))[0]), "utf8"));
       assert.deepEqual(exported, { logGroup: log, events: [] });
       for (const { path } of result.evidence ?? []) t.after(() => rm(path, { recursive: true, force: true }));
       assert.deepEqual(sim.sent.filter(({ operation }) => operation === "deleteFileSystem").map(({ input }) => input.FileSystemId), [filesystem]);
