@@ -1,4 +1,4 @@
-import { AwsRequestFailure, object, ownership, pages, rows, type AwsData, type AwsEvidenceCheck, type AwsRead } from "./eve-aws-api.js";
+import { AwsRequestFailure, object, ownership, pages, rows, unconfirmedRead, type AwsData, type AwsEvidenceCheck, type AwsRead } from "./eve-aws-api.js";
 import { awsPartition, type AwsConfig } from "./eve-aws-config.js";
 import { AWS_DIGEST, awsResourceNames, type AwsTargetIdentity } from "./eve-aws-contract.js";
 import { listAwsFamilyDefinitions } from "./eve-aws-ecs.js";
@@ -52,7 +52,10 @@ async function namedAbsence(
   try {
     await read(action, input);
   } catch (error: unknown) {
-    if (error instanceof AwsRequestFailure && codes.some((code) => error.says(code, message))) return;
+    if (error instanceof AwsRequestFailure) {
+      if (codes.some((code) => error.says(code, message))) return;
+      unconfirmedRead(`AWS ${action} did not prove exact name absence.`, error, action);
+    }
   }
   ownership(`AWS ${action} did not prove exact name absence.`);
 }

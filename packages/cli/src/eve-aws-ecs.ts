@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import {
-  AwsRequestFailure, awsBirth, awsConfiguration, object, ownership, pages, rows, stringPages, type AwsData, type AwsRead,
+  AwsRequestFailure, awsBirth, awsConfiguration, object, ownership, pages, rows, stringPages, unconfirmedRead, type AwsData, type AwsRead,
 } from "./eve-aws-api.js";
 import type { AwsConfig } from "./eve-aws-config.js";
 import { AWS_DIGEST, awsFailure, awsResourceNames, awsTags } from "./eve-aws-contract.js";
@@ -71,7 +71,7 @@ function proofReader(read: AwsRead): AwsRead {
           (error instanceof AwsRequestFailure && ["AccessDeniedException", "AccessDenied", "ExpiredTokenException"].includes(error.code))) {
         throw awsFailure("EVE_AWS_ACCESS_FAILED", "AWS denied an ECS or Application Auto Scaling read.");
       }
-      ownership("AWS did not confirm the exact ECS or Application Auto Scaling read.");
+      unconfirmedRead("AWS did not confirm the exact ECS or Application Auto Scaling read.", error, action);
     }
     const reply = record(result);
     if (action !== "DescribeTasks" && list(reply.failures, true).length !== 0) ownership("AWS reported a failed or partial ECS read.");

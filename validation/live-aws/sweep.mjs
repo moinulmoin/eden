@@ -1,4 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import process from "node:process";
 import {
   arnSuffix, AwsPageError, AwsScopeError, createAws, entrypoint, EvidenceTimeout, expiryKey, isAwsError, managerKey, managerValue,
@@ -325,7 +327,22 @@ export async function deleteStack(aws, scope, receipt) {
   }
 }
 
-export async function deleteOrphan(aws, scope, receipt) {
+// The application and job logs explain a failed secrets or health step. They are kept, redacted, before the group goes.
+export async function exportLogEvents(aws, logGroup, { directory, redact = (text) => text }) {
+  const events = await pages(aws, "logs", "filterLogEvents", { logGroupIdentifier: logGroup }, "events", "nextToken");
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  // A bounded, collision-free name: the name's tail for the reader, a digest of the whole ARN for uniqueness.
+  const tail = logGroup.slice(-48).replace(/[^A-Za-z0-9._-]/gu, "_");
+  const path = join(directory, `log-events-${tail}-${createHash("sha256").update(logGroup).digest("hex").slice(0, 16)}.json`);
+  // Each event's text is redacted before serialization: a secret inside a JSON-encoded message would otherwise survive in
+  // its escaped form and be recoverable from the file.
+  const text = events.map((event) => Object.fromEntries(Object.entries(event).map(([key, value]) =>
+    [key, typeof value === "string" ? redact(value) : value])));
+  await writeFile(path, redact(JSON.stringify({ logGroup, events: text }, null, 2)) + "\n", { mode: 0o600 });
+  return path;
+}
+
+export async function deleteOrphan(aws, scope, receipt, { exportTo, redact, exported, runId } = {}) {
   await pinScope(aws, scope);
   for (const stack of await stackIndex(aws, scope)) {
     const members = await stackMembers(aws, stack.StackId);
@@ -350,6 +367,14 @@ export async function deleteOrphan(aws, scope, receipt) {
     requireProof(exact.row.NumberOfMountTargets === 0 && exact.row.LifeCycleState === "available", "EFS_NOT_READY");
     await aws.call("efs", "deleteFileSystem", { FileSystemId: exact.id });
   } else {
+    // Only this run's group is exported: the harness knows only this run's secrets to redact. An earlier run's group is
+    // deleted as before. The export read the group for as long as it took, so the exact group is proved again before the delete.
+    if (exportTo !== undefined && runId !== undefined && receipt.tags[runKey] === runId) {
+      const path = await exportLogEvents(aws, exact.id, { directory: exportTo, redact });
+      exported?.(path);
+      await pinScope(aws, scope);
+      requireProof(unchanged(receipt, await read(aws, scope, receipt.id)), "NATIVE_CHANGED");
+    }
     await aws.call("logs", "deleteLogGroup", { logGroupName: exact.name });
   }
   await confirmDeletion("NATIVE_DELETE_UNVERIFIED", async () => {
@@ -377,7 +402,7 @@ function identify({ kind, id }) {
   return { kind, id };
 }
 
-export async function sweep(client, scope, { apply = false, now = Date.now(), runId } = {}) {
+export async function sweep(client, scope, { apply = false, now = Date.now(), runId, exportTo, redact, exported } = {}) {
   const result = { ok: false, mode: apply ? "apply" : "dry-run", inventoryComplete: false, removed: [], remaining: [] };
   let operation, sdkFailure, blocked;
   const aws = {
@@ -429,7 +454,7 @@ export async function sweep(client, scope, { apply = false, now = Date.now(), ru
         if (Date.parse(item.tags[expiryKey]) > now) continue;
         blocked = report;
         if (item.kind === "stack") await deleteStack(aws, scope, item);
-        else await deleteOrphan(aws, scope, item);
+        else await deleteOrphan(aws, scope, item, { exportTo, redact, exported, runId });
         blocked = undefined;
         result.removed.push(identify(item));
         result.remaining = result.remaining.filter((entry) => entry !== report);

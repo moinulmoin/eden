@@ -1,6 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { awsFailure } from "./eve-aws-contract.js";
+import type { EveCliDiagnostic } from "./eve.js";
 
 export type AwsData = Record<string, unknown>;
 export type AwsRead = (action: string, input: Readonly<AwsData>) => Promise<AwsData>;
@@ -59,10 +62,15 @@ export function isAwsStackRefusal(action: string, response: AwsWriteResponse | u
 export class AwsRequestFailure extends Error {
   readonly code: string;
   readonly response: AwsWriteResponse;
+  readonly kind: AwsFailureKind;
+  /** The Eden read or write this failure came from, set by the transport that sent it. */
+  action: string | undefined;
   #description: string;
 
-  constructor(error: unknown) {
+  constructor(error: unknown, action?: string) {
     super("AWS did not confirm the requested operation.");
+    this.kind = awsFailureKind(error);
+    this.action = action;
     const data = object(error);
     this.code = typeof data?.name === "string" && AWS_ERROR_CODE.test(data.name) ? data.name : "";
     this.#description = typeof data?.message === "string" && data.message.length <= 4096 ? data.message : "";
@@ -82,6 +90,10 @@ export class AwsRequestFailure extends Error {
       : { kind: "unknown" };
   }
 
+  get shown(): string {
+    return awsFailureShown(this.kind);
+  }
+
   says(code: string, exactMessage: string): boolean {
     return this.code === code && this.#description === exactMessage;
   }
@@ -98,6 +110,68 @@ export function object(value: unknown): AwsData | undefined {
 
 export function ownership(message: string): never {
   throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", message);
+}
+
+// The only names a failed AWS request may show as: a transport, throttling, credential or provider kind from these lists, else
+// "unlisted error". A service's or provider's message text never reaches the output.
+export const AWS_TRANSPORT_KINDS = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "EHOSTUNREACH",
+  "ENETUNREACH", "UND_ERR_SOCKET", "TimeoutError", "ConnectionTimeoutError", "RequestTimeoutError", "AbortError"]);
+export const AWS_THROTTLE_KINDS = new Set(["Throttling", "SlowDown", "RequestLimitExceeded"]);
+export const AWS_CREDENTIAL_KINDS = new Set(["ExpiredToken", "InvalidClientTokenId", "InvalidAccessKeyId", "SignatureDoesNotMatch", "RequestExpired", "AccessDenied"]);
+export const AWS_PROVIDER_KINDS = new Set(["CredentialsProviderError"]);
+
+export interface AwsFailureKind {
+  readonly name: string;
+  readonly status: number | undefined;
+  readonly credential: boolean;
+  readonly transient: boolean;
+}
+
+export function awsFailureKind(error: unknown): AwsFailureKind {
+  const data = object(error) as Record<string, unknown> | undefined;
+  const meta = object(data?.$metadata) as Record<string, unknown> | undefined;
+  const raw = typeof data?.name === "string" ? data.name.replace(/Exception$/u, "") : "";
+  const code = typeof data?.code === "string" ? data.code : "";
+  const status = typeof meta?.httpStatusCode === "number" ? meta.httpStatusCode : undefined;
+  const named = [...AWS_TRANSPORT_KINDS, ...AWS_THROTTLE_KINDS, ...AWS_CREDENTIAL_KINDS, ...AWS_PROVIDER_KINDS].includes(raw) ? raw : "";
+  return {
+    name: named || (AWS_TRANSPORT_KINDS.has(code) ? code : "unlisted error"), status,
+    credential: AWS_CREDENTIAL_KINDS.has(raw),
+    transient: AWS_TRANSPORT_KINDS.has(code) || AWS_TRANSPORT_KINDS.has(raw) || AWS_THROTTLE_KINDS.has(raw) || status === 429 || (status ?? 0) >= 500,
+  };
+}
+
+export const awsFailureShown = ({ name, status }: AwsFailureKind): string => `${name}${status === undefined ? "" : ` HTTP ${status}`}`;
+
+// The observation deadline of the beforeDeadline loop the current read runs in, if any.
+const readBudget = new AsyncLocalStorage<{ readonly deadline: number; readonly now: () => number }>();
+
+// A read that fails at the transport level or on throttling is tried again twice, 250 ms apart. A retry never starts once the
+// caller's observation deadline has passed; a read already in flight finishes within its own request timeout. Writes never
+// retry: their outcome is unknown until a read proves it.
+export function withTransientReadRetry(api: AwsApi, attempts = 3): AwsApi {
+  const read: AwsRead = async (action, input) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await api.read(action, input);
+      } catch (error: unknown) {
+        const budget = readBudget.getStore();
+        if (!(error instanceof AwsRequestFailure)) throw error;
+        error.action ??= action;
+        if (!error.kind.transient || attempt >= attempts || (budget !== undefined && budget.now() >= budget.deadline)) throw error;
+        await sleep(250);
+      }
+    }
+  };
+  return { ...(api.cfnRoleId === undefined ? {} : { cfnRoleId: api.cfnRoleId }), assertScope: () => api.assertScope(), read,
+    write: (action, input) => api.write(action, input) };
+}
+
+export function unconfirmedRead(message: string, error: unknown, action?: string): never {
+  const shown = error instanceof AwsRequestFailure ? error.shown : "unlisted error";
+  const read = error instanceof AwsRequestFailure ? error.action ?? action : action;
+  const diagnostic: EveCliDiagnostic = { code: "AWS-READ-FAILED", source: "aws", message: `${read === undefined ? "" : `${read}: `}${shown}` };
+  throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", message, [diagnostic]);
 }
 
 // Thrown by an inspection that read a correct resource AWS has not finished provisioning. The mutation's
@@ -194,12 +268,14 @@ export async function beforeDeadline<T>(
   clock: AwsClock, timeout: number, observe: () => Promise<T | undefined>,
 ): Promise<T | undefined> {
   const deadline = clock.now() + timeout;
-  while (clock.now() < deadline) {
-    const value = await observe();
-    const remaining = deadline - clock.now();
-    if (remaining <= 0) return undefined;
-    if (value !== undefined) return value;
-    await clock.sleep(Math.min(remaining, 500 + Math.floor(clock.jitter() * 500)));
-  }
-  return undefined;
+  return readBudget.run({ deadline, now: clock.now }, async () => {
+    while (clock.now() < deadline) {
+      const value = await observe();
+      const remaining = deadline - clock.now();
+      if (remaining <= 0) return undefined;
+      if (value !== undefined) return value;
+      await clock.sleep(Math.min(remaining, 500 + Math.floor(clock.jitter() * 500)));
+    }
+    return undefined;
+  });
 }

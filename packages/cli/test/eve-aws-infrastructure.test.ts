@@ -82,6 +82,8 @@ test("a task interface Fargate is reclaiming does not hold the drain but still h
   task().Attachment = { InstanceOwnerId: "783565325549", Status: "attached" };
   task().Status = "in-use";
   await expect(live.verify({ allowed: [] })).rejects.toMatchObject({ code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: expect.stringContaining("not proved by an ECS task") });
+  task().Attachment = "attached";
+  await expect(live.verify()).rejects.toMatchObject({ code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: expect.stringContaining("task network interface attachment") });
 });
 
 test("refuses wrong exact IDs even when a positive native row or a NotFound is returned", async () => {

@@ -14,7 +14,7 @@ import { fromIni } from "@aws-sdk/credential-provider-ini";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { type AwsApi, type AwsData, AwsRequestFailure, object } from "./eve-aws-api.js";
+import { type AwsApi, type AwsData, AwsRequestFailure, awsFailureKind, awsFailureShown, object } from "./eve-aws-api.js";
 import { awsPartition, type AwsConfig } from "./eve-aws-config.js";
 import { awsFailure } from "./eve-aws-contract.js";
 import { EveCliError } from "./eve.js";
@@ -76,27 +76,9 @@ export function createAwsApi(config: AwsConfig): AwsApi {
   // forced check, and one failed lookup after a burst of connections ended a live deploy.
   let sts: STSClient | undefined;
   let stsCredentials: Credentials | undefined;
-  const transportKinds = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "EHOSTUNREACH", "ENETUNREACH",
-    "UND_ERR_SOCKET", "TimeoutError", "ConnectionTimeoutError", "RequestTimeoutError", "AbortError"]);
-  const throttleKinds = new Set(["Throttling", "SlowDown", "RequestLimitExceeded"]);
-  const credentialKinds = new Set(["ExpiredToken", "InvalidClientTokenId", "InvalidAccessKeyId", "SignatureDoesNotMatch", "RequestExpired", "AccessDenied"]);
-  const providerKinds = new Set(["CredentialsProviderError"]);
   // Only these names and codes and the HTTP status reach the output. A service's or provider's message text never does.
-  const kind = (error: unknown) => {
-    const data = object(error) as Record<string, unknown> | undefined;
-    const meta = object(data?.$metadata) as Record<string, unknown> | undefined;
-    const raw = typeof data?.name === "string" ? data.name.replace(/Exception$/u, "") : "";
-    const code = typeof data?.code === "string" ? data.code : "";
-    const status = typeof meta?.httpStatusCode === "number" ? meta.httpStatusCode : undefined;
-    const named = [...transportKinds, ...throttleKinds, ...credentialKinds, ...providerKinds].includes(raw) ? raw : "";
-    return {
-      name: named || (transportKinds.has(code) ? code : "unlisted error"), status,
-      credential: credentialKinds.has(raw),
-      transient: transportKinds.has(code) || transportKinds.has(raw) || throttleKinds.has(raw) || status === 429 || (status ?? 0) >= 500,
-    };
-  };
-  const shown = ({ name, status }: { readonly name: string; readonly status: number | undefined }) =>
-    `${name}${status === undefined ? "" : ` HTTP ${status}`}`;
+  const kind = awsFailureKind;
+  const shown = awsFailureShown;
   const accessFailure = (message: string, diagnostic: string, detail: string, remediation: string) => new EveCliError({
     code: "EVE_AWS_ACCESS_FAILED", source: "aws", message, remediation, diagnostics: [{ code: diagnostic, message: detail, source: "aws" }],
   });
@@ -176,7 +158,7 @@ export function createAwsApi(config: AwsConfig): AwsApi {
       return result;
     } catch (error: unknown) {
       if (error instanceof EveCliError) throw error;
-      throw new AwsRequestFailure(error);
+      throw new AwsRequestFailure(error, action);
     }
   };
   return {

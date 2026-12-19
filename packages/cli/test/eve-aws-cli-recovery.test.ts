@@ -1263,3 +1263,15 @@ test("a failed ECS deployment is never promoted and does not block a later deplo
   expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "destroyed" });
   expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
 }, 60_000);
+
+test("names the CloudFormation read when the preflight inventory stays unreadable", async () => {
+  const txn = await transaction();
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action === "DescribeStacks") throw new AwsRequestFailure({ name: "TimeoutError", message: "private interrupted reply" });
+    return original();
+  };
+  const { result, serialized } = await txn.invoke("preflight");
+  expect(result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "The exact AWS target inventory could not be read.",
+    diagnostics: [{ code: "AWS-READ-FAILED", source: "aws", message: "DescribeStacks: TimeoutError" }] } });
+  expect(serialized).not.toContain("private interrupted reply");
+});
