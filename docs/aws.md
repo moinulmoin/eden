@@ -39,7 +39,15 @@ aws iam create-service-linked-role --aws-service-name rds.amazonaws.com
 If a role already exists, AWS refuses the command, and nothing more is
 needed for that role. The administrator can instead give a person only
 [`eden-account-setup.json`](./aws-policy/eden-account-setup.json), which
-allows creating these five roles and nothing else.
+allows creating these five roles and nothing else. Replace `AWS_ACCOUNT_ID`
+in it first:
+
+```sh
+account=123456789012
+sed -e "s/AWS_ACCOUNT_ID/$account/g" docs/aws-policy/eden-account-setup.json > eden-account-setup.json
+aws iam create-policy --policy-name eden-account-setup \
+  --policy-document file://eden-account-setup.json
+```
 
 Eden's live checks created these five roles once, in a fresh account, before
 the first deploy. The runs did not test which step needs which role.
