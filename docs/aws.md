@@ -28,7 +28,10 @@ You need:
 - An AWS account and region with the [account setup](#one-time-account-setup)
   done, and an identity with the [deploy policy](#deploy-policy).
 - A VPC with two public subnets in different availability zones. Each needs
-  an active `0.0.0.0/0` route to the VPC's internet gateway.
+  an active `0.0.0.0/0` route to the VPC's internet gateway. Routes to S3 or
+  DynamoDB gateway endpoints are fine. Eden does not read prefix-list
+  entries, so it does not check a gateway load balancer endpoint reached
+  through a prefix-list route.
 - A hostname you control DNS for. Use a subdomain, such as
   `agent.example.com`: Eden returns a CNAME record, and a CNAME cannot sit at
   a zone apex.
