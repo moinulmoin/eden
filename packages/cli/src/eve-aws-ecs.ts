@@ -297,7 +297,8 @@ function normalizedDefinition(properties: AwsData): AwsData {
       else container.restartPolicy = policy;
     }
     if (container.linuxParameters !== undefined) {
-      const linux = stripDefaults(record(container.linuxParameters), { initProcessEnabled: false });
+      // ECS returns devices and tmpfs as empty lists whenever LinuxParameters is set.
+      const linux = stripDefaults(record(container.linuxParameters), { initProcessEnabled: false, devices: [], tmpfs: [] });
       if (Object.keys(linux).length === 0) delete container.linuxParameters;
       else container.linuxParameters = linux;
     }
