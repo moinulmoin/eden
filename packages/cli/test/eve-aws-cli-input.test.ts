@@ -151,6 +151,7 @@ test.each([
   [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("%2Fworkspace%2Frds-roots.crt", ".%2Fcerts%2Frds-roots.crt")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("%2Fworkspace%2Frds-roots.crt", "")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl}&application_name=50%\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl}&application_name=\u017f\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("rds-roots.crt", "rds%zzroots.crt")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("sslrootcert=%2Fworkspace%2Frds-roots.crt", "SSLROOTCERT=rds-roots.crt")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("sslrootcert=", "SslRootCert=")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],

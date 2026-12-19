@@ -32,7 +32,7 @@ const POSTGRES_URL_KEYS = /^(?:sslmode|sslrootcert)$/iu;
 
 function postgresFingerprint(value: string | undefined): string {
   try {
-    if (value === undefined || !/^postgres(?:ql)?:\/\//u.test(value) || /[^!-~]|#|%(?![a-f0-9]{2})/iu.test(value)) {
+    if (value === undefined || !/^postgres(?:ql)?:\/\//u.test(value) || /[^!-~]|#|%(?![a-fA-F0-9]{2})/u.test(value)) {
       throw new Error();
     }
     const url = new URL(value);

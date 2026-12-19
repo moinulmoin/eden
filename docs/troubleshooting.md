@@ -2382,6 +2382,7 @@ Docker commands.
 | `DEPLOY_INDETERMINATE` | Keep the latest journal. If preflight reports this, run deploy to reconcile, or destroy, with the same AWS config and selectors. If a mutation reports this, follow the read named in the message before running it again. With the diagnostic `AWS-STACK-STATUS`, CloudFormation left the stack in the named status and the request's outcome is not proved: a rollback that itself failed, was still running at the deadline, or whose events do not carry the request's own token. `AWS-STACK-EVENT` lists the stack events seen for that token and `AWS-STACK-UNPROVEN` names each resource stuck failed or rolling back by logical id, resource type and status. A rolled-back first create whose recorded delete is still running answers the same way with `AWS-STACK-STATUS DELETE_IN_PROGRESS`; the next command reconciles it to absent from reads without resending. Run the same command again to reconcile from reads; never send `ContinueUpdateRollback`. |
 | `EVE_DESTROY_ABSENCE_UNPROVEN` or `EVE_DESTROY_POINTER_UNCLEARED` | Keep the delete journal and `CURRENT`. Run destroy with the same config and selectors to recheck the exact deletion and absence. With the diagnostic `AWS-READ-FAILED`, a native read failed after the delete request; the diagnostic names the read and the error kind with its HTTP status, never the service's message text. |
 | `CLEANUP_UNVERIFIED` | Keep the AWS deployment and records. Check the exact local image, probe sidecar, staging directory, or operation lock named by the error or diagnostic. Leave an unproved directory in place. If boot failed first, its error and remediation stay primary; probe and image cleanup failures are appended in text and JSON. A cleanup-only failure remains primary. Destroy keeps proved `destroyed` or `absent` status even with `ok: false` and exit 1. Follow the lock procedure below; don't run another deploy to clean up local files. |
+| `EVE_DEPLOY_BUSY` | Check the exact target lock or stack nonce named in the error. Wait for a running command; never steal its reservation. For a killed process, use the lock procedure below. |
 
 ### AWS routes Eden accepts
 
@@ -2415,7 +2416,6 @@ subnet, including a covering or more specific prefix and a blackhole, is
 refused: it redirects inbound traffic to an appliance. A prefix-list route
 there is refused as ambiguous. An edge association that is not `associated`
 is refused. A gateway with no edge association passes.
-| `EVE_DEPLOY_BUSY` | Check the exact target lock or stack nonce named in the error. Wait for a running command; never steal its reservation. For a killed process, use the lock procedure below. |
 
 ### Read an AWS fence refusal
 
