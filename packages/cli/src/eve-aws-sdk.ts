@@ -25,7 +25,7 @@ const services = [
   [ecr, "ECRClient", "DescribeRepositories ListTagsForResource ListImages BatchCheckLayerAvailability BatchGetImage GetRepositoryPolicy GetLifecyclePolicy", "InitiateLayerUpload UploadLayerPart CompleteLayerUpload PutImage BatchDeleteImage", "ecr"],
   [secrets, "SecretsManagerClient", "DescribeSecret ListSecretVersionIds GetResourcePolicy ListSecrets", "PutSecretValue", "secretsmanager"],
   [logs, "CloudWatchLogsClient", "DescribeLogGroups ListTagsForResource", "", "logs"],
-  [ec2, "EC2Client", "DescribeVpcs DescribeVpcAttribute DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeSecurityGroupReferences DescribeNetworkInterfaces", "", "ec2"],
+  [ec2, "EC2Client", "DescribeVpcs DescribeVpcAttribute DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeSecurityGroupReferences DescribeNetworkInterfaces DescribeVpcBlockPublicAccessOptions DescribeVpcBlockPublicAccessExclusions", "", "ec2"],
   [efs, "EFSClient", "DescribeFileSystems DescribeFileSystemPolicy DescribeAccessPoints DescribeMountTargets DescribeMountTargetSecurityGroups ListTagsForResource", "", "elasticfilesystem"],
   [elb, "ElasticLoadBalancingV2Client", "DescribeLoadBalancers DescribeLoadBalancerAttributes DescribeTargetGroups DescribeTargetGroupAttributes DescribeListeners DescribeListenerCertificates DescribeRules DescribeTags DescribeTargetHealth", "", "elasticloadbalancing"],
   [iam, "IAMClient", "GetRole ListRolePolicies GetRolePolicy ListAttachedRolePolicies ListInstanceProfilesForRole", "", "iam"],

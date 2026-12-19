@@ -28,10 +28,11 @@ import { EveCliError, type EveCliExecutionRequest } from "./eve.js";
 const exec = promisify(execFile);
 const MAX_SECRET_BYTES = 65_536;
 const POSTGRES_URL_OVERRIDES = /^(?:host(?:addr)?|port|user|password|database|dbname|connectionstring|ssl|sslcert|sslkey|sslpassword|sslnegotiation|keepalive(?:initialdelaymillis)?)$/iu;
+const POSTGRES_URL_KEYS = /^(?:sslmode|sslrootcert)$/iu;
 
 function postgresFingerprint(value: string | undefined): string {
   try {
-    if (value === undefined || !/^postgres(?:ql)?:\/\//u.test(value) || /[^!-~]|#/u.test(value)) {
+    if (value === undefined || !/^postgres(?:ql)?:\/\//u.test(value) || /[^!-~]|#|%(?![a-fA-F0-9]{2})/u.test(value)) {
       throw new Error();
     }
     const url = new URL(value);
@@ -49,7 +50,7 @@ function postgresFingerprint(value: string | undefined): string {
         url.searchParams.get("sslmode") !== "verify-full" ||
         url.searchParams.getAll("sslrootcert").some((root) => !root.startsWith("/")) ||
         new Set(keys.map((key) => key.toLowerCase())).size !== keys.length ||
-        keys.some((key) => POSTGRES_URL_OVERRIDES.test(key))) {
+        keys.some((key) => POSTGRES_URL_OVERRIDES.test(key) || (POSTGRES_URL_KEYS.test(key) && key !== key.toLowerCase()))) {
       throw new Error();
     }
     return createHash("sha256").update(JSON.stringify([host, port, database])).digest("hex");
@@ -57,7 +58,7 @@ function postgresFingerprint(value: string | undefined): string {
     throw new EveCliError({
       code: "EVE_AWS_POSTGRES_UNAVAILABLE", source: "aws",
       message: "WORKFLOW_POSTGRES_URL is not an accepted direct Postgres URL for AWS.",
-      remediation: "Set a direct DNS hostname, username, password and database in WORKFLOW_POSTGRES_URL. Use sslmode=verify-full, give sslrootcert as an absolute path or omit it, remove sslnegotiation, keepAlive and keepAliveInitialDelayMillis, percent-encode non-ASCII characters, then rerun eden preflight --target aws.",
+      remediation: "Set a direct DNS hostname, username, password and database in WORKFLOW_POSTGRES_URL. Use sslmode=verify-full, give sslrootcert as an absolute path or omit it, remove sslnegotiation, keepAlive and keepAliveInitialDelayMillis, write sslmode and sslrootcert in lower case, percent-encode non-ASCII characters, encode a literal % as %25 and keep existing %XX escapes, then rerun eden preflight --target aws.",
     });
   }
 }

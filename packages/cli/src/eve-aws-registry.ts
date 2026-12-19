@@ -6,7 +6,7 @@ import {
 import { awsPartition, type AwsConfig } from "./eve-aws-config.js";
 import { AWS_DIGEST, AWS_GENERATION_ID, awsFailure } from "./eve-aws-contract.js";
 import { awsArn, tagMap } from "./eve-aws-stack.js";
-import type { AwsPhaseReceipt } from "./eve-aws-state.js";
+import { AWS_MAX_MUTATIONS, type AwsPhaseReceipt } from "./eve-aws-state.js";
 import { EveCliError } from "./eve.js";
 
 type AwsReceiptFields = AwsPhaseReceipt["fields"];
@@ -58,6 +58,10 @@ const DOCKER_MANIFEST = "application/vnd.docker.distribution.manifest.v2+json";
 const OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json";
 const MIB = 1024 * 1024;
 const MAX_PARTS = 4200;
+const MIN_PART = 5 * MIB;
+// A deploy journals, besides the image's uploads: the first stack change, PutImage, PutSecretValue, the candidate change,
+// the connectivity and migration jobs and the activation.
+const DEPLOY_MUTATIONS = 7;
 
 function isDigest(value: unknown): value is string {
   return typeof value === "string" && AWS_DIGEST.test(value);
@@ -236,6 +240,28 @@ async function layerAvailable(read: AwsRead, scope: RegistryScope, blob: Pick<Aw
     ownership("The available ECR image layer does not match its recorded size.");
   }
   return result.layerAvailability === "AVAILABLE";
+}
+
+// Before any AWS write, bound what the deploy journals. ECR returns its part size only after InitiateLayerUpload, so each
+// blob is counted at the smallest part ECR may choose, and as uncached: InitiateLayerUpload, every part and CompleteLayerUpload.
+export function requireAwsImageBudget(archive: Pick<AwsArchive, "blobs">): void {
+  const sizes = new Map(archive.blobs.map(({ digest, size }) => [digest, size]));
+  let bytes = 0;
+  let mutations = DEPLOY_MUTATIONS;
+  for (const size of sizes.values()) {
+    const parts = Math.ceil(size / MIN_PART);
+    if (parts > MAX_PARTS) {
+      throw awsFailure("EVE_AWS_IMAGE_TOO_LARGE",
+        `An image layer of ${Math.ceil(size / MIB)} MiB can need more than ${MAX_PARTS} ECR upload parts of 5 MiB.`);
+    }
+    bytes += size;
+    mutations += parts + 2;
+  }
+  if (mutations > AWS_MAX_MUTATIONS) {
+    throw awsFailure("EVE_AWS_IMAGE_TOO_LARGE",
+      `The image's ${Math.ceil(bytes / MIB)} MiB of layer data can need ${mutations} journaled AWS mutations at ECR's smallest ` +
+      `5 MiB upload part; one deploy journals at most ${AWS_MAX_MUTATIONS}.`);
+  }
 }
 
 export async function publishAwsImage(

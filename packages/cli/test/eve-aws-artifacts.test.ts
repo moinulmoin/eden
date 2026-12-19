@@ -492,7 +492,7 @@ const regionWideGrants: readonly GrantScope[] = [
   {
     service: "ec2", resource: "*",
     shared: "DescribeVpcs DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeNetworkInterfaces",
-    caller: "DescribeSecurityGroupReferences",
+    caller: "DescribeSecurityGroupReferences DescribeVpcBlockPublicAccessOptions DescribeVpcBlockPublicAccessExclusions",
   },
   { service: "secretsmanager", resource: "*", caller: "ListSecrets" },
   { service: "logs", resource: "*", shared: "DescribeLogGroups" },

@@ -2362,9 +2362,11 @@ Docker commands.
 | `EVE_AWS_SDK_UNTESTED` | A warning. Some AWS SDK packages are newer than the versions Eden was tested with; the message names them. The command still runs. A newer SDK can return a field Eden does not expect and report `EVE_AWS_DRIFT`. To use the tested versions, run the `npm install --global` command the remediation prints. |
 | `EVE_AWS_SCOPE_MISMATCH` | Select the recorded AWS account, region and role before retrying. Check that the certificate ARN uses that account and region. If destroy already sent the delete, keep `CURRENT` and run destroy with the same config and selectors to reconcile before any further write. |
 | `EVE_AWS_CERTIFICATE_UNSUPPORTED` | Request a public Amazon-issued ACM certificate for the configured hostname in the selected account and region, set `certificateArn` to that ARN, then rerun `eden preflight --target aws`. AWS v1 accepts only classic public Amazon Trust Services server certificates. Imported certificates, even publicly trusted ones, private-CA certificates, Amazon N2 and unproved metadata are refused. There are no custom roots or trust settings. The same check runs before quiescing; a refusal leaves the serving release and `CURRENT` in place. Explicit destroy remains available. |
-| `EVE_AWS_NETWORK_INVALID` | Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight. The subnets must be in different availability zones. An update rechecks that the certificate is still issued, valid and matched to the hostname before stopping the current service. |
+| `EVE_AWS_NETWORK_INVALID` | Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight. The subnets must be in different availability zones. An update rechecks that the certificate is still issued, valid and matched to the hostname before stopping the current service. When ACM answers a structured `ResourceNotFoundException` for the configured ARN, set `certificateArn` to an issued certificate in the selected account and region; a timeout, 5xx or unclassified failure is `EVE_AWS_ACCESS_FAILED` with retry guidance instead. A first create needs each subnet to be a `/27` or larger with at least 8 free IPv4 addresses. AWS recommends this so a load balancer can scale and replace its nodes; Eden refuses to create one without it. An existing stack's load balancer already holds its addresses, so updates skip this check. A route refusal names the route table and destination; change or remove that route, or choose other subnets, following [AWS routes Eden accepts](#aws-routes-eden-accepts). Eden never changes routes. |
 | `EVE_AWS_WORLD_REQUIRED` | Configure compiled `@workflow/world-postgres` paired with Eve and rerun preflight. |
-| `EVE_AWS_POSTGRES_UNAVAILABLE` | Use a direct DNS hostname, username, password and database in `WORKFLOW_POSTGRES_URL`. Use `sslmode=verify-full` without `sslnegotiation`, `keepAlive` or `keepAliveInitialDelayMillis`. Give `sslrootcert` as an absolute path, or omit it. Percent-encode non-ASCII characters. Rerun preflight. Check reachability from both task subnets, the certificate and `LISTEN`/`NOTIFY`. A transaction pooler can move the task off the session that holds its lock. |
+| `EVE_AWS_POSTGRES_UNAVAILABLE` | Use a direct DNS hostname, username, password and database in `WORKFLOW_POSTGRES_URL`. Use `sslmode=verify-full` without `sslnegotiation`, `keepAlive` or `keepAliveInitialDelayMillis`. Give `sslrootcert` as an absolute path, or omit it. Write `sslmode` and `sslrootcert` in lower case; node-postgres ignores other cases, so Eden refuses them. Percent-encode non-ASCII characters and write a literal `%` as `%25`; the task wrapper refuses a `%` not followed by two hex digits. Rerun preflight. Check reachability from both task subnets, the certificate and `LISTEN`/`NOTIFY`. A transaction pooler can move the task off the session that holds its lock. |
+| `EVE_AWS_PUBLIC_ACCESS_BLOCKED` | VPC Block Public Access for the selected account and region blocks internet ingress to the configured VPC or subnets, or Eden could not prove it allows it. Preflight reads the block's options and, when a block is on, its exclusions. Ingress is proved only when the block is `off`, or a completed (`create-complete` or `update-complete`) `allow-bidirectional` exclusion covers the VPC or both subnets and the policy allows exclusions. An `allow-egress` exclusion does not allow ingress. An update in progress, an exclusion still changing, or an unknown state is refused until it settles. Eden never changes the block or creates an exclusion. The account owner decides: turn the region's block off, add an `allow-bidirectional` exclusion for the VPC or both subnets, or choose subnets that already have one. Then rerun `eden preflight --target aws`. Nothing was written to AWS. |
+| `EVE_AWS_IMAGE_TOO_LARGE` | One deploy journals at most 9,999 AWS mutations. Before any AWS write, deploy counts each image blob as uncached at ECR's smallest 5 MiB upload part: one `InitiateLayerUpload`, one `UploadLayerPart` per part and one `CompleteLayerUpload`, plus 7 stack, secret and job mutations. It also refuses a layer that could need more than 4,200 parts. Roughly 48 GiB of layer data reaches the limit. Reduce the image's uncached layer data, for example by removing large files from the project or its dependencies, then rerun `eden deploy --target aws`. `eden preflight` does not save the image archive, so only deploy counts this; the refusal comes before the old release is drained. The failed check is `AWS-IMAGE`. |
 | `EVE_ENV_RESERVED_VARIABLE` | Remove [reserved names](./reference.md#reserved-names), including Postgres overrides and fence controls, from `--env-file`. Configure the database only through `WORKFLOW_POSTGRES_URL`, then rerun preflight. |
 | `EVE_AWS_OWNERSHIP_UNPROVEN` | Keep the journal and follow the exact-resource checks below before retrying. A matching name or tag is not proof. For the diagnostic `AWS-READ-FAILED`, a native read failed and the diagnostic names the read and the error kind with its HTTP status, never the service's message text. A transport error or throttling was retried twice first; a 4xx refusal was not. For a transport or throttling kind, check that this host reaches AWS over HTTPS and AWS service health. For a 4xx, follow the exact-resource checks below for the named read. Then rerun the same command; it reconciles from reads. |
 | `EVE_AWS_DRIFT` | Restore the recorded resource configuration or reconcile the listed native IDs before retrying. Do not delete or adopt a foreign resource. |
@@ -2382,6 +2384,39 @@ Docker commands.
 | `EVE_DESTROY_ABSENCE_UNPROVEN` or `EVE_DESTROY_POINTER_UNCLEARED` | Keep the delete journal and `CURRENT`. Run destroy with the same config and selectors to recheck the exact deletion and absence. With the diagnostic `AWS-READ-FAILED`, a native read failed after the delete request; the diagnostic names the read and the error kind with its HTTP status, never the service's message text. |
 | `CLEANUP_UNVERIFIED` | Keep the AWS deployment and records. Check the exact local image, probe sidecar, staging directory, or operation lock named by the error or diagnostic. Leave an unproved directory in place. If boot failed first, its error and remediation stay primary; probe and image cleanup failures are appended in text and JSON. A cleanup-only failure remains primary. Destroy keeps proved `destroyed` or `absent` status even with `ok: false` and exit 1. Follow the lock procedure below; don't run another deploy to clean up local files. |
 | `EVE_DEPLOY_BUSY` | Check the exact target lock or stack nonce named in the error. Wait for a running command; never steal its reservation. For a killed process, use the lock procedure below. |
+
+### AWS routes Eden accepts
+
+Preflight reads the route table of each configured subnet (its explicit
+table, or the VPC's main table when two subnets share it) and the edge
+route table of the internet gateway, if one is associated. Eden only reads
+these tables; it never changes a route.
+
+In each subnet's table:
+
+- Exactly one active IPv4 `0.0.0.0/0` route must point at the internet
+  gateway.
+- Every other IPv4 route must be one of these: an active `local` route; an
+  active, more specific route to the same internet gateway; or a route whose
+  destination lies wholly in address space no internet client sends from
+  (`0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`,
+  `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `224.0.0.0/3`), in any
+  state. The load balancer's replies follow the longest matching route, so
+  any other route, including a blackhole, would send replies to public
+  clients in that range elsewhere.
+- A non-local route that overlaps the VPC's own local range is refused: it
+  redirects VPC traffic through an appliance.
+- A prefix-list route is accepted only to a VPC endpoint (`vpce-`): the
+  route an S3 or DynamoDB gateway endpoint adds for its AWS service prefix
+  list. Any other prefix-list route is refused.
+- IPv6 routes are not checked; the load balancer is IPv4.
+
+In the internet gateway's edge route table, an active `local` route must
+cover both subnets. Any other IPv4 route whose destination overlaps either
+subnet, including a covering or more specific prefix and a blackhole, is
+refused: it redirects inbound traffic to an appliance. A prefix-list route
+there is refused as ambiguous. An edge association that is not `associated`
+is refused. A gateway with no edge association passes.
 
 ### Read an AWS fence refusal
 

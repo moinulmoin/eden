@@ -71,7 +71,7 @@ function iam(input: AwsStackInput) {
     allow("logs", "ListTagsForResource", logGroup),
     allow("logs", "ListTagsLogGroup", `${logGroup}:*`),
     allow("ec2", "DescribeVpcAttribute", vpc),
-    allow("ec2", "DescribeVpcs DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeSecurityGroupReferences DescribeNetworkInterfaces", "*", { StringEquals: inRegion }),
+    allow("ec2", "DescribeVpcs DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeSecurityGroupReferences DescribeNetworkInterfaces DescribeVpcBlockPublicAccessOptions DescribeVpcBlockPublicAccessExclusions", "*", { StringEquals: inRegion }),
     allow("elasticfilesystem", "DescribeFileSystems DescribeFileSystemPolicy DescribeMountTargets DescribeMountTargetSecurityGroups", fileSystems),
     allow("elasticfilesystem", "DescribeAccessPoints ListTagsForResource", [fileSystems, accessPoints]),
     allow("elasticloadbalancing", "DescribeLoadBalancers DescribeLoadBalancerAttributes DescribeTargetGroups DescribeTargetGroupAttributes DescribeListeners DescribeListenerCertificates DescribeRules DescribeTags DescribeTargetHealth", "*", { StringEquals: inRegion }),
@@ -231,7 +231,7 @@ export function renderAwsServiceRoleBootstrap(input: AwsStackInput): AwsCfnTempl
     throw awsFailure("EVE_AWS_CONFIG_INVALID", "The optional CloudFormation role cannot use an ECS role name or service-linked role path.");
   }
   const { provision, membership, ecsPassRole, stack, boundaries } = iam(input);
-  const callerOnly = /^(?:(?:acm|application-autoscaling):|ec2:DescribeSecurityGroupReferences$|ecs:(?:ListServices|ListTasks|ListTaskDefinitions|DescribeServiceDeployments|ListServiceDeployments)$|ecr:(?:ListImages|DescribeImages|BatchGetImage|BatchCheckLayerAvailability)$|secretsmanager:ListSecretVersionIds$)/u;
+  const callerOnly = /^(?:(?:acm|application-autoscaling):|ec2:(?:DescribeSecurityGroupReferences|DescribeVpcBlockPublicAccessOptions|DescribeVpcBlockPublicAccessExclusions)$|ecs:(?:ListServices|ListTasks|ListTaskDefinitions|DescribeServiceDeployments|ListServiceDeployments)$|ecr:(?:ListImages|DescribeImages|BatchGetImage|BatchCheckLayerAvailability)$|secretsmanager:ListSecretVersionIds$)/u;
   const reads = membership.map(({ Action, ...statement }) => ({
     ...statement, Action: Action.filter((action) => !callerOnly.test(action)),
   })).filter((statement) => statement.Action.length > 0);

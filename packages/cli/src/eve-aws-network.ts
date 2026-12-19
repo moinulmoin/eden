@@ -14,12 +14,18 @@ const LIST_FIELDS = {
   DescribeRouteTables: "RouteTables",
   DescribeInternetGateways: "InternetGateways",
   DescribeSecurityGroups: "SecurityGroups",
+  DescribeVpcBlockPublicAccessExclusions: "VpcBlockPublicAccessExclusions",
 } as const;
 
 const ROUTE_TABLE_ID = /^rtb-(?:[a-f0-9]{8}|[a-f0-9]{17})$/u;
 const SUBNET_ID = /^subnet-(?:[a-f0-9]{8}|[a-f0-9]{17})$/u;
 const IGW_ID = /^igw-(?:[a-f0-9]{8}|[a-f0-9]{17})$/u;
 const ASSOCIATION_GATEWAY_ID = /^(?:igw|vgw)-(?:[a-f0-9]{8}|[a-f0-9]{17})$/u;
+const VPC_ENDPOINT_ID = /^vpce-(?:[a-f0-9]{8}|[a-f0-9]{17})$/u;
+// Address space no internet client sends from: replies to it never leave through the internet gateway.
+const NON_PUBLIC = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3"];
+const ALB_MAX_PREFIX = 27;
+const ALB_MIN_FREE = 8;
 const CERTIFICATE_NAME = /^(?:\*\.)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/u;
 const OTHER_ROUTE_TARGETS = [
   "CarrierGatewayId", "CoreNetworkArn", "EgressOnlyInternetGatewayId", "InstanceId",
@@ -29,6 +35,14 @@ const OTHER_ROUTE_TARGETS = [
 
 function invalid(message = "AWS returned incomplete or ambiguous network evidence."): never {
   throw awsFailure("EVE_AWS_NETWORK_INVALID", message);
+}
+
+function routeInvalid(message: string): never {
+  throw new EveCliError({
+    code: "EVE_AWS_NETWORK_INVALID", source: "aws", message,
+    remediation: "Eden never changes routes. Change or remove the named route, or choose subnets whose route tables meet " +
+      "\"AWS routes Eden accepts\" in docs/troubleshooting.md, then rerun eden preflight --target aws with the same AWS config and selectors.",
+  });
 }
 
 function record(value: unknown): Row {
@@ -52,8 +66,27 @@ function ipv4Cidr(value: unknown): boolean {
     mask !== undefined && /^(?:\d|[12]\d|3[0-2])$/u.test(mask);
 }
 
+interface Cidr {
+  readonly base: number;
+  readonly bits: number;
+}
+
+function cidr(value: string): Cidr {
+  const [address = "", mask = ""] = value.split("/");
+  return { base: address.split(".").reduce((sum, octet) => sum * 256 + Number(octet), 0), bits: Number(mask) };
+}
+
+function overlaps(a: Cidr, b: Cidr): boolean {
+  const size = 2 ** (32 - Math.min(a.bits, b.bits));
+  return Math.floor(a.base / size) === Math.floor(b.base / size);
+}
+
+function within(inner: Cidr, outer: Cidr): boolean {
+  return inner.bits >= outer.bits && overlaps(inner, outer);
+}
+
 async function response(
-  read: NetworkRead, action: keyof typeof LIST_FIELDS | "DescribeCertificate", input: Readonly<Row>,
+  read: NetworkRead, action: keyof typeof LIST_FIELDS | "DescribeCertificate" | "DescribeVpcBlockPublicAccessOptions", input: Readonly<Row>,
 ): Promise<Row> {
   let output;
   try {
@@ -61,6 +94,14 @@ async function response(
   } catch (error: unknown) {
     if (error instanceof EveCliError && (error.code === "EVE_AWS_SCOPE_MISMATCH" || error.code === "EVE_AWS_ACCESS_FAILED")) throw error;
     const denial = error instanceof AwsRequestFailure ? error.response : undefined;
+    if (action === "DescribeCertificate" && denial?.kind === "service-error" && denial.fault === "client" && denial.retryable !== true &&
+        denial.httpStatus === 400 && denial.code === "ResourceNotFoundException") {
+      throw new EveCliError({
+        code: "EVE_AWS_NETWORK_INVALID", source: "aws",
+        message: "ACM has no certificate with the configured certificateArn in the selected account and region.",
+        remediation: "Set certificateArn in the AWS config to the ARN of an issued ACM certificate for the configured hostname in the selected account and region, then rerun eden preflight --target aws.",
+      });
+    }
     if (denial?.kind === "service-error" && denial.fault === "client" && denial.retryable !== true &&
         ((denial.httpStatus === 403 && /^(?:AccessDenied(?:Exception)?|(?:Client\.)?UnauthorizedOperation)$/u.test(denial.code)) ||
           (denial.httpStatus === 401 && denial.code === "NotAuthorized"))) {
@@ -112,29 +153,95 @@ function distinctZones(first: Row, second: Row): boolean {
   return compared;
 }
 
-function publicDefault(routes: readonly Row[]): string {
-  const defaults = routes.filter((route) => {
-    const { DestinationCidrBlock: ipv4, DestinationIpv6CidrBlock: ipv6, DestinationPrefixListId: prefix } = route;
-    if ([ipv4, ipv6, prefix].filter((value) => value !== undefined).length !== 1 ||
-        (ipv4 !== undefined && !ipv4Cidr(ipv4)) || (ipv6 !== undefined && !nonempty(ipv6)) ||
-        (prefix !== undefined && !nonempty(prefix))) invalid();
-    return ipv4 === "0.0.0.0/0";
-  });
-  const [route] = defaults;
-  if (defaults.length !== 1 || !route || route.State !== "active" ||
-      typeof route.GatewayId !== "string" || !IGW_ID.test(route.GatewayId) ||
-      OTHER_ROUTE_TARGETS.some((key) => route[key] !== undefined)) {
-    invalid("A configured subnet does not have an unambiguous active IPv4 default route to an internet gateway.");
-  }
-  return route.GatewayId;
+type Destination = { readonly kind: "ipv4"; readonly cidr: Cidr; readonly text: string } | { readonly kind: "ipv6" } | { readonly kind: "prefix-list" };
+
+function destination(route: Row): Destination {
+  const { DestinationCidrBlock: ipv4, DestinationIpv6CidrBlock: ipv6, DestinationPrefixListId: prefix } = route;
+  if ([ipv4, ipv6, prefix].filter((value) => value !== undefined).length !== 1 ||
+      (ipv4 !== undefined && !ipv4Cidr(ipv4)) || (ipv6 !== undefined && !nonempty(ipv6)) ||
+      (prefix !== undefined && !nonempty(prefix))) invalid();
+  if (typeof ipv4 === "string") return { kind: "ipv4", cidr: cidr(ipv4), text: ipv4 };
+  return ipv6 === undefined ? { kind: "prefix-list" } : { kind: "ipv6" };
 }
 
-async function routedGateway(config: AwsConfig, read: NetworkRead): Promise<string> {
+function onlyGateway(route: Row, gateway: string | RegExp): boolean {
+  const id = route.GatewayId;
+  return typeof id === "string" && (typeof gateway === "string" ? id === gateway : gateway.test(id)) &&
+    OTHER_ROUTE_TARGETS.every((key) => route[key] === undefined);
+}
+
+function isLocal(route: Row): boolean {
+  return onlyGateway(route, "local") && route.State === "active";
+}
+
+function publicDefault(routes: readonly Row[]): string {
+  const defaults = routes.filter((route) => {
+    const target = destination(route);
+    return target.kind === "ipv4" && target.text === "0.0.0.0/0";
+  });
+  const [route] = defaults;
+  if (defaults.length !== 1 || !route || route.State !== "active" || !onlyGateway(route, IGW_ID)) {
+    invalid("A configured subnet does not have an unambiguous active IPv4 default route to an internet gateway.");
+  }
+  return route.GatewayId as string;
+}
+
+// Replies to a public client follow the longest matching route in the subnet's table. Past the one default route to the
+// internet gateway, a route may only be the VPC's local route, a more specific route to the same gateway, a gateway
+// endpoint's service prefix list, or a destination no internet client sends from.
+function subnetReturnRoutes(table: string, routes: readonly Row[]): string {
+  const gateway = publicDefault(routes);
+  const local = routes.filter(isLocal).flatMap((route) => {
+    const target = destination(route);
+    return target.kind === "ipv4" ? [target.cidr] : [];
+  });
+  for (const route of routes) {
+    const target = destination(route);
+    if (target.kind === "ipv6" || (target.kind === "ipv4" && target.text === "0.0.0.0/0")) continue;
+    if (target.kind === "prefix-list") {
+      if (onlyGateway(route, VPC_ENDPOINT_ID)) continue;
+      routeInvalid(`Route table ${table} of a configured subnet sends a prefix list to a target other than a gateway endpoint, so replies to public clients are not proved to reach the internet gateway.`);
+    }
+    if (onlyGateway(route, "local")) {
+      if (route.State === "active") continue;
+      routeInvalid(`Route table ${table} of a configured subnet has a local route for ${target.text} that is not active.`);
+    }
+    if (local.some((range) => overlaps(target.cidr, range))) {
+      routeInvalid(`Route table ${table} of a configured subnet sends VPC addresses in ${target.text} somewhere other than the local route.`);
+    }
+    if (route.State === "active" && onlyGateway(route, gateway)) continue;
+    if (NON_PUBLIC.some((range) => within(target.cidr, cidr(range)))) continue;
+    routeInvalid(`Route table ${table} of a configured subnet sends replies for ${target.text} somewhere other than the internet gateway, so public clients in that range would get no answer.`);
+  }
+  return gateway;
+}
+
+// An internet gateway's edge route table decides where inbound traffic for the subnets goes. Only the VPC's local
+// route may carry the configured subnets; a route that sends any part of them elsewhere redirects public ingress.
+function gatewayIngressRoutes(table: string, routes: readonly Row[], subnets: readonly Cidr[]): void {
+  for (const route of routes) {
+    const target = destination(route);
+    if (target.kind === "ipv6") continue;
+    if (target.kind === "prefix-list") routeInvalid(`The internet gateway's edge route table ${table} has a prefix-list route, so its ingress path to the configured subnets is not proved.`);
+    if (onlyGateway(route, "local") && route.State === "active") continue;
+    if (subnets.some((subnet) => overlaps(target.cidr, subnet))) {
+      routeInvalid(`The internet gateway's edge route table ${table} sends ingress for ${target.text} to a target other than the local route.`);
+    }
+  }
+  for (const subnet of subnets) {
+    if (!routes.some((route) => {
+      const target = destination(route);
+      return target.kind === "ipv4" && isLocal(route) && within(subnet, target.cidr);
+    })) routeInvalid(`The internet gateway's edge route table ${table} has no active local route covering a configured subnet.`);
+  }
+}
+
+async function routedGateway(config: AwsConfig, read: NetworkRead, subnets: readonly Cidr[]): Promise<string> {
   const tables = await list(read, "DescribeRouteTables", { Filters: [{ Name: "vpc-id", Values: [config.vpc] }] });
   const tableIds = new Set<string>();
-  const explicit = new Map<string, Row[]>();
-  const gatewayAssociations = new Set<string>();
-  let main: Row[] | undefined;
+  const explicit = new Map<string, { id: string; routes: Row[] }>();
+  const gatewayAssociations = new Map<string, { id: string; routes: Row[] }>();
+  let main: { id: string; routes: Row[] } | undefined;
 
   for (const table of tables) {
     const id = table.RouteTableId;
@@ -147,23 +254,88 @@ async function routedGateway(config: AwsConfig, read: NetworkRead): Promise<stri
           (AssociationState !== undefined && record(AssociationState).State !== "associated")) invalid();
       if (Main) {
         if (main !== undefined || SubnetId !== undefined || GatewayId !== undefined) invalid();
-        main = routes;
+        main = { id, routes };
       } else if (GatewayId === undefined) {
         if (typeof SubnetId !== "string" || !SUBNET_ID.test(SubnetId) || explicit.has(SubnetId)) invalid();
-        explicit.set(SubnetId, routes);
+        explicit.set(SubnetId, { id, routes });
       } else {
         if (SubnetId !== undefined || typeof GatewayId !== "string" ||
             !ASSOCIATION_GATEWAY_ID.test(GatewayId) || gatewayAssociations.has(GatewayId)) invalid();
-        gatewayAssociations.add(GatewayId);
+        gatewayAssociations.set(GatewayId, { id, routes });
       }
     }
   }
 
   if (main === undefined) invalid();
   const [first, second] = config.subnets;
-  const gateway = publicDefault(explicit.get(first) ?? main);
-  if (publicDefault(explicit.get(second) ?? main) !== gateway) invalid();
+  const firstTable = explicit.get(first) ?? main;
+  const secondTable = explicit.get(second) ?? main;
+  const gateway = subnetReturnRoutes(firstTable.id, firstTable.routes);
+  if (subnetReturnRoutes(secondTable.id, secondTable.routes) !== gateway) invalid();
+  const edge = gatewayAssociations.get(gateway);
+  if (edge !== undefined) gatewayIngressRoutes(edge.id, edge.routes, subnets);
   return gateway;
+}
+
+function publicAccessBlocked(message: string): never {
+  throw awsFailure("EVE_AWS_PUBLIC_ACCESS_BLOCKED", message);
+}
+
+// VPC Block Public Access is account- and region-wide. Ingress is proved only when the block is off, or a completed
+// allow-bidirectional exclusion covers the VPC or both subnets. Eden reads the policy and its exclusions and changes neither.
+async function verifyPublicAccess(config: AwsConfig, read: NetworkRead): Promise<void> {
+  const options = record((await response(read, "DescribeVpcBlockPublicAccessOptions", {})).VpcBlockPublicAccessOptions);
+  const { AwsAccountId, AwsRegion, State, InternetGatewayBlockMode: mode, ExclusionsAllowed } = options;
+  if ((AwsAccountId !== undefined && AwsAccountId !== config.account) || (AwsRegion !== undefined && AwsRegion !== config.region)) {
+    invalid("AWS returned VPC Block Public Access options for another account or region.");
+  }
+  if (State === "update-in-progress") publicAccessBlocked("The selected region's VPC Block Public Access setting is still being updated, so public ingress is not proved.");
+  if ((State !== "default-state" && State !== "update-complete") ||
+      (mode !== "off" && mode !== "block-ingress" && mode !== "block-bidirectional")) {
+    publicAccessBlocked("The selected region's VPC Block Public Access state is not proved.");
+  }
+  if (mode === "off") return;
+  if (ExclusionsAllowed !== undefined && ExclusionsAllowed !== "allowed") {
+    publicAccessBlocked(`VPC Block Public Access is ${mode} in the selected region and exclusions are not allowed, so internet ingress to the load balancer is blocked.`);
+  }
+  const prefix = `arn:${awsPartition(config.region)}:ec2:${config.region}:${config.account}:`;
+  const vpc = `${prefix}vpc/${config.vpc}`;
+  const subnets = config.subnets.map((id) => `${prefix}subnet/${id}`);
+  const allowed = new Set<string>();
+  for (const exclusion of await list(read, "DescribeVpcBlockPublicAccessExclusions", {})) {
+    const { ResourceArn, State: state, InternetGatewayExclusionMode: allows } = exclusion;
+    if (!nonempty(ResourceArn) || !nonempty(state)) invalid();
+    if (ResourceArn !== vpc && !subnets.includes(ResourceArn)) continue;
+    if (state.endsWith("-in-progress")) {
+      publicAccessBlocked(`A VPC Block Public Access exclusion for ${ResourceArn.slice(prefix.length)} is still changing (${state}), so public ingress is not proved.`);
+    }
+    if ((state === "create-complete" || state === "update-complete") && allows === "allow-bidirectional") allowed.add(ResourceArn);
+  }
+  if (!allowed.has(vpc) && !subnets.every((subnet) => allowed.has(subnet))) {
+    publicAccessBlocked(`VPC Block Public Access is ${mode} in the selected region and no completed allow-bidirectional exclusion covers the VPC or both subnets, so internet ingress to the load balancer is blocked.`);
+  }
+}
+
+export interface AwsSubnetCapacity {
+  readonly id: string;
+  readonly prefix: number;
+  readonly available: number | undefined;
+}
+
+// AWS asks for a /27 or larger subnet with at least eight free addresses so a load balancer can scale and replace nodes.
+// An existing load balancer already holds its addresses, so this applies only where preflight proved a first creation.
+export function requireAwsAlbCapacity(subnets: readonly AwsSubnetCapacity[]): void {
+  for (const { id, prefix, available } of subnets) {
+    if (prefix <= ALB_MAX_PREFIX && available !== undefined && available >= ALB_MIN_FREE) continue;
+    throw new EveCliError({
+      code: "EVE_AWS_NETWORK_INVALID", source: "aws",
+      message: `Subnet ${id} is a /${prefix} with ${available === undefined ? "an unreported number of" : available} free IPv4 addresses; ` +
+        `AWS asks for a /${ALB_MAX_PREFIX} or larger subnet with at least ${ALB_MIN_FREE} free addresses so a load balancer can scale and replace its nodes, ` +
+        "and Eden creates one only on subnets that meet it.",
+      remediation: `Choose two public subnets of /${ALB_MAX_PREFIX} or larger with at least ${ALB_MIN_FREE} free IPv4 addresses each in different availability zones, ` +
+        "set subnets in the AWS config, then rerun eden preflight --target aws with the same selectors.",
+    });
+  }
 }
 
 function requireAwsCertificateScope(config: AwsConfig): void {
@@ -174,7 +346,7 @@ function requireAwsCertificateScope(config: AwsConfig): void {
   }
 }
 
-export async function verifyAwsNetwork(config: AwsConfig, read: NetworkRead, now: () => number): Promise<void> {
+export async function verifyAwsNetwork(config: AwsConfig, read: NetworkRead, now: () => number): Promise<readonly AwsSubnetCapacity[]> {
   requireAwsCertificateScope(config);
   const vpcs = await list(read, "DescribeVpcs", { VpcIds: [config.vpc] });
   const [vpc] = vpcs;
@@ -188,11 +360,19 @@ export async function verifyAwsNetwork(config: AwsConfig, read: NetworkRead, now
   const second = subnets.find((subnet) => subnet.SubnetId === secondId);
   if (subnets.length !== 2 || !first || !second || first === second ||
       subnets.some((subnet) => !inVpc(subnet, config) || subnet.State !== "available" || !ipv4Cidr(subnet.CidrBlock) ||
-        (subnet.Ipv6Native !== undefined && subnet.Ipv6Native !== false)) || !distinctZones(first, second)) {
+        (subnet.Ipv6Native !== undefined && subnet.Ipv6Native !== false) ||
+        (subnet.AvailableIpAddressCount !== undefined && (!Number.isSafeInteger(subnet.AvailableIpAddressCount) ||
+          (subnet.AvailableIpAddressCount as number) < 0))) || !distinctZones(first, second)) {
     invalid("The configured subnets are not proved available for IPv4 in different availability zones in the selected VPC.");
   }
+  const blocks = [first, second].map((subnet) => cidr(subnet.CidrBlock as string));
+  const capacity = [first, second].map((subnet, index) => ({
+    id: subnet.SubnetId as string, prefix: blocks[index]!.bits, available: subnet.AvailableIpAddressCount as number | undefined,
+  }));
 
-  const gatewayId = await routedGateway(config, read);
+  await verifyPublicAccess(config, read);
+
+  const gatewayId = await routedGateway(config, read, blocks);
   const gateways = await list(read, "DescribeInternetGateways", { InternetGatewayIds: [gatewayId] });
   const [gateway] = gateways;
   if (gateways.length !== 1 || !gateway || gateway.InternetGatewayId !== gatewayId ||
@@ -213,6 +393,7 @@ export async function verifyAwsNetwork(config: AwsConfig, read: NetworkRead, now
   }
 
   await verifyAwsCertificate(config, read, now);
+  return capacity;
 }
 
 export async function verifyAwsCertificate(config: AwsConfig, read: NetworkRead, now: () => number): Promise<void> {

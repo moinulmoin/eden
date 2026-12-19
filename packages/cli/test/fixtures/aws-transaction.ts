@@ -265,7 +265,12 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
     switch (action) {
       case "DescribeVpcs": return { Vpcs: [{ VpcId: config.vpc, OwnerId: config.account, State: "available" }] };
       case "DescribeSubnets": return { Subnets: config.subnets.map((SubnetId, i) => ({ SubnetId, VpcId: config.vpc,
-        State: "available", CidrBlock: `10.0.${i + 1}.0/24`, AvailabilityZone: `us-east-1${i === 0 ? "a" : "b"}`, AvailabilityZoneId: `use1-az${i + 1}` })) };
+        State: "available", CidrBlock: `10.0.${i + 1}.0/24`, AvailableIpAddressCount: 250,
+        AvailabilityZone: `us-east-1${i === 0 ? "a" : "b"}`, AvailabilityZoneId: `use1-az${i + 1}` })) };
+      case "DescribeVpcBlockPublicAccessOptions": return { VpcBlockPublicAccessOptions: {
+        AwsAccountId: config.account, AwsRegion: config.region, State: "default-state", InternetGatewayBlockMode: "off", ExclusionsAllowed: "allowed",
+      } };
+      case "DescribeVpcBlockPublicAccessExclusions": return { VpcBlockPublicAccessExclusions: [] };
       case "DescribeRouteTables": return { RouteTables: [{ VpcId: config.vpc, RouteTableId: "rtb-11111111",
         Associations: [{ Main: true }], Routes: [{ DestinationCidrBlock: "0.0.0.0/0", GatewayId: mainRoute, State: "active" }] }] };
       case "DescribeInternetGateways": return { InternetGateways: [{ InternetGatewayId: mainRoute, Attachments: [{ VpcId: config.vpc, State: "available" }] }] };

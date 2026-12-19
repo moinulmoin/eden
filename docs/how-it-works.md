@@ -759,8 +759,9 @@ task returned by RunTask or listed for its request token. Eden does not
 resend the job.
 
 AWS preflight requires a direct Postgres URL with a DNS hostname, nonempty
-credentials and `sslmode=verify-full`. It rejects raw non-ASCII characters
-and SSL negotiation or keepalive URL overrides. It also rejects the fence wrapper's Postgres,
+credentials and `sslmode=verify-full`. It rejects raw non-ASCII characters,
+a `%` not followed by two hex digits, `sslmode` or `sslrootcert` keys in any
+case but lower case, and SSL negotiation or keepalive URL overrides. It also rejects the fence wrapper's Postgres,
 Node.js, trust store and loader environment overrides. If a proved migration
 or current serving task stops with a wrapper fence exit, Eden names the task
 and exit.
@@ -769,6 +770,31 @@ reading the task log.
 
 A failed network read names the AWS action and asks the operator to retry.
 It is not reported as evidence of invalid network configuration.
+
+AWS preflight reads the network before any AWS write; deploy runs the same
+checks before it quiesces anything. It reads the region's VPC Block Public
+Access options and, when a block is on, its exclusions. It refuses with
+`EVE_AWS_PUBLIC_ACCESS_BLOCKED` unless the block is off or a completed
+`allow-bidirectional` exclusion covers the VPC or both subnets. It reads the
+route table of each subnet, including a main table they share, and the
+internet gateway's edge route table if one is associated. A route that could
+send replies to public clients anywhere but the internet gateway, or that
+redirects the subnets' inbound traffic to an appliance, is refused as
+`EVE_AWS_NETWORK_INVALID`; [the troubleshooting guide](./troubleshooting.md#aws-routes-eden-accepts)
+lists the rule. When the exact AWS names are proved free, so the deploy
+would create the load balancer, each subnet must be a `/27` or larger with at
+least 8 free IPv4 addresses, as AWS recommends for a load balancer to scale and
+replace its nodes. An existing stack skips that check. A
+structured ACM `ResourceNotFoundException` for the configured certificate
+asks for a corrected `certificateArn`; other certificate read failures keep
+the retry guidance.
+
+After deploy saves the image archive and before its first AWS write, it
+counts the journaled mutations the transaction could need: every image blob
+as uncached at ECR's smallest 5 MiB upload part, plus the 7 stack, secret and
+job mutations. Over the journal's 9,999, it stops with
+`EVE_AWS_IMAGE_TOO_LARGE` before the old release is drained. `eden preflight`
+does not save the archive and does not run this count.
 
 AWS v1 accepts only classic public ACM server certificates issued by Amazon
 on the Amazon Trust Services chain. This is an accepted v1 limit. Imported

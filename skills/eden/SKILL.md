@@ -483,8 +483,16 @@ the agent sleeps takes about 10–15 seconds.
   reserved Node.js, trust store and loader settings from that file too.
 - For internal AWS `EVE_AWS_POSTGRES_UNAVAILABLE`, use a direct DNS Postgres
   URL with `sslmode=verify-full`. Give `sslrootcert` as an absolute path or
-  omit it. Remove `sslnegotiation`, `keepAlive` and
+  omit it. Write `sslmode` and `sslrootcert` in lower case and encode a
+  literal `%` as `%25`. Remove `sslnegotiation`, `keepAlive` and
   `keepAliveInitialDelayMillis` URL options, then rerun preflight.
+- For internal AWS `EVE_AWS_PUBLIC_ACCESS_BLOCKED`, VPC Block Public Access
+  blocks or cannot prove internet ingress to the configured VPC or subnets.
+  Do not change the block or add an exclusion yourself: the account owner
+  decides. Report the message to them, then rerun preflight. For
+  `EVE_AWS_IMAGE_TOO_LARGE`, the image's uncached layers would need more
+  journaled upload parts than one deploy allows; make the image smaller and
+  rerun deploy. Nothing was written to AWS in either case.
 - For AWS `EVE_AWS_FENCE_REFUSED` (exit 75) or `EVE_AWS_FENCE_LOST` (exit 76),
   keep the service down. For exit 75, check the named task's wrapper log for
   the env, config, init, connect, keepalive, pooled or busy marker in the

@@ -61,6 +61,9 @@ export interface AwsNativeIdentity {
   readonly configuration?: string;
 }
 
+/** The most mutations one transaction's journal holds: receipts are numbered with four digits. */
+export const AWS_MAX_MUTATIONS = 9999;
+
 const MUTATIONS = {
   foundation: ["CreateStack"],
   quiesce: ["UpdateStack"],
@@ -418,7 +421,7 @@ function receiptFields(intent: AwsIntent, fields: AwsReceiptFields): Record<stri
 function receiptEvidence(intent: AwsIntent, receipt: AwsPhaseReceipt) {
   const { phase, action, sequence, requestToken, fields } = receipt;
   const actions: readonly string[] | undefined = Object.hasOwn(MUTATIONS, phase) ? MUTATIONS[phase] : undefined;
-  if (!actions?.includes(action) || !Number.isInteger(sequence) || sequence < 1 || sequence > 9999 ||
+  if (!actions?.includes(action) || !Number.isInteger(sequence) || sequence < 1 || sequence > AWS_MAX_MUTATIONS ||
       !matches(requestToken, AWS_UUID) || requestToken === intent.operationNonce) {
     unproven("The AWS phase receipt needs a known mutation, sequence and exact request token.");
   }
