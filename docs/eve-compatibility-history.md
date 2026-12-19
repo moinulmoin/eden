@@ -1,5 +1,68 @@
 # Eve compatibility history
 
+## Eve 1.21.0 in the latest fixture (2026-12-19)
+
+Eve `1.21.0` changes nothing Eden reads. It upgrades the bundled rolldown from
+`1.3.2` to `1.5.1`, removes `undici` from its production dependencies, and
+defaults a project that names no model to `google/gemini-helium` with medium
+reasoning. The latest fixture moved from Eve `1.20.0` to `1.21.0` with
+Postgres World `5.8.1`, `ai` `7.1.4` and `just-bash` `3.6.5`.
+
+On 2026-12-19, on the Linux x86_64 cloud machine of the thread that made this
+change (Node `24.22.3`, pnpm `11.21.0`, Docker Engine `29.10.2`), copies of
+the latest fixture were built with `pnpm run typecheck && pnpm run build` and
+booted on a disposable Postgres 16 World. Each copy had its Eve and World
+versions installed first. One `postgres:16` container held a database per
+boot. `pnpm exec bootstrap` ran the World's `bootstrap`, and
+`pnpm exec eve start --host 127.0.0.1 --port <port>` started Eve. "Built and
+booted" means `/eve/v1/health` reported ready and `POST /eve/v1/session`
+answered 401 without a bearer token and 202 with one. No model call was made.
+
+| Eve | Postgres World | Result | Compiled shape |
+| --- | --- | --- | --- |
+| `1.21.0` | `5.8.1` | Built and booted | bundle format 1, `agentEntryData` |
+| `1.21.0` | `5.8.0` | Built and booted | bundle format 1 |
+| `1.20.0` | `5.8.1` | Built and booted | bundle format 1 |
+
+Two builds of the same project, on Eve `1.20.0` and `1.21.0`, wrote the same
+five entries in `.output/.eve/compile` (`agent-entry.mjs`,
+`compile-metadata.json`, `model-metadata.json`,
+`sandbox-prepared-artifacts.json`, `workspace-resources`), the same
+`bundleFormatVersion` `1`, the same compile-metadata `version` `7`, and the
+same `vercel-eve-agent-summary` `schemaVersion` `5` with the cron of
+`agent/schedules/digest.ts`. A structural comparison of the two
+`agentEntryData` literals, 412 paths each, found no path that only one of them
+had; only `generator.version`, which names the Eve version, differed. Eden
+read the World, the AI Gateway routing and the schedule from both.
+
+The Eve `1.21.0` manifest declares the `@workflow/world-postgres` peer range
+`>=5.5.0 <5.9.0` and the `@workflow/core` dev pin `5.12.0`, as `1.20.0` does.
+Postgres World `5.8.1` uses `@workflow/world` `5.5.2`, the same line as
+`5.8.0`'s `5.5.1`, and declares spec 11, so `EVE_WORLD_PAIRING` and its
+`POSTGRES_WORLD_FIRST_EVE` rows did not change.
+
+`WORKFLOW_POSTGRES_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres
+pnpm run compat:eve:local` passed with both fixtures and both legs: the floor's
+Eve `0.91.0` and the latest fixture's Eve `1.21.0`, each built and booted on
+the pinned Postgres World (`5.0.5` and `5.8.1`) and then through
+`eden preflight` and Eden's own linux/amd64 image on the workspace Cloudflare
+World. The latest fixture passed `VAL-BUILD-001` to `007`, `EVE-WORLD`,
+`EVE-SCHEDULES` and `EVE_WORLD_PAIRING`, and admitted a session
+`wrun_01MA6JVCS7TTA4092KTDDN0N44`. The floor passed the same checks without
+`EVE-SCHEDULES` and admitted `wrun_01MA6JP8F5ZM27E8BT87X23RH3`.
+
+CI built both fixtures on commit
+`89f18e8147f96d3335959b233aec485dc420b3ef`: CI run
+[50459451981](https://github.com/moinulmoin/eden/actions/runs/50459451981)
+passed `eden-compat (floor)` from `07:23:06Z` to `07:26:31Z`,
+`eden-compat (latest)` from `07:23:05Z` to `07:26:11Z`, and `gate`, which
+runs both Postgres legs, from `07:23:06Z` to `07:31:34Z`. Docker harness run
+[50459451894](https://github.com/moinulmoin/eden/actions/runs/50459451894)
+passed `docker-harness` from `07:23:06Z` to `07:29:18Z`, and Docker sandbox
+build proof run
+[50459451901](https://github.com/moinulmoin/eden/actions/runs/50459451901)
+passed.
+
 ## Eve 1.20.0 in the latest fixture (2026-12-18)
 
 Eve `1.11.0` stopped writing `compiled-agent-manifest.json`, so Eden took
