@@ -727,9 +727,10 @@ those boundaries.
 In both modes, the rendered load balancer creation grant requires subnet IDs
 in the request. Every ID must match a subnet in the AWS config.
 
-The caller documents also allow `ec2:DescribeVpcBlockPublicAccessOptions`
-and `ec2:DescribeVpcBlockPublicAccessExclusions` on `*` in the selected
-region, like the other EC2 describe reads. The CloudFormation service role
+The caller documents and the documented deploy policy's `NetworkRead`
+statement also allow `ec2:DescribeVpcBlockPublicAccessOptions` and
+`ec2:DescribeVpcBlockPublicAccessExclusions` on `*` in the selected region,
+like the other EC2 describe reads. The CloudFormation service role
 does not get them. Eden only reads VPC Block Public Access; it never changes
 the account's block or creates an exclusion, and it never changes a route.
 
