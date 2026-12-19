@@ -710,15 +710,22 @@ retried twice within one 20 second deadline.
 The default deployer uses scoped grants, but it needs an identity that can
 create the two ECS roles and author their inline policies. Treat that identity
 as an administrator of the AWS account. The role names do not limit the
-permissions the caller can assign to them.
+permissions the caller can assign to them. The documented deploy policy for
+this mode is in [`docs/aws-policy/`](./aws-policy/), described in
+[Deploy to AWS](./aws.md#permissions). It allows the calls CloudFormation
+makes for the stack only through CloudFormation (`aws:CalledVia`), and has no
+delete of the retained file system or log group. It has not run on AWS yet.
+A fresh account also needs four service-linked roles, and a fifth for an RDS
+database, which an administrator creates once; the deploy policy cannot create
+them.
 
 Use bounded mode for least privilege. It moves provisioning to a separate
 CloudFormation service role. The service role and both ECS roles require
 separately approved permissions boundaries. The deployer policies cannot edit
 those boundaries.
 
-In both modes, the load balancer creation grant requires subnet IDs in the
-request. Every ID must match a subnet in the AWS config.
+In both modes, the rendered load balancer creation grant requires subnet IDs
+in the request. Every ID must match a subnet in the AWS config.
 
 In either mode, a deployer can indirectly access runtime secrets by replacing
 application code. AWS administrators can read or change resources they already
@@ -738,8 +745,9 @@ does not manage the database, VPC, subnets, client security group, certificate,
 or DNS. Destroy retains the conversation file system and log group. The
 template sets seven-day event retention; destroy doesn't prove the current
 retention setting.
-Each new birth uses a different log group and ECS names. Use the exact
-birth's generated grants. Eden pins the instance locally before it renders
+Each new birth uses a different log group and ECS names. The documented
+deploy policy matches every birth by name pattern. In bounded mode, use the
+exact birth's generated grants; no released command prints them yet. Eden pins the instance locally before it renders
 them and keeps it through attempts that never send a write. After a proved
 destroy, render both the bootstrap and caller documents again for the new
 birth, and apply the bootstrap if you use a service role. The old documents
