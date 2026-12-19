@@ -289,8 +289,9 @@ One CloudFormation stack named `eden-` and a digest, with:
   listener, one routing rule for the hostname and `/eve/v1/*`, and one target
   group.
 
-The task is Fargate Linux x86_64, platform 1.4.0, 0.25 vCPU and 512 MiB, with
-a public IPv4 address for egress. No NAT gateway is created.
+The serving task is Fargate Linux x86_64, platform 1.4.0, 0.25 vCPU and
+1 GiB, with a public IPv4 address for egress. The connectivity and
+migration jobs run on 0.25 vCPU and 512 MiB. No NAT gateway is created.
 
 ## What destroy keeps
 
@@ -306,6 +307,11 @@ warning `EVE_AWS_DATA_RETAINED`:
   them.
 - Everything Eden never changed: the VPC, subnets, client security group,
   certificate, DNS record and database.
+
+The list covers the birth the warning names and every rolled-back first
+create a fresh read still finds. Storage an earlier destroy listed for an
+earlier birth of the same environment and name is not listed again, so keep
+that earlier output until you remove it.
 
 Remove the file system and the log group when you no longer need them:
 
@@ -345,13 +351,13 @@ AWS list prices in us-east-1 for 730 hours, at the default size:
 
 | Item | Monthly |
 | --- | --- |
-| Fargate task, 0.25 vCPU and 512 MiB | about $9.01 |
+| Fargate task, 0.25 vCPU and 1 GiB | about $10.63 |
 | Task public IPv4 address | $3.65 |
 | Load balancer | about $16.43, plus $0.008 per LCU-hour |
 | Load balancer's two public IPv4 addresses | about $7.30 |
 | Secrets Manager secret | about $0.40 |
 | EFS and ECR, 1 GiB each | about $0.30 and $0.10 |
-| **Total** | **about $37.19** |
+| **Total** | **about $38.81** |
 
 The database, log data, data transfer, DNS and backups are extra. These are
 estimates from the price lists, not a measured bill.
@@ -382,7 +388,7 @@ details.
 | `EVE_AWS_CREATE_ROLLED_BACK` | CloudFormation rolled the first create back and kept the file system and log group. Delete a retained resource only when it holds a name the next deploy needs. The log group does: delete it unless you want its logs; until then deploy answers `EVE_AWS_OWNERSHIP_UNPROVEN`. The file system holds the agent's sandbox data and has no name; do not delete it as a step to deploy again. Then deploy again. |
 | `EVE_AWS_FENCE_FAILED`, `EVE_AWS_FENCE_REFUSED`, `EVE_AWS_FENCE_LOST` | The task could not hold its database lock. Keep the service down, check the named task and the direct Postgres endpoint, then deploy or destroy. |
 | `EVE_AWS_DATABASE_SHARED` | Give this target its own database. |
-| `EVE_HEALTH_FAILED` | The new task did not become the healthy backend in time. Check the ECS task, target health and the HTTPS endpoint, then deploy again or destroy. |
+| `EVE_HEALTH_FAILED` | The new task did not become the healthy backend in time. Eden stopped it (desired 0) before answering, so it is not serving; `CURRENT` keeps the previous release. Check the ECS task, target health and the HTTPS endpoint, then deploy again or destroy. |
 | `DEPLOY_INDETERMINATE` | AWS did not prove the outcome. Keep the journal and run the same command again; it reconciles from reads. |
 | `EVE_DEPLOY_BUSY` | Another command holds the target. Wait for it; never remove its lock while it runs. |
 | `EVE_AWS_DNS_PENDING` (warning) | Add the returned DNS-only CNAME and check the hostname. |

@@ -391,22 +391,26 @@ test("checks subnet capacity again before the first CreateStack after a refused 
 });
 
 test("a first-create capacity refusal leaves no intent: choosing other subnets, as its remediation says, lets preflight and deploy proceed", async () => {
-  // The operator first selects two small subnets, then two larger ones.
+  // The operator first selects two subnets; the first fills up between preflight's read and the fresh read before the
+  // first CreateStack. Then the operator selects two others.
   const small = ["subnet-0aaaaaaa", "subnet-0bbbbbbb"];
   const txn = await transaction();
   await writeFile(join(txn.root, "aws.json"), JSON.stringify({ ...transactionConfig, subnets: small }));
+  let reads = 0;
   txn.aws.control.readback = async (action, request, original) => {
     const reply = await original();
     const ids = request.SubnetIds as string[] | undefined;
     if (action !== "DescribeSubnets" || !ids?.includes(small[0]!)) return reply;
+    const full = reads++ > 0;
     return { ...reply, Subnets: (reply.Subnets as AwsData[]).map((row, i) => ({ ...row, SubnetId: small[i],
-      ...(i === 0 ? { CidrBlock: "10.0.1.0/28", AvailableIpAddressCount: 5 } : {}) })) };
+      ...(i === 0 && full ? { CidrBlock: "10.0.1.0/28", AvailableIpAddressCount: 5 } : {}) })) };
   };
   const refused = await txn.invoke("deploy");
   expect(refused.code).toBe(1);
   expect(refused.result, refused.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_NETWORK_INVALID",
     message: expect.stringContaining(`Subnet ${small[0]} is a /28 with 5 free IPv4 addresses`),
     remediation: expect.stringContaining("set subnets in the AWS config") } });
+  expect(reads).toBe(2);
   expect(txn.aws.writes).toHaveLength(0);
   expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/intent.json"))).toEqual([]);
 
