@@ -1,3 +1,4 @@
+/* global Buffer */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -991,7 +992,9 @@ test("without the provider the harness reaches deploy, fails with its stable cod
   ]);
 });
 
-for (const scenario of ["definition", "override", "image", "failed admission", "unproved absence"]) {
+for (const scenario of [
+  "definition", "override", "image", "failed admission", "unproved absence", "disk", "removal", "pull failure", "survivor",
+]) {
   test(`teardown after a simulated deploy: ${scenario}`, async (t) => {
     const repository = "disposable";
     const cluster = ecsArn("cluster/disposable");
@@ -1006,19 +1009,34 @@ for (const scenario of ["definition", "override", "image", "failed admission", "
     const address = "192.0.2.10";
     const filesystem = "fs-0123456789abcdef0";
     const accessPoint = "fsap-0123456789abcdef0";
+    const mounts = ["fsmt-0123456789abcdef0", "fsmt-0123456789abcdef1"];
+    const listener = elbArn("listener/net/disposable/33333333/44444444");
+    const rule = elbArn("listener-rule/net/disposable/33333333/44444444/55555555");
+    const executionRole = "disposable-execution";
+    const taskRole = "disposable-task";
+    const registry = `${scope.account}.dkr.ecr.${scope.region}.amazonaws.com`;
+    const registryToken = "synthetic.registry%token.31";
     const logName = "/eden/provider-retention";
     const log = groupArn(logName);
     const runtimeSecret = secretArn.replace("rds!db-synthetic", "disposable");
     const imageId = "sha256:" + "2".repeat(64);
     const imageManifest = JSON.stringify({ schemaVersion: 2, config: { digest: imageId }, layers: [{ digest: "sha256:" + "1".repeat(64) }] });
     const imageDigest = "sha256:" + createHash("sha256").update(imageManifest).digest("hex");
+    const reference = `${registry}/${repository}@${imageDigest}`;
     const unproved = scenario === "unproved absence";
-    const safeEnvironment = scenario === "failed admission" || unproved;
-    const commands = [], inspected = [], scanned = [];
+    const safeEnvironment = ["failed admission", "unproved absence", "survivor"].includes(scenario);
+    const refusal = ["disk", "removal", "pull failure", "survivor"].includes(scenario) ? scenario : undefined;
+    const commands = [], inspected = [], scanned = [], pulled = [], removed = [], capacity = [], configs = [];
+    const engine = new Set(), references = new Set();
     let stackId, taskTags, fixtureId, scratch, watch, stopped = false;
     const sim = simulation({
       intercept({ operation, input }) {
         switch (operation) {
+        case "getAuthorizationToken":
+          assert(scenario !== "disk", "No login is requested without the disk floor.");
+          assert.deepEqual(input, {});
+          return { authorizationData: [{ proxyEndpoint: "https://" + registry,
+            authorizationToken: Buffer.from("AWS:" + registryToken).toString("base64") }] };
         case "describeLoadBalancers":
           assert.deepEqual(input, { LoadBalancerArns: [balancer] });
           if (stopped) throw fault("LoadBalancerNotFound", 400);
@@ -1079,9 +1097,41 @@ for (const scenario of ["definition", "override", "image", "failed admission", "
           return { taskDefinition: td, tags: taskTags };
         }
         case "listTaskDefinitions":
-          assert(stopped);
-          assert.deepEqual(input, { familyPrefix: repository, status: "ACTIVE" });
+          assert(stopped && [repository, "disposable-migration", "disposable-connectivity"].includes(input.familyPrefix));
+          assert.deepEqual(input, { familyPrefix: input.familyPrefix, status: "ACTIVE" });
           return { taskDefinitionArns: [] };
+        // Native absence after the delete, one refusal per member kind the provider's template can emit.
+        case "describeAccessPoints":
+          if (input.AccessPointId === undefined) return skip;
+          assert(stopped && input.AccessPointId === accessPoint);
+          if (scenario === "survivor") return { AccessPoints: [{ AccessPointId: accessPoint, FileSystemId: filesystem }] };
+          throw fault("AccessPointNotFound", 404);
+        case "describeMountTargets":
+          if (input.MountTargetId === undefined) return skip;
+          assert(stopped && mounts.includes(input.MountTargetId));
+          throw fault("MountTargetNotFound", 404);
+        case "describeListeners":
+          if (input.ListenerArns === undefined) return skip;
+          assert(stopped && input.ListenerArns.length === 1 && input.ListenerArns[0] === listener);
+          throw fault("ListenerNotFound", 400);
+        case "describeRules":
+          if (input.RuleArns === undefined) return skip;
+          assert(stopped && input.RuleArns.length === 1 && input.RuleArns[0] === rule);
+          throw fault("RuleNotFound", 400);
+        case "getRole":
+          assert(stopped && [executionRole, taskRole].includes(input.RoleName));
+          throw fault("NoSuchEntity", 404, "Role not found for " + input.RoleName);
+        case "getRolePolicy":
+          assert(stopped && input.RoleName === taskRole && input.PolicyName === "eden-sessions");
+          throw fault("NoSuchEntity", 404, "The policy with name eden-sessions cannot be found.");
+        case "describeSecurityGroupRules":
+          if (input.SecurityGroupRuleIds === undefined) return skip;
+          assert(stopped && input.SecurityGroupRuleIds.length === 1 && /^sgr-[0-9a-f]+$/u.test(input.SecurityGroupRuleIds[0]));
+          throw fault("InvalidSecurityGroupRuleId.NotFound", 400, "Invalid id: " + input.SecurityGroupRuleIds[0]);
+        case "describeSecurityGroups":
+          if (!stopped || !input.GroupIds?.every((id) => /^sg-0123456789abcdef[345]$/u.test(id))) return skip;
+          assert.equal(input.GroupIds.length, 1);
+          throw fault("InvalidGroup.NotFound", 400, "Invalid id: " + input.GroupIds[0]);
         case "batchGetImage":
           assert.deepEqual(input, { repositoryName: repository, imageIds: [{ imageDigest }] });
           return { failures: [], images: [{ repositoryName: repository, imageId: { imageDigest }, imageManifest }] };
@@ -1104,7 +1154,7 @@ for (const scenario of ["definition", "override", "image", "failed admission", "
     });
     const foreign = sim.addGroup("/other/application", {});
     const result = await runHarness(scope, {
-      aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"),
+      aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), absenceTimeout: 300,
       app: {
         health: () => Date.now(),
         admit: () => { throw new Error("Simulated admission refusal after deploy."); },
@@ -1115,11 +1165,55 @@ for (const scenario of ["definition", "override", "image", "failed admission", "
         await writeFile(watch.needles, "synthetic\n", { mode: 0o600 });
         await writeFile(watch.seen, "");
         return {
-          env: {}, watch, scanImage: (id) => scanned.push(id),
-          docker: { inspect(kind, id) {
-            inspected.push({ kind, id });
-            return { Id: imageId, Config: { Env: scenario === "image" ? ["NODE_OPTIONS=--trace-warnings"] : ["NODE_ENV=production"] } };
-          } },
+          env: {}, watch, endpoint: "unix:///private/var/run/docker.sock", scanImage: (id) => scanned.push(id),
+          free: async (dir) => { capacity.push(dir); return refusal === "disk" ? 1024 ** 3 : 16 * 1024 ** 3; },
+          docker: {
+            inspect(kind, id) {
+              inspected.push({ kind, id });
+              return { Id: imageId, RepoDigests: [reference],
+                Config: { Env: ["image", "removal"].includes(scenario) ? ["NODE_OPTIONS=--trace-warnings"] : ["NODE_ENV=production"] } };
+            },
+            async docker(args, options) {
+              if (args[0] === "login") throw new Error("No docker login: the entry is written by hand into the private config.");
+              if (args[0] === "--host") {
+                // The validated endpoint travels with the private config, so the pull reaches the same engine as inspect and removal.
+                assert.equal(args[1], "unix:///private/var/run/docker.sock");
+                args = args.slice(2);
+              }
+              if (args[0] === "pull") {
+                assert.deepEqual(args, ["pull", reference]);
+                assert(options.env.DOCKER_CONFIG.startsWith(scratch + "/") && options.timeout >= 20 * 60_000);
+                // The private config names no credential helper and holds the registry entry itself, readable by its owner only.
+                const file = join(options.env.DOCKER_CONFIG, "config.json");
+                const config = JSON.parse(await readFile(file, "utf8"));
+                assert.deepEqual(config, { auths: { [registry]: { auth: Buffer.from("AWS:" + registryToken).toString("base64") } } });
+                assert.equal((await stat(file)).mode & 0o777, 0o600);
+                configs.push(file);
+                pulled.push(reference);
+                engine.add(imageId);
+                references.add(reference);
+                if (refusal === "pull failure") throw new Error("simulated pull failure after the image landed");
+                return imageDigest;
+              }
+              assert(!args.includes("--host"), "Removal keeps the user's engine configuration.");
+              if (args[2] === reference) {
+                assert.deepEqual(args, ["image", "rm", reference]);
+                if (refusal === "removal") throw new Error("simulated removal failure");
+                assert(references.delete(reference));
+                if (![...references].length) engine.delete(imageId);
+                removed.push(reference);
+                return "Untagged: " + reference;
+              }
+              assert.deepEqual(args, ["image", "rm", "--no-prune", imageId]);
+              engine.delete(imageId);
+              removed.push(imageId);
+              return "Deleted: " + imageId;
+            },
+            async list(kind) {
+              assert.equal(kind, "image");
+              return new Set(engine);
+            },
+          },
         };
       },
       async launch({ command, args, options, project }) {
@@ -1166,16 +1260,31 @@ for (const scenario of ["definition", "override", "image", "failed admission", "
           RepositoryArn: `arn:aws:ecr:${scope.region}:${scope.account}:repository/${repository}`,
           RepositoryUri: `${scope.account}.dkr.ecr.${scope.region}.amazonaws.com/${repository}`,
         };
+        // Shaped like a real provider stack: every resource type the template emits, under its own logical names.
         stackId = sim.addStack(name, { ...labels, "dev.eden.manager": "eden", "dev.eden.provider": "aws", "dev.eden.name": name }, [
           stackMember("Repository", "AWS::ECR::Repository", repository),
           stackMember("Cluster", "AWS::ECS::Cluster", "disposable"),
           stackMember("Service", "AWS::ECS::Service", service),
           stackMember("ServiceDefinition", "AWS::ECS::TaskDefinition", definition),
+          stackMember("MigrationDefinition", "AWS::ECS::TaskDefinition", migration),
+          stackMember("ConnectivityDefinition", "AWS::ECS::TaskDefinition", connectivity),
           stackMember("FileSystem", "AWS::EFS::FileSystem", filesystem),
           stackMember("LogGroup", "AWS::Logs::LogGroup", logName),
           stackMember("RuntimeSecret", "AWS::SecretsManager::Secret", runtimeSecret),
           stackMember("Alb", "AWS::ElasticLoadBalancingV2::LoadBalancer", balancer),
+          stackMember("Listener", "AWS::ElasticLoadBalancingV2::Listener", listener),
+          stackMember("Route", "AWS::ElasticLoadBalancingV2::ListenerRule", rule),
           stackMember("Targets", "AWS::ElasticLoadBalancingV2::TargetGroup", target),
+          stackMember("AccessPoint", "AWS::EFS::AccessPoint", accessPoint),
+          stackMember("MountA", "AWS::EFS::MountTarget", mounts[0]),
+          stackMember("MountB", "AWS::EFS::MountTarget", mounts[1]),
+          stackMember("ExecutionRole", "AWS::IAM::Role", executionRole),
+          stackMember("TaskRole", "AWS::IAM::Role", taskRole),
+          stackMember("TaskMountPolicy", "AWS::IAM::RolePolicy", "eden-sessions|" + taskRole),
+          stackMember("TaskSecurityGroup", "AWS::EC2::SecurityGroup", "sg-0123456789abcdef3"),
+          stackMember("AlbSecurityGroup", "AWS::EC2::SecurityGroup", "sg-0123456789abcdef4"),
+          stackMember("EfsSecurityGroup", "AWS::EC2::SecurityGroup", "sg-0123456789abcdef5"),
+          stackMember("TaskIngress", "AWS::EC2::SecurityGroupIngress", "sgr-0123456789abcdef0"),
         ]);
         sim.stacks.get(stackId).Outputs = Object.entries(out).map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue }));
         sim.addFile(filesystem, labels);
@@ -1198,8 +1307,32 @@ for (const scenario of ["definition", "override", "image", "failed admission", "
     assert.equal(result.error.code, safeEnvironment ? "AWS_LIVE_SESSION" : "AWS_LIVE_SECRETS");
     assert.deepEqual(result.deployments.map((deployment) => deployment.stackId), [stackId]);
     assert.deepEqual(commands, ["preflight", "preflight", "deploy", "destroy", "destroy"]);
-    assert.deepEqual(inspected, scenario === "image" || safeEnvironment ? [{ kind: "image", id: imageId }] : []);
+    assert.deepEqual(inspected, ["image", "removal"].includes(scenario) || safeEnvironment ? [{ kind: "image", id: imageId }] : []);
     assert.deepEqual(scanned, safeEnvironment ? [imageId] : []);
+    const pullExpected = ["image", "removal", "failed admission", "unproved absence", "pull failure", "survivor"].includes(scenario);
+    assert.deepEqual(pulled, pullExpected ? [reference] : []);
+    // Removing the pull's only reference deletes the image with it, as on the engine; the id itself is never removed directly here.
+    assert.deepEqual(removed, ["image", "failed admission", "unproved absence", "survivor", "pull failure"].includes(scenario)
+      ? [reference] : []);
+    // The image is gone unless its removal itself failed, which the step then reports; the private config never outlives the step.
+    assert.deepEqual([...engine], refusal === "removal" ? [imageId] : []);
+    for (const file of configs) await assert.rejects(stat(file), { code: "ENOENT" });
+    assert.deepEqual(capacity, pullExpected || refusal === "disk" ? [scratch] : []);
+    if (refusal !== undefined) {
+      const causes = await readFile(join(result.evidence.find(({ command }) => command === "harness").path, "step-causes.log"), "utf8");
+      const expected = {
+        disk: /^\S+ SECRETS AssertionError: The scratch volume has less than 8 GiB free before the image pull\.$/mu,
+        removal: /^\S+ SECRETS AssertionError: [\s\S]*Also: simulated removal failure$/mu,
+        "pull failure": /^\S+ SECRETS Error: simulated pull failure after the image landed$/mu,
+        survivor: /^\S+ CLEANUP provider-destroy Error: Native absence is not proved for AccessPoint\.$/mu,
+      }[refusal];
+      assert.match(causes, expected);
+    }
+    assert.deepEqual(result.destroyResults, [
+      { command: "destroy", status: "destroyed", ok: true, retained: [filesystem, log] },
+      { command: "destroy-rerun", status: "absent", ok: true, retained: [filesystem, log] },
+    ]);
+    assert(!JSON.stringify(result).includes(registryToken));
     assert.deepEqual(result.exits, [{ taskArn, code: "ServiceSchedulerInitiated", exits: [0] }]);
     assert(!JSON.stringify(result).includes(fixturePassword));
     assert.equal(sim.stacks.size + sim.databases.size, 0);
@@ -1209,12 +1342,19 @@ for (const scenario of ["definition", "override", "image", "failed admission", "
     const name = sim.removed.get(stackId).StackName;
     const deletedGroups = sim.sent.filter(({ operation }) => operation === "deleteLogGroup").map(({ input }) => input.logGroupName);
     const lookalikes = [`/eden/${name}-foreign-manager`, `/eden/${name}-foreign-expiry`];
-    if (unproved) {
+    if (unproved || refusal === "survivor") {
       assert.equal(result.cleanup.ok, false);
       assert.deepEqual(result.cleanup.failures, ["provider-destroy", "provider-reconciliation", "end-sweep"]);
+      // Eden answered destroyed, so the provider is not listed; what stays is what still exists, including a native resource
+      // the harness's own proof found alive.
       assert.deepEqual(result.cleanup.remaining, [
-        { kind: "provider", id: stackId, selector: "preview/" + name }, { kind: "efs", id: filesystem }, { kind: "logs", id: log },
+        ...(refusal === "survivor" ? [{ kind: "native", type: "AWS::EFS::AccessPoint", logical: "AccessPoint", id: accessPoint }] : []),
+        { kind: "efs", id: filesystem }, { kind: "logs", id: log },
       ]);
+      if (unproved) {
+        const causes = await readFile(join(result.evidence.find(({ command }) => command === "harness").path, "step-causes.log"), "utf8");
+        assert.match(causes, /^\S+ CLEANUP provider-destroy NotFound: stub fault$/mu);
+      }
       assert.deepEqual(JSON.parse(await readFile(join(result.cleanup.recovery, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")), { stackId });
       assert.deepEqual(deletedGroups, lookalikes);
       assert.deepEqual([...sim.files.keys()], [filesystem]);

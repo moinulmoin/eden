@@ -53,7 +53,11 @@ run's explicit allowlist, not auto-detected values. Replace every example ID:
   region. Eden doesn't own the VPC, subnets, certificate, or DNS. Probes connect
   to the ALB DNS name with the configured hostname as TLS SNI and HTTP Host, so
   a routing CNAME isn't needed and the harness never writes DNS.
-- The deploy profile needs only the approved provider grants. The fixture
+- The deploy profile needs only the approved provider grants. The harness
+  itself adds two ECR permissions to that profile for the image pull, and a
+  deploy alone needs neither: `ecr:GetAuthorizationToken` for the registry
+  login and `ecr:GetDownloadUrlForLayer` for the layer download (Eden uploads
+  layers through the registry API instead). Keep them harness-only. The fixture
   profile needs exact stack, RDS, SG, and log-group provisioning/deletion;
   scoped native inventory and exact reads for the provider proof; and
   `ecs:StopTask` for the one confirmed serving task. Only the fixture profile
@@ -86,11 +90,21 @@ sentinel. It stops the exact serving ECS task and checks a healthy same-revision
 replacement. It scans CLI output, Docker argv and layers, provider records,
 native definitions, and application logs for the fixture canaries. It rejects
 `NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_OPTIONS` in task environments,
-secret names, task overrides, or the local image config matched to the
-deployed ECR digest. ECS environment files are refused because their values
+secret names, task overrides, or the image config matched to the
+deployed ECR digest. Eden removes the built image once the push is proved,
+so the harness pulls the pushed image back from the repository by digest
+under the deploy identity and through the validated engine endpoint. It
+writes the registry entry by hand into a private Docker config inside
+scratch that names no credential helper (it never runs `docker login`),
+requires at least 8 GiB free there, inspects and scans the pulled image,
+removes its reference again, and proves the engine as it found it on every
+path. ECS environment files are refused because their values
 aren't visible in those reads. It removes the runtime env files and canary
-list before calling destroy twice, checks native absence and retentions,
-and verifies both look-alikes before removing them.
+list before calling destroy twice, records every destroy result in
+`destroyResults` (the rerun must answer `absent` for the same retained
+items), checks native absence and retentions, and verifies both look-alikes
+before removing them. A native resource the absence proof still finds is
+named on the step and listed in `cleanup.remaining`.
 
 The trial starts at 512 MiB and repeats at 1 GiB if the smaller trial can't
 prove the capacity gates. For each size, require two starts within 180 seconds
@@ -157,7 +171,12 @@ with the journal and receipts, without the container build tree. Every
 runtime secret is replaced with `<redacted>` in those files, and the copy is
 read back to prove it. The evidence is kept before the runner's own secret
 check refuses the output, so a failed call that echoed a secret still leaves
-a redacted explanation and its provider code, and the run still fails. The final
+a redacted explanation and its provider code, and the run still fails. Each
+failed step and each failed cleanup keeps the redacted cause of its error in
+the harness evidence folder's `step-causes.log` (`CLEANUP <name>` for a
+cleanup). A provider stack Eden proved destroyed is never listed in
+`cleanup.remaining`; what stays listed is what still exists, such as a
+retained file system or log group. The final
 sweep reports current-run leftovers without deleting them, even when they
 have expired. Use the records for manual reconciliation, not blind retries.
 The runner reports when it cannot preserve safe receipts. An interrupted last

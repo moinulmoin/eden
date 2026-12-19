@@ -39,8 +39,8 @@ function readable(read: AwsRead): AwsRead {
     let result: AwsData | undefined;
     try {
       result = object(await read(action, input));
-    } catch {
-      result = undefined;
+    } catch (error: unknown) {
+      unconfirmedRead(`AWS ${action} did not provide readable native evidence.`, error, action);
     }
     return result ?? ownership(`AWS ${action} did not provide readable native evidence.`);
   };
@@ -296,6 +296,7 @@ export async function proveAwsNativeAbsence(
           if (refusal?.kind === "service-error" && refusal.code === "ClusterNotFoundException" &&
               refusal.httpStatus === 400 && refusal.fault === "client" && refusal.retryable !== true &&
               await clusterAbsent() === "missing") break;
+          unconfirmedRead("AWS DescribeTasks did not provide readable native evidence.", error, "DescribeTasks");
         }
         if (result === undefined) ownership("AWS DescribeTasks did not provide readable native evidence.");
         requireIdentity(result.nextToken === undefined && result.NextToken === undefined);
