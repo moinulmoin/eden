@@ -150,6 +150,10 @@ test.each([
   [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("%2Fworkspace%2Frds-roots.crt", "rds-roots.crt")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("%2Fworkspace%2Frds-roots.crt", ".%2Fcerts%2Frds-roots.crt")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("%2Fworkspace%2Frds-roots.crt", "")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl}&application_name=50%\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("rds-roots.crt", "rds%zzroots.crt")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("sslrootcert=%2Fworkspace%2Frds-roots.crt", "SSLROOTCERT=rds-roots.crt")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
+  [`WORKFLOW_POSTGRES_URL=${dbUrl.replace("sslrootcert=", "SslRootCert=")}\n`, "EVE_AWS_POSTGRES_UNAVAILABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl}\nAWS_CONTAINER_CREDENTIALS_RELATIVE_URI=${canary}\n`, "EVE_ENV_RESERVED_VARIABLE"],
   [`WORKFLOW_POSTGRES_URL=${dbUrl}\nEXTRA=${"é".repeat(32768)}\n`, "EVE_ENV_FILE_INVALID"],
 ] as const)("rejects invalid database or protected env case %# before provider access", async (contents, code) => {
@@ -180,6 +184,25 @@ test("a relative sslrootcert stops an update before AWS drains the serving relea
   const outcome = await txn.invoke("deploy");
   expect(outcome.code).toBe(1);
   expect(outcome.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_POSTGRES_UNAVAILABLE", remediation: expect.stringContaining("sslrootcert") } });
+  expect(txn.aws.writes).toHaveLength(writes);
+  expect(txn.aws.desired).toBe(1);
+  expect(await readlink(txn.current)).toBe(serving);
+});
+
+test.each([
+  ["a stray % in a query value", `${dbUrl}&application_name=50%`],
+  ["an upper-case relative SSLROOTCERT", dbUrl.replace("sslrootcert=%2Fworkspace%2Frds-roots.crt", "SSLROOTCERT=rds-roots.crt")],
+])("%s stops an update before AWS drains the serving release", async (_case, url) => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const serving = await readlink(txn.current);
+  const writes = txn.aws.writes.length;
+  await writeFile(join(txn.root, "runtime.input"), `WORKFLOW_POSTGRES_URL=${url}\n`);
+  const outcome = await txn.invoke("deploy");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_POSTGRES_UNAVAILABLE", remediation: expect.stringMatching(/sslmode and sslrootcert in lower case.*every % as %25/u),
+  } });
   expect(txn.aws.writes).toHaveLength(writes);
   expect(txn.aws.desired).toBe(1);
   expect(await readlink(txn.current)).toBe(serving);
@@ -293,4 +316,109 @@ test.each(["success", "cleanup-failed", "apply-failed"] as const)("deploy preser
     expect(outcome.result).not.toHaveProperty("retained");
     expect(outcome.serialized).not.toContain("Raw SDK payload");
   }
+});
+
+const notFound = (structured: boolean) => new AwsRequestFailure({
+  name: "ResourceNotFoundException", message: canary, $fault: "client",
+  $metadata: { httpStatusCode: 400, ...(structured ? { requestId: "synthetic-read-response" } : {}) },
+  ...(structured ? { $response: { statusCode: 400 } } : {}),
+});
+
+test.each([true, false])("preflight advises fixing certificateArn only for a structured ACM not-found (structured: %s)", async (structured) => {
+  const txn = await transaction();
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action === "DescribeCertificate") throw notFound(structured);
+    return original();
+  };
+  const outcome = await txn.invoke("preflight");
+  expect(outcome.code).toBe(1);
+  const failure = structured
+    ? { code: "EVE_AWS_NETWORK_INVALID", message: "ACM has no certificate with the configured certificateArn in the selected account and region.",
+      remediation: expect.stringContaining("Set certificateArn in the AWS config") }
+    : { code: "EVE_AWS_ACCESS_FAILED", message: "AWS could not complete the required DescribeCertificate read.",
+      remediation: expect.stringContaining("Retry eden preflight --target aws") };
+  expect(outcome.result).toMatchObject({ ok: false, error: failure });
+  if (structured) {
+    expect(outcome.result.checks).toContainEqual(expect.objectContaining({ id: "AWS-NETWORK", status: "failed", remediation: failure.remediation }));
+  }
+  expect(outcome.serialized).not.toContain(canary);
+  expect(txn.aws.writes).toEqual([]);
+});
+
+test("preflight refuses a VPC Block Public Access ingress block without an exclusion and makes no writes", async () => {
+  const txn = await transaction();
+  const reads: string[] = [];
+  txn.aws.control.readback = async (action, _request, original) => {
+    reads.push(action);
+    if (action === "DescribeVpcBlockPublicAccessOptions") {
+      return { VpcBlockPublicAccessOptions: { State: "update-complete", InternetGatewayBlockMode: "block-ingress", ExclusionsAllowed: "allowed" } };
+    }
+    return original();
+  };
+  const outcome = await txn.invoke("preflight");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_PUBLIC_ACCESS_BLOCKED", source: "aws", message: expect.stringContaining("block-ingress"),
+    remediation: expect.stringContaining("The account owner decides"),
+  } });
+  expect(outcome.result.checks).toContainEqual(expect.objectContaining({ id: "AWS-NETWORK", status: "failed" }));
+  expect(reads).toContain("DescribeVpcBlockPublicAccessExclusions");
+  expect(txn.aws.writes).toEqual([]);
+});
+
+test.each([
+  ["a /28 subnet", { CidrBlock: "10.0.1.0/28", AvailableIpAddressCount: 11 }, /is a \/28 with 11 free/u],
+  ["seven free addresses", { AvailableIpAddressCount: 7 }, /is a \/24 with 7 free/u],
+  ["no reported free addresses", { AvailableIpAddressCount: undefined }, /an unreported number of free/u],
+])("a first create refuses %s before any write, while an existing stack keeps deploying", async (_case, subnet, message) => {
+  const txn = await transaction();
+  const small = (action: string, original: () => Promise<Record<string, unknown>>) => async () => {
+    const reply = await original();
+    if (action !== "DescribeSubnets") return reply;
+    const [first, ...rest] = reply.Subnets as Record<string, unknown>[];
+    return { ...reply, Subnets: [{ ...first, ...subnet }, ...rest] };
+  };
+  txn.aws.control.readback = (action, _request, original) => small(action, original)();
+  for (const command of ["preflight", "deploy"] as const) {
+    const outcome = await txn.invoke(command);
+    expect(outcome.code).toBe(1);
+    expect(outcome.result).toMatchObject({ ok: false, error: {
+      code: "EVE_AWS_NETWORK_INVALID", message: expect.stringMatching(message),
+      remediation: expect.stringContaining("/27 or larger with at least 8 free IPv4 addresses"),
+    } });
+    expect(outcome.result.checks).toContainEqual(expect.objectContaining({ id: "AWS-NETWORK", status: "failed" }));
+  }
+  expect(txn.aws.writes).toEqual([]);
+  txn.aws.control.readback = undefined;
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  txn.aws.control.readback = (action, _request, original) => small(action, original)();
+  expect((await txn.invoke("preflight")).result).toMatchObject({ ok: true });
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: true });
+});
+
+const MIB = 1024 * 1024;
+test.each([
+  ["an image whose uncached parts exceed the journal", [1, 20_000, 20_000, 20_000, 1], /60002 MiB of layer data can need 12019 journaled AWS mutations.*at most 9999/u],
+  ["a layer that needs more than 4,200 parts of 5 MiB", [1, 21_001, 1], /21001 MiB can need more than 4200 ECR upload parts/u],
+])("deploy refuses %s before it drains the serving release", async (_case, sizes, message) => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const serving = await readlink(txn.current);
+  const writes = txn.aws.writes.length;
+  const prepared = vi.mocked(prepareAwsRuntime).getMockImplementation()!;
+  vi.mocked(prepareAwsRuntime).mockImplementation(async (...args) => {
+    const runtime = await prepared(...args);
+    const blobs = sizes.map((mib, index) => ({ digest: `sha256:${String(index).repeat(64)}`, size: mib * MIB, read: unexpected }));
+    return { ...runtime, archive: { ...runtime.archive, blobs } };
+  });
+  const outcome = await txn.invoke("deploy");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_IMAGE_TOO_LARGE", source: "aws", message: expect.stringMatching(message),
+    remediation: expect.stringContaining("Reduce the image's uncached layer data"),
+  } });
+  expect(outcome.result.checks).toContainEqual(expect.objectContaining({ id: "AWS-IMAGE", status: "failed" }));
+  expect(txn.aws.writes).toHaveLength(writes);
+  expect(txn.aws.desired).toBe(1);
+  expect(await readlink(txn.current)).toBe(serving);
 });

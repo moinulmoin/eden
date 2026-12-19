@@ -9,7 +9,7 @@ import {
 import { awsRetained, destroyAwsTransaction } from "./eve-aws-destroy.js";
 import { awsNeedsRecovery, inspectAwsTarget, readAwsTarget, type AwsTargetInspection } from "./eve-aws-inspect.js";
 import type { AwsNativeIdentity } from "./eve-aws-state.js";
-import { verifyAwsNetwork } from "./eve-aws-network.js";
+import { requireAwsAlbCapacity, verifyAwsNetwork } from "./eve-aws-network.js";
 import { awsServingTransport, type AwsServingTransport } from "./eve-aws-serving.js";
 import { deployAwsTransaction, type AwsRemote } from "./eve-aws-transaction.js";
 import { check } from "./eve-checks.js";
@@ -175,7 +175,7 @@ export function createAwsProvider(
       const { databaseFingerprint } = await validateAwsRuntimeConfig(input.runtimeConfig);
       const { api } = input.scope;
       await api.assertScope();
-      await verifyAwsNetwork(config, api.read, () => clock.now());
+      const capacity = await verifyAwsNetwork(config, api.read, () => clock.now());
       return {
         checks: [check(AWS_CHECK.network, "passed", "The public subnets and issued certificate match the selected target.")],
         warnings: [],
@@ -193,6 +193,7 @@ export function createAwsProvider(
               return { target: { ...target, api, databaseFingerprint }, publicOrigin: `https://${config.hostname}`, checks: [] };
             }
             const inspected = await inspectAwsTarget(api.read, target);
+            if (inspected.active === undefined) requireAwsAlbCapacity(capacity);
             const previous = inspected.active?.chain.find(({ intent }) => intent.operation === "deploy")?.intent;
             if (previous?.operation === "deploy" && previous.databaseFingerprint !== databaseFingerprint) {
               throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The direct database does not match the recorded AWS target.");
