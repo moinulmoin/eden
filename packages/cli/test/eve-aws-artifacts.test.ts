@@ -635,6 +635,8 @@ async function readOperatorPolicy() {
 }
 
 const arnPattern = (pattern: string) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/gu, "\\$&")).join(".*")}$`, "u");
+// Checks action names and resource ARNs only. It ignores conditions by design: whether AWS grants a request under them is
+// proved by the live run under this policy, not modelled here.
 const policyAllows = (statements: readonly AwsIamStatement[], action: string, resource?: string) => statements.some((statement) =>
   statement.Action.includes(action) && (resource === undefined || [statement.Resource].flat().some((pattern) => arnPattern(pattern).test(resource))));
 

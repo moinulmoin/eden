@@ -222,12 +222,33 @@
       "Sid": "CfnSecurityGroupCreate",
       "Effect": "Allow",
       "Action": [
-        "ec2:CreateSecurityGroup"
+        "ec2:CreateSecurityGroup",
+        "ec2:AuthorizeSecurityGroupIngress",
+        "ec2:AuthorizeSecurityGroupEgress",
+        "ec2:RevokeSecurityGroupEgress"
       ],
       "Resource": [
         "arn:aws:ec2:AWS_REGION:AWS_ACCOUNT_ID:vpc/*",
         "arn:aws:ec2:AWS_REGION:AWS_ACCOUNT_ID:security-group/*"
       ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "AWS_REGION"
+        },
+        "ForAnyValue:StringEquals": {
+          "aws:CalledVia": [
+            "cloudformation.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "CfnSecurityGroupTag",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateTags"
+      ],
+      "Resource": "arn:aws:ec2:AWS_REGION:AWS_ACCOUNT_ID:security-group/*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/dev.eden.manager": "eden",
@@ -241,35 +262,11 @@
       }
     },
     {
-      "Sid": "CfnSecurityGroupTagOnCreate",
-      "Effect": "Allow",
-      "Action": [
-        "ec2:CreateTags"
-      ],
-      "Resource": "arn:aws:ec2:AWS_REGION:AWS_ACCOUNT_ID:security-group/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestTag/dev.eden.manager": "eden",
-          "aws:RequestTag/dev.eden.provider": "aws",
-          "ec2:CreateAction": "CreateSecurityGroup"
-        },
-        "ForAnyValue:StringEquals": {
-          "aws:CalledVia": [
-            "cloudformation.amazonaws.com"
-          ]
-        }
-      }
-    },
-    {
       "Sid": "CfnSecurityGroupChange",
       "Effect": "Allow",
       "Action": [
-        "ec2:AuthorizeSecurityGroupIngress",
-        "ec2:AuthorizeSecurityGroupEgress",
         "ec2:RevokeSecurityGroupIngress",
-        "ec2:RevokeSecurityGroupEgress",
         "ec2:DeleteSecurityGroup",
-        "ec2:CreateTags",
         "ec2:DeleteTags"
       ],
       "Resource": "arn:aws:ec2:AWS_REGION:AWS_ACCOUNT_ID:security-group/*",

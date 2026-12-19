@@ -164,13 +164,19 @@ What the policy allows, and how it is scoped:
   calls directly. Resources without an Eden name (security groups, the file
   system and access point, mount target interfaces) are limited by the
   `dev.eden.manager=eden` and `dev.eden.provider=aws` tags Eden puts on them.
+  CloudFormation may create a security group or file system first and tag it
+  after, so creation does not require the tags. Tagging requires Eden's tags
+  in the request, and later changes and deletes require them on the resource.
 - **Writes are limited to Eden's names and tags.** Stack creation must carry
   Eden's tags and no service role. Image upload, the secret value and stack
-  updates require those tags on the existing resource. AWS cannot scope three
-  write kinds to an Eden resource: mount-target network interfaces, security
-  group rules and task-definition deregistration. The policy allows them only
-  through CloudFormation, in the selected region. File system creation has no
-  resource ARN either; it needs Eden's tags and encryption.
+  updates require those tags on the existing resource. Names and tags are
+  patterns any caller can choose; they do not prove a resource is Eden's.
+  Some writes are not scoped to an Eden resource: mount-target network
+  interfaces, task-definition deregistration, security group creation, adding
+  security group rules, removing outbound rules, the file system policy and
+  file system creation (which must be encrypted). The policy allows them only
+  through CloudFormation, in the selected region. A stack template could use
+  them to add an inbound rule to any security group in that region.
 - **Retained data cannot be deleted.** The policy has no
   `elasticfilesystem:DeleteFileSystem` and no `logs:DeleteLogGroup`.
   CloudFormation keeps the file system and the log group on destroy, so it
@@ -219,8 +225,9 @@ the handler permissions against the CloudFormation registry schemas
 (downloaded 2026-12-19). Not checked:
 
 - that CloudFormation's handlers carry `aws:CalledVia` for every call;
-- that the handlers pass tags at creation, which the tag conditions on
-  security groups, the file system and the access point need;
+- that CloudFormation's tag calls carry Eden's tags, and that a security
+  group, file system or access point is tagged before CloudFormation changes
+  or deletes it, which the tag conditions need;
 - that a handler calls nothing outside its schema's list, and that the
   left-out permissions above are never called for this template;
 - that EFS creates and deletes the mount-target network interfaces with the
