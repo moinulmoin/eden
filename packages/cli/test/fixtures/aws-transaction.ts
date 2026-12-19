@@ -92,7 +92,9 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   let nonce = "22222222-2222-4222-8222-222222222222";
   const infrastructure = (serving = false) => awsInfrastructureFixture({ config, identity }, nonce, serving, { ordinal: ordinal || 1, created });
   let infra = infrastructure();
-  const deleted: (typeof infra)[] = [];
+  // Destroyed or rolled-back stacks: still readable by exact ARN as DELETE_COMPLETE, their Retain members still listed
+  // until the operator removes them.
+  const deleted: (typeof infra & { nonce: string; retainedRemoved: boolean })[] = [];
   let time = +born;
   let desired = 0;
   let status = "MISSING";
@@ -142,6 +144,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
 
   const selected = () => status !== "MISSING" && status !== "DELETE_COMPLETE";
   const births = () => selected() ? [...deleted, infra] : deleted;
+  const retained = () => births().filter((item) => !("retainedRemoved" in item && item.retainedRemoved));
   const matchesStack = (id: unknown) => selected() && (id === names.stack || id === infra.stack.id);
   const noStack = (id: unknown) => fail("ValidationError", `Stack with id ${id} does not exist`);
   const physical = () => ({ ...infra.ids, Repository: names.repository, Cluster: clusterArn, ExecutionRole: names.executionRole,
@@ -270,7 +273,19 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         const id = request.StackName;
         const reusedId = arn("cloudformation", `stack/${names.stack}/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb`);
         const reused = control.reusedStack && (id === names.stack || id === reusedId);
-        if (!matchesStack(id) && !reused) return noStack(id);
+        if (!matchesStack(id) && !reused) {
+          // Like real AWS: a deleted stack stays readable by its exact ARN as DELETE_COMPLETE; only its name is released.
+          const gone = deleted.find(({ stack }) => stack.id === id);
+          if (gone !== undefined) {
+            return { Stacks: [{
+              StackName: gone.stack.id.split("/").at(-2), StackId: gone.stack.id, StackStatus: "DELETE_COMPLETE", Outputs: [],
+              Tags: Object.entries(gone.stack.tags).map(([Key, Value]) => ({ Key, Value })),
+              Parameters: [{ ParameterKey: "OperationNonce", ParameterValue: gone.nonce }, { ParameterKey: "DesiredCount", ParameterValue: "0" }],
+              ...(config.cfnRoleArn === undefined ? {} : { RoleARN: config.cfnRoleArn }),
+            }] };
+          }
+          return noStack(id);
+        }
         const outputs = Object.entries(template?.Outputs ?? {}).map(([OutputKey, output]) => ({
           OutputKey, OutputValue: String(resolve(output.Value, bindings())),
         }));
@@ -409,17 +424,17 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         const task = tasks.get(id);
         return task !== undefined && inCluster(request.cluster, String(task.clusterArn)) ? task : undefined;
       });
-      case "DescribeLogGroups": return { logGroups: births().flatMap((item) => item.responses.DescribeLogGroups.logGroups)
+      case "DescribeLogGroups": return { logGroups: retained().flatMap((item) => item.responses.DescribeLogGroups.logGroups)
         .filter((log) => log.logGroupName.startsWith(String(request.logGroupNamePrefix ?? "")) &&
           matches(request.logGroupIdentifiers, log.logGroupName, log.logGroupArn)) };
       case "CloudWatchLogs:ListTagsForResource": {
-        const item = births().find(({ responses }) => responses.DescribeLogGroups.logGroups.some((log) => log.logGroupArn === request.resourceArn));
+        const item = retained().find(({ responses }) => responses.DescribeLogGroups.logGroups.some((log) => log.logGroupArn === request.resourceArn));
         return item?.responses[action] ?? fail("ResourceNotFoundException", "The log group does not exist.");
       }
-      case "DescribeFileSystems": return { FileSystems: births().flatMap((item) => item.responses.DescribeFileSystems.FileSystems
+      case "DescribeFileSystems": return { FileSystems: retained().flatMap((item) => item.responses.DescribeFileSystems.FileSystems
         .filter(({ FileSystemId }) => matches(request.FileSystemId, FileSystemId))
         .map((fs) => selected() && item === infra ? fs : { ...fs, NumberOfMountTargets: 0 })) };
-      case "DescribeFileSystemPolicy": return births().find(({ ids }) => ids.FileSystem === request.FileSystemId)?.responses[action]
+      case "DescribeFileSystemPolicy": return retained().find(({ ids }) => ids.FileSystem === request.FileSystemId)?.responses[action]
         ?? fail("FileSystemNotFound", "The file system does not exist.");
       case "DescribeSecurityGroups": {
         if (String(request.GroupIds) === config.dbSecurityGroup) return { SecurityGroups: [{
@@ -523,7 +538,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           if (selected() || control.reusedStack) return fail("AlreadyExistsException", `Stack ${names.stack} already exists`);
           const instance = String(array(input.Tags).find(({ Key }) => Key === "dev.eden.instance")?.Value);
           const nextNames = awsResourceNames({ ...identity, instance });
-          if (deleted.some(({ ids }) => ids.LogGroup === nextNames.logGroup)) {
+          if (retained().some(({ ids }) => ids.LogGroup === nextNames.logGroup)) {
             return fail("AlreadyExistsException", `Log group ${nextNames.logGroup} already exists`);
           }
           ordinal++;
@@ -566,6 +581,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         if (typeof input.TemplateBody === "string") template = JSON.parse(input.TemplateBody) as AwsCfnTemplate;
         if (phase === "create" && (control.rollback === "create" || control.rollback === "create-stuck")) {
           template = JSON.parse(String(input.TemplateBody)) as AwsCfnTemplate;
+          infra = infrastructure();
           // Like real AWS: the rollback deletes every member except the Retain ones, which it skips.
           for (const id of Object.keys(template.Resources)) {
             memberStatus[id] = id === "FileSystem" || id === "LogGroup" ? "DELETE_SKIPPED" : "DELETE_COMPLETE";
@@ -707,7 +723,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           stopped();
         }
         desired = 0;
-        deleted.push(infra);
+        deleted.push({ ...infra, nonce, retainedRemoved: false });
         enter("DELETE_COMPLETE", input);
         return {};
       default: throw new Error(`Unexpected write: ${phase}`);
@@ -759,6 +775,9 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
       infra = infrastructure(true);
       return currentServiceTask.taskArn;
     },
+    // The operator removed the resources a rolled-back or destroyed create retained (the log group keeps the next
+    // deploy's name); before that, a create under the same names is refused as occupied.
+    forgetRetained() { for (const item of deleted) item.retainedRemoved = true; },
     expireStoppedTasks() {
       for (const [arn, task] of tasks) if (task.lastStatus === "STOPPED") { tasks.delete(arn); taskEnis.delete(arn); }
     },

@@ -405,6 +405,11 @@ export function awsStackProtection(logicalIds: readonly string[]): CfnObject {
   };
 }
 
+// The protection every candidate phase renders, whatever the candidate holds: the foundation's ids and Service.
+export function awsCandidateStackProtection(input: AwsStackInput): CfnObject {
+  return awsStackProtection([...Object.keys(foundation(input).resources), "Service"]);
+}
+
 export function awsProtectedLogicalIds(template: AwsCfnTemplate): readonly string[] {
   const ids = Object.keys(template.Resources);
   return ids.includes("Service") ? ids.filter((id) => !TASK_DEFINITION_IDS.includes(id)) : ids;
@@ -458,7 +463,7 @@ export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase):
   return {
     phase: "candidate",
     parameters: changeParameters,
-    stackPolicy: awsStackProtection(awsProtectedLogicalIds(candidate)),
+    stackPolicy: awsCandidateStackProtection(input),
     template: candidate,
   };
 }

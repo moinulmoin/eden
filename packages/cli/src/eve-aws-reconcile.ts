@@ -138,9 +138,11 @@ export async function deleteAwsRolledBackCreate(
       ...(input.config.cfnRoleArn === undefined ? {} : { RoleARN: input.config.cfnRoleArn }),
     }),
     observe: async (_reply, request) => {
+      // Only the exact stack's own DELETE_COMPLETE record with this request's delete events proves the delete; a name
+      // that is merely absent does not.
       const live = await readAwsStack(api.read, input.config, input.identity, stack.id);
-      if (live === undefined) return { result: true };
-      if (live.status !== "DELETE_COMPLETE" || !await readAwsCommitEvents(api.read, stack.id, request, "DELETE_COMPLETE")) return undefined;
+      if (live === undefined || live.status !== "DELETE_COMPLETE" ||
+          !await readAwsCommitEvents(api.read, stack.id, request, "DELETE_COMPLETE")) return undefined;
       if (await readAwsStack(api.read, input.config, input.identity, intent.stackName) !== undefined) {
         ownership("The AWS stack name has been reused by another stack.");
       }
@@ -214,14 +216,17 @@ async function proveAwsRecovery(
     const deletion = rolledBackDelete ?? receipts[1]!;
     const identifier = deletion.fields.stackId!;
     checking("DescribeStacks (recorded delete of the rolled-back first create)", identifier, deletion.requestToken);
+    // Absent means the exact stack's own DELETE_COMPLETE record with this request's delete events, or that record under
+    // the journal's acknowledged response; a name that is merely absent is not proof.
     const exact = await readAwsStack(read, config, identity, identifier);
-    if (exact !== undefined) {
-      proveStackOwner(exact, { ...input, identity: intent });
-      if (exact.status === "DELETE_IN_PROGRESS") {
-        throw awsIndeterminate("AWS is still deleting the rolled-back first create.",
-          [{ code: "AWS-STACK-STATUS", source: "aws", message: exact.status }]);
-      }
-      if (exact.status !== "DELETE_COMPLETE") ownership("The recorded delete of the rolled-back first create did not land.");
+    if (exact === undefined) ownership("AWS did not confirm the recorded delete of the rolled-back first create.");
+    proveStackOwner(exact, { ...input, identity: intent });
+    if (exact.status === "DELETE_IN_PROGRESS") {
+      throw awsIndeterminate("AWS is still deleting the rolled-back first create.",
+        [{ code: "AWS-STACK-STATUS", source: "aws", message: exact.status }]);
+    }
+    if (exact.status !== "DELETE_COMPLETE") ownership("The recorded delete of the rolled-back first create did not land.");
+    if (rolledBackDelete !== undefined && tip.response?.kind !== "acknowledged") {
       checking("DescribeStackEvents (DELETE_COMPLETE)", identifier, deletion.requestToken);
       if (!await readAwsCommitEvents(read, identifier, deletion.requestToken, "DELETE_COMPLETE")) {
         ownership("AWS did not confirm the recorded delete of the rolled-back first create.");

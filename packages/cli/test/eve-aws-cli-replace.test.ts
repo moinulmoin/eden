@@ -171,6 +171,22 @@ test("an activation CloudFormation rolls back answers its own definite code and 
   expect(txn.aws.desired).toBe(1);
 });
 
+test("a stack policy with any member Eden does not render is drift before any write, for deploy and destroy", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const start = txn.aws.writes.length;
+  txn.aws.control.readback = async (action, _request, original) => {
+    const answer = await original();
+    if (action !== "GetStackPolicy" || typeof answer.StackPolicyBody !== "string") return answer;
+    const policy = JSON.parse(answer.StackPolicyBody) as { Statement: Record<string, unknown>[] };
+    policy.Statement[1]!.Condition = { StringEquals: { ResourceType: ["AWS::S3::Bucket"] } };
+    return { ...answer, StackPolicyBody: JSON.stringify(policy) };
+  };
+  expect(await txn.invoke("deploy")).toMatchObject({ result: { ok: false, error: { code: "EVE_AWS_DRIFT" } } });
+  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: false, error: { code: "EVE_AWS_DRIFT" } } });
+  expect(txn.aws.writes).toHaveLength(start);
+});
+
 test("a stack created with rollback disabled refuses the replacement update the way CloudFormation does", async () => {
   const txn = await transaction();
   txn.aws.control.mutation = async (_phase, action, request) => {

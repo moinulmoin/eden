@@ -56,9 +56,13 @@ test("a first create CloudFormation rolls back is deleted under the ownership pr
   expect(txn.aws.status).toBe("DELETE_COMPLETE");
   await expect(readlink(txn.current)).rejects.toMatchObject({ code: "ENOENT" });
   expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"reason": "rolled-back-create"/));
-  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "absent" } });
   const rolledBack = txn.aws.stackId;
   txn.aws.control.rollback = undefined;
+  // The retained log group still holds the next deploy's name until the operator removes it.
+  expect(await txn.invoke("deploy")).toMatchObject({ result: { ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } } });
+  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } } });
+  txn.aws.forgetRetained();
+  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "absent" } });
   const second = await txn.invoke("deploy");
   expect(second.result.ok, second.serialized).toBe(true);
   expect(phases(txn).slice(2)[0]).toBe("create");
@@ -110,12 +114,57 @@ test("a DeleteStack of a rolled-back first create that could not be observed rec
   expect(await txn.evidenceFiles("terminal")).not.toContainEqual(expect.stringMatching(/"rolled-back-create"/));
   txn.aws.control.rollback = undefined;
   txn.aws.control.readback = undefined;
+  // The next deploy proves the delete from reads, settles the journal, and then refuses the retained log group's name.
   const second = await txn.invoke("deploy");
-  expect(second.result.ok, second.serialized).toBe(true);
+  expect(second.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "The exact AWS log group name is still occupied." } });
   expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"reason": "rolled-back-create"/));
   expect(txn.aws.writes.filter(({ action }) => action === "DeleteStack")).toHaveLength(1);
-  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "destroyed" } });
+  txn.aws.forgetRetained();
   expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "absent" } });
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "destroyed" } });
+});
+
+test("a first candidate's rollback that only the next command observes reconciles for deploy and destroy", async () => {
+  const interrupted = async () => {
+    const txn = await transaction();
+    txn.aws.control.rollback = "candidate";
+    txn.aws.control.readback = async (action, _request, original) => {
+      if (action === "DescribeStackEvents" && txn.aws.writes.at(-1)?.phase === "candidate") throw new Error("simulated interrupted rollback observation");
+      return original();
+    };
+    expect(await txn.invoke("deploy")).toMatchObject({ result: { ok: false, error: { code: "EVE_EXECUTION_FAILED" } } });
+    expect(txn.aws.status).toBe("UPDATE_ROLLBACK_COMPLETE");
+    txn.aws.control.rollback = undefined;
+    txn.aws.control.readback = undefined;
+    return txn;
+  };
+  const txn = await interrupted();
+  const second = await txn.invoke("deploy");
+  expect(second.result.ok, second.serialized).toBe(true);
+  expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"rolledBack": true/));
+  expect(txn.aws.desired).toBe(1);
+  const other = await interrupted();
+  expect(await other.invoke("destroy")).toMatchObject({ result: { ok: true, status: "destroyed" } });
+  expect(await other.invoke("destroy")).toMatchObject({ result: { ok: true, status: "absent" } });
+});
+
+test("a delete of a rolled-back first create is not proved absent by a missing stack record", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  txn.aws.control.readback = async (action, request, original) => {
+    // The exact stack record reads as missing while its name is free too: not proof of the delete.
+    if (action === "DescribeStacks" && String(request.StackName).startsWith("arn:") && txn.aws.status === "DELETE_COMPLETE") {
+      throw new AwsRequestFailure({ name: "ValidationError", message: `Stack with id ${String(request.StackName)} does not exist` });
+    }
+    return original();
+  };
+  expect(await txn.invoke("deploy")).toMatchObject({ result: { ok: false, error: { code: "DEPLOY_INDETERMINATE" } } });
+  expect(await txn.evidenceFiles("terminal")).not.toContainEqual(expect.stringMatching(/"rolled-back-create"/));
+  txn.aws.control.readback = undefined;
+  txn.aws.forgetRetained();
+  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "absent" } });
+  expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"reason": "rolled-back-create"/));
 });
 
 test("a first create still rolling back at the deadline stays indeterminate with its diagnostic", async () => {
@@ -148,8 +197,12 @@ test("an interruption between the recorded rollback and its delete reconciles on
   expect(receipts).toHaveLength(1);
   txn.aws.control.rollback = undefined;
   txn.aws.control.readback = undefined;
+  // The next deploy sends the delete once, settles the journal, then refuses the retained log group's name.
   const second = await txn.invoke("deploy");
-  expect(second.result.ok, second.serialized).toBe(true);
+  expect(second.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(phases(txn).slice(0, 2)).toEqual(["create", "DeleteStack"]);
+  txn.aws.forgetRetained();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
   expect(phases(txn).slice(0, 3)).toEqual(["create", "DeleteStack", "create"]);
   expect((await txn.evidenceFiles("receipts", (path) => path.includes("0001-foundation-result"))).length).toBeGreaterThan(1);
 });
@@ -179,8 +232,11 @@ test("an interrupted rollback observation lets the next deploy delete the rolled
   txn.aws.control.rollback = undefined;
   txn.aws.control.readback = undefined;
   const second = await txn.invoke("deploy");
-  expect(second.result.ok, second.serialized).toBe(true);
+  expect(second.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
   expect(phases(txn).slice(0, 2)).toEqual(["create", "DeleteStack"]);
+  expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"reason": "rolled-back-create"/));
+  txn.aws.forgetRetained();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
   expect(phases(txn).at(-1)).toBe("activate");
 });
 
