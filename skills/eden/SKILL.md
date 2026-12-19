@@ -451,6 +451,14 @@ the agent sleeps takes about 10–15 seconds.
   `AWS-STACK-STATUS`, the rollback failed, was still running, or its events
   do not carry the request's token (`AWS-STACK-EVENT` lists what was seen);
   run the same command again and keep the journal.
+- `EVE_AWS_UPDATE_UNRECEIVED` means a stack update and its one resend under
+  the same token failed at the transport and reads proved CloudFormation
+  never received it; the message says where the stack stays.
+  `AWS-WRITE-FAILED` names the action and the failure's kind. Check the
+  host's reach to CloudFormation, then run deploy again or destroy.
+- An AWS `EVE_HEALTH_FAILED` quiesces the candidate to desired 0 before it
+  answers; `CURRENT` keeps the previous release. Inspect the named task and
+  target health, then deploy again or destroy.
 - Internal AWS destroy keeps proved `destroyed` or `absent` status when
   local cleanup fails. It still reports `ok: false`, exit 1 and
   `CLEANUP_UNVERIFIED`. Recover the exact local artifact or operation lock;

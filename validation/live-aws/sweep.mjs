@@ -83,6 +83,9 @@ const faults = {
   LOG_SUBSCRIPTION_PRESENT: ["The log group has a subscription filter.", "Leave the log group intact and reconcile the filter with its owner."],
   LOG_METRIC_FILTER_PRESENT: ["The log group has a metric filter.", "Leave the log group intact and reconcile the filter with its owner."],
   STACK_DELETE_FAILED: ["CloudFormation reported DELETE_FAILED for the exact stack.", inspectStack],
+  RUN_STACK_AMBIGUOUS: ["More than one stack other than the fixture carries this run's tags.", inspectStack],
+  REPOSITORY_UNPROVEN: ["The run stack's ECR repository does not carry this run's tags or its images could not be listed.", inspectStack],
+  IMAGE_DELETE_UNVERIFIED: ["ECR did not confirm the deletion of every image by digest.", inspectStack],
   STACK_DELETE_UNVERIFIED: ["The deadline expired without a matching CloudFormation deletion event.", inspectStack],
   STACK_MEMBER_DELETE_UNVERIFIED: ["A stack member has no exact deletion or allowed retention receipt.", inspectStack],
   NATIVE_STACK_MEMBER: ["A live stack still lists the exact native resource.", "Reconcile the live stack through its owner; do not delete the native resource directly."],
@@ -289,13 +292,13 @@ async function assertNativeAttachments(aws, scope, kind, id, members = []) {
   }
 }
 
-export async function deleteStack(aws, scope, receipt) {
+export async function deleteStack(aws, scope, receipt, { running = false } = {}) {
   requireProof(deletableStacks.has(receipt.state), "STACK_NOT_SETTLED");
   await pinScope(aws, scope);
   const members = await stackMembers(aws, receipt.id);
   requireProof(members.every((member) => stackKinds.has(member.type)), "STACK_KIND_UNKNOWN");
   const active = members.filter(({ status }) => !["DELETE_COMPLETE", "DELETE_SKIPPED"].includes(status));
-  await assertDrainedServices(aws, scope, active);
+  if (!running) await assertDrainedServices(aws, scope, active);
   await assertAlbAttachments(aws, scope, active);
   for (const { type, id } of active) {
     if (!id) continue;
@@ -325,6 +328,53 @@ export async function deleteStack(aws, scope, receipt) {
     requireProof(current?.status === "DELETE_COMPLETE" || current?.status === "DELETE_SKIPPED" &&
       (type === "AWS::EFS::FileSystem" || type === "AWS::Logs::LogGroup"), "STACK_MEMBER_DELETE_UNVERIFIED");
   }
+}
+
+// After an ambiguous deploy Eden's service can still run, and its task interfaces hold the fixture's client security group, so
+// the fixture stack cannot be deleted first. This run's own Eden stack goes before it, by its exact id once its tags prove the
+// run: its images by digest once the repository's tags prove the run (CloudFormation does not empty a repository), then the
+// stack with its service still running, then the file system and log group the delete retained, the log group's events
+// exported first. Reads use the fixture identity; the ECR and CloudFormation writes use the deploy identity, which owns them.
+export async function deleteRunStack(aws, privileged, scope, { runId, except, exportTo, redact, exported }) {
+  await pinScope(aws, scope);
+  const stacks = [];
+  for (const row of await stackIndex(aws, scope)) {
+    if (row.StackId === except) continue;
+    const exact = await readStack(aws, scope, row.StackId);
+    if (exact && owned(exact) && exact.tags[runKey] === runId) stacks.push(exact);
+  }
+  requireProof(stacks.length <= 1, "RUN_STACK_AMBIGUOUS");
+  const [stack] = stacks;
+  if (!stack) return [];
+  const members = await stackMembers(aws, stack.id);
+  for (const { type, id, status } of members) {
+    if (type !== "AWS::ECR::Repository" || !id || status === "DELETE_COMPLETE") continue;
+    await pinScope(privileged, scope);
+    const resourceArn = `arn:aws:ecr:${scope.region}:${scope.account}:repository/${id}`;
+    const tags = readTags(tagsOf, (await privileged.call("ecr", "listTagsForResource", { resourceArn }))?.tags);
+    requireProof(tags[runKey] === runId && tags[managerKey] === managerValue, "REPOSITORY_UNPROVEN");
+    const images = await pages(privileged, "ecr", "describeImages", { repositoryName: id }, "imageDetails", "nextToken");
+    const digests = [...new Set(images.map(({ imageDigest }) => imageDigest))];
+    requireProof(digests.every((digest) => typeof digest === "string" && /^sha256:[0-9a-f]{64}$/u.test(digest)), "REPOSITORY_UNPROVEN");
+    for (let start = 0; start < digests.length; start += 100) {
+      const imageIds = digests.slice(start, start + 100).map((imageDigest) => ({ imageDigest }));
+      const reply = await privileged.call("ecr", "batchDeleteImage", { repositoryName: id, imageIds });
+      requireProof(Array.isArray(reply?.failures) && reply.failures.length === 0 && reply.imageIds?.length >= imageIds.length,
+        "IMAGE_DELETE_UNVERIFIED");
+    }
+  }
+  await deleteStack(privileged, scope, stack, { running: true });
+  const removed = [{ kind: "stack", id: stack.id }];
+  for (const { type, id, status } of await stackMembers(aws, stack.id)) {
+    if (status !== "DELETE_SKIPPED" || !id) continue;
+    const item = type === "AWS::EFS::FileSystem" ? await readFileSystem(aws, scope, id)
+      : type === "AWS::Logs::LogGroup" ? await readLogGroup(aws, scope, logArn(scope, id)) : undefined;
+    if (!item) continue;
+    requireProof(owned(item) && item.tags[runKey] === runId, "NATIVE_CHANGED");
+    await deleteOrphan(aws, scope, item, { exportTo, redact, exported, runId });
+    removed.push({ kind: item.kind, id: item.id });
+  }
+  return removed;
 }
 
 // The application and job logs explain a failed secrets or health step. They are kept, redacted, before the group goes.

@@ -59,6 +59,7 @@ const FAILURE_CHECK: Readonly<Record<string, string>> = {
   EVE_AWS_DRIFT: AWS_CHECK.ownership,
   EVE_AWS_CREATE_ROLLED_BACK: AWS_CHECK.ownership,
   EVE_AWS_UPDATE_ROLLED_BACK: AWS_CHECK.ownership,
+  EVE_AWS_UPDATE_UNRECEIVED: AWS_CHECK.ownership,
   EVE_AWS_FENCE_FAILED: AWS_CHECK.fence,
   EVE_AWS_FENCE_LOST: AWS_CHECK.fence,
   EVE_AWS_FENCE_REFUSED: AWS_CHECK.fence,
@@ -226,6 +227,9 @@ export async function runEveAwsCli(
   try {
     if (selectedCommand !== command) inputFailure("EVE_COMMAND_UNKNOWN", "Choose eden preflight, deploy, or destroy for AWS.");
     const args = parseAwsArguments(argv.slice(1), command, selectors);
+    if (Object.keys(options).some((key) => key !== "harnessTags")) {
+      throw awsFailure("EVE_AWS_CONFIG_INVALID", "The internal AWS harness options accept only harness tags.");
+    }
     validateAwsHarnessOptions(options);
     const cwd = process.cwd();
     const config = await readAwsConfig(cwd, args.awsConfig);

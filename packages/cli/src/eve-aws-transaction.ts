@@ -9,12 +9,12 @@ import {
   type AwsKnownRelease, type AwsTargetInspection, awsKnownImages, awsLatestVersion, awsTaskResolver,
   inspectAwsTarget, readAwsTarget, requireAwsVersions,
 } from "./eve-aws-inspect.js";
-import { type AwsJournal, awsBusy, awsCleanup, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
+import { type AwsJournal, AwsWriteUnreceived, awsBusy, awsCleanup, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
 import {
   type AwsNative, type AwsTaskResolver, awsTaskReceipt, compareAwsMembers, inspectAwsNative, isAwsDrained, proveAwsRolledBackUpdate,
   readAwsOwnedRepository,
 } from "./eve-aws-native.js";
-import { verifyAwsCertificate } from "./eve-aws-network.js";
+import { readAwsSubnetCapacity, requireAwsAlbCapacity, verifyAwsCertificate } from "./eve-aws-network.js";
 import { awsKnownStackIds, deleteAwsRolledBackCreate, readAwsRolledBackRetained, reconcileAwsTarget } from "./eve-aws-reconcile.js";
 import { publishAwsImage, readAwsImages, type AwsMutation } from "./eve-aws-registry.js";
 import { proveAwsSecretAbsent, readAwsSecret } from "./eve-aws-secret.js";
@@ -132,6 +132,15 @@ export function awsStackOperation(
         ...("stackPolicy" in change ? { StackPolicyBody: JSON.stringify(change.stackPolicy) } : {}),
         Capabilities: ["CAPABILITY_NAMED_IAM"],
       }),
+      // An update AWS received changes the stack under its token at once; a settled stack still on the prior committed state
+      // with no event under the token has not received it. A first create has no stack to read, so it is never resent.
+      ...(prior === undefined ? {} : { unreceived: async (token: string) => {
+        const live = await readAwsStack(read, input.config, input.identity, prior.stack.id);
+        if (live === undefined || live.id !== prior.stack.id || live.nonce !== prior.stack.nonce || !isStableAwsStack(live.status) ||
+            live.status !== prior.stack.status || live.desired !== prior.stack.desired) return false;
+        const events = await readAwsRequestEvents(read, live.id, token);
+        return events.statuses.length === 0 && events.failures.length === 0;
+      } }),
       observe: async (reply, token) => {
         const stack = await readAwsStack(read, input.config, input.identity, identifier);
         if (stack === undefined) return undefined;
@@ -171,6 +180,14 @@ export function awsStackOperation(
     try {
       return await send();
     } catch (error) {
+      if (error instanceof AwsWriteUnreceived) {
+        await journal.markNotLanded(pointer, true);
+        const stays = change.phase === "quiesce" ? `The stack stays on its committed state at desired ${prior!.stack.desired}.`
+          : change.phase === "activate" ? "The new revision stays at desired 0 and is not serving."
+            : prior!.stack.status === "CREATE_COMPLETE" ? "The stack stays on its first create and is not serving."
+              : "The previous revision stays at desired 0 and is not serving.";
+        throw awsFailure("EVE_AWS_UPDATE_UNRECEIVED", `CloudFormation never received the ${change.phase} update. ${stays}`, error.diagnostics);
+      }
       if (rollingBack === undefined || !(error instanceof EveCliError) || error.code !== "DEPLOY_INDETERMINATE") throw error;
       throw awsIndeterminate(error.message, [...error.diagnostics, ...rollingBack]);
     }
@@ -279,6 +296,8 @@ export async function deployAwsTransaction(
         if (await readAwsStack(api.read, input.config, input.identity, intent.stackName) !== undefined) {
           ownership("The stack name is no longer free.");
         }
+        // Every path to a first CreateStack passes here, a reconciled-empty target and a refused create proved not landed too.
+        requireAwsAlbCapacity(await readAwsSubnetCapacity(input.config, api.read));
         await proveAwsNamesFree(input.config, input.identity, api.read, (name, arn) => proveAwsSecretAbsent(api.read, input.config, name, arn));
       } else {
         const current = await operation.refresh(active.native, oldResolver, active.taskArns);
@@ -397,11 +416,19 @@ export async function deployAwsTransaction(
       const eni = await proveAwsServingEni(input, api.read, task, securityGroup, current.targets);
       return eni === undefined ? undefined : { current, task, eniId: eni.eniId };
     };
+    // A candidate that never proved healthy is never left serving un-promoted: it is quiesced before the command answers.
+    const servingFailed = async (): Promise<never> => {
+      await operation.change(renderAwsStackPhase(input, { phase: "quiesce", nonce }), native, candidateResolver, async () => {
+        const current = await operation.refresh(native, candidateResolver);
+        return current.tasks.filter((task) => task.status !== "STOPPED").map((task) => task.arn);
+      }, true);
+      throw awsServingFailed();
+    };
     const proved = await beforeDeadline(clock, SERVING_DEADLINE, async () => {
       const found = await servingProof();
       return found !== undefined && await serving.healthy(found.current.albDnsName, input.config.hostname) ? found : undefined;
     });
-    if (proved === undefined) throw awsServingFailed();
+    if (proved === undefined) return servingFailed();
     const dns = await awsPublicDns(serving, input.config, proved.current.albDnsName);
     await ready.revalidate();
     await runtimeConfig.revalidate();
@@ -409,7 +436,7 @@ export async function deployAwsTransaction(
     const verified = await servingProof([proved.task.arn]);
     if (verified === undefined || verified.task.arn !== proved.task.arn || verified.eniId !== proved.eniId ||
         verified.current.albDnsName !== proved.current.albDnsName ||
-        !await serving.healthy(proved.current.albDnsName, input.config.hostname)) throw awsServingFailed();
+        !await serving.healthy(proved.current.albDnsName, input.config.hostname)) return servingFailed();
     await readAwsImages(api.read, verified.current.repository, known, removed);
     // Earlier rolled-back first creates keep their storage until a read shows it gone; the result lists what is still there.
     // The history predates this command's own generation, so the serving stack's id is added by hand.

@@ -706,6 +706,79 @@ test.each(["PutSecretValue", "migration"] as const)("does not replay %s when its
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
 });
 
+const quiesceTokens = (txn: Awaited<ReturnType<typeof transaction>>) =>
+  txn.aws.writes.filter(({ phase }) => phase === "quiesce").map(({ request }) => request.ClientRequestToken);
+
+test("resends once, under the same token, a stack update that failed at the transport and that AWS never received", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  let sent = 0;
+  txn.aws.control.mutation = async (phase) => {
+    if (phase !== "quiesce") return;
+    if (sent++ === 0) txn.aws.control.drop.add("quiesce");
+    else txn.aws.control.drop.delete("quiesce");
+  };
+  const second = await txn.invoke("deploy");
+  expect(second.result, second.serialized).toMatchObject({ ok: true });
+  const [token, resent] = quiesceTokens(txn);
+  expect(quiesceTokens(txn)).toHaveLength(2);
+  expect(resent).toBe(token);
+  const responses = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-quiesce-response.json")))
+    .map((text) => (JSON.parse(text) as { response: unknown }).response);
+  expect(responses).toEqual([{ kind: "unknown", failure: "TimeoutError" }]);
+});
+
+test("answers EVE_AWS_UPDATE_UNRECEIVED when the update and its one resend never reach AWS, and deploys next", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const serving = await readlink(txn.current);
+  txn.aws.control.drop.add("quiesce");
+  const failed = await txn.invoke("deploy");
+  expect(failed.code).toBe(1);
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_UPDATE_UNRECEIVED",
+    message: "CloudFormation never received the quiesce update. The stack stays on its committed state at desired 1.",
+    remediation: expect.stringContaining("eden deploy --target aws"),
+    diagnostics: [{ code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" },
+      { code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" }] } });
+  expect(failed.serialized).not.toContain("mock private AWS diagnostic");
+  expect(quiesceTokens(txn)).toHaveLength(2);
+  expect(new Set(quiesceTokens(txn)).size).toBe(1);
+  expect(txn.aws.desired).toBe(1);
+  expect(await readlink(txn.current)).toBe(serving);
+  expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringContaining('"unreceived": true'));
+
+  txn.aws.control.drop.clear();
+  const next = await txn.invoke("deploy");
+  expect(next.result, next.serialized).toMatchObject({ ok: true });
+  expect(new Set(quiesceTokens(txn)).size).toBe(2);
+});
+
+test("stays DEPLOY_INDETERMINATE when reads cannot settle a stack update lost at the transport; the next deploy proves it never landed", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  txn.aws.control.drop.add("quiesce");
+  let unreadable = true;
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (unreadable && action === "DescribeStackEvents" && phases(txn).at(-1) === "quiesce") {
+      throw new AwsRequestFailure({ name: "TimeoutError", message: "private interrupted reply" });
+    }
+    return original();
+  };
+  const failed = await txn.invoke("deploy");
+  expect(failed.code).toBe(1);
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    diagnostics: [{ code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" }] } });
+  expect(quiesceTokens(txn)).toHaveLength(1);
+  expect(txn.aws.desired).toBe(1);
+
+  unreadable = false;
+  txn.aws.control.drop.clear();
+  const next = await txn.invoke("deploy");
+  expect(next.result, next.serialized).toMatchObject({ ok: true });
+  expect(quiesceTokens(txn)).toHaveLength(2);
+  expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringContaining('"unreceived": true'));
+});
+
 test.each(["arn", "image", "startedBy"] as const)("refuses a lost job when the exact %s cannot be proved", async (mode) => {
   const txn = await transaction();
   txn.aws.control.lose.add("connectivity");

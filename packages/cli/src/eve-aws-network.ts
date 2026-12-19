@@ -338,6 +338,21 @@ export function requireAwsAlbCapacity(subnets: readonly AwsSubnetCapacity[]): vo
   }
 }
 
+// The configured subnets' size and free addresses, read fresh where a first CreateStack is about to be sent.
+export async function readAwsSubnetCapacity(config: AwsConfig, read: NetworkRead): Promise<readonly AwsSubnetCapacity[]> {
+  const subnets = await list(read, "DescribeSubnets", { SubnetIds: [...config.subnets] });
+  if (subnets.length !== 2) invalid("The configured subnets are not proved available in the selected VPC.");
+  return config.subnets.map((id) => {
+    const subnet = subnets.find((row) => row.SubnetId === id);
+    const available = subnet?.AvailableIpAddressCount;
+    if (subnet === undefined || !inVpc(subnet, config) || subnet.State !== "available" || !ipv4Cidr(subnet.CidrBlock) ||
+        (available !== undefined && (!Number.isSafeInteger(available) || (available as number) < 0))) {
+      invalid("The configured subnets are not proved available in the selected VPC.");
+    }
+    return { id, prefix: Number((subnet.CidrBlock as string).split("/")[1]), available: available as number | undefined };
+  });
+}
+
 function requireAwsCertificateScope(config: AwsConfig): void {
   const scope = `arn:${awsPartition(config.region)}:acm:${config.region}:${config.account}:certificate/`;
   if (!config.certificateArn.startsWith(scope) || !AWS_UUID.test(config.certificateArn.slice(scope.length)) ||

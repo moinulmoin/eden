@@ -11,7 +11,7 @@ import { awsTaskReceipt, compareAwsMembers, isAwsDrained, proveAwsTaskRevisions 
 import { proveAwsRegistryWrite, readAwsImages } from "./eve-aws-registry.js";
 import { proveAwsSecretAbsent } from "./eve-aws-secret.js";
 import {
-  awsArn, awsRollbackProof, awsStackOutcome, awsUnprovedDiagnostics, proveStackOwner, readAwsCommitEvents, readAwsRequestEvents,
+  awsArn, awsRollbackProof, awsStackOutcome, awsUnprovedDiagnostics, isStableAwsStack, proveStackOwner, readAwsCommitEvents, readAwsRequestEvents,
   readAwsRetainedMembers, readAwsStack, sameTags, tagMap, type AwsStack,
 } from "./eve-aws-stack.js";
 import {
@@ -82,7 +82,7 @@ type AwsRecovery =
   | { readonly abort: true }
   | { readonly rolledBackCreate: { readonly stack: AwsStack; readonly request?: AwsPhaseReceipt } }
   | { readonly rolledBackDelete: AwsPhaseReceipt | undefined; readonly retained: readonly AwsNativeIdentity[] }
-  | { readonly notLanded: true; readonly active?: AwsLiveRecovery["active"] }
+  | { readonly notLanded: true; readonly active?: AwsLiveRecovery["active"]; readonly unreceived?: true }
   | { readonly tombstone: AwsTombstone; readonly result?: AwsPhaseReceipt }
   | AwsLiveRecovery;
 
@@ -280,6 +280,19 @@ async function proveAwsRecovery(
       // the outcome stays unproved.
       throw awsIndeterminate("AWS did not prove the outcome of the recorded request.", awsUnprovedDiagnostics(live.status, events));
     }
+    // An update CloudFormation received leaves events under its token. A settled stack with none, still under this or the prior
+    // generation's nonce, never received it; the previous committed phase is then proved from reads like a refused update.
+    if (!create && isStableAwsStack(live.status) && (tip.response === undefined || tip.response.kind === "unknown") &&
+        (live.nonce === intent.operationNonce || live.nonce === chain[1]?.intent.operationNonce)) {
+      proveStackOwner(live, input);
+      checking("DescribeStackEvents (no event under the recorded request)", live.id, pending.requestToken);
+      const events = await readAwsRequestEvents(read, live.id, pending.requestToken);
+      if (events.statuses.length === 0 && events.failures.length === 0) {
+        checking("GetTemplate, GetStackPolicy and the native inventory of the previous committed phase", live.id, pending.requestToken);
+        const { active } = await proveAwsLiveRecovery(read, clock, target, receipts.length === 0 ? chain.slice(1) : chain, undefined, checking);
+        return { notLanded: true, active, unreceived: true };
+      }
+    }
   }
   // The recorded delete of a rolled-back first create, with or without a result, is proved from reads and never resent.
   const rolledBackDelete = pending?.action === "DeleteStack" && pending.fields.rolledBackCreate === true ? pending
@@ -463,7 +476,7 @@ export async function reconcileAwsTarget(api: AwsApi, clock: AwsClock, target: A
     return reconcileAwsTarget(api, clock, await readAwsTarget(api, input.config, layout.selector, input));
   }
   if ("notLanded" in proof) {
-    await journal.markNotLanded(history.current?.pointer);
+    await journal.markNotLanded(history.current?.pointer, proof.unreceived === true);
     const refreshed = await readAwsTarget(api, input.config, layout.selector, input);
     return proof.active === undefined ? refreshed
       : { ...refreshed, active: { ...proof.active, chain: awsBirthHistory(refreshed.history) } };

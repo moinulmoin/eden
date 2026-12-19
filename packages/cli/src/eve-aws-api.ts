@@ -42,7 +42,7 @@ export const AWS_ERROR_CODE = /^[A-Za-z][A-Za-z0-9.]{0,63}$/u;
 
 export type AwsWriteResponse =
   | { readonly kind: "acknowledged" }
-  | { readonly kind: "unknown" }
+  | { readonly kind: "unknown"; readonly failure?: string }
   | {
     readonly kind: "service-error";
     readonly code: string;
@@ -87,7 +87,7 @@ export class AwsRequestFailure extends Error {
       (typeof metadata?.requestId === "string" && metadata.requestId.length > 0 || queryError) && (fault === "client" || fault === "server")
       ? { kind: "service-error", code: wireCode, httpStatus, fault,
         ...(data?.$retryable === undefined ? {} : { retryable: true }) }
-      : { kind: "unknown" };
+      : { kind: "unknown", failure: awsFailureShown(this.kind) };
   }
 
   get shown(): string {
@@ -142,6 +142,14 @@ export function awsFailureKind(error: unknown): AwsFailureKind {
 }
 
 export const awsFailureShown = ({ name, status }: AwsFailureKind): string => `${name}${status === undefined ? "" : ` HTTP ${status}`}`;
+
+const SHOWN_NAMES = new Set(["unlisted error", ...AWS_TRANSPORT_KINDS, ...AWS_THROTTLE_KINDS, ...AWS_CREDENTIAL_KINDS, ...AWS_PROVIDER_KINDS]);
+
+/** Whether a recorded failure kind is one awsFailureShown can produce: a listed name, optionally with an HTTP status. */
+export function isAwsFailureShown(value: unknown): value is string {
+  const match = typeof value === "string" ? /^(.+?)(?: HTTP ([1-5]\d\d))?$/u.exec(value) : null;
+  return match !== null && SHOWN_NAMES.has(match[1]!);
+}
 
 // The observation deadline of the beforeDeadline loop the current read runs in, if any.
 const readBudget = new AsyncLocalStorage<{ readonly deadline: number; readonly now: () => number }>();

@@ -252,7 +252,7 @@ export function createAwsProvider(
       const api = await credentials();
       checks.push(check(AWS_CHECK.access, "passed", "The selected AWS scope is pinned."));
       try {
-        await destroyAwsTransaction(remote(api), config, request, options, ({ status, retained, foreign }) => {
+        await destroyAwsTransaction(remote(api), config, request, options, ({ status, birth, retained, foreign }) => {
           // The check claims what was read: the stack is absent; retained storage is listed, not claimed gone.
           const kept = retained.filter(({ reason }) => RETAINED_STORAGE.has(reason)).length;
           checks.push(check(AWS_CHECK.ownership, "passed", kept === 0 ? "CloudFormation and native reads proved the exact target absent."
@@ -261,7 +261,9 @@ export function createAwsProvider(
             command: "eden destroy", ok: true, target: "aws", environment: request.environment, name: request.name,
             status, retained, checks, warnings: [
             ...sdkWarnings,
-            awsWarning("EVE_AWS_DATA_RETAINED", "Eden retained storage, logs, metadata and external resources."),
+            awsWarning("EVE_AWS_DATA_RETAINED", "Eden retained storage, logs, metadata and external resources. " +
+              `The retained list covers birth ${birth} and every rolled-back first create a fresh read still finds; ` +
+              "storage an earlier destroy listed for an earlier birth is not listed again."),
             ...foreign.map(foreignOccupant),
           ]});
         });

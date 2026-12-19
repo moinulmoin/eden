@@ -337,6 +337,59 @@ test("aborts a no-send intent after the AWS identity changed, then advances the 
   await expectNoReplay(txn);
 });
 
+// A subnet below /27 or with fewer than eight free addresses, read fresh where the first CreateStack is about to be sent.
+const shrinkSubnet = (txn: Transaction) => {
+  txn.aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (action !== "DescribeSubnets") return reply;
+    const [first, ...rest] = reply.Subnets as AwsData[];
+    return { ...reply, Subnets: [{ ...first, CidrBlock: "10.0.1.0/28", AvailableIpAddressCount: 5 }, ...rest] };
+  };
+};
+
+const expectCapacityRefused = (outcome: Awaited<ReturnType<Transaction["invoke"]>>) => {
+  expect(outcome.code).toBe(1);
+  expect(outcome.result, outcome.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_NETWORK_INVALID",
+    message: expect.stringContaining(`Subnet ${transactionConfig.subnets[0]} is a /28 with 5 free IPv4 addresses`) } });
+};
+
+test("checks subnet capacity again before the first CreateStack after an interrupted first deploy", async () => {
+  const txn = await transaction();
+  const assertScope = txn.aws.api.assertScope;
+  txn.aws.api.assertScope = async () => {
+    if ((await txn.evidenceFiles("terminal", (path) => path.endsWith("/intent.json"))).length > 0) txn.aws.control.wrongScope = true;
+    await assertScope();
+  };
+  const interrupted = await txn.invoke("deploy");
+  expect(interrupted.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_SCOPE_MISMATCH" } });
+  expect(txn.aws.writes).toHaveLength(0);
+  txn.aws.api.assertScope = assertScope;
+  txn.aws.control.wrongScope = false;
+
+  shrinkSubnet(txn);
+  expectCapacityRefused(await txn.invoke("deploy"));
+  expect(phases(txn)).not.toContain("create");
+  const [abort] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/abort.json"));
+  expect(JSON.parse(abort!)).toMatchObject({ reason: "no-request" });
+});
+
+test("checks subnet capacity again before the first CreateStack after a refused create proved not landed", async () => {
+  const txn = await transaction();
+  txn.aws.control.mutation = async (sent, action) => {
+    if (sent === "create") await cloudFormationFailure(action, "AccessDenied", 403);
+  };
+  const denied = await txn.invoke("deploy");
+  expect(denied.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringContaining("AWS refused CreateStack (AccessDenied)") } });
+  expect(phases(txn)).toEqual(["create"]);
+  txn.aws.control.mutation = undefined;
+
+  shrinkSubnet(txn);
+  expectCapacityRefused(await txn.invoke("deploy"));
+  expect(phases(txn)).toEqual(["create"]);
+  expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringContaining('"action": "CreateStack"'));
+});
+
 test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretValue", "migration"] as const)(
   "proves a landed %s from reads before sending a fresh quiesce",
   async (phase) => {
@@ -484,6 +537,28 @@ test("destroy under the same-instance shortcut still reads every other name and 
   expect(destroyed.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "AWS DescribeRepositories did not prove exact name absence." } });
   expect(destroyed.serialized).not.toContain('"status":"absent"');
   expect(txn.aws.reads.slice(readsBefore).map(({ action }) => action)).toContain("DescribeRepositories");
+  expect(txn.aws.writes).toHaveLength(writesBefore);
+});
+
+test("destroy after a rolled-back first create alone reads every other name before it claims native absence", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  let readsBefore = txn.aws.reads.length;
+  const absent = await txn.invoke("destroy");
+  expect(absent.result, absent.serialized).toMatchObject({ ok: true, status: "absent",
+    checks: expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining("native reads proved the exact target absent") })]) });
+  expect(txn.aws.reads.slice(readsBefore).map(({ action }) => action)).toEqual(expect.arrayContaining([
+    "DescribeRepositories", "DescribeClusters", "ListTaskDefinitions", "GetRole", "DescribeSecret", "DescribeSecurityGroups",
+    "DescribeLoadBalancers", "DescribeTargetGroups",
+  ]));
+  txn.aws.control.readback = async (action, _request, original) => action === "DescribeRepositories"
+    ? { repositories: [{ repositoryName: txn.aws.names.repository }] } : original();
+  readsBefore = txn.aws.reads.length;
+  const writesBefore = txn.aws.writes.length;
+  const occupied = await txn.invoke("destroy");
+  expect(occupied.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "AWS DescribeRepositories did not prove exact name absence." } });
+  expect(occupied.serialized).not.toContain('"status":"absent"');
   expect(txn.aws.writes).toHaveLength(writesBefore);
 });
 
@@ -1256,7 +1331,7 @@ test("deploys and destroys two independent births under one selector", async () 
   await expectNoReplay(txn);
 });
 
-test("a failed ECS deployment is never promoted and does not block a later deploy or destroy", async () => {
+test("a failed ECS deployment is never promoted, is quiesced before EVE_HEALTH_FAILED returns, and does not block a later deploy or destroy", async () => {
   const txn = await transaction();
   const { aws, invoke } = txn;
   expect((await invoke("deploy")).result.ok).toBe(true);
@@ -1294,8 +1369,11 @@ test("a failed ECS deployment is never promoted and does not block a later deplo
 
   const failed = await invoke("deploy");
   expect(failed.code).toBe(1);
-  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "EVE_HEALTH_FAILED" } });
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "EVE_HEALTH_FAILED",
+    message: expect.stringContaining("Eden quiesced the candidate to desired 0; it is not serving.") } });
   expect(phases(txn).filter((phase) => phase === "activate")).toHaveLength(2);
+  expect(phases(txn).slice(-2)).toEqual(["activate", "quiesce"]);
+  expect(txn.aws.desired).toBe(0);
   expect(await readlink(txn.current)).toBe(serving);
   expect(listed?.serviceDeploymentArn).toBe(described?.serviceDeploymentArn);
 

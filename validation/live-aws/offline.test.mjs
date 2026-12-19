@@ -25,7 +25,7 @@ const tags = harnessTags(uuid, "2000-01-01T00:00:00.000Z");
 const fixturePassword = "synthetic.fixture%password.28";
 const server = "sg-0123456789abcdef1";
 const client = "sg-0123456789abcdef2";
-const writes = new Set(["createStack", "deleteStack", "createLogGroup", "deleteLogGroup", "deleteFileSystem", "stopTask"]);
+const writes = new Set(["createStack", "deleteStack", "createLogGroup", "deleteLogGroup", "deleteFileSystem", "stopTask", "batchDeleteImage"]);
 const skip = Symbol("default fake behavior");
 const entries = (map) => [...map.values()].map((item) => globalThis.structuredClone(item));
 const stackArn = (name) => `arn:aws:cloudformation:${scope.region}:${scope.account}:stack/${name}/${uuid}`;
@@ -56,6 +56,35 @@ const readerProbe = (operation, input) => ["eden-live-absent-reader", "fedcba987
 const stackMember = (LogicalResourceId, ResourceType, PhysicalResourceId) => ({
   LogicalResourceId, ResourceType, PhysicalResourceId, ResourceStatus: "CREATE_COMPLETE",
 });
+
+// An Eden stack left by an ambiguous deploy: its service still runs and its repository still holds its images.
+const edenImages = ["a", "b"].map((c) => "sha256:" + c.repeat(64));
+function edenRepository(runTags) {
+  const images = new Set(edenImages);
+  return ({ operation, input }) => {
+    if (operation === "listTagsForResource" && input.resourceArn.includes(":repository/")) {
+      return { tags: Object.entries(runTags).map(([Key, Value]) => ({ Key, Value })) };
+    }
+    if (operation === "describeImages") return { imageDetails: [...images].map((imageDigest) => ({ imageDigest })) };
+    if (operation === "batchDeleteImage") {
+      for (const { imageDigest } of input.imageIds) images.delete(imageDigest);
+      return { imageIds: input.imageIds, failures: [] };
+    }
+    if (operation === "describeServices") throw new Error("A running service is not asked to be drained before its stack is deleted.");
+    return skip;
+  };
+}
+function addEdenStack(sim, runTags, name = "eden-preview-live") {
+  const file = sim.addFile("fs-0123456789abcdef9", runTags);
+  sim.addGroup("/eden/" + name, runTags, [{ timestamp: 1770000000000, message: "eve started", logStreamName: "eve/1" }]);
+  return sim.addStack(name, runTags, [
+    stackMember("Repository", "AWS::ECR::Repository", name),
+    stackMember("Cluster", "AWS::ECS::Cluster", name),
+    stackMember("Service", "AWS::ECS::Service", ecsArn(`service/${name}/${name}`)),
+    stackMember("FileSystem", "AWS::EFS::FileSystem", file),
+    stackMember("LogGroup", "AWS::Logs::LogGroup", "/eden/" + name),
+  ]);
+}
 
 function assertRefusal(result, reason, operation) {
   assert.equal(result.ok, false);
@@ -515,6 +544,36 @@ test("apply does not hide a partial-tag resource from the current-run census", a
   assert.deepEqual(sim.sent, []);
 });
 
+test("an ambiguous provider's Eden stack is deleted by its proved run tags, images by digest first, never the fixture or another run's", async (t) => {
+  const runTags = harnessTags(uuid, "2999-01-01T00:00:00.000Z");
+  const sim = simulation({ intercept: edenRepository(runTags) });
+  const fixture = sim.addStack("eden-aws-live-fixture", runTags);
+  const other = sim.addStack("eden-other-run", { ...runTags, [runKey]: "abb34f12-aaaa-4aaa-aaaa-0123456789ac" });
+  const eden = addEdenStack(sim, runTags);
+  const { deleteRunStack } = await import("./sweep.mjs");
+  const directory = await mkdtemp(join(tmpdir(), "eden-live-aws-run-stack-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const kept = [];
+  const removed = await deleteRunStack(sim.aws(), sim.aws("AROADEPLOY"), scope,
+    { runId: uuid, except: fixture, exportTo: directory, redact: (text) => text, exported: (path) => kept.push(path) });
+  assert.deepEqual(removed, [{ kind: "stack", id: eden }, { kind: "efs", id: "fs-0123456789abcdef9" },
+    { kind: "logs", id: groupArn("/eden/eden-preview-live") }]);
+  assert.deepEqual(sim.sent.map(({ operation, input }) => [operation, input.StackName ?? input.repositoryName ?? input.FileSystemId ?? input.logGroupName]), [
+    ["batchDeleteImage", "eden-preview-live"], ["deleteStack", eden], ["deleteFileSystem", "fs-0123456789abcdef9"],
+    ["deleteLogGroup", "/eden/eden-preview-live"],
+  ]);
+  assert.deepEqual(sim.sent[0].input.imageIds, edenImages.map((imageDigest) => ({ imageDigest })));
+  assert.equal(kept.length, 1);
+  assert.deepEqual([...sim.stacks.keys()], [fixture, other]);
+
+  // A repository that does not carry this run's tags keeps its images and its stack.
+  const foreign = simulation({ intercept: edenRepository({ ...runTags, [runKey]: "abb34f12-aaaa-4aaa-aaaa-0123456789ac" }) });
+  const kept2 = addEdenStack(foreign, runTags);
+  await assert.rejects(deleteRunStack(foreign.aws(), foreign.aws("AROADEPLOY"), scope, { runId: uuid }), { message: "REPOSITORY_UNPROVEN" });
+  assert.deepEqual(foreign.sent, []);
+  assert(foreign.stacks.has(kept2));
+});
+
 test("end reconciliation never sweeps the current run even when it is expired", async () => {
   const sim = simulation();
   const keep = [
@@ -873,10 +932,11 @@ test("a matching fixture name and tags cannot substitute for a lost create token
   assert.equal(sim.stacks.size, 1);
 });
 
-test("an indeterminate provider result preserves checked receipts but not runtime files", async (t) => {
-  const sim = simulation();
+test("an indeterminate provider result preserves checked receipts but not runtime files, and deletes the run's Eden stack before the fixture", async (t) => {
+  let repository = () => skip;
+  const sim = simulation({ intercept: (call) => repository(call) });
   const writesSeen = [];
-  let envFile;
+  let envFile, eden;
   const result = await runHarness(scope, {
     aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), setupCli: () => ({ env: {} }),
     async launch(call) {
@@ -884,6 +944,9 @@ test("an indeterminate provider result preserves checked receipts but not runtim
       const preflight = call.command === "preflight";
       const scopeCheck = call.args[call.args.indexOf("--aws-config") + 1].endsWith("wrong-account.json");
       if (!preflight) {
+        const { runId, expiresAt } = call.options.harnessTags;
+        repository = edenRepository(harnessTags(runId, expiresAt));
+        eden = addEdenStack(sim, harnessTags(runId, expiresAt), "eden-preview-" + runId.slice(0, 8));
         writesSeen.push(call.command);
         const records = join(call.project, ".eden", "eve-deploy", "providers", "aws");
         await mkdir(join(records, "generations", "g1", "container"), { recursive: true });
@@ -911,6 +974,10 @@ test("an indeterminate provider result preserves checked receipts but not runtim
   assert.equal(result.cleanup.ok, false);
   assert.deepEqual(result.cleanup.failures, ["provider-reconciliation"]);
   assert.deepEqual(writesSeen, ["deploy"]);
+  const deleted = sim.sent.filter(({ operation }) => operation === "deleteStack" || operation === "batchDeleteImage")
+    .map(({ operation, input }) => [operation, input.StackName ?? "images"]);
+  assert.deepEqual(deleted, [["batchDeleteImage", "images"], ["deleteStack", eden], ["deleteStack", result.fixtureStackId]]);
+  assert.equal(result.providerStackRemoved[0].id, eden);
   assert.equal((await stat(recovery)).mode & 0o777, 0o700);
   assert.deepEqual(JSON.parse(await readFile(join(recovery, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")), {
     name: result.cleanup.remaining[0].selector.split("/")[1],
@@ -1032,7 +1099,7 @@ test("without the provider the harness reaches deploy, fails with its stable cod
       assert(!JSON.stringify([args, call.options]).includes(fixturePassword));
       assert.equal(sim.databases.size, 1);
       if (call.command === "deploy") {
-        assert.equal(call.options.harnessMemoryMiB, 512);
+        assert.deepEqual(Object.keys(call.options), ["harnessTags"]);
         scratchEnv = file;
         assert.match(env, /WORKFLOW_POSTGRES_URL=postgresql:\/\/.*sslmode=verify-full&sslrootcert=%2Fworkspace%2Frds-roots.crt/u);
         return launchProvider(call, join(call.project, "provider-not-built.mjs"));
@@ -1164,7 +1231,7 @@ for (const scenario of [
             }));
             container.mountPoints = [{ sourceVolume: "sessions", containerPath: "/workspace/.eve/sandbox-cache/just-bash/sessions" }];
             td.cpu = "256";
-            td.memory = "512";
+            td.memory = "1024";
             td.volumes = [{ name: "sessions", efsVolumeConfiguration: {
               fileSystemId: filesystem, authorizationConfig: { accessPointId: accessPoint, iam: "ENABLED" }, transitEncryption: "ENABLED",
             } }];

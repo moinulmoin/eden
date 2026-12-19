@@ -321,7 +321,7 @@ function candidateResources(input: AwsStackInput, candidate: AwsCandidateInput) 
       NetworkMode: "awsvpc",
       RuntimePlatform: { CpuArchitecture: "X86_64", OperatingSystemFamily: "LINUX" },
       Cpu: "256",
-      Memory: String(serving ? input.harnessMemoryMiB ?? 512 : 512),
+      Memory: serving ? "1024" : "512",
       ExecutionRoleArn: attribute("ExecutionRole", "Arn"),
       ...(serving ? {
         TaskRoleArn: attribute("TaskRole", "Arn"),
