@@ -51,6 +51,18 @@ World. The latest fixture passed `VAL-BUILD-001` to `007`, `EVE-WORLD`,
 `wrun_01MA6JVCS7TTA4092KTDDN0N44`. The floor passed the same checks without
 `EVE-SCHEDULES` and admitted `wrun_01MA6JP8F5ZM27E8BT87X23RH3`.
 
+CI built both fixtures on commit
+`89f18e8147f96d3335959b233aec485dc420b3ef`: CI run
+[50459451981](https://github.com/moinulmoin/eden/actions/runs/50459451981)
+passed `eden-compat (floor)` from `07:23:06Z` to `07:26:31Z`,
+`eden-compat (latest)` from `07:23:05Z` to `07:26:11Z`, and `gate`, which
+runs both Postgres legs, from `07:23:06Z` to `07:31:34Z`. Docker harness run
+[50459451894](https://github.com/moinulmoin/eden/actions/runs/50459451894)
+passed `docker-harness` from `07:23:06Z` to `07:29:18Z`, and Docker sandbox
+build proof run
+[50459451901](https://github.com/moinulmoin/eden/actions/runs/50459451901)
+passed.
+
 ## Eve 1.20.0 in the latest fixture (2026-12-18)
 
 Eve `1.11.0` stopped writing `compiled-agent-manifest.json`, so Eden took
