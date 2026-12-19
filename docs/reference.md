@@ -361,6 +361,21 @@ an accepted v1 limit, checked in preflight and again before quiescing.
 hostname. Eden does not add custom roots, trust settings or IAM grants.
 Explicit destroy remains available without a supported certificate.
 
+## AWS SDK (internal)
+
+The AWS target is in development and is not available in a released Eden yet.
+
+Eden does not install the AWS SDK. The CLI's dependencies are
+`@moinulmoin/eden-runtime-cloudflare` and `cf`; the 14 SDK packages it was
+tested with are its exact development dependencies. Before an AWS command
+loads the SDK, Eden reads each package's version where Eden is installed. A
+missing package, an older version or another major version stops the
+command with `EVE_AWS_SDK_MISSING` on the `AWS-ACCESS` check. A newer
+version on the same major runs, and the result's `warnings` carry
+`EVE_AWS_SDK_UNTESTED`, which names how many packages differ. Both name the
+`npm install --global` command with this Eden version and every tested
+version. See [AWS SDK](./install.md#aws-sdk-internal) in the install guide.
+
 ## Environment file
 
 `--env-file` points at a plain text file of runtime values. Eden parses the

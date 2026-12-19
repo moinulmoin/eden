@@ -819,6 +819,16 @@ from this repository:
 npm view @moinulmoin/eden dist.attestations
 ```
 
+The internal AWS target's SDK is not part of that install. Eden records
+the 14 SDK versions it was tested with as exact development dependencies, and
+the user installs them with the command `EVE_AWS_SDK_MISSING` prints. The
+installer fetches them from npm and resolves their own dependencies, such as
+`@aws-sdk/core` and the `@smithy` packages, within the SDK's version ranges
+at install time; Eden's lockfile does not pin those for you. Eden refuses a
+missing, older or other-major SDK package. A newer one runs with the warning
+`EVE_AWS_SDK_UNTESTED`. Eden's builds and tests use the tested versions from
+the repository lockfile.
+
 ## Reporting a problem
 
 Open an issue at <https://github.com/moinulmoin/eden/issues>. Never paste
