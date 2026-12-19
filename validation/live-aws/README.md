@@ -86,11 +86,17 @@ sentinel. It stops the exact serving ECS task and checks a healthy same-revision
 replacement. It scans CLI output, Docker argv and layers, provider records,
 native definitions, and application logs for the fixture canaries. It rejects
 `NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_OPTIONS` in task environments,
-secret names, task overrides, or the local image config matched to the
-deployed ECR digest. ECS environment files are refused because their values
+secret names, task overrides, or the image config matched to the
+deployed ECR digest. Eden removes the built image once the push is proved,
+so the harness pulls the pushed image back from the repository by digest
+under the deploy identity, with the registry credential in a private Docker
+config inside scratch and at least 8 GiB free there, inspects and scans it,
+and removes it again. ECS environment files are refused because their values
 aren't visible in those reads. It removes the runtime env files and canary
-list before calling destroy twice, checks native absence and retentions,
-and verifies both look-alikes before removing them.
+list before calling destroy twice, records every destroy result in
+`destroyResults` (the rerun must answer `absent` for the same retained
+items), checks native absence and retentions, and verifies both look-alikes
+before removing them.
 
 The trial starts at 512 MiB and repeats at 1 GiB if the smaller trial can't
 prove the capacity gates. For each size, require two starts within 180 seconds
@@ -157,7 +163,12 @@ with the journal and receipts, without the container build tree. Every
 runtime secret is replaced with `<redacted>` in those files, and the copy is
 read back to prove it. The evidence is kept before the runner's own secret
 check refuses the output, so a failed call that echoed a secret still leaves
-a redacted explanation and its provider code, and the run still fails. The final
+a redacted explanation and its provider code, and the run still fails. Each
+failed step and each failed cleanup keeps the redacted cause of its error in
+the harness evidence folder's `step-causes.log` (`CLEANUP <name>` for a
+cleanup). A provider stack Eden proved destroyed is never listed in
+`cleanup.remaining`; what stays listed is what still exists, such as a
+retained file system or log group. The final
 sweep reports current-run leftovers without deleting them, even when they
 have expired. Use the records for manual reconciliation, not blind retries.
 The runner reports when it cannot preserve safe receipts. An interrupted last

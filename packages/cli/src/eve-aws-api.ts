@@ -147,8 +147,8 @@ export const awsFailureShown = ({ name, status }: AwsFailureKind): string => `${
 const readBudget = new AsyncLocalStorage<{ readonly deadline: number; readonly now: () => number }>();
 
 // A read that fails at the transport level or on throttling is tried again twice, 250 ms apart. A retry never starts once the
-// caller's observation deadline has passed; a read already in flight finishes within its own request timeout. Writes never
-// retry: their outcome is unknown until a read proves it.
+// caller's observation deadline has passed, checked before and after the pause; a read already in flight finishes within its own
+// request timeout. Writes never retry: their outcome is unknown until a read proves it.
 export function withTransientReadRetry(api: AwsApi, attempts = 3): AwsApi {
   const read: AwsRead = async (action, input) => {
     for (let attempt = 1; ; attempt++) {
@@ -158,8 +158,10 @@ export function withTransientReadRetry(api: AwsApi, attempts = 3): AwsApi {
         const budget = readBudget.getStore();
         if (!(error instanceof AwsRequestFailure)) throw error;
         error.action ??= action;
-        if (!error.kind.transient || attempt >= attempts || (budget !== undefined && budget.now() >= budget.deadline)) throw error;
+        const spent = () => budget !== undefined && budget.now() >= budget.deadline;
+        if (!error.kind.transient || attempt >= attempts || spent()) throw error;
         await sleep(250);
+        if (spent()) throw error;
       }
     }
   };
@@ -167,11 +169,15 @@ export function withTransientReadRetry(api: AwsApi, attempts = 3): AwsApi {
     write: (action, input) => api.write(action, input) };
 }
 
-export function unconfirmedRead(message: string, error: unknown, action?: string): never {
+// The one diagnostic a failed read leaves: the Eden read's name and the failure's kind, never a service's message text.
+export function awsReadDiagnostic(error: unknown, action?: string): EveCliDiagnostic {
   const shown = error instanceof AwsRequestFailure ? error.shown : "unlisted error";
   const read = error instanceof AwsRequestFailure ? error.action ?? action : action;
-  const diagnostic: EveCliDiagnostic = { code: "AWS-READ-FAILED", source: "aws", message: `${read === undefined ? "" : `${read}: `}${shown}` };
-  throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", message, [diagnostic]);
+  return { code: "AWS-READ-FAILED", source: "aws", message: `${read === undefined ? "" : `${read}: `}${shown}` };
+}
+
+export function unconfirmedRead(message: string, error: unknown, action?: string): never {
+  throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", message, [awsReadDiagnostic(error, action)]);
 }
 
 // Thrown by an inspection that read a correct resource AWS has not finished provisioning. The mutation's

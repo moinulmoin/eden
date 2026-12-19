@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { awsCanonical, ownership } from "./eve-aws-api.js";
+import { AwsRequestFailure, awsCanonical, awsReadDiagnostic, ownership } from "./eve-aws-api.js";
 import type { AwsConfig } from "./eve-aws-config.js";
 import { type AwsHarnessOptions, type AwsRetainedItem, type AwsSelector } from "./eve-aws-contract.js";
 import {
@@ -130,10 +130,13 @@ export async function destroyAwsTransaction(
           return await proveAwsDeleted(api.read, input, intent, token, tombstone) ? { result: true } : undefined;
         } catch (error: unknown) {
           if (error instanceof EveCliError && (error.code === "EVE_DEPLOY_BUSY" || error.code === "EVE_AWS_SCOPE_MISMATCH")) throw error;
+          // The read that could not confirm absence stays named: only the code and message change.
           throw new EveCliError({
             code: "EVE_DESTROY_ABSENCE_UNPROVEN", source: "aws",
             message: "AWS did not prove the exact deletion and native resource absence after the delete request.",
             remediation: "Keep AWS CURRENT and the delete journal. Run destroy with the same AWS config and selectors to reconcile exact absence.",
+            diagnostics: error instanceof EveCliError ? error.diagnostics
+              : error instanceof AwsRequestFailure ? [awsReadDiagnostic(error)] : [],
           });
         }
       },

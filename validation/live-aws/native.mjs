@@ -1,5 +1,8 @@
+/* global Buffer */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdir, rm, statfs } from "node:fs/promises";
+import { join } from "node:path";
 import { arnSuffix, isAwsError, pages, pinScope, refersTo, sameTags, tagsOf, until } from "./aws.mjs";
 import { stackOutputs } from "./fixture.mjs";
 import { logArn, readFileSystem, readLogGroup, readStack, stackMembers } from "./sweep.mjs";
@@ -9,6 +12,8 @@ const ecsTask = /^task\/[\w-]+\/[0-9a-f]{32}$/u;
 const ecsDefinition = /^task-definition\/[\w-]+:[1-9]\d*$/u;
 const ecsCluster = /^cluster\/[\w-]+$/u;
 const alb = /^loadbalancer\/app\/[\w-]+\/[0-9a-f]+$/u;
+const rolePolicyName = /^[\w+=,.@-]{1,128}$/u;
+const rolePolicyReference = /(?<=policy with name )[\w+=,.@-]+/gu;
 
 function allTags(actual, expected) {
   return Object.entries(expected).every(([key, value]) => actual[key] === value);
@@ -155,6 +160,37 @@ export async function localImage(aws, context) {
   return manifest.config.digest;
 }
 
+// Eden removes the built image once the push is proved, so the image the secrets step inspects and scans is the pushed
+// one: pulled back from the repository by digest under the deploy identity, its registry credential kept only in a
+// private Docker config inside scratch, and removed again after the scan.
+export async function pullPushedImage(deployAws, scope, cli, scratch, context, imageId) {
+  await pinScope(deployAws, scope);
+  const registry = `${scope.account}.dkr.ecr.${scope.region}.amazonaws.com`;
+  const reference = `${registry}/${context.repository}@${context.d.imageDigest}`;
+  const disk = await statfs(scratch);
+  assert(disk.bavail * disk.bsize >= 8 * 1024 ** 3, "The scratch volume has less than 8 GiB free before the image pull.");
+  const { authorizationData } = await deployAws.call("ecr", "getAuthorizationToken", {});
+  const [user, password] = Buffer.from(authorizationData?.[0]?.authorizationToken ?? "", "base64").toString("utf8").split(":");
+  assert(authorizationData?.length === 1 && authorizationData[0].proxyEndpoint === "https://" + registry &&
+    user === "AWS" && typeof password === "string" && password.length >= 16, "The registry did not issue one login.");
+  const config = join(scratch, "pull-config");
+  await mkdir(config, { mode: 0o700 });
+  const env = { ...cli.env, DOCKER_CONFIG: config };
+  try {
+    await cli.docker.docker(["login", "--username", "AWS", "--password-stdin", registry], { env, input: password });
+    await cli.docker.docker(["pull", reference], { env, timeout: 20 * 60_000 });
+  } finally {
+    await rm(config, { recursive: true, force: true });
+  }
+  return {
+    reference,
+    async remove() {
+      await cli.docker.docker(["image", "rm", "--no-prune", imageId], { env: cli.env });
+      assert(!(await cli.docker.list("image")).has(imageId), "The pulled image is still on the engine.");
+    },
+  };
+}
+
 function exactMissing(result, field, value) {
   return Array.isArray(result.failures) && result.failures.length === 1 &&
     result.failures[0].arn === value && result.failures[0].reason === "MISSING" &&
@@ -200,6 +236,18 @@ async function nativeGone(aws, scope, context, { type, id }) {
     assert(new Set(active).size === active.length && active.every((arn) =>
       arnSuffix(scope, "ecs", arn, ecsDefinition)?.startsWith("task-definition/" + family)));
     return !active.includes(id);
+  }
+  // CloudFormation names an inline policy `<policy>|<role>`; it is gone when a read of that pair is refused as missing.
+  if (type === "AWS::IAM::RolePolicy") {
+    const parts = id.split("|");
+    assert(parts.length === 2 && parts.every((part) => rolePolicyName.test(part)));
+    try {
+      await aws.call("iam", "getRolePolicy", { RoleName: parts[1], PolicyName: parts[0] });
+    } catch (error) {
+      if (isAwsError(error, "NoSuchEntity", 404) && refersTo(error, rolePolicyReference, parts[0])) return true;
+      throw error;
+    }
+    return false;
   }
   const probe = absentReaders[type];
   assert(probe, "A native resource kind has no absence probe.");

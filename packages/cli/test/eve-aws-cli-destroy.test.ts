@@ -2,7 +2,7 @@ import { lstat, readlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 
-import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
+import { type AwsData, AwsRequestFailure, awsClock, beforeDeadline, withTransientReadRetry } from "../src/eve-aws-api.js";
 import { canary, password, phases, transaction, transactionWithLostReplies } from "./fixtures/aws-cli.js";
 
 test.each(["destroyed", "absent"] as const)("preserves %s after a real target lock release failure", async (status) => {
@@ -150,6 +150,12 @@ test.each(["unknown-delete", "unreadable-absence"] as const)("preserves CURRENT 
   const result = await txn.invoke("destroy");
   expect(result.result).toMatchObject({ ok: false, status: "indeterminate",
     error: { code: mode === "unknown-delete" ? "DEPLOY_INDETERMINATE" : "EVE_DESTROY_ABSENCE_UNPROVEN" } });
+  if (mode === "unreadable-absence") {
+    expect(result.result).toMatchObject({ error: { diagnostics: [
+      { code: "AWS-READ-FAILED", source: "aws", message: "DescribeFileSystems: AccessDenied" },
+    ] } });
+    expect(result.serialized).not.toContain(canary);
+  }
   expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
   expect(await readlink(txn.current)).toBe(current);
 });
@@ -169,7 +175,11 @@ test.each(["denied", "timeout"] as const)("keeps CURRENT after an unreadable tas
   };
   const outcome = await txn.invoke("destroy");
   expect(outcome.code).toBe(1);
-  expect(outcome.result).toMatchObject({ ok: false, status: "indeterminate", error: { code: "EVE_DESTROY_ABSENCE_UNPROVEN" } });
+  expect(outcome.result).toMatchObject({ ok: false, status: "indeterminate", error: {
+    code: "EVE_DESTROY_ABSENCE_UNPROVEN",
+    diagnostics: [{ code: "AWS-READ-FAILED", source: "aws", message: `DescribeTasks: ${kind === "denied" ? "AccessDenied HTTP 403" : "unlisted error"}` }],
+  } });
+  expect(outcome.serialized).not.toContain(canary);
   expect(await txn.aws.api.read("DescribeClusters", { clusters: [clusterArn] })).toEqual({
     clusters: [], failures: [{ arn: clusterArn, reason: "MISSING" }],
   });
@@ -216,6 +226,26 @@ test("retries a transport failure on an ECS read inside the destroy and complete
   expect(dropped).toBe(2);
   expect(phases(txn).filter((phase) => phase === "quiesce")).toHaveLength(1);
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+});
+
+test("does not retry a transient read once the observation deadline passes during the retry pause", async () => {
+  let reads = 0;
+  const transport = withTransientReadRetry({
+    assertScope: async () => {}, write: async () => ({}),
+    read: async () => { reads++; throw new AwsRequestFailure({ name: "TimeoutError", message: canary }); },
+  });
+  let failure: unknown;
+  await beforeDeadline(awsClock, 200, async () => {
+    try {
+      await transport.read("DescribeServices", {});
+    } catch (error: unknown) {
+      failure = error;
+    }
+    return true;
+  });
+  expect(reads).toBe(1);
+  expect(failure).toBeInstanceOf(AwsRequestFailure);
+  expect(failure).toMatchObject({ action: "DescribeServices" });
 });
 
 test.each([

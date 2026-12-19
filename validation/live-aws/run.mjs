@@ -16,7 +16,7 @@ import {
   assertLookalikes, createLookalike, fixtureCa, readDatabase, removeDatabase, removeLookalike,
   startDatabase, writeRuntimeFiles,
 } from "./fixture.mjs";
-import { capture, definition, localImage, manifestDigest, proveDestroyed, restart, taskInventory } from "./native.mjs";
+import { capture, definition, localImage, manifestDigest, proveDestroyed, pullPushedImage, restart, taskInventory } from "./native.mjs";
 import * as probes from "./probes.mjs";
 import { deleteOrphan, sweep } from "./sweep.mjs";
 
@@ -239,7 +239,7 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
   const contexts = [];
   const observed = new Map();
   const summary = { ok: false, target: "aws", fixture: "latest", runId, steps, trials: [], deployments: [] };
-  let scratch, project, cfg, cli, runtime, providerTouched, destroyStarted, startSwept, safeRetentions, revision;
+  let scratch, project, cfg, cli, runtime, providerTouched, providerDestroyed, destroyStarted, startSwept, safeRetentions, revision;
   let providerFailure, sentinelWritten, providerAmbiguous;
 
   // The harness's own evidence folder, listed next to the provider evidence once it holds something: the redacted cause of a
@@ -253,18 +253,23 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
   const escapedNeedles = () => [...new Set(needles.flatMap((needle) => [needle, JSON.stringify(needle).slice(1, -1)]))]
     .sort((a, b) => b.length - a.length);
   const evidenceOptions = () => ({ exportTo: harnessEvidence, redact: (text) => redact(text, escapedNeedles()), exported: keptHarnessEvidence, runId });
-  async function rememberStepCause(id, cause) {
+  // A failed step or cleanup keeps the redacted cause of its error, so the next failure names its assertion; the cause
+  // of a cleanup is kept like the cause of a step, under its cleanup name.
+  async function rememberCause(kind, name, cause) {
     const text = redact(`${cause?.name ?? "Error"}: ${cause?.message ?? String(cause)}`, needles);
     try {
       await mkdir(harnessEvidence, { recursive: true, mode: 0o700 });
-      await appendFile(join(harnessEvidence, "step-causes.log"), `${new Date().toISOString()} ${id} ${text}\n`, { mode: 0o600 });
+      await appendFile(join(harnessEvidence, "step-causes.log"),
+        `${new Date().toISOString()} ${kind === "Step" ? "" : kind.toUpperCase() + " "}${name} ${text}\n`, { mode: 0o600 });
       await assertCleanRecords(harnessEvidence, [...needles]);
       keptHarnessEvidence();
     } catch (error) {
-      process.stderr.write(redact(`Step ${id} failed; its cause could not be kept: ${error.message}\n`, needles));
+      process.stderr.write(redact(`${kind} ${name} failed; its cause could not be kept: ${error.message}\n`, needles));
     }
-    process.stderr.write(`Step ${id} failed: ${text}\n`);
+    process.stderr.write(`${kind} ${name} failed: ${text}\n`);
   }
+  const rememberStepCause = (id, cause) => rememberCause("Step", id, cause);
+  const rememberCleanupCause = (name, cause) => rememberCause("Cleanup", name, cause);
 
   async function step(id, operation) {
     const started = Date.now();
@@ -390,10 +395,18 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
     assert(existsSync(cli.watch.seen) && !existsSync(cli.watch.leak));
     await assertCleanRecords(join(project, awsRecords), needles);
     const imageId = await localImage(aws, context);
-    const image = await cli.docker.inspect("image", imageId);
-    assert(image?.Id === imageId && Array.isArray(image.Config?.Env) &&
-      image.Config.Env.every((entry) => typeof entry === "string" && !blockedNodeEnv.has(entry.split("=", 1)[0])));
-    await cli.scanImage(imageId);
+    const pulled = await pullPushedImage(deployAws, scope, cli, scratch, context, imageId);
+    let refused;
+    try {
+      const image = await cli.docker.inspect("image", imageId);
+      assert(image?.Id === imageId && image.RepoDigests?.includes(pulled.reference) && Array.isArray(image.Config?.Env) &&
+        image.Config.Env.every((entry) => typeof entry === "string" && !blockedNodeEnv.has(entry.split("=", 1)[0])));
+      await cli.scanImage(imageId);
+    } catch (cause) {
+      refused = cause;
+    }
+    await pulled.remove();
+    if (refused) throw refused;
     await scanLogs(aws, context.log, needles);
   }
 
@@ -438,6 +451,14 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
     return { ok, current: second };
   }
 
+  // Every destroy result Eden answers with is kept: the rerun must answer `absent` for the same retained items.
+  function rememberDestroy(command, result) {
+    (summary.destroyResults ??= []).push({
+      command, status: result.status ?? null, ok: result.ok,
+      retained: Array.isArray(result.retained) ? result.retained.map(({ id }) => id) : null,
+    });
+  }
+
   async function destroy() {
     await Promise.all([runtime?.env, runtime?.withoutDb, cli.watch?.needles].filter(Boolean).map((path) => rm(path, { force: true })));
     destroyStarted = true;
@@ -447,7 +468,9 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
     let stoppedTask;
     try {
       const destroyed = await eden("destroy", cfg);
+      rememberDestroy("destroy", destroyed);
       assert(destroyed.ok && destroyed.status === "destroyed" && !destroyed.deployment);
+      providerDestroyed = true;
       if (last) {
         assertRetention(destroyed, last);
         stoppedTask = await Promise.race([stopped, delay(10_000, null, { signal: abort.signal })]);
@@ -463,6 +486,7 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
 
   async function repeatDestroy() {
     const again = await eden("destroy", cfg);
+    rememberDestroy("destroy-rerun", again);
     assert(again.ok && again.status === "absent" && !again.deployment);
     assertRetention(again, contexts.at(-1));
   }
@@ -563,7 +587,11 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
     const remaining = [];
     let recovery;
     async function cleanup(name, operation) {
-      try { await operation(); return true; } catch { failures.push(name); return false; }
+      try { await operation(); return true; } catch (cause) {
+        failures.push(name);
+        await rememberCleanupCause(name, cause);
+        return false;
+      }
     }
     if (providerTouched && !providerAmbiguous && !destroyStarted) await cleanup("provider-destroy", async () => {
       await destroy();
@@ -574,7 +602,10 @@ export async function runHarness(scope, { aws, deployAws, launch = launchProvide
     });
     if (providerTouched && !safeRetentions) {
       failures.push("provider-reconciliation");
-      remaining.push({ kind: "provider", selector: environment + "/" + name, ...(contexts.length && { id: contexts.at(-1).stack.id }) });
+      // Eden's own proof of deletion stands on its own: the provider is listed as remaining only when Eden never proved it gone.
+      if (!providerDestroyed) {
+        remaining.push({ kind: "provider", selector: environment + "/" + name, ...(contexts.length && { id: contexts.at(-1).stack.id }) });
+      }
       await cleanup("provider-receipts", async () => { recovery = await preserveReceipts(project, cfg, needles); });
     }
     if (safeRetentions) {
