@@ -122,6 +122,7 @@ test("refreshes a stale stopped-task listing when destroy reconciles a lost job 
     stale = job.replace(/[^/]+$/u, "f".repeat(32));
     return { ...reply, taskArns: [...taskArns, stale] };
   };
+  await aws.clock.sleep(34_000);
   await destroyed(txn);
   expect(inventories).toBe(2);
   expect(aws.reads.some(({ action, request }) => action === "DescribeTasks" && (request.tasks as string[]).includes(stale!))).toBe(true);
@@ -147,7 +148,7 @@ test.each(["finishes", "stays pending"] as const)("reconciles without replay whe
   const { taskArn, startedBy } = job!;
   const start = aws.writes.length;
   const startTime = aws.clock.now();
-  const stopAfter = outcome === "finishes" ? 1_000 : Infinity;
+  const stopAfter = outcome === "finishes" ? 40_000 : Infinity;
   const observations = new Set<string>();
   aws.control.readback = async (action, request, original) => {
     const reply = await original();
@@ -351,6 +352,7 @@ test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretVal
     expect(txn.aws.desired).toBe(0);
     expect(await readlink(txn.current).catch(() => null)).toBe(oldPointer);
     revive();
+    await txn.aws.clock.sleep(34_000);
     const start = txn.aws.writes.length;
     const pending = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-request.json")))
       .map((text) => JSON.parse(text) as { requestToken: string; phase: string; fields: { predecessorTaskArns?: string[] } })
@@ -395,6 +397,12 @@ test.each([
   txn.aws.control.failConnectivity = 0;
   txn.aws.control.failMigration = 0;
   const start = txn.aws.writes.length;
+  const early = await txn.invoke(next);
+  expect(early.result).toMatchObject({ ok: false, error: {
+    code: "DEPLOY_INDETERMINATE", message: expect.stringContaining("DescribeNetworkInterfaces (task network not drained)"),
+  } });
+  expect(txn.aws.writes).toHaveLength(start);
+  await txn.aws.clock.sleep(34_000);
   if (next === "deploy") expect(await deployed(txn)).toMatchObject({ stackId: txn.aws.stackId });
   else await destroyed(txn);
   expect(phases(txn).slice(start)[0]).toBe("quiesce");
@@ -433,6 +441,7 @@ test.each(["migration", "quiesce", "DeleteStack"] as const)(
     expect(txn.aws.desired).toBe(0);
     if (phase === "quiesce") {
       await txn.aws.clock.sleep(1e12);
+      await txn.aws.clock.sleep(34_000);
       await destroyed(txn);
       expect(phases(txn).slice(before)[0]).toBe("quiesce");
     }
