@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { type AwsApi, type AwsClock, AwsRequestFailure, awsClock, object, ownership, unconfirmedRead, withTransientReadRetry } from "./eve-aws-api.js";
 import { requireAwsPreparedRuntime, validateAwsRuntimeConfig } from "./eve-aws-build.js";
 import type { AwsConfig } from "./eve-aws-config.js";
@@ -43,6 +45,34 @@ async function installedEntry(): Promise<string> {
   return module.EVE_AWS_ENTRY_SOURCE;
 }
 
+function manifest(url: URL): { readonly version?: unknown } {
+  return JSON.parse(readFileSync(url, "utf8")) as { readonly version?: unknown };
+}
+
+function installedVersion(name: string): unknown {
+  try {
+    return manifest(new URL(import.meta.resolve(`${name}/package.json`))).version;
+  } catch {
+    return undefined;
+  }
+}
+
+async function loadAwsSdk() {
+  const { name, version, peerDependencies } = manifest(new URL("../package.json", import.meta.url)) as {
+    readonly name: string; readonly version: string; readonly peerDependencies: Readonly<Record<string, string>>;
+  };
+  const pins = Object.entries(peerDependencies);
+  const missing = pins.filter(([pin, pinned]) => installedVersion(pin) !== pinned);
+  if (missing.length > 0) {
+    throw new EveCliError({
+      code: "EVE_AWS_SDK_MISSING", source: "aws",
+      message: `The AWS target needs the pinned AWS SDK, which Eden does not install by default; ${missing.length} of ${pins.length} packages are missing or at another version, starting with ${missing[0]![0]}.`,
+      remediation: `Install Eden with the pinned AWS SDK: npm install --global ${[`${name}@${version}`, ...pins.map((pin) => pin.join("@"))].join(" ")}, then rerun the same command.`,
+    });
+  }
+  return import("./eve-aws-sdk.js");
+}
+
 // A resource holding a rolled-back attempt's name or instance tag without the proof of birth is named, never claimed.
 const RETAINED_STORAGE = new Set(["Encrypted session storage was retained and can still incur charges.", "The log group was retained."]);
 
@@ -62,7 +92,7 @@ export function createAwsProvider(
 ): EveTargetProvider<AwsAccess, AwsInspected, AwsCommandResult, AwsCommandResult> {
   const clock = deps.clock ?? awsClock;
   const serving = deps.serving ?? awsServingTransport();
-  const transport = async (): Promise<AwsApi> => withTransientReadRetry(deps.api ?? (await import("./eve-aws-sdk.js")).createAwsApi(config));
+  const transport = async (): Promise<AwsApi> => withTransientReadRetry(deps.api ?? (await loadAwsSdk()).createAwsApi(config));
   const remote = (api: AwsApi): AwsRemote => ({ api, clock, serving });
   const credentials = async () => {
     try {
