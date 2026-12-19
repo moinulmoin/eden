@@ -15,10 +15,14 @@ database. Eden creates everything in one CloudFormation stack.
 You need:
 
 - Eden on Node 24.22 or later on the 24 line, or 26.12 or later on the 26
-  line, installed with npm or Bun together with the pinned AWS
-  SDK packages ([Install Eden](./install.md)). Without them, the AWS target
-  answers `EVE_AWS_SDK_MISSING` with the install command. A `pnpm add
-  --global` install cannot load them.
+  line, with the 14 AWS SDK packages it was tested with. Eden does not
+  depend on them; install them next to a global Eden with npm or Bun
+  ([AWS SDK](./install.md#aws-sdk-internal)). When one is missing, older
+  than tested, or on another major version, the AWS target answers
+  `EVE_AWS_SDK_MISSING` with the install command. A newer one still runs,
+  with the warning `EVE_AWS_SDK_UNTESTED`. An SDK added with `pnpm add
+  --global` cannot be loaded. An Eden installed in a project loads that
+  project's SDK.
 - Docker running on the machine that deploys. Eden builds the linux/amd64
   image there and uploads it to ECR itself.
 - An Eve project that uses the compiled Postgres World,
@@ -334,6 +338,7 @@ details.
 | --- | --- |
 | `EVE_TARGET_INVALID` | The released CLI does not offer `--target aws` yet. |
 | `EVE_AWS_SDK_MISSING` | Run the printed install command, then rerun the same command. |
+| `EVE_AWS_SDK_UNTESTED` | A warning: an SDK package is newer than tested. The command runs; a newer SDK can lead to `EVE_AWS_DRIFT`. To use the tested versions, run the printed install command. |
 | `EVE_AWS_CONFIG_INVALID` | Correct the named field in the AWS config and retry. |
 | `EVE_AWS_ACCESS_FAILED` | Restore the selected AWS credentials and local Docker access, then rerun preflight. Unset any proxy variables Eden names. |
 | `EVE_AWS_SCOPE_MISMATCH` | Select the recorded AWS account, region and role before retrying. |
