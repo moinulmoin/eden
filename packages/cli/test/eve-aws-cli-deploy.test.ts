@@ -41,9 +41,14 @@ test("a first create CloudFormation rolls back is deleted under the ownership pr
   const txn = await transaction();
   txn.aws.control.rollback = "create";
   const first = await txn.invoke("deploy");
-  expect(first.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK", source: "aws", diagnostics: [
-    { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "Service AWS::ECS::Service CREATE_FAILED" },
-  ] } });
+  expect(first.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK", source: "aws" } });
+  const { diagnostics } = first.result.error!;
+  expect(diagnostics).toHaveLength(3);
+  expect(diagnostics[0]).toEqual({ code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "Service AWS::ECS::Service CREATE_FAILED" });
+  // The members the rollback skipped deleting are named from the stack's own inventory.
+  expect(diagnostics.slice(1).map(({ code }) => code)).toEqual(["AWS-RETAINED", "AWS-RETAINED"]);
+  expect(diagnostics[1]?.message).toMatch(/^FileSystem AWS::EFS::FileSystem fs-[a-f0-9]+$/u);
+  expect(diagnostics[2]?.message).toMatch(/^LogGroup AWS::Logs::LogGroup \/eden\//u);
   expect(first.serialized).not.toContain("Resource creation cancelled");
   expect(first.result.error?.remediation).toContain("eden deploy --target aws");
   expect(phases(txn)).toEqual(["create", "DeleteStack"]);
@@ -59,6 +64,124 @@ test("a first create CloudFormation rolls back is deleted under the ownership pr
   expect(phases(txn).slice(2)[0]).toBe("create");
   expect(second.result).toMatchObject({ deployment: { stackId: expect.any(String) } });
   expect((second.result as { deployment: AwsDeployment }).deployment.stackId).not.toBe(rolledBack);
+});
+
+const rolledBackCandidate = [
+  { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "MigrationDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
+  { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "ConnectivityDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
+  { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "ServiceDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
+];
+
+test("a first deploy whose candidate rolls back answers the definite code, and deploy or destroy both proceed from it", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "candidate";
+  const first = await txn.invoke("deploy");
+  expect(first.result).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_UPDATE_ROLLED_BACK", source: "aws",
+    message: "CloudFormation rolled back the first candidate update. The stack is back on its first create and is not serving.",
+    diagnostics: rolledBackCandidate,
+  } });
+  expect(txn.aws.status).toBe("UPDATE_ROLLBACK_COMPLETE");
+  expect(txn.aws.desired).toBe(0);
+  await expect(readlink(txn.current)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"rolledBack": true/));
+  txn.aws.control.rollback = undefined;
+  const second = await txn.invoke("deploy");
+  expect(second.result.ok, second.serialized).toBe(true);
+  expect(second.result).toMatchObject({ deployment: { stackId: txn.aws.stackId } });
+  expect(txn.aws.desired).toBe(1);
+  const other = await transaction();
+  other.aws.control.rollback = "candidate";
+  expect(await other.invoke("deploy")).toMatchObject({ result: { ok: false, error: { code: "EVE_AWS_UPDATE_ROLLED_BACK" } } });
+  other.aws.control.rollback = undefined;
+  expect(await other.invoke("destroy")).toMatchObject({ result: { ok: true, status: "destroyed" } });
+  expect(await other.invoke("destroy")).toMatchObject({ result: { ok: true, status: "absent" } });
+});
+
+test("a DeleteStack of a rolled-back first create that could not be observed reconciles from reads on the next command", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action === "DescribeStacks" && txn.aws.writes.at(-1)?.action === "DeleteStack") throw new Error("simulated interrupted delete observation");
+    return original();
+  };
+  expect(await txn.invoke("deploy")).toMatchObject({ result: { ok: false } });
+  expect(txn.aws.status).toBe("DELETE_COMPLETE");
+  expect(await txn.evidenceFiles("terminal")).not.toContainEqual(expect.stringMatching(/"rolled-back-create"/));
+  txn.aws.control.rollback = undefined;
+  txn.aws.control.readback = undefined;
+  const second = await txn.invoke("deploy");
+  expect(second.result.ok, second.serialized).toBe(true);
+  expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"reason": "rolled-back-create"/));
+  expect(txn.aws.writes.filter(({ action }) => action === "DeleteStack")).toHaveLength(1);
+  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "destroyed" } });
+  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "absent" } });
+});
+
+test("a first create still rolling back at the deadline stays indeterminate with its diagnostic", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create-stuck";
+  expect(await txn.invoke("deploy")).toMatchObject({ result: { ok: false, error: {
+    code: "DEPLOY_INDETERMINATE", source: "aws", diagnostics: [
+      { code: "AWS-STACK-STATUS", source: "aws", message: "ROLLBACK_IN_PROGRESS" },
+      { code: "AWS-STACK-EVENT", source: "aws", message: "ROLLBACK_IN_PROGRESS" },
+      { code: "AWS-STACK-EVENT", source: "aws", message: "CREATE_FAILED" },
+      { code: "AWS-STACK-EVENT", source: "aws", message: "CREATE_IN_PROGRESS" },
+      { code: "AWS-STACK-UNPROVEN", source: "aws", message: "Service AWS::ECS::Service CREATE_FAILED" },
+    ],
+  } } });
+  expect(txn.aws.writes.map(({ action }) => action)).toEqual(["CreateStack"]);
+});
+
+test("an interruption between the recorded rollback and its delete reconciles on the next deploy without recording twice", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  let reads = 0;
+  txn.aws.control.readback = async (action, _request, original) => {
+    // The second status read of the rolled-back stack is the delete's guard; it does not complete.
+    if (action === "DescribeStacks" && txn.aws.status === "ROLLBACK_COMPLETE" && ++reads === 2) throw new Error("simulated interrupted delete guard");
+    return original();
+  };
+  expect(await txn.invoke("deploy")).toMatchObject({ result: { ok: false } });
+  expect(txn.aws.writes.map(({ action }) => action)).toEqual(["CreateStack"]);
+  const receipts = await txn.evidenceFiles("receipts", (path) => path.endsWith("-result.json"));
+  expect(receipts).toHaveLength(1);
+  txn.aws.control.rollback = undefined;
+  txn.aws.control.readback = undefined;
+  const second = await txn.invoke("deploy");
+  expect(second.result.ok, second.serialized).toBe(true);
+  expect(phases(txn).slice(0, 3)).toEqual(["create", "DeleteStack", "create"]);
+  expect((await txn.evidenceFiles("receipts", (path) => path.includes("0001-foundation-result"))).length).toBeGreaterThan(1);
+});
+
+test("a DeleteStack that never landed is not resent and stays indeterminate for deploy and destroy", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  txn.aws.control.drop.add("DeleteStack");
+  expect(await txn.invoke("deploy")).toMatchObject({ result: { ok: false, error: { code: "DEPLOY_INDETERMINATE" } } });
+  expect(txn.aws.status).toBe("ROLLBACK_COMPLETE");
+  txn.aws.control.drop.clear();
+  expect(await txn.invoke("deploy")).toMatchObject({ result: { ok: false, error: { code: "DEPLOY_INDETERMINATE" } } });
+  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: false, error: { code: "DEPLOY_INDETERMINATE" } } });
+  expect(txn.aws.writes.filter(({ action }) => action === "DeleteStack")).toHaveLength(1);
+});
+
+test("an interrupted rollback observation lets the next deploy delete the rolled-back create and deploy fresh", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (action === "DescribeStackEvents") throw new Error("simulated interrupted event read");
+    return original();
+  };
+  expect(await txn.invoke("deploy")).toMatchObject({ result: { ok: false, error: { code: "EVE_EXECUTION_FAILED" } } });
+  expect(txn.aws.status).toBe("ROLLBACK_COMPLETE");
+  expect(txn.aws.writes.map(({ action }) => action)).toEqual(["CreateStack"]);
+  txn.aws.control.rollback = undefined;
+  txn.aws.control.readback = undefined;
+  const second = await txn.invoke("deploy");
+  expect(second.result.ok, second.serialized).toBe(true);
+  expect(phases(txn).slice(0, 2)).toEqual(["create", "DeleteStack"]);
+  expect(phases(txn).at(-1)).toBe("activate");
 });
 
 test("deploys with the shipped entry, which the candidate template carries once", async () => {

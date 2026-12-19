@@ -20,8 +20,8 @@ import { publishAwsImage, readAwsImages, type AwsMutation } from "./eve-aws-regi
 import { proveAwsSecretAbsent, readAwsSecret } from "./eve-aws-secret.js";
 import { type AwsServingTransport, awsPublicDns, awsServingFailed, proveAwsServingEni, rejectAwsFenceExit } from "./eve-aws-serving.js";
 import {
-  type AwsStack, awsRolledBackDiagnostics, awsStackOutcome, awsUnprovedDiagnostics, isStableAwsStack, proveStackOwner,
-  readAwsCommitEvents, readAwsStack,
+  type AwsRequestEvents, type AwsStack, awsRolledBackDiagnostics, awsRollbackProof, awsStackOutcome, awsUnprovedDiagnostics,
+  isStableAwsStack, proveStackOwner, readAwsCommitEvents, readAwsRequestEvents, readAwsRetainedMembers, readAwsStack,
 } from "./eve-aws-stack.js";
 import {
   type AwsIntent, type AwsPromotion, type AwsReceiptFields, acquireAwsTargetLock, openAwsJournal, releaseAwsTargetLock,
@@ -32,6 +32,12 @@ import { type EveCliDiagnostic, EveCliError } from "./eve.js";
 import { AWS_JOB_OBSERVATION_MS, readAwsJobExit } from "./eve-aws-jobs.js";
 
 const STACK_TIMEOUT = 15 * 60_000;
+
+const ROLLED_BACK = {
+  first: "CloudFormation rolled back the first candidate update. The stack is back on its first create and is not serving.",
+  candidate: "CloudFormation rolled back the candidate update. The previous revision stays at desired 0 and is not serving.",
+  activate: "CloudFormation rolled back the activation. The new revision stays at desired 0 and is not serving.",
+} as const;
 
 export interface AwsRemote {
   readonly api: AwsApi;
@@ -131,10 +137,17 @@ export function awsStackOperation(
         proveStackOwner(stack, input);
         if (stack.nonce !== intent.operationNonce && stack.nonce !== prior?.stack.nonce) throw awsBusy();
         const outcome = awsStackOutcome(stack.status, create);
-        if (outcome === "rolled-back") throw await awsRolledBack(stack, token, fields, prior?.digest ?? digest, change.phase);
-        if (outcome === "failed") throw awsIndeterminate(undefined, await awsUnprovedDiagnostics(read, stack, token));
-        if (outcome === "rolling-back") {
-          rollingBack = await awsUnprovedDiagnostics(read, stack, token);
+        if (outcome !== undefined) {
+          const events = await readAwsRequestEvents(read, stack.id, token);
+          if (outcome === "rolled-back") {
+            const settled = await awsRolledBack(stack, events, token, fields, change.phase, prior!, taskResolver, drain ? [...exactTasks] : [])
+              .catch((error: unknown) => { if (error instanceof AwsNotSettled) return undefined; throw error; });
+            if (settled === undefined) return undefined;
+            throw settled;
+          }
+          const diagnostics = awsUnprovedDiagnostics(stack.status, events);
+          if (outcome === "failed") throw awsIndeterminate(undefined, diagnostics);
+          rollingBack = diagnostics;
           return undefined;
         }
         const commit = create ? "CREATE_COMPLETE" : "UPDATE_COMPLETE";
@@ -158,28 +171,33 @@ export function awsStackOperation(
       throw awsIndeterminate(error.message, [...error.diagnostics, ...rollingBack]);
     }
   };
-  // CloudFormation rolled the request back. A first create is deleted under the ownership proof; an update is proved back on
-  // the committed template and policy, and its generation recorded as not landed. Both answer a definite code.
+  // CloudFormation rolled the request back, by its own events for this request's token. A first create is deleted under
+  // the ownership proof; an update is proved back on the previous committed state and its generation recorded as not
+  // landed. Both answer a definite code; anything short of that proof stays indeterminate.
   const awsRolledBack = async (
-    stack: AwsStack, token: string, fields: AwsReceiptFields, digest: string, phase: AwsStackChange["phase"],
+    stack: AwsStack, events: AwsRequestEvents, token: string, fields: AwsReceiptFields, phase: AwsStackChange["phase"],
+    prior: AwsNative, taskResolver: AwsTaskResolver, exactTasks: readonly string[],
   ): Promise<EveCliError> => {
-    const diagnostics = await awsRolledBackDiagnostics(read, stack, token);
+    const proof = awsRollbackProof(events, fields.stackId === undefined);
+    if (proof.kind !== "rolled-back") throw awsIndeterminate("AWS did not prove that this request rolled back.", awsUnprovedDiagnostics(stack.status, events));
+    const diagnostics = awsRolledBackDiagnostics(proof, stack.status);
     if (fields.stackId === undefined) {
+      const retained = await readAwsRetainedMembers(read, stack.id);
       await deleteAwsRolledBackCreate(api, clock, input, journal, intent, stack, {
         phase: "foundation", action: "CreateStack", sequence: 1, requestToken: token, fields,
       });
       await journal.rolledBack(pointer);
-      const occupied = await proveAwsNamesFree(input.config, input.identity, read, (name, arn) => proveAwsSecretAbsent(read, input.config, name, arn))
-        .then(() => [], (error: unknown) => error instanceof EveCliError ? [{ code: "AWS-NAMES-OCCUPIED", source: "aws", message: error.message }] : []);
       return awsFailure("EVE_AWS_CREATE_ROLLED_BACK",
         "CloudFormation rolled back the first stack creation and Eden deleted the rolled-back stack under its ownership proof.",
-        [...diagnostics, ...occupied]);
+        [...diagnostics, ...retained.map((member) => ({ code: "AWS-RETAINED", source: "aws" as const,
+          message: `${member.logicalId} ${member.kind} ${member.id}` }))]);
     }
-    await proveAwsRolledBackUpdate(read, stack, digest);
+    await proveAwsRolledBackUpdate(read, input, prior, stack, taskResolver, exactTasks);
     await journal.markNotLanded(pointer);
-    return awsFailure("EVE_AWS_UPDATE_ROLLED_BACK", phase === "candidate"
-      ? "CloudFormation rolled back the candidate update. The previous revision stays at desired 0 and is not serving."
-      : "CloudFormation rolled back the quiesce. The previous revision stays at desired 1.", diagnostics);
+    const message = phase === "candidate" ? (prior.stack.status === "CREATE_COMPLETE" ? ROLLED_BACK.first : ROLLED_BACK.candidate)
+      : phase === "activate" ? ROLLED_BACK.activate
+        : `CloudFormation rolled back the quiesce. The stack is back on its committed state at desired ${prior.stack.desired}.`;
+    return awsFailure("EVE_AWS_UPDATE_ROLLED_BACK", message, diagnostics);
   };
   const registryMutation = (phase: "image" | "untag", guard: (action: string) => Promise<void>): AwsMutation =>
     (action, request, fields, evidence) => mutate({

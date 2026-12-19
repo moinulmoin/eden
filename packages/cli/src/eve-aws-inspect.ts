@@ -193,9 +193,9 @@ export async function inspectAwsLive(
   if (stack !== undefined && stack.nonce !== intent.operationNonce) throw awsBusy();
   const status = change.phase === "foundation" ? "CREATE_COMPLETE" : "UPDATE_COMPLETE";
   // After a rolled-back later update CloudFormation keeps UPDATE_ROLLBACK_COMPLETE on the stack that this committed phase
-  // describes; its own lifecycle events and parameters are the previous state the rollback returned to.
-  const settled = stack?.status === status ||
-    (stack?.status === "UPDATE_ROLLBACK_COMPLETE" && change.phase !== "foundation" && tip.pending !== change);
+  // describes, a first create included; its own lifecycle events and parameters are the previous state the rollback
+  // returned to.
+  const settled = stack?.status === status || (stack?.status === "UPDATE_ROLLBACK_COMPLETE" && tip.pending !== change);
   if (!settled || stack?.desired !== desiredCount) ownership("The exact stack has not committed the recorded phase.");
   proveStackOwner(stack, input);
   if (refusedToken !== undefined) {

@@ -101,6 +101,8 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   const memberStatus: Record<string, string> = {};
   let sequence = 0;
   let revision = 0;
+  // Whether the stack holds the ECS service: a first-deploy candidate rollback leaves the foundation without it.
+  let serviceLive = false;
   let settleAt = 0;
   let template: AwsCfnTemplate | undefined;
   let policy: string | undefined;
@@ -132,9 +134,10 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
     // and available for 8 s, then in use with no attachment until 3 min, then gone).
     taskEniPhase: undefined as ((taskArn: string) => "attached" | "detached" | "leftover" | "gone" | undefined) | undefined,
     // Like real AWS with rollback enabled: a candidate update whose replacements fail rolls back ("candidate"), ends
-    // UPDATE_ROLLBACK_FAILED ("candidate-failed") or stays rolling back ("candidate-stuck"); a first create whose service
-    // fails rolls back ("create").
-    rollback: undefined as "candidate" | "candidate-failed" | "candidate-stuck" | "create" | undefined,
+    // UPDATE_ROLLBACK_FAILED ("candidate-failed") or stays rolling back ("candidate-stuck"); an activation whose service
+    // update fails rolls back ("activate"); a first create whose service fails rolls back ("create"). The stack policy an
+    // update set stays, as CloudFormation keeps it.
+    rollback: undefined as "candidate" | "candidate-failed" | "candidate-stuck" | "create" | "create-stuck" | "activate" | undefined,
   };
 
   const selected = () => status !== "MISSING" && status !== "DELETE_COMPLETE";
@@ -142,7 +145,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   const matchesStack = (id: unknown) => selected() && (id === names.stack || id === infra.stack.id);
   const noStack = (id: unknown) => fail("ValidationError", `Stack with id ${id} does not exist`);
   const physical = () => ({ ...infra.ids, Repository: names.repository, Cluster: clusterArn, ExecutionRole: names.executionRole,
-    RuntimeSecret: secretArn, TaskMountPolicy: `eden-sessions|${names.taskRole}`, ...(revision === 0 ? {} : { Service: serviceArn }), ...currentDefs });
+    RuntimeSecret: secretArn, TaskMountPolicy: `eden-sessions|${names.taskRole}`, ...(serviceLive ? { Service: serviceArn } : {}), ...currentDefs });
   const bindings = () => ({
     ...physical(), OperationNonce: nonce, DesiredCount: desired,
     "Repository.Arn": repositoryArn, "Repository.RepositoryUri": repositoryUri, "Cluster.Arn": clusterArn,
@@ -218,6 +221,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   const clock: AwsClock = { now: () => time, jitter: () => 0, async sleep(ms) { time += ms; stopped(); } };
   const enter = (committed: string, request: AwsData) => {
     sequence++;
+    for (const id of Object.keys(memberStatus)) delete memberStatus[id];
     const { id: stackId } = infra.stack;
     const common = { StackId: stackId, ClientRequestToken: request.ClientRequestToken, ResourceType: "AWS::CloudFormation::Stack", PhysicalResourceId: stackId };
     events.unshift({ ...common, ResourceStatus: committed }, { ...common, ResourceStatus: committed.replace("_COMPLETE", "_IN_PROGRESS") });
@@ -362,7 +366,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
       }
       case "DescribeClusters": return describeEcs(request.clusters, "clusters", (id) => selected() && inCluster(id, clusterArn)
         ? { clusterArn, clusterName: names.cluster, status: "ACTIVE", tags: tagList("cluster") } : undefined);
-      case "ListServices": return { serviceArns: selected() && revision > 0 && inCluster(request.cluster, clusterArn) ? [serviceArn] : [] };
+      case "ListServices": return { serviceArns: selected() && serviceLive && inCluster(request.cluster, clusterArn) ? [serviceArn] : [] };
       case "ListTaskDefinitions": return { taskDefinitionArns: [...definitions].filter(([, { native }]) =>
         matches(request.familyPrefix, String(native.family)) && native.status === (request.status ?? "ACTIVE")).map(([arn]) => arn) };
       case "DescribeTaskDefinition": {
@@ -371,7 +375,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           : { taskDefinition: awsTaskDefinition(definition.native), tags: definition.tags };
       }
       case "DescribeServices": return describeEcs(request.services, "services", (id) => {
-        if (!selected() || revision === 0 || !inCluster(request.cluster, clusterArn) || (id !== serviceArn && id !== names.service)) return undefined;
+        if (!selected() || !serviceLive || !inCluster(request.cluster, clusterArn) || (id !== serviceArn && id !== names.service)) return undefined;
         const props = as(resolve(as(template!.Resources.Service!.Properties), bindings(), true));
         const { cluster, ...workload } = props;
         const deploymentConfiguration = as(workload.deploymentConfiguration);
@@ -389,12 +393,12 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         };
       });
       case "DescribeScalableTargets": return { ScalableTargets: [] };
-      case "ListServiceDeployments": return { serviceDeployments: selected() && revision > 0 && inCluster(request.cluster, clusterArn) &&
+      case "ListServiceDeployments": return { serviceDeployments: selected() && serviceLive && inCluster(request.cluster, clusterArn) &&
         matches(request.service, serviceArn, names.service) ? [{
           serviceDeploymentArn: deploymentArn(), clusterArn, serviceArn, status: "SUCCESSFUL", targetServiceRevisionArn: revisionArn(),
         }] : [] };
       case "DescribeServiceDeployments": return describeEcs(request.serviceDeploymentArns, "serviceDeployments", (id) =>
-        selected() && revision > 0 && id === deploymentArn()
+        selected() && serviceLive && id === deploymentArn()
           ? { serviceDeploymentArn: id, clusterArn, serviceArn, status: "SUCCESSFUL", targetServiceRevision: { arn: revisionArn() } } : undefined);
       case "ListTasks": {
         const taskArns = listTasks(request).map((row) => row.taskArn);
@@ -534,7 +538,9 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           policy = String(input.StackPolicyBody);
           sequence = 0;
           revision = 0;
+          serviceLive = false;
           currentDefs = {};
+          for (const id of Object.keys(memberStatus)) delete memberStatus[id];
           versions.length = 0;
           images.clear();
           layers.clear();
@@ -552,17 +558,21 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           status = "UPDATE_FAILED";
           return { StackId: infra.stack.id };
         }
-        const before = { template, currentDefs: { ...currentDefs }, nonce, desired };
+        const before = { template, currentDefs: { ...currentDefs }, nonce, desired, serviceLive };
         for (const parameter of array(input.Parameters)) {
           if (parameter.ParameterKey === "OperationNonce" && parameter.UsePreviousValue !== true) nonce = String(parameter.ParameterValue);
           if (parameter.ParameterKey === "DesiredCount") desired = Number(parameter.ParameterValue);
         }
         if (typeof input.TemplateBody === "string") template = JSON.parse(input.TemplateBody) as AwsCfnTemplate;
-        if (phase === "create" && control.rollback === "create") {
+        if (phase === "create" && (control.rollback === "create" || control.rollback === "create-stuck")) {
           template = JSON.parse(String(input.TemplateBody)) as AwsCfnTemplate;
+          // Like real AWS: the rollback deletes every member except the Retain ones, which it skips.
+          for (const id of Object.keys(template.Resources)) {
+            memberStatus[id] = id === "FileSystem" || id === "LogGroup" ? "DELETE_SKIPPED" : "DELETE_COMPLETE";
+          }
           record(input, [stack("CREATE_IN_PROGRESS"), ["Service", "AWS::ECS::Service", "CREATE_FAILED", "Resource creation cancelled"],
-            stack("CREATE_FAILED"), stack("ROLLBACK_IN_PROGRESS"), stack("ROLLBACK_COMPLETE")]);
-          status = "ROLLBACK_COMPLETE";
+            stack("CREATE_FAILED"), stack("ROLLBACK_IN_PROGRESS"), ...(control.rollback === "create-stuck" ? [] : [stack("ROLLBACK_COMPLETE")])]);
+          status = control.rollback === "create-stuck" ? "ROLLBACK_IN_PROGRESS" : "ROLLBACK_COMPLETE";
           return { StackId: infra.stack.id };
         }
         if (phase === "create") checkPolicy(input.StackPolicyBody, template!.Resources, "creation");
@@ -577,6 +587,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         }
         if (phase === "candidate") {
           retireDefinitions();
+          serviceLive = true;
           revision++;
           const familyNames = { ServiceDefinition: names.serviceFamily, ConnectivityDefinition: names.connectivityFamily, MigrationDefinition: names.migrationFamily };
           for (const [logical, family] of Object.entries(familyNames)) currentDefs[logical] = arn("ecs", `task-definition/${family}:${revision}`);
@@ -596,12 +607,13 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           stopped();
         }
         if (phase !== "create" && typeof input.StackPolicyBody === "string") policy = input.StackPolicyBody;
-        if (phase === "candidate" && control.rollback !== undefined) {
+        if (phase === "candidate" && ["candidate", "candidate-failed", "candidate-stuck"].includes(control.rollback!)) {
           const replacements = Object.values(currentDefs);
           template = before.template;
           currentDefs = before.currentDefs;
           nonce = before.nonce;
           desired = before.desired;
+          serviceLive = before.serviceLive;
           for (const arn of replacements) definitions.delete(arn);
           for (const arn of Object.values(currentDefs)) definitions.get(arn)!.native.status = "ACTIVE";
           infra = infrastructure(currentServiceTask !== undefined);
@@ -621,6 +633,21 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
             for (const id of Object.keys(currentDefs)) memberStatus[id] = "UPDATE_ROLLBACK_COMPLETE";
             status = "UPDATE_ROLLBACK_COMPLETE";
           }
+          return { StackId: infra.stack.id };
+        }
+        if (phase === "activate" && control.rollback === "activate") {
+          // Only the service's desired count changed; the rollback restores it and the service drains again.
+          nonce = before.nonce;
+          desired = before.desired;
+          currentServiceTask.desiredStatus = "STOPPED";
+          currentServiceTask.lastStatus = "STOPPING";
+          settleAt = time + control.drainDelay;
+          stopped();
+          infra = infrastructure(currentServiceTask !== undefined);
+          record(input, [stack("UPDATE_IN_PROGRESS"), ["Service", "AWS::ECS::Service", "UPDATE_FAILED", "Resource update cancelled"],
+            stack("UPDATE_ROLLBACK_IN_PROGRESS"), ["Service", "AWS::ECS::Service", "UPDATE_ROLLBACK_COMPLETE", "Rollback succeeded"],
+            stack("UPDATE_ROLLBACK_COMPLETE")]);
+          status = "UPDATE_ROLLBACK_COMPLETE";
           return { StackId: infra.stack.id };
         }
         infra = infrastructure(currentServiceTask !== undefined);

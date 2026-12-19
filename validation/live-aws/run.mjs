@@ -567,7 +567,10 @@ export async function runHarness(scope, {
     let selected;
     try { selected = await trial(512); } catch (error) {
       if (summary.error?.providerCode !== "EVE_HEALTH_FAILED") throw error;
-      summary.trials.push({ memoryMiB: 512, ok: false, providerCode: "EVE_HEALTH_FAILED" });
+      // A trial that already recorded its measurement keeps one record; a failure before it gets its own.
+      const recorded = summary.trials.findLast((entry) => entry.memoryMiB === 512 && entry.starts.length > 0);
+      if (recorded) Object.assign(recorded, { ok: false, providerCode: "EVE_HEALTH_FAILED" });
+      else summary.trials.push({ memoryMiB: 512, ok: false, starts: [], providerCode: "EVE_HEALTH_FAILED" });
       delete summary.error;
     }
     if (!selected?.ok) selected = await trial(1024);

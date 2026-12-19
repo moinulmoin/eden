@@ -7,11 +7,12 @@ import {
 } from "./eve-aws-inspect.js";
 import { AWS_JOB_OBSERVATION_MS, readAwsJobExit } from "./eve-aws-jobs.js";
 import { type AwsJournal, awsBusy, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
-import { awsTaskReceipt, compareAwsMembers, isAwsDrained, proveAwsRolledBackUpdate } from "./eve-aws-native.js";
+import { awsTaskReceipt, compareAwsMembers, isAwsDrained, proveAwsTaskRevisions } from "./eve-aws-native.js";
 import { proveAwsRegistryWrite, readAwsImages } from "./eve-aws-registry.js";
 import { proveAwsSecretAbsent } from "./eve-aws-secret.js";
 import {
-  awsArn, awsStackOutcome, awsUnprovedDiagnostics, proveStackOwner, readAwsCommitEvents, readAwsStack, tagMap, type AwsStack,
+  awsArn, awsRollbackProof, awsStackOutcome, awsUnprovedDiagnostics, proveStackOwner, readAwsCommitEvents, readAwsRequestEvents,
+  readAwsStack, tagMap, type AwsStack,
 } from "./eve-aws-stack.js";
 import {
   type AwsGenerationEvidence, type AwsIntent, type AwsNativeIdentity, type AwsPhaseReceipt, type AwsTombstone, openAwsJournal,
@@ -79,7 +80,8 @@ type AwsLiveRecovery = { readonly active: NonNullable<AwsTargetInspection["activ
 
 type AwsRecovery =
   | { readonly abort: true }
-  | { readonly rolledBackCreate: true }
+  | { readonly rolledBackCreate: { readonly stack: AwsStack; readonly request?: AwsPhaseReceipt } }
+  | { readonly rolledBackDelete: AwsPhaseReceipt | undefined }
   | { readonly notLanded: true; readonly active?: AwsLiveRecovery["active"] }
   | { readonly tombstone: AwsTombstone; readonly result?: AwsPhaseReceipt }
   | AwsLiveRecovery;
@@ -113,13 +115,16 @@ export async function proveAwsRefusedFoundation(
 // A first create CloudFormation rolled back (ROLLBACK_COMPLETE) ends under the ownership proof: the create result records
 // the rollback, a journaled DeleteStack removes the empty stack, and nothing of the generation stays.
 export async function deleteAwsRolledBackCreate(
-  api: AwsApi, clock: AwsClock, input: AwsStackInput, journal: AwsJournal, intent: AwsIntent, stack: AwsStack, request: AwsPhaseReceipt,
+  api: AwsApi, clock: AwsClock, input: AwsStackInput, journal: AwsJournal, intent: AwsIntent, stack: AwsStack,
+  request: AwsPhaseReceipt | undefined,
 ): Promise<void> {
-  await journal.writeReceipt("result", {
-    phase: "foundation", action: "CreateStack", sequence: request.sequence, requestToken: request.requestToken,
-    fields: { ...request.fields, stackId: stack.id, rolledBackCreate: true },
-  });
-  await awsMutations(api, clock, journal, intent, request.sequence)({
+  if (request !== undefined) {
+    await journal.writeReceipt("result", {
+      phase: "foundation", action: "CreateStack", sequence: request.sequence, requestToken: request.requestToken,
+      fields: { ...request.fields, stackId: stack.id, rolledBackCreate: true },
+    });
+  }
+  await awsMutations(api, clock, journal, intent, request?.sequence ?? 1)({
     phase: "delete", action: "DeleteStack", timeout: 15 * 60_000, fields: { stackId: stack.id, rolledBackCreate: true },
     guard: async () => {
       const live = await readAwsStack(api.read, input.config, input.identity, stack.id);
@@ -185,23 +190,55 @@ async function proveAwsRecovery(
     if (outcome !== undefined) {
       proveStackOwner(live, input);
       if (live.nonce !== intent.operationNonce && live.nonce !== chain[1]?.intent.operationNonce) throw awsBusy();
-      if (outcome === "rolled-back") {
-        if (create) {
-          const journal = await openAwsJournal(target.layout, intent, "recover");
-          await deleteAwsRolledBackCreate(api, clock, input, journal, intent, live, pending);
-          await journal.rolledBack(target.history.current?.pointer);
-          return { rolledBackCreate: true };
-        }
+      checking("DescribeStackEvents (the recorded request's own events)", live.id, pending.requestToken);
+      const events = await readAwsRequestEvents(read, live.id, pending.requestToken);
+      if (outcome === "rolled-back" && awsRollbackProof(events, create).kind === "rolled-back") {
+        if (create) return { rolledBackCreate: { stack: live, request: pending } };
         const committed = lastAwsStackReceipt(receipts) ?? lastAwsStackReceipt(chain[1]?.receipts ?? []);
         if (committed?.fields.templateDigest === undefined) ownership("The rolled-back update has no committed template to prove.");
-        checking("GetTemplate and GetStackPolicy (previous committed template)", live.id, committed.fields.templateDigest);
-        await proveAwsRolledBackUpdate(read, live, committed.fields.templateDigest);
+        checking("GetTemplate, GetStackPolicy and the native inventory of the previous committed phase", live.id, committed.fields.templateDigest);
         const { active } = await proveAwsLiveRecovery(read, clock, target, receipts.length === 0 ? chain.slice(1) : chain, undefined, checking);
+        await proveAwsTaskRevisions(read, input, active.native);
         return { notLanded: true, active };
       }
-      // Still rolling back, or the rollback itself failed: the outcome stays unproved.
-      throw awsIndeterminate("AWS did not prove the outcome of the recorded request.", await awsUnprovedDiagnostics(read, live, pending.requestToken));
+      // Still rolling back, the rollback itself failed, or the events do not tie the rolled-back status to this request:
+      // the outcome stays unproved.
+      throw awsIndeterminate("AWS did not prove the outcome of the recorded request.", awsUnprovedDiagnostics(live.status, events));
     }
+  }
+  // The recorded delete of a rolled-back first create, with or without a result, is proved from reads and never resent.
+  const rolledBackDelete = pending?.action === "DeleteStack" && pending.fields.rolledBackCreate === true ? pending
+    : pending === undefined && receipts.length === 2 && receipts[0]?.fields.rolledBackCreate === true &&
+      receipts[1]?.phase === "delete" && receipts[1].fields.rolledBackCreate === true ? undefined : false;
+  if (rolledBackDelete !== false) {
+    const deletion = rolledBackDelete ?? receipts[1]!;
+    const identifier = deletion.fields.stackId!;
+    checking("DescribeStacks (recorded delete of the rolled-back first create)", identifier, deletion.requestToken);
+    const exact = await readAwsStack(read, config, identity, identifier);
+    if (exact !== undefined) {
+      proveStackOwner(exact, { ...input, identity: intent });
+      if (exact.status === "DELETE_IN_PROGRESS") {
+        throw awsIndeterminate("AWS is still deleting the rolled-back first create.",
+          [{ code: "AWS-STACK-STATUS", source: "aws", message: exact.status }]);
+      }
+      if (exact.status !== "DELETE_COMPLETE") ownership("The recorded delete of the rolled-back first create did not land.");
+      checking("DescribeStackEvents (DELETE_COMPLETE)", identifier, deletion.requestToken);
+      if (!await readAwsCommitEvents(read, identifier, deletion.requestToken, "DELETE_COMPLETE")) {
+        ownership("AWS did not confirm the recorded delete of the rolled-back first create.");
+      }
+    }
+    checking("DescribeStacks (name absence)", intent.stackName, deletion.requestToken);
+    if (await readAwsStack(read, config, identity, intent.stackName) !== undefined) ownership("The AWS stack name has been reused.");
+    return { rolledBackDelete };
+  }
+  if (pending === undefined && receipts.length === 1 && receipts[0]?.fields.rolledBackCreate === true) {
+    // The rollback was recorded and the delete not yet sent.
+    const recorded = receipts[0]!;
+    checking("DescribeStacks (recorded rolled-back first create)", recorded.fields.stackId!, recorded.requestToken);
+    const live = await readAwsStack(read, config, identity, recorded.fields.stackId!);
+    if (live === undefined || live.status !== "ROLLBACK_COMPLETE") ownership("The recorded rolled-back first create is no longer in that state.");
+    proveStackOwner(live, { ...input, identity: intent });
+    return { rolledBackCreate: { stack: live } };
   }
   const deletion = pending?.phase === "delete" ? pending : receipts.find(({ phase }) => phase === "delete");
   if (deletion !== undefined) {
@@ -334,7 +371,16 @@ export async function reconcileAwsTarget(api: AwsApi, clock: AwsClock, target: A
     await journal.abort(history.current?.pointer);
     return reconcileAwsTarget(api, clock, await readAwsTarget(api, input.config, layout.selector, input));
   }
+  if ("rolledBackDelete" in proof) {
+    if (proof.rolledBackDelete !== undefined) await journal.writeReceipt("result", proof.rolledBackDelete);
+    await journal.rolledBack(history.current?.pointer);
+    return reconcileAwsTarget(api, clock, await readAwsTarget(api, input.config, layout.selector, input));
+  }
   if ("rolledBackCreate" in proof) {
+    // The proof above read only; the delete is journaled here like any other write, after the history was rechecked.
+    const { stack, request } = proof.rolledBackCreate;
+    await deleteAwsRolledBackCreate(api, clock, input, journal, intent, stack, request);
+    await journal.rolledBack(history.current?.pointer);
     return reconcileAwsTarget(api, clock, await readAwsTarget(api, input.config, layout.selector, input));
   }
   if ("notLanded" in proof) {

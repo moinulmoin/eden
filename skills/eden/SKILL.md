@@ -433,14 +433,19 @@ the agent sleeps takes about 10–15 seconds.
   host's reachability to AWS for the former and the exact-resource checks
   for the latter, then rerun the same command.
 - `EVE_AWS_UPDATE_ROLLED_BACK` means CloudFormation rolled the update back
-  and Eden proved the stack on its previous committed template: after a
-  candidate update the service is down at desired 0, after a quiesce it
-  serves at desired 1. Run deploy again or destroy; do not resend or send
+  and the stack events for Eden's request token, the status, the template,
+  the protection and the native state all agree on the previous committed
+  state: after a candidate update the service is down at desired 0, after
+  the first deploy's candidate the stack is back on its first create, after
+  a quiesce it is back on its committed state, after an activation the new
+  revision is down at desired 0. Run deploy again or destroy; do not resend or send
   `ContinueUpdateRollback`. `EVE_AWS_CREATE_ROLLED_BACK` means a rolled-back
-  first create was deleted under its ownership proof; remove any resource the
-  diagnostic `AWS-NAMES-OCCUPIED` names, then run deploy again. For
-  `DEPLOY_INDETERMINATE` with `AWS-STACK-STATUS`, the rollback failed or was
-  still running; run the same command again and keep the journal.
+  first create was deleted under its ownership proof; remove the resources
+  the `AWS-RETAINED` diagnostics name when they hold the next deploy's
+  names, then run deploy again. For `DEPLOY_INDETERMINATE` with
+  `AWS-STACK-STATUS`, the rollback failed, was still running, or its events
+  do not carry the request's token (`AWS-STACK-EVENT` lists what was seen);
+  run the same command again and keep the journal.
 - Internal AWS destroy keeps proved `destroyed` or `absent` status when
   local cleanup fails. It still reports `ok: false`, exit 1 and
   `CLEANUP_UNVERIFIED`. Recover the exact local artifact or operation lock;
