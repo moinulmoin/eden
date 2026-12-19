@@ -9,7 +9,8 @@ import {
 import { awsIndeterminate } from "./eve-aws-mutation.js";
 import { awsTaskReceipt, isAwsDrained } from "./eve-aws-native.js";
 import {
-  awsDeletionInventory, awsRecordedDeletion, proveAwsDeleted, proveAwsRefusedFoundation, readAwsRolledBackRetained, reconcileAwsTarget,
+  awsDeletionInventory, awsKnownStackIds, awsRecordedDeletion, proveAwsDeleted, proveAwsRefusedFoundation, readAwsRolledBackRetained,
+  reconcileAwsTarget,
 } from "./eve-aws-reconcile.js";
 import { readAwsImages, untagAwsImage } from "./eve-aws-registry.js";
 import { readAwsStack } from "./eve-aws-stack.js";
@@ -58,7 +59,9 @@ export async function destroyAwsTransaction(
     const chain = awsBirthHistory(history);
     const deployed = chain.find(({ intent }) => intent.operation === "deploy")?.intent;
     // The storage every rolled-back first create retained, read now, whatever followed it: listed until a read shows it gone.
-    const reads = await readAwsRolledBackRetained(api.read, input, history.rolledBackCreates);
+    // The live or tombstoned stack's own members are known from the history and left to their own listing.
+    const reads = await readAwsRolledBackRetained(api.read, input, history.rolledBackCreates,
+      new Set([...awsKnownStackIds(history), ...(recovered.active === undefined ? [] : [recovered.active.native.stack.id])]));
     // Every first create after the latest generation that CloudFormation refused, or rolled back and Eden deleted under the
     // ownership proof, is proved too. A refused create whose retry under the same pinned instance rolled back is covered by
     // that retry for the log group name and the file system only; its other names are read as before.

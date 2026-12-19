@@ -26,7 +26,7 @@ const REMEDIATIONS = {
   EVE_AWS_DNS_PENDING: "Set the returned DNS-only CNAME and verify the hostname.",
   EVE_AWS_DRIFT: "Restore the recorded resource configuration or reconcile the listed native IDs before retrying.",
   EVE_AWS_FENCE_FAILED: "Keep the service down. Check the named fence failure, then run deploy to reconcile or destroy with the same AWS config and selectors.",
-  EVE_AWS_FOREIGN_OCCUPANT: "Inspect the named resource. Eden neither lists it as retained nor deletes it; remove or rename it only when it is not yours, then rerun the same command.",
+  EVE_AWS_FOREIGN_OCCUPANT: "Inspect the named resource and its owner before deploying again. Eden neither lists it as retained nor deletes it; it stays with whoever owns it.",
   EVE_AWS_FENCE_LOST: "Keep the service down. EDEN_AWS_FENCE_LOST means the wrapper lost proof after acquiring the lock. " +
     "Check the named ECS task and use the direct Postgres endpoint; a transaction pooler can move the holder to a different session. " +
     "A direct retry can report EDEN_AWS_FENCE_BUSY until the pooler closes the old lock-holding session. " +

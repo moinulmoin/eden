@@ -182,10 +182,10 @@ export function createAwsProvider(
       checks.push(check(AWS_CHECK.access, "passed", "The selected AWS scope is pinned."));
       try {
         await destroyAwsTransaction(remote(api), config, request, options, ({ status, retained, foreign }) => {
-          // The check claims what was read: the stack is absent; storage an earlier rollback retained is listed, not claimed gone.
+          // The check claims what was read: the stack is absent; retained storage is listed, not claimed gone.
           const kept = retained.filter(({ reason }) => RETAINED_STORAGE.has(reason)).length;
           checks.push(check(AWS_CHECK.ownership, "passed", kept === 0 ? "CloudFormation and native reads proved the exact target absent."
-            : `CloudFormation and native reads proved the exact target absent; ${kept} retained member(s) of earlier rolled-back creates are listed.`));
+            : `CloudFormation and native reads proved the exact target absent; ${kept} retained storage member(s) are listed.`));
           emit({
             command: "eden destroy", ok: true, target: "aws", environment: request.environment, name: request.name,
             status, retained, checks, warnings: [

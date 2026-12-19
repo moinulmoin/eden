@@ -952,9 +952,10 @@ deletion or absence was proved but local cleanup failed. It still returns
 `ok: false`, exit 1 and `CLEANUP_UNVERIFIED`. Check all three; do not repeat
 an AWS write to recover a local operation lock.
 
-While storage from a rolled-back first create remains, deploy's result and
-destroy's result carry it in `retained`, read again on each command until a
-read shows it gone. A resource that holds the target's log group name or
+While storage from a rolled-back first create remains, deploy's result
+(once promoted) and destroy's result carry it in `retained`, read again on
+each command until a read shows it gone; while the retained log group blocks
+deploy, destroy gives the fresh listing. A resource that holds the target's log group name or
 instance tag without proof it is the target's is named in an
 `EVE_AWS_FOREIGN_OCCUPANT` warning; it is never listed as retained and never
 deleted.

@@ -15,7 +15,7 @@ import {
   readAwsOwnedRepository,
 } from "./eve-aws-native.js";
 import { verifyAwsCertificate } from "./eve-aws-network.js";
-import { deleteAwsRolledBackCreate, readAwsRolledBackRetained, reconcileAwsTarget } from "./eve-aws-reconcile.js";
+import { awsKnownStackIds, deleteAwsRolledBackCreate, readAwsRolledBackRetained, reconcileAwsTarget } from "./eve-aws-reconcile.js";
 import { publishAwsImage, readAwsImages, type AwsMutation } from "./eve-aws-registry.js";
 import { proveAwsSecretAbsent, readAwsSecret } from "./eve-aws-secret.js";
 import { type AwsServingTransport, awsPublicDns, awsServingFailed, proveAwsServingEni, rejectAwsFenceExit } from "./eve-aws-serving.js";
@@ -412,7 +412,9 @@ export async function deployAwsTransaction(
         !await serving.healthy(proved.current.albDnsName, input.config.hostname)) throw awsServingFailed();
     await readAwsImages(api.read, verified.current.repository, known, removed);
     // Earlier rolled-back first creates keep their storage until a read shows it gone; the result lists what is still there.
-    const retainedReads = await readAwsRolledBackRetained(api.read, input, inspected.history.rolledBackCreates);
+    // The history predates this command's own generation, so the serving stack's id is added by hand.
+    const retainedReads = await readAwsRolledBackRetained(api.read, input, inspected.history.rolledBackCreates,
+      new Set([...awsKnownStackIds(inspected.history), verified.current.stack.id]));
     const deployment: AwsDeployment = {
       status: "deployed", origin: `https://${input.config.hostname}`, dns, stackId: verified.current.stack.id,
       taskDefinitionArn: serviceDefinition, taskArn: proved.task.arn, imageDigest: candidate.imageDigest,

@@ -114,6 +114,13 @@ export async function proveAwsRefusedFoundation(
   }
 }
 
+// The stack ids of every generation in the line (the live or tombstoned stack included): a founding intent carries no stack
+// id, its foundation receipt does.
+export function awsKnownStackIds(history: { readonly generations: readonly AwsGenerationEvidence[] }): ReadonlySet<string> {
+  return new Set(history.generations.map(({ intent, receipts }) =>
+    intent.stackId ?? receipts.find(({ phase }) => phase === "foundation")?.fields.stackId).filter((id): id is string => id !== undefined));
+}
+
 // The storage the rolled-back first creates retained, read now rather than recalled. A member is this target's only when
 // its physical id is the one the attempt's own stack inventory recorded, or when CloudFormation's stack-id tag and Eden's
 // identity tags on it name the attempt: a resource that merely holds the name or the instance tag is a foreign occupant,
@@ -123,7 +130,9 @@ export interface AwsRetainedReads {
   readonly foreign: readonly AwsNativeIdentity[];
 }
 
-export async function readAwsRolledBackRetained(read: AwsRead, input: AwsStackInput, attempts: readonly AwsRolledBackCreate[]): Promise<AwsRetainedReads> {
+export async function readAwsRolledBackRetained(
+  read: AwsRead, input: AwsStackInput, attempts: readonly AwsRolledBackCreate[], knownStackIds: ReadonlySet<string>,
+): Promise<AwsRetainedReads> {
   const { config, identity } = input;
   for (const { notLanded } of attempts) {
     const exact = await readAwsStack(read, config, identity, notLanded.fields.stackId!);
@@ -142,8 +151,11 @@ export async function readAwsRolledBackRetained(read: AwsRead, input: AwsStackIn
   const recorded = new Set(attempts.flatMap(({ retained }) => (retained ?? []).map(({ id }) => id)));
   const attemptsOf = (tags: Readonly<Record<string, string>>): AwsRolledBackCreate | undefined => attempts.find(({ intent, notLanded }) =>
     tags["aws:cloudformation:stack-id"] === notLanded.fields.stackId && sameTags(tags, awsIdentityTags(intent)));
+  // A resource that carries an attempt's instance tag without the proof is a foreign occupant, unless it is the live or
+  // tombstoned stack's own (its stack id is known from the history; that path lists it).
   const claims = (tags: Readonly<Record<string, string>>): boolean =>
-    attempts.some(({ intent }) => tags["dev.eden.instance"] === intent.instance && tags["dev.eden.manager"] === "eden");
+    attempts.some(({ intent }) => tags["dev.eden.instance"] === intent.instance) &&
+    !knownStackIds.has(tags["aws:cloudformation:stack-id"] ?? "");
   const seen = new Set<string>();
   for (const system of await pages(read, "DescribeFileSystems", {}, "FileSystems", "Marker", "NextMarker")) {
     const id = system.FileSystemId;
@@ -164,8 +176,9 @@ export async function readAwsRolledBackRetained(read: AwsRead, input: AwsStackIn
     const member = { logicalId: "LogGroup", kind: "AWS::Logs::LogGroup" as const, id: name };
     const reply = object((await read("CloudWatchLogs:ListTagsForResource", { resourceArn: group.logGroupArn ?? group.arn })).tags);
     if (reply === undefined || Object.values(reply).some((value) => typeof value !== "string")) ownership("AWS returned unreadable log group tags.");
-    if (attemptsOf(reply as Readonly<Record<string, string>>) !== undefined) add(retained, member);
-    else add(foreign, member);
+    const tags = reply as Readonly<Record<string, string>>;
+    if (attemptsOf(tags) !== undefined) add(retained, member);
+    else if (!knownStackIds.has(tags["aws:cloudformation:stack-id"] ?? "")) add(foreign, member);
   }
   const order = (a: AwsNativeIdentity, b: AwsNativeIdentity) => a.logicalId.localeCompare(b.logicalId) || a.id.localeCompare(b.id);
   return { retained: retained.sort(order), foreign: foreign.sort(order) };

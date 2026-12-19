@@ -164,10 +164,14 @@ test("an earlier rolled-back create's file system is listed by the later deploy,
   expect(second.result).toMatchObject({ retained: expect.arrayContaining([{ id: firstRetained.fileSystem, reason: storage }]),
     warnings: expect.arrayContaining([expect.objectContaining({ id: "EVE_AWS_DATA_RETAINED" })]) });
   expect(retainedIds(second.result, storage)).toEqual([firstRetained.fileSystem]);
+  // The live stack's own file system and log group under the same instance are not foreign occupants.
+  const foreignIds = (result: { warnings?: { id: string }[] }) => (result.warnings ?? []).filter(({ id }) => id === "EVE_AWS_FOREIGN_OCCUPANT").length;
+  expect(foreignIds(second.result), second.serialized).toBe(0);
   const destroyed = await txn.invoke("destroy");
   expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "destroyed", retained: expect.arrayContaining([
     { id: firstRetained.fileSystem, reason: storage }, { id: fileSystem, reason: storage }, { id: logGroup, reason: "The log group was retained." },
   ]) });
+  expect(foreignIds(destroyed.result)).toBe(0);
   expect(retainedIds(destroyed.result, storage)).toEqual([firstRetained.fileSystem, fileSystem].sort());
   const again = await txn.invoke("destroy");
   expect(again.result, again.serialized).toMatchObject({ ok: true, status: "absent" });
@@ -202,7 +206,7 @@ test("a same-name log group or a file system with a copied instance tag that are
       return { ...page, FileSystems: [...(page.FileSystems as AwsData[]), {
         OwnerId: account, FileSystemId: copied, NumberOfMountTargets: 0, LifeCycleState: "available",
         FileSystemArn: `arn:aws:elasticfilesystem:${region}:${account}:file-system/${copied}`,
-        Tags: [{ Key: "dev.eden.instance", Value: instance }, { Key: "dev.eden.manager", Value: "eden" }],
+        Tags: [{ Key: "dev.eden.instance", Value: instance }],
       }] };
     }
     return original();

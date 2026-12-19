@@ -722,8 +722,9 @@ observation deadline, Eden leaves that request pending for the next
 command to reconcile.
 
 Storage that a rolled-back first create retained stays listed until a read
-shows it gone: deploy's result, destroy and its rerun read every file
-system and log group again and list a member only when the attempt's own
+shows it gone: deploy's result once it is promoted, destroy and its rerun
+read every file system and log group again and list a member only when the
+attempt's own
 stack inventory recorded its physical id, or CloudFormation's stack-id tag
 and Eden's identity tags on it name the attempt. A resource that merely
 holds the name or carries the instance tag is reported as
