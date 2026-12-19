@@ -53,6 +53,10 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- Docker and Cloudflare output no longer prints a literal `$1` where a
+  redacted `Bearer` or `Token` value began. The character before the word
+  is kept: text that read `The security$1[redacted]` now reads
+  `The security [redacted]`.
 - Eden works with Eve `1.11.0` and later. Eve `1.11.0` stopped writing
   `compiled-agent-manifest.json`, which Eden read for the Workflow World, the
   schedules and the AI Gateway routing. Released Eden took every World as

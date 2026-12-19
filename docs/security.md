@@ -698,6 +698,15 @@ when a Query-protocol reply has no request-ID header. Native reads must
 still prove the new birth absent or the previous stack unchanged before
 Eden closes that request. Timeouts and incomplete errors stay unknown.
 
+Before each guarded request Eden proves the selected identity with
+`sts:GetCallerIdentity` over one STS client per credentials object. A
+failed check reports only a fixed category, an error code from a fixed
+list and the HTTP status: `AWS-CREDENTIALS-REJECTED`, `AWS-STS-UNREACHABLE`,
+`AWS-STS-REFUSED` or `AWS-CREDENTIALS-UNAVAILABLE`. The service's or the
+credential provider's message text never reaches the output. A credential
+refusal is never retried; a transport failure, a throttle or a 5xx is
+retried twice within one 20 second deadline.
+
 The default deployer uses scoped grants, but it needs an identity that can
 create the two ECS roles and author their inline policies. Treat that identity
 as an administrator of the AWS account. The role names do not limit the
