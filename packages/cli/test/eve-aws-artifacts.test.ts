@@ -680,6 +680,10 @@ const cloudFormationHandlers: Readonly<Record<string, string>> = {
   "AWS::SecretsManager::Secret": "secretsmanager:CreateSecret secretsmanager:DeleteSecret secretsmanager:DescribeSecret secretsmanager:GetSecretValue secretsmanager:TagResource secretsmanager:UntagResource",
 };
 
+// Reads CloudFormation itself made with the deployer's credentials before creating the stack, in the CloudTrail of the live
+// run on 2026-12-19; no registry schema lists them.
+const cloudFormationChecks = ["iam:GetAccountSummary", "servicequotas:GetServiceQuota", "ec2:DescribeNetworkAcls"];
+
 test("the documented operator policy allows every AWS request Eden and CloudFormation send for it, and nothing else", async () => {
   const { files, text, documents, statements } = await readOperatorPolicy();
   expect(files.length).toBeGreaterThan(0);
@@ -705,11 +709,12 @@ test("the documented operator policy allows every AWS request Eden and CloudForm
   expect([...types].sort(), "every template resource type has its handler permissions").toEqual(Object.keys(cloudFormationHandlers).sort());
   const handled = new Set(Object.values(cloudFormationHandlers).flatMap((actions) => actions.split(" ")));
   for (const action of handled) expect(policyAllows(statements, action), `${action} is sent by CloudFormation`).toBe(true);
+  for (const action of cloudFormationChecks) expect(policyAllows(statements, action, "*"), `${action} is CloudFormation's own check`).toBe(true);
 
   const dependents = new Set(Object.entries(requestDependents).filter(([action]) => sent.has(action) || handled.has(action))
     .flatMap(([, actions]) => actions.split(" ")));
   for (const action of dependents) expect(policyAllows(statements, action), `${action} is authorized with a request`).toBe(true);
-  const needed = new Set([...sent, ...handled, ...dependents]);
+  const needed = new Set([...sent, ...handled, ...dependents, ...cloudFormationChecks]);
   for (const action of statements.flatMap((statement) => statement.Action)) expect(needed.has(action), `${action} is needed`).toBe(true);
 
   const owned = { "dev.eden.manager": "eden", "dev.eden.provider": "aws" };

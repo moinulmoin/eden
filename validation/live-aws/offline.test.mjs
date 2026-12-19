@@ -899,7 +899,12 @@ test("the readers dry pass exercises every absence reader under the identity tha
   const deploy = { region: scope.region, call: (service, operation, input) => sim.aws("AROADEPLOY").call(service, operation, input) };
   assert.equal((await proveReaders(fixture, deploy, scope)).length, 23);
   // The IAM reads reached the account through the deploy identity only: the fixture wrapper refuses them before recording.
-  assert.deepEqual(sim.calls.filter(({ service }) => service === "iam").map(({ operation }) => operation), ["getRole", "getRolePolicy"]);
+  const iam = sim.calls.filter(({ service }) => service === "iam");
+  assert.deepEqual(iam.map(({ operation, principal }) => [operation, principal]), [["getRole", "AROADEPLOY"], ["getRolePolicy", "AROADEPLOY"]]);
+  // They name a role inside the deploy policy's role names, so the policy answers them as missing, not denied.
+  for (const { input } of iam) assert.match(input.RoleName, /^eden-.*-task$/u);
+  // The registry login is the fixture identity's, as the image pull's is; the deploy policy has no such grant.
+  assert.deepEqual(sim.calls.filter(({ operation }) => operation === "getAuthorizationToken").map(({ principal }) => principal), ["AROAFIXTURE"]);
   const deployDenied = { region: scope.region, call: (service, operation, input) =>
     operation === "getCallerIdentity" ? sim.aws("AROADEPLOY").call(service, operation, input) : Promise.reject(denied()) };
   await assert.rejects(proveReaders(fixture, deployDenied, scope),
@@ -1583,6 +1588,7 @@ for (const scenario of [
     const pullExpected = ["image", "removal", "failed admission", "unproved absence", "pull failure", "listing failure",
       "shared reference", "survivor"].includes(scenario);
     assert.deepEqual(pulled, pullExpected ? [reference] : []);
+    assert(sim.calls.filter(({ operation }) => operation === "getAuthorizationToken").every(({ principal }) => principal === "AROAFIXTURE"));
     // Removing the pull's only reference deletes the image with it, as on the engine; the id itself is never removed directly
     // here, and a reference the engine already held is never removed.
     assert.deepEqual(removed, ["image", "failed admission", "unproved absence", "survivor", "pull failure"].includes(scenario)
