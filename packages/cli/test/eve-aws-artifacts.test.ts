@@ -641,16 +641,22 @@ const policyAllows = (statements: readonly AwsIamStatement[], action: string, re
   statement.Action.includes(action) && (resource === undefined || [statement.Resource].flat().some((pattern) => arnPattern(pattern).test(resource))));
 
 // What AWS authorizes besides the named action when Eden sends these requests (Service Authorization Reference operation tables,
-// EFS mount target docs), and the log-group tag aliases the contract keeps until a live trace shows whether they are used.
+// EFS API reference), and the log-group tag aliases the contract keeps until a live trace shows whether they are used.
 const requestDependents: Readonly<Record<string, string>> = {
   "cloudformation:CreateStack": "cloudformation:TagResource",
+  "cloudformation:DescribeStacks": "cloudformation:ListStacks",
   "cloudformation:UpdateStack": "cloudformation:SetStackPolicy",
   "ecs:RunTask": "iam:PassRole ecs:TagResource",
   "logs:CreateLogGroup": "logs:TagLogGroup",
   "logs:ListTagsForResource": "logs:ListTagsLogGroup",
   "elasticfilesystem:CreateMountTarget": "ec2:CreateNetworkInterface",
   "elasticfilesystem:DeleteMountTarget": "ec2:DeleteNetworkInterface",
+  "elasticfilesystem:DescribeMountTargetSecurityGroups": "ec2:DescribeNetworkInterfaceAttribute",
+  "elasticfilesystem:ModifyMountTargetSecurityGroups": "ec2:ModifyNetworkInterfaceAttribute",
 };
+
+// Reads Eden sends without a resource ID; AWS evaluates them on "*", so an ARN grant does not cover them.
+const unfilteredReads = ["elasticfilesystem:DescribeFileSystems", "secretsmanager:ListSecrets", "logs:DescribeLogGroups"];
 
 // The permissions each resource type's CloudFormation registry schema lists for its create, read, update and delete handlers,
 // without those that only properties Eden's template never sets need (KMS keys, Cognito, log deliveries, replication, backup and
@@ -685,6 +691,7 @@ test("the documented operator policy allows every AWS request Eden and CloudForm
   }
   const sent = new Set(AWS_REQUEST_ACTIONS);
   for (const action of sent) expect(policyAllows(statements, action), `${action} is sent by Eden`).toBe(true);
+  for (const action of unfilteredReads) expect(policyAllows(statements, action, "*"), `${action} without a resource ID`).toBe(true);
   for (const statement of renderAwsDeployerPolicies(input).flatMap((document) => document.Statement)) {
     for (const action of statement.Action.filter((name) => sent.has(name))) {
       for (const resource of [statement.Resource].flat()) {

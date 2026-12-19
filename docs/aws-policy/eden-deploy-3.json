@@ -5,7 +5,8 @@
       "Sid": "CfnMountTargetInterfaces",
       "Effect": "Allow",
       "Action": [
-        "ec2:CreateNetworkInterface"
+        "ec2:CreateNetworkInterface",
+        "ec2:ModifyNetworkInterfaceAttribute"
       ],
       "Resource": [
         "arn:aws:ec2:AWS_REGION:AWS_ACCOUNT_ID:network-interface/*",
@@ -23,7 +24,8 @@
       "Sid": "CfnMountTargetGroup",
       "Effect": "Allow",
       "Action": [
-        "ec2:CreateNetworkInterface"
+        "ec2:CreateNetworkInterface",
+        "ec2:ModifyNetworkInterfaceAttribute"
       ],
       "Resource": "arn:aws:ec2:AWS_REGION:AWS_ACCOUNT_ID:security-group/*",
       "Condition": {
@@ -230,6 +232,21 @@
           "aws:CalledVia": [
             "cloudformation.amazonaws.com"
           ]
+        }
+      }
+    },
+    {
+      "Sid": "RegionLists",
+      "Effect": "Allow",
+      "Action": [
+        "cloudformation:ListStacks",
+        "ec2:DescribeNetworkInterfaceAttribute",
+        "elasticfilesystem:DescribeFileSystems"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "AWS_REGION"
         }
       }
     }
