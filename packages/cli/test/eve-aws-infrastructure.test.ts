@@ -76,6 +76,8 @@ test("a task interface Fargate is reclaiming does not hold the drain but still h
   task().RequesterManaged = true;
   task().Description = "not an ECS attachment";
   await expect(live.verify()).rejects.toMatchObject({ code: "EVE_AWS_DRIFT", message: expect.stringContaining("task network interface identity") });
+  task().Description = `${arn("ecs", "attachment/").replace(config.account, "999999999999")}00000000-0000-4000-8000-000000001234`;
+  await expect(live.verify()).rejects.toMatchObject({ code: "EVE_AWS_DRIFT", message: expect.stringContaining("task network interface identity") });
   task().Description = `${arn("ecs", "attachment/")}00000000-0000-4000-8000-000000001234`;
   task().Attachment = { InstanceOwnerId: "783565325549", Status: "attached" };
   task().Status = "in-use";

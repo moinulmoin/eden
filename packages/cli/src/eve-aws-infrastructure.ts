@@ -684,7 +684,7 @@ async function verifyEnis(
       if (!config.subnets.some((expected) => expected === subnet)) drift("task network interface subnet");
       equal(eniGroups, [groups.task, ...(config.dbSecurityGroup === undefined ? [] : [config.dbSecurityGroup])].sort(), "task network interface security groups");
       if (eni.Status !== "in-use" && eni.Status !== "available") inconsistent("task network interface status");
-      const suffix = typeof eni.Description === "string" ? eni.Description.slice(attachmentPrefix.length) : "";
+      const suffix = taskInterface(eni) ? (eni.Description as string).slice(attachmentPrefix.length) : "";
       if (eni.RequesterManaged !== true || eni.InterfaceType !== "interface" || !AWS_UUID.test(suffix)) drift("task network interface identity");
       // Fargate keeps a stopped task's interface in the task group for minutes: detached and available first, then in use again
       // with no attachment and no owner, then gone. Only an attachment (attaching, attached, detaching) or an owner can serve a
