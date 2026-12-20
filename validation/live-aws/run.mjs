@@ -114,7 +114,7 @@ async function localCli(scratch, needles) {
 
 // Keeps the provider records where Eden wrote them. The project id hashes the project path, and destroy needs the run's
 // harness tags, so a copy elsewhere could not replay destroy. recovery.json holds the exact destroy arguments and options
-// `--recover` replays. The rest of scratch goes, secret files first. Nothing in the project is ever deleted here: the
+// `--recover` replays. The rest of scratch goes (the harness's own secret files already left in teardown). Nothing in the project is ever deleted here: the
 // journal is kept before any check, so a canary found later (`checkRecovery`) is reported, never a reason to drop it.
 async function keepRecovery(scratch, project, config, args, options, needles) {
   const records = join(project, awsRecords);
@@ -122,9 +122,11 @@ async function keepRecovery(scratch, project, config, args, options, needles) {
   assert((await lstat(records)).isDirectory() && await realpath(records) === join(await realpath(project), awsRecords));
   assert(resolve(project, "..") === scratch && resolve(config, "..") === scratch);
   const kept = new Set([basename(project), basename(config)]);
+  const left = [];
   for (const entry of await readdir(scratch)) {
-    if (!kept.has(entry)) await rm(join(scratch, entry), { recursive: true, force: true });
+    if (!kept.has(entry)) await rm(join(scratch, entry), { recursive: true, force: true }).catch(() => left.push(entry));
   }
+  assert(left.length === 0, `scratch entries could not be removed: ${left.join(", ")}`);
   const recovery = { project, args, options };
   const text = JSON.stringify(recovery, null, 2) + "\n";
   assertNoSecrets(text, needles, "AWS recovery arguments");
@@ -135,8 +137,10 @@ async function keepRecovery(scratch, project, config, args, options, needles) {
 // Scans what recovery kept: the journal under .eden and the config first, on their own, then the disposable build material
 // (the build trees inside .eden and the project sources). Each is its own cleanup, and neither deletes anything.
 async function checkRecovery({ directory, project }, needles, cleanup) {
-  const eden = await recoveryFiles(join(project, ".eden"));
+  // The walk itself can fail on an unreadable entry; it stays inside the cleanup so the run still reports what it kept.
+  let eden = [];
   await cleanup("provider-receipts", async () => {
+    eden = await recoveryFiles(join(project, ".eden"));
     await scanFiles(eden.filter(({ disposable }) => !disposable), needles);
     assertNoSecrets(await readFile(join(directory, "aws.json"), "utf8"), needles, "AWS recovery config");
   });
@@ -675,6 +679,10 @@ export async function runHarness(scope, {
         return false;
       }
     }
+    // The harness's own secret files go first, whatever happens later: they are never part of what recovery keeps.
+    if (runtime !== undefined) await cleanup("harness-secrets", async () => {
+      for (const file of [runtime.env, runtime.withoutDb]) await rm(file, { force: true });
+    });
     if (providerTouched && !providerAmbiguous && !destroyStarted) await cleanup("provider-destroy", async () => {
       await destroy();
       if (contexts.length) {

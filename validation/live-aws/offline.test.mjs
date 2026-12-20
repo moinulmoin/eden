@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
@@ -1172,6 +1172,100 @@ test("a canary in disposable build scratch never costs the replay journal: the r
   const replay = JSON.parse((await recoverDestroy(recovery.directory, entry)).stdout);
   assert.deepEqual(replay, { argv: recovery.args, options: deployCall.options, cwd: await realpath(deployCall.project) });
   assert.equal(replay.argv[0], "destroy");
+});
+
+test("an unreadable entry under the kept .eden records a cleanup failure and still reports the summary", async (t) => {
+  if (process.getuid?.() === 0) return;
+  let repository = () => skip;
+  const sim = simulation({ intercept: (call) => repository(call) });
+  let deployCall;
+  const result = await runHarness(scope, {
+    aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), setupCli: () => ({ env: {} }),
+    async launch(call) {
+      const name = call.args[call.args.indexOf("--name") + 1];
+      const preflight = call.command === "preflight";
+      const scopeCheck = call.args[call.args.indexOf("--aws-config") + 1].endsWith("wrong-account.json");
+      if (!preflight) {
+        const { runId, expiresAt } = call.options.harnessTags;
+        repository = edenRepository(harnessTags(runId, expiresAt));
+        addEdenStack(sim, harnessTags(runId, expiresAt), "eden-preview-" + runId.slice(0, 8));
+        const records = join(call.project, ".eden", "eve-deploy", "providers", "aws");
+        await mkdir(join(records, "generations", "g1"), { recursive: true });
+        await writeFile(join(records, "intent.json"), JSON.stringify({ name }));
+        const unreadable = join(records, "generations", "unreadable");
+        await mkdir(unreadable);
+        await chmod(unreadable, 0);
+        deployCall = call;
+      }
+      return {
+        exit: 1, stderr: "", stdout: JSON.stringify({
+          command: "eden " + call.command, ok: false, target: "aws", environment: "preview", name,
+          checks: preflight ? [{ id: scopeCheck ? "AWS-ACCESS" : "AWS-NETWORK", status: "failed" }] : [],
+          warnings: [], candidate: null, error: {
+            code: preflight ? (scopeCheck ? "EVE_AWS_SCOPE_MISMATCH" : "EVE_AWS_POSTGRES_UNAVAILABLE") : "DEPLOY_INDETERMINATE",
+            remediation: "Check the fixture setup.",
+          },
+        }),
+      };
+    },
+  });
+  const unreadable = join(deployCall.project, ".eden", "eve-deploy", "providers", "aws", "generations", "unreadable");
+  await chmod(unreadable, 0o700).catch(() => {});
+  for (const path of [result.cleanup.recovery?.directory, ...(result.evidence ?? []).map(({ path }) => path)]) {
+    if (path) t.after(() => rm(path, { recursive: true, force: true }));
+  }
+  assert.equal(result.ok, false);
+  assert.equal(result.cleanup.ok, false);
+  assert(result.cleanup.failures.includes("provider-receipts"), JSON.stringify(result.cleanup.failures));
+  assert.equal(result.cleanup.recovery?.project, deployCall.project);
+  assert(JSON.parse(await readFile(join(deployCall.project, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")));
+});
+
+test("the harness's own secret files go first even when scratch preservation fails", async (t) => {
+  if (process.getuid?.() === 0) return;
+  let repository = () => skip;
+  const sim = simulation({ intercept: (call) => repository(call) });
+  let deployCall;
+  const result = await runHarness(scope, {
+    aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), setupCli: () => ({ env: {} }),
+    async launch(call) {
+      const name = call.args[call.args.indexOf("--name") + 1];
+      const preflight = call.command === "preflight";
+      const scopeCheck = call.args[call.args.indexOf("--aws-config") + 1].endsWith("wrong-account.json");
+      if (!preflight) {
+        const { runId, expiresAt } = call.options.harnessTags;
+        repository = edenRepository(harnessTags(runId, expiresAt));
+        addEdenStack(sim, harnessTags(runId, expiresAt), "eden-preview-" + runId.slice(0, 8));
+        const records = join(call.project, ".eden", "eve-deploy", "providers", "aws");
+        await mkdir(records, { recursive: true });
+        await writeFile(join(records, "intent.json"), JSON.stringify({ name }));
+        // An entry the removal loop cannot delete: keepRecovery fails after the loop starts.
+        const stubborn = join(call.project, "..", "stubborn");
+        await mkdir(stubborn);
+        await writeFile(join(stubborn, "inner"), "x");
+        await chmod(stubborn, 0o555);
+        deployCall = call;
+      }
+      return {
+        exit: 1, stderr: "", stdout: JSON.stringify({
+          command: "eden " + call.command, ok: false, target: "aws", environment: "preview", name,
+          checks: preflight ? [{ id: scopeCheck ? "AWS-ACCESS" : "AWS-NETWORK", status: "failed" }] : [],
+          warnings: [], candidate: null, error: {
+            code: preflight ? (scopeCheck ? "EVE_AWS_SCOPE_MISMATCH" : "EVE_AWS_POSTGRES_UNAVAILABLE") : "DEPLOY_INDETERMINATE",
+            remediation: "Check the fixture setup.",
+          },
+        }),
+      };
+    },
+  });
+  const stubborn = join(deployCall.project, "..", "stubborn");
+  await chmod(stubborn, 0o755).catch(() => {});
+  const scratch = join(deployCall.project, "..");
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  for (const file of ["runtime.env", "without-db.env"]) {
+    await assert.rejects(stat(join(scratch, file)), { code: "ENOENT" }, file);
+  }
+  assert(JSON.parse(await readFile(join(deployCall.project, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")));
 });
 
 test("a refused Eden-stack cleanup after an indeterminate provider result keeps the fixture stack and lists both", async (t) => {

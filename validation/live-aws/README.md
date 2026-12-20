@@ -179,7 +179,7 @@ unproved, the runner keeps the run's scratch directory and reports it as
 `cleanup.recovery.directory`. The provider records stay in the project they
 were written in (`cleanup.recovery.project`), because Eden's project id is a
 hash of that path, and a copy elsewhere is a different target. The runner
-removes everything else in scratch, secret files first, and keeps only
+removes everything else in scratch (the harness's own secret files go first, in teardown) and keeps only
 `project`, the nonsecret `aws.json` and `recovery.json`. It keeps the
 journal before it checks anything, and never deletes it while Eden has not
 proved the target gone. It then checks the journal under `project/.eden`
