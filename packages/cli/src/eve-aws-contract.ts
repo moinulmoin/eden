@@ -48,6 +48,8 @@ const REMEDIATIONS = {
   EVE_AWS_IMAGE_TOO_LARGE: "Reduce the image's uncached layer data, for example by removing large files from the project or its dependencies, then rerun eden deploy --target aws with the same AWS config and selectors.",
   EVE_AWS_NETWORK_INVALID: "Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight.",
   EVE_AWS_OWNERSHIP_UNPROVEN: "Keep the AWS journal. Use the exact-resource checks in docs/troubleshooting.md to reconcile before retrying.",
+  EVE_AWS_RECEIPT_CORRUPT: "Preserve the corrupt AWS journal file: rename it with a leading dot inside its receipts directory, or copy it outside the project and delete the original. Then rerun eden deploy --target aws or eden destroy --target aws with the same AWS config and selectors: the newest mutation is re-proved from AWS reads and its receipt is rewritten. Read docs/troubleshooting.md before removing anything else.",
+  EVE_AWS_RETAINED_INCOMPLETE: "Restore read access to the abandoned attempt's account, region and services, then rerun the same command: the retained storage it could not read is listed from fresh reads instead of the journal.",
   EVE_AWS_PUBLIC_ACCESS_BLOCKED: "Eden never changes VPC Block Public Access or its exclusions. The account owner decides: turn the region's block off, " +
     "or add an allow-bidirectional exclusion for the configured VPC or both subnets, or choose subnets that already have one. " +
     "Wait for any pending update to finish, then rerun eden preflight --target aws with the same AWS config and selectors.",
@@ -79,7 +81,10 @@ export function awsWithCleanupFailure(error: EveCliError | undefined, cleanup: E
   });
 }
 
-export function awsWarning(id: "EVE_AWS_DNS_PENDING" | "EVE_AWS_DATA_RETAINED" | "EVE_AWS_FOREIGN_OCCUPANT", message: string): EvePreflightWarning {
+export function awsWarning(
+  id: "EVE_AWS_DNS_PENDING" | "EVE_AWS_DATA_RETAINED" | "EVE_AWS_FOREIGN_OCCUPANT" | "EVE_AWS_RETAINED_INCOMPLETE",
+  message: string,
+): EvePreflightWarning {
   return { id, message, remediation: REMEDIATIONS[id] };
 }
 

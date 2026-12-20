@@ -970,7 +970,13 @@ an AWS write to recover a local operation lock.
 While storage from a rolled-back first create remains, deploy's result
 (once promoted) and destroy's result carry it in `retained`, read again on
 each command until a read shows it gone; while the retained log group blocks
-deploy, destroy gives the fresh listing. A resource that holds the target's log group name or
+deploy, destroy gives the fresh listing. A member the reads cannot verify —
+the read failed, or the attempt ran under another account, region or
+CloudFormation role — is listed from the journal with an unverified reason
+under the `EVE_AWS_RETAINED_INCOMPLETE` warning, never as absent, and it
+does not block the command. A repeat destroy after a listed file system or
+log group was removed drops the member a fresh read proves absent and lists
+the storage that still exists. A resource that holds the target's log group name or
 instance tag without proof it is the target's is named in an
 `EVE_AWS_FOREIGN_OCCUPANT` warning; it is never listed as retained and never
 deleted.

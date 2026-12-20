@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { dirname, join, relative } from "node:path";
-import { lstat, mkdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, open, readFile, readlink, realpath, rename, rm, symlink } from "node:fs/promises";
 
 import { EveCliError } from "./eve.js";
 
@@ -150,12 +150,35 @@ async function promoteEveTargetPointer(
   return currentPath;
 }
 
-async function writeExclusiveEvidence(path: string, contents: string): Promise<void> {
-  await writeFile(path, contents, {
-    encoding: "utf8",
-    mode: 0o600,
-    flag: "wx",
-  });
+// An evidence file is never written in place: the content is staged beside the scanned names, synced, published by one
+// exclusive hard link, and the directory is synced, before the caller's mutation is sent. A write that dies anywhere
+// leaves either nothing at the final path or the complete file, plus at most one dotfile the readers skip.
+export async function writeExclusiveEvidence(path: string, contents: string): Promise<void> {
+  const staged = join(dirname(path), `.eden-write-${randomUUID()}.tmp`);
+  try {
+    const handle = await open(staged, "wx", 0o600);
+    try {
+      await handle.writeFile(contents, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close().catch(() => undefined);
+    }
+    await link(staged, path);
+  } finally {
+    await rm(staged, { force: true }).catch(() => undefined);
+  }
+  // The link already names the file; the directory sync persists the name itself across a crash. A filesystem or
+  // platform without it (an error opening a directory or syncing it) does not undo the publish.
+  try {
+    const directory = await open(dirname(path), "r");
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close().catch(() => undefined);
+    }
+  } catch {
+    // best effort: the exclusive link is the publish
+  }
 }
 
 /**

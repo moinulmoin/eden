@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { link, mkdir, lstat, readdir, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, lstat, readdir, readlink, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 
 import { AWS_ERROR_CODE, type AwsWriteResponse, isAwsFailureShown, isAwsStackRefusal } from "./eve-aws-api.js";
@@ -12,7 +12,7 @@ import { validateAwsSecretKeys } from "./eve-aws-template.js";
 import { EveCliError } from "./eve.js";
 import {
   acquireEveTargetLock, eveGenerationStateWriter, eveTargetFoldersLocal, eveTargetStateWriter, readEvidenceFile,
-  readEveTargetPointer, releaseEveTargetLock, type EveTargetLock, type EveTargetStateLayout,
+  readEveTargetPointer, releaseEveTargetLock, writeExclusiveEvidence, type EveTargetLock, type EveTargetStateLayout,
 } from "./eve-target-state.js";
 
 interface AwsStateLayout extends EveTargetStateLayout {
@@ -274,23 +274,17 @@ export async function pinAwsBirth(
   if (active) unproven("The existing AWS birth lost its pinned instance.");
   const reserved = birthRecord(layout, priorDestroy, randomUUID());
   requireInstance(reserved.identity);
-  const staged = join(layout.targetRoot, `.birth-${randomUUID()}.tmp`);
   await mkdir(layout.targetRoot, { recursive: true, mode: 0o700 })
     .catch(() => unproven("The AWS birth record directory could not be created."));
   await verifyAwsLayout(layout);
-  let stagedWritten = false;
   try {
-    await writeFile(staged, json(reserved), { mode: 0o600, flag: "wx" });
-    stagedWritten = true;
-    await link(staged, path);
+    await writeExclusiveEvidence(path, json(reserved));
     return reserved.identity;
   } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") unproven("The AWS birth record could not be pinned exclusively.");
     const winner = (await readAwsBirth(layout, priorDestroy)).record?.identity;
     if (winner === undefined) unproven("The concurrent AWS birth did not leave a pinned instance.");
     return requireInstance(winner);
-  } finally {
-    if (stagedWritten) await rm(staged, { force: true }).catch(() => undefined);
   }
 }
 
@@ -518,6 +512,13 @@ function followsAwsReceipt(intent: AwsIntent, previous: AwsPhaseReceipt | undefi
   }
 }
 
+// One receipt file is corrupt when it cannot be parsed, does not match its canonical content, or disagrees with its own
+// name: the newest mutation's corrupt file can be quarantined and re-proved from AWS reads, so it gets its own code.
+// Chain shape between files stays the ownership proof's, which quarantining cannot fix.
+function corruptReceipt(path: string): never {
+  throw awsFailure("EVE_AWS_RECEIPT_CORRUPT", `The AWS mutation journal receipt ${path} is truncated, corrupt, or does not match its canonical content.`);
+}
+
 async function readAwsReceipts(root: string, intent: AwsIntent) {
   const directory = join(root, "receipts");
   await verifyDirectory(directory, true);
@@ -528,24 +529,42 @@ async function readAwsReceipts(root: string, intent: AwsIntent) {
   const results: AwsPhaseReceipt[] = [];
   const tokens = new Set<string>();
   for (const item of files.sort((a, b) => a.name.localeCompare(b.name))) {
+    // A dotfile is the residue of an interrupted atomic write, or a receipt the operator quarantined: never evidence.
+    if (item.name.startsWith(".")) continue;
     const match = /^(\d{4})-([a-z]+)-(request|response|result)\.json$/u.exec(item.name);
     if (!match || !item.isFile()) unproven("The AWS mutation journal contains an unexpected evidence path.");
-    const text = await readEvidenceFile(join(directory, item.name));
+    const path = join(directory, item.name);
+    const text = await readEvidenceFile(path);
+    if (text === undefined) unproven("An AWS mutation journal receipt cannot be read safely.");
     if (match[3] === "response") {
       if (request === undefined || response !== undefined || request.sequence !== Number(match[1]) || request.phase !== match[2]) {
         unproven("An AWS response has no matching contained mutation request.");
       }
-      const stored = (JSON.parse(text ?? "null") as { response: AwsWriteResponse }).response;
-      if (text !== json(responseEvidence(intent, request, stored))) unproven("The AWS response does not match its recorded request.");
+      let canonical: string | undefined;
+      let stored: AwsWriteResponse | undefined;
+      try {
+        stored = (JSON.parse(text) as { response: AwsWriteResponse }).response;
+        canonical = json(responseEvidence(intent, request, stored));
+      } catch {
+        canonical = undefined;
+      }
+      if (canonical === undefined || text !== canonical) corruptReceipt(path);
       response = stored;
       continue;
     }
-    const receipt = JSON.parse(text ?? "null") as AwsPhaseReceipt;
-    const normalized = receiptEvidence(intent, receipt);
-    if (text !== json(normalized) || normalized.sequence !== Number(match[1]) || normalized.phase !== match[2] ||
-        normalized.sequence !== results.length + 1) unproven("The AWS mutation journal has invalid or unordered evidence.");
+    let receipt: AwsPhaseReceipt | undefined;
+    let normalized: ReturnType<typeof receiptEvidence> | undefined;
+    try {
+      receipt = JSON.parse(text) as AwsPhaseReceipt;
+      normalized = receiptEvidence(intent, receipt);
+    } catch {
+      normalized = undefined;
+    }
+    if (normalized === undefined || text !== json(normalized) ||
+        normalized.sequence !== Number(match[1]) || normalized.phase !== match[2]) corruptReceipt(path);
+    if (normalized.sequence !== results.length + 1) unproven("The AWS mutation journal has unordered evidence.");
     if (match[3] === "request") {
-      if (request !== undefined || tokens.has(normalized.requestToken) || !followsAwsReceipt(intent, results.at(-1), receipt)) {
+      if (request !== undefined || tokens.has(normalized.requestToken) || !followsAwsReceipt(intent, results.at(-1), receipt!)) {
         unproven("The AWS mutation journal repeats a request or changes the allowed phase order.");
       }
       tokens.add(normalized.requestToken);
@@ -556,7 +575,7 @@ async function readAwsReceipts(root: string, intent: AwsIntent) {
           Object.entries(request.fields).some(([key, value]) => JSON.stringify(normalized.fields[key]) !== JSON.stringify(value))) {
         unproven("An AWS mutation result does not prove its exact recorded request.");
       }
-      results.push(receipt);
+      results.push(receipt!);
       request = undefined;
       response = undefined;
     }
@@ -661,9 +680,18 @@ export async function readAwsHistory(layout: AwsStateLayout): Promise<{
       const { pending, receipts, response } = evidence;
       if (notLandedText !== undefined && notLandedText !== json(notLandedEvidence(intent, evidence))) throw new Error();
       const last = evidence.receipts.at(-1);
-      if ((promotion !== undefined && (evidence.pending !== undefined || last?.phase !== "activate" ||
-              last.fields.stackId !== promotion.deployment.stackId || last.fields.templateDigest !== promotion.templateDigest)) ||
-          (tombstone !== undefined && (evidence.pending !== undefined || last?.phase !== "delete" || last.fields.stackId !== intent.stackId))) throw new Error();
+      // A pending newest request beside the terminal record is what quarantining the newest mutation's corrupt result
+      // receipt leaves: reconciliation re-proves the mutation from AWS reads and rewrites the result, after which the
+      // strict shape holds again. Every other pending shape means the terminal record does not match the journal.
+      const pendingIsNewest = (phase: "activate" | "delete", templateDigest: string) =>
+        evidence.pending === undefined || (evidence.pending.phase === phase && evidence.pending.fields.stackId !== undefined &&
+          (phase === "delete" || evidence.pending.fields.templateDigest === templateDigest));
+      if ((promotion !== undefined && (!pendingIsNewest("activate", promotion.templateDigest) ||
+              (evidence.pending === undefined &&
+                (last?.phase !== "activate" || last.fields.stackId !== promotion.deployment.stackId ||
+                  last.fields.templateDigest !== promotion.templateDigest)))) ||
+          (tombstone !== undefined && (!pendingIsNewest("delete", "") ||
+              (evidence.pending === undefined && (last?.phase !== "delete" || last.fields.stackId !== intent.stackId))))) throw new Error();
       if (abortText !== undefined) {
         if (promotion !== undefined || tombstone !== undefined || notLandedText !== undefined || rolledBackText !== undefined ||
             abortText !== json(abortEvidence(intent, evidence))) throw new Error();
@@ -689,7 +717,8 @@ export async function readAwsHistory(layout: AwsStateLayout): Promise<{
       }
       generations.push({ intent, receipts, ...(pending === undefined ? {} : { pending, ...(response === undefined ? {} : { response }) }),
         ...(promotion === undefined ? {} : { promotion }), ...(tombstone === undefined ? {} : { tombstone }) });
-    } catch {
+    } catch (error: unknown) {
+      if (error instanceof EveCliError) throw error;
       unproven("An AWS history generation does not match its contained intent and evidence.");
     }
   }

@@ -200,9 +200,15 @@ function requireIdentity(condition: boolean): asserts condition {
   if (!condition) ownership("The AWS tombstone has an unexpected native identity or parent.");
 }
 
+// The strict proof fails any retained member it cannot confirm exactly. In survey mode — the repeat destroy of a settled
+// tombstone — a retained file system or log group that is proved absent (an empty exact read, or the service's not-found
+// answer) is dropped instead: the user is told to remove them, so the repeat read proves they are gone rather than failing
+// on them. A member that still exists with its exact birth is returned as a survivor; a replaced or unreadable one still
+// fails, because neither its absence nor its identity is proved. Deleted-member absence is strict in both modes.
 export async function proveAwsNativeAbsence(
   config: AwsConfig, selector: Selector, read: AwsRead, tombstone: AwsTombstone, secretAbsent: SecretAbsent, checking?: AwsEvidenceCheck,
-): Promise<void> {
+  survey = false,
+): Promise<readonly AwsNativeIdentity[]> {
   const scope = target(config, selector);
   const { names } = scope;
   const describe = readable(read);
@@ -238,19 +244,29 @@ export async function proveAwsNativeAbsence(
     return cluster ??= ecsAbsent(describe, scope, "cluster");
   };
 
+  const survivors: AwsNativeIdentity[] = [];
   for (const entry of tombstone.retained) {
     const { id, logicalId, parentId } = entry;
     switch (entry.kind) {
       case "AWS::EFS::FileSystem": {
         checking?.("DescribeFileSystems (retained birth)", id);
         requireIdentity(entry === fileSystem && logicalId === "FileSystem" && FILE_SYSTEM.test(id));
-        const fileSystems = await pages(describe, "DescribeFileSystems", { FileSystemId: id }, "FileSystems", "Marker", "NextMarker");
+        // The raw read keeps the service's exact not-found answer; anything else about the read is evidence-shaped as before.
+        let fileSystems: readonly AwsData[];
+        try {
+          fileSystems = await pages(describe, "DescribeFileSystems", { FileSystemId: id }, "FileSystems", "Marker", "NextMarker");
+        } catch (error: unknown) {
+          if (!survey || !(error instanceof AwsRequestFailure) || !error.identifies("FileSystemNotFound", id)) throw error;
+          fileSystems = [];
+        }
+        if (fileSystems.length === 0 && survey) break;
         const fs = fileSystems[0];
         if (fileSystems.length !== 1 || fs === undefined || fs.FileSystemId !== id || fs.OwnerId !== config.account ||
             fs.FileSystemArn !== scope.arn("elasticfilesystem", `file-system/${id}`) ||
             fs.LifeCycleState !== "available" || !birthMatches(entry, fs.CreationTime)) {
           ownership("AWS did not confirm the exact retained file system.");
         }
+        survivors.push(entry);
         break;
       }
       case "AWS::Logs::LogGroup": {
@@ -258,9 +274,11 @@ export async function proveAwsNativeAbsence(
         requireIdentity(entry === retainedLog && logicalId === "LogGroup" && id === names.logGroup &&
           entry.birth !== undefined && "createdAt" in entry.birth);
         const log = (await logGroups(describe, scope)).find((group) => group.logGroupName === id);
+        if (log === undefined && survey) break;
         if (log === undefined || !birthMatches(entry, log.creationTime, true)) {
           ownership("AWS did not confirm the birth of the exact retained log group.");
         }
+        survivors.push(entry);
         break;
       }
       case "AWS::ECS::TaskDefinition": {
@@ -285,6 +303,7 @@ export async function proveAwsNativeAbsence(
             parts[0].split("/").length !== 2 || !parts[0].endsWith(`/${names.repository}`)) {
           ownership("AWS did not confirm the digest-pinned image of the exact inactive task definition.");
         }
+        survivors.push(entry);
         break;
       }
       case "AWS::ECS::Task": {
@@ -314,6 +333,7 @@ export async function proveAwsNativeAbsence(
             definitionIdentity(scope, task.taskDefinitionArn) === undefined || !birthMatches(entry, task.createdAt)) {
           ownership("AWS did not confirm the exact retained stopped task.");
         }
+        survivors.push(entry);
         break;
       }
       default:
@@ -424,4 +444,5 @@ export async function proveAwsNativeAbsence(
         ownership("The AWS tombstone contains an unsupported deleted resource kind.");
     }
   }
+  return survivors;
 }

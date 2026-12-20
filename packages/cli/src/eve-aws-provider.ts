@@ -111,9 +111,13 @@ function foreignOccupant({ logicalId, kind, id }: AwsNativeIdentity): EvePreflig
   return awsWarning("EVE_AWS_FOREIGN_OCCUPANT", `${logicalId} (${kind}) ${id} holds this target's name or instance tag but is not proved to be its own.`);
 }
 
-function retainedWarnings(retained: readonly AwsNativeIdentity[], foreign: readonly AwsNativeIdentity[]): EvePreflightWarning[] {
+function retainedWarnings(
+  retained: readonly AwsNativeIdentity[], foreign: readonly AwsNativeIdentity[], unverified: readonly AwsNativeIdentity[] = [],
+): EvePreflightWarning[] {
   return [
     ...(retained.length === 0 ? [] : [awsWarning("EVE_AWS_DATA_RETAINED", "Storage that earlier rolled-back first creates retained is still there and listed.")]),
+    ...(unverified.length === 0 ? [] : [awsWarning("EVE_AWS_RETAINED_INCOMPLETE",
+      `${unverified.length} retained storage member(s) of earlier rolled-back first creates could not be read; they are listed from the journal, not from a fresh read, and can still exist and bill.`)]),
     ...foreign.map(foreignOccupant),
   ];
 }
@@ -227,14 +231,14 @@ export function createAwsProvider(
       const entry = await (deps.entry ?? installedEntry)();
       let outcome: AwsCommandResult | undefined;
       try {
-        await deployAwsTransaction(remote(target.api), target, runtime, runtimeConfig, result.candidate, configuration, entry, ({ promotion, retained, foreign }) => {
-          const warnings = [...result.warnings, ...retainedWarnings(retained, foreign)];
+        await deployAwsTransaction(remote(target.api), target, runtime, runtimeConfig, result.candidate, configuration, entry, ({ promotion, retained, foreign, unverified }) => {
+          const warnings = [...result.warnings, ...retainedWarnings(retained, foreign, unverified)];
           if (promotion.deployment.dns.status === "pending") {
             warnings.push(awsWarning("EVE_AWS_DNS_PENDING", "ALB serving is proved. The public hostname's CNAME or health is not yet verified."));
           }
           outcome = {
             ...result, command: "eden deploy", candidate: { ...result.candidate, imageDigest: promotion.deployment.imageDigest },
-            deployment: promotion.deployment, retained: awsRetained(config, retained, undefined, "deploy"), warnings,
+            deployment: promotion.deployment, retained: awsRetained(config, retained, undefined, "deploy", unverified), warnings,
             checks: [...result.checks,
               check(AWS_CHECK.fence, "passed", "The exact connectivity and fenced migration jobs finished successfully before serving."),
               check(AWS_CHECK.serving, "passed", "The exact task is the sole healthy backend and passed TLS health through the ALB.")],
@@ -252,7 +256,7 @@ export function createAwsProvider(
       const api = await credentials();
       checks.push(check(AWS_CHECK.access, "passed", "The selected AWS scope is pinned."));
       try {
-        await destroyAwsTransaction(remote(api), config, request, options, ({ status, birth, retained, foreign }) => {
+        await destroyAwsTransaction(remote(api), config, request, options, ({ status, birth, retained, foreign, unverified }) => {
           // The check claims what was read: the stack is absent; retained storage is listed, not claimed gone.
           const kept = retained.filter(({ reason }) => RETAINED_STORAGE.has(reason)).length;
           checks.push(check(AWS_CHECK.ownership, "passed", kept === 0 ? "CloudFormation and native reads proved the exact target absent."
@@ -264,6 +268,8 @@ export function createAwsProvider(
             awsWarning("EVE_AWS_DATA_RETAINED", "Eden retained storage, logs, metadata and external resources. " +
               `The retained list covers birth ${birth} and every rolled-back first create a fresh read still finds; ` +
               "storage an earlier destroy listed for an earlier birth is not listed again."),
+            ...(unverified.length === 0 ? [] : [awsWarning("EVE_AWS_RETAINED_INCOMPLETE",
+              `${unverified.length} retained storage member(s) of earlier rolled-back first creates could not be read; they are listed from the journal, not from a fresh read, and can still exist and bill.`)]),
             ...foreign.map(foreignOccupant),
           ]});
         });

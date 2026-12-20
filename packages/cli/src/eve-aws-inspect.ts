@@ -36,8 +36,10 @@ export function requireAwsConfig({ scope, network }: Pick<AwsIntent, "scope" | "
 }
 
 export function awsNeedsRecovery({ current, generations: [tip] }: AwsHistory): boolean {
-  return tip !== undefined && (tip.tombstone !== undefined
-    ? current !== undefined : current?.generationId !== tip.intent.generationId);
+  // A pending newest request means the mutation is not proved, or its result receipt was quarantined after corruption:
+  // either way the tip is re-proved from AWS reads before anything else runs.
+  return tip !== undefined && (tip.pending !== undefined || (tip.tombstone !== undefined
+    ? current !== undefined : current?.generationId !== tip.intent.generationId));
 }
 
 export function awsBirthHistory(history: AwsHistory): readonly AwsGenerationEvidence[] {

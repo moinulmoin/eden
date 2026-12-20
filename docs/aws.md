@@ -546,6 +546,18 @@ Eden's resources in the account, the same rule as for the
 A later deploy with the same `--env` and `--name` creates a new file system
 and log group; it does not reuse these.
 
+A repeat destroy after you removed them answers from proof, not from the
+journal's recording: the member a fresh read proves absent is dropped, and
+the answer lists the storage that still exists. A member you replaced under
+the same name, or one the reads cannot confirm, still fails the repeat
+destroy, because neither its absence nor its identity is proved. When a
+read of a rolled-back first create's storage fails — a region-scoped
+policy or an attempt made under another account, region or role — the
+members it could not read are still listed, from the journal with an
+unverified reason under the warning `EVE_AWS_RETAINED_INCOMPLETE`, never as
+absent; restore the read access and the next command lists them from fresh
+reads again.
+
 ## How long it takes
 
 Measured in Eden's live runs on 2026-12-19, in us-east-1, including the

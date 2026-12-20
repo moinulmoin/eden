@@ -461,6 +461,14 @@ the agent sleeps takes about 10–15 seconds.
   Keep the journal and run the same command again; it reads the write's own
   result (a stack's events, a job's task), never assumes it did not land.
   For other actions, follow that action's row in docs/troubleshooting.md.
+- An AWS `EVE_AWS_RECEIPT_CORRUPT` names one corrupt journal receipt file.
+  Preserve it (copy it outside the project), then rename the original with a
+  leading dot inside its receipts directory or delete it, and rerun the same
+  command: the newest mutation is re-proved from AWS reads and its receipt
+  is rewritten. Never edit or manufacture journal evidence. An
+  `EVE_AWS_RETAINED_INCOMPLETE` warning means retained storage of an old
+  rolled-back first create could not be read; it is listed from the journal
+  and can still exist and bill, and it does not block the command.
 - An AWS `EVE_HEALTH_FAILED` quiesces the candidate to desired 0 before it
   answers; `CURRENT` keeps the previous release. Inspect the named task and
   target health, then deploy again or destroy. Any other failure after

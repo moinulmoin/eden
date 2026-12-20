@@ -229,6 +229,8 @@ export interface AwsDeployProof {
   /** The storage earlier rolled-back first creates retained, read before the promotion, and the foreign occupants beside it. */
   readonly retained: readonly AwsNativeIdentity[];
   readonly foreign: readonly AwsNativeIdentity[];
+  /** Retained members of rolled-back attempts the reads could not verify: listed from the journal, never as absent. */
+  readonly unverified: readonly AwsNativeIdentity[];
 }
 
 export async function deployAwsTransaction(
@@ -280,6 +282,12 @@ export async function deployAwsTransaction(
     // already have sent the owned recovery DeleteStack of a rolled-back first create; that delete is accepted before this
     // refusal, which only keeps a new create from being sent.
     if (active === undefined) requireAwsAlbCapacity(await readAwsSubnetCapacity(input.config, api.read));
+    // Earlier rolled-back first creates keep their storage until a read shows it gone; the result lists what is still
+    // there. The reads run before this command writes anything, so a failing read of an abandoned attempt can never
+    // gate the promotion halfway: it degrades the old inventory to unverified instead. The serving stack is already
+    // one of the history's known stack ids, so its own members are left to their own listing.
+    const retainedReads = await readAwsRolledBackRetained(api.read, input, inspected.history.rolledBackCreates,
+      awsKnownStackIds(inspected.history), inspected.pins);
     const journal = await openAwsJournal(layout, intent, "start");
     const operation = awsStackOperation(remote, input, journal, intent, inspected.history.current?.pointer);
     const jobs = new Map<string, string>();
@@ -435,10 +443,6 @@ export async function deployAwsTransaction(
           verified.current.albDnsName !== proved.current.albDnsName ||
           !await serving.healthy(proved.current.albDnsName, input.config.hostname)) throw awsServingFailed();
       await readAwsImages(api.read, verified.current.repository, known, removed);
-      // Earlier rolled-back first creates keep their storage until a read shows it gone; the result lists what is still there.
-      // The history predates this command's own generation, so the serving stack's id is added by hand.
-      const retainedReads = await readAwsRolledBackRetained(api.read, input, inspected.history.rolledBackCreates,
-        new Set([...awsKnownStackIds(inspected.history), verified.current.stack.id]));
       const deployment: AwsDeployment = {
         status: "deployed", origin: `https://${input.config.hostname}`, dns, stackId: verified.current.stack.id,
         taskDefinitionArn: serviceDefinition, taskArn: proved.task.arn, imageDigest: candidate.imageDigest,
@@ -458,7 +462,7 @@ export async function deployAwsTransaction(
       const current = await readAwsCurrent(layout).then((pointer) => pointer?.generationId ?? null, () => undefined);
       return evidence === false && current !== undefined && current !== generationId ? "unpromoted" : "uncertain";
     };
-    const { promotion, retainedReads } = await promote().catch(async (error: unknown) => {
+    const { promotion } = await promote().catch(async (error: unknown) => {
       if (stage === "unsent" || (stage === "sent" && (isAwsRefusedWrite(error) ||
           (error instanceof EveCliError && error.code === "EVE_AWS_UPDATE_ROLLED_BACK")))) throw error;
       if (stage === "sent") throw awsCandidateNotQuiesced(error, "activation-unproved");

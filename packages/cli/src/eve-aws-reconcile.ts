@@ -1,5 +1,5 @@
 import { proveAwsNamesFree, proveAwsNativeAbsence } from "./eve-aws-absence.js";
-import { type AwsApi, type AwsClock, type AwsEvidenceCheck, type AwsRead, awsCanonical, beforeDeadline, isAwsStackRefusal, object, ownership, pages, AwsNotSettled } from "./eve-aws-api.js";
+import { type AwsApi, type AwsClock, type AwsData, type AwsEvidenceCheck, type AwsRead, awsCanonical, AwsRequestFailure, beforeDeadline, isAwsStackRefusal, object, ownership, pages, AwsNotSettled } from "./eve-aws-api.js";
 import { awsIdentityTags, awsResourceNames } from "./eve-aws-contract.js";
 import {
   type AwsTargetInspection, awsBirthHistory, awsKnownImages, awsLatestVersion,
@@ -52,9 +52,13 @@ export function awsRecordedDeletion(
   return tombstone;
 }
 
+// The deletion proof is false until reads confirm it, then the surviving retained members: a strict proof lists every
+// recorded member; the survey proof of a settled tombstone drops the file system or log group a fresh read proves absent,
+// so a repeat destroy after the operator removed them answers what still exists instead of failing.
 export async function proveAwsDeleted(
   read: AwsRead, input: AwsStackInput, intent: AwsIntent, token: string, tombstone: AwsTombstone, checking?: AwsEvidenceCheck,
-): Promise<boolean> {
+  survey = false,
+): Promise<false | readonly AwsNativeIdentity[]> {
   const { stackId, stackName, operationNonce } = intent;
   if (stackId === null) ownership("The AWS destroy record has no exact stack UUID.");
   const { config } = input;
@@ -72,8 +76,7 @@ export async function proveAwsDeleted(
     ownership("The AWS stack name has been reused. It cannot be treated as the recorded deleted stack.");
   }
   checking?.("recorded native absence and retention inventory", stackId, token);
-  await proveAwsNativeAbsence(config, intent, read, tombstone, (name, arn) => proveAwsSecretAbsent(read, config, name, arn), checking);
-  return true;
+  return await proveAwsNativeAbsence(config, intent, read, tombstone, (name, arn) => proveAwsSecretAbsent(read, config, name, arn), checking, survey);
 }
 
 type AwsLiveRecovery = { readonly active: NonNullable<AwsTargetInspection["active"]>; readonly result?: AwsPhaseReceipt };
@@ -124,10 +127,15 @@ export function awsKnownStackIds(history: { readonly generations: readonly AwsGe
 // The storage the rolled-back first creates retained, read now rather than recalled. A member is this target's only when
 // its physical id is the one the attempt's own stack inventory recorded, or when CloudFormation's stack-id tag and Eden's
 // identity tags on it name the attempt: a resource that merely holds the name or the instance tag is a foreign occupant,
-// reported and never listed as retained or deleted.
+// reported and never listed as retained or deleted. The attempts' deletes are already journaled proof, so their stacks are
+// never re-read, and a read of the abandoned storage that fails never gates the active stack the command separately proves:
+// the members it could not read are listed as unverified, never as absent. An attempt under another account, region or
+// CloudFormation role cannot be read with the selected scope at all, so its members are unverified unless a positive id or
+// tag proof still names them.
 export interface AwsRetainedReads {
   readonly retained: readonly AwsNativeIdentity[];
   readonly foreign: readonly AwsNativeIdentity[];
+  readonly unverified: readonly AwsNativeIdentity[];
 }
 
 // The creation time a fresh read returned, so a listed member can be told from a same-name replacement; none when unreadable.
@@ -136,15 +144,13 @@ const readBirth = (value: unknown): { birth?: { createdAt: string } } =>
 
 export async function readAwsRolledBackRetained(
   read: AwsRead, input: AwsStackInput, attempts: readonly AwsRolledBackCreate[], knownStackIds: ReadonlySet<string>,
+  pins: Pick<AwsIntent, "scope" | "network">,
 ): Promise<AwsRetainedReads> {
-  const { config, identity } = input;
-  for (const { notLanded } of attempts) {
-    const exact = await readAwsStack(read, config, identity, notLanded.fields.stackId!);
-    if (exact !== undefined && exact.status !== "DELETE_COMPLETE") ownership("The rolled-back first create's stack is not proved deleted.");
-  }
+  const { config } = input;
   const retained: AwsNativeIdentity[] = [];
   const foreign: AwsNativeIdentity[] = [];
-  if (attempts.length === 0) return { retained, foreign };
+  const unverified: AwsNativeIdentity[] = [];
+  if (attempts.length === 0) return { retained, foreign, unverified };
   // Attempts under one pinned instance share names; a member is listed once.
   const listed = new Set<string>();
   const add = (list: AwsNativeIdentity[], member: AwsNativeIdentity) => {
@@ -160,8 +166,14 @@ export async function readAwsRolledBackRetained(
   const claims = (tags: Readonly<Record<string, string>>): boolean =>
     attempts.some(({ intent }) => tags["dev.eden.instance"] === intent.instance) &&
     !knownStackIds.has(tags["aws:cloudformation:stack-id"] ?? "");
+  let scanFailed = false;
+  const systems = await pages(read, "DescribeFileSystems", {}, "FileSystems", "Marker", "NextMarker").catch((error: unknown) => {
+    if (!(error instanceof AwsRequestFailure)) throw error;
+    scanFailed = true;
+    return [] as readonly AwsData[];
+  });
   const seen = new Set<string>();
-  for (const system of await pages(read, "DescribeFileSystems", {}, "FileSystems", "Marker", "NextMarker")) {
+  for (const system of systems) {
     const id = system.FileSystemId;
     if (typeof id !== "string" || !/^fs-[a-f0-9]{8,40}$/u.test(id) ||
         system.FileSystemArn !== awsArn(config, "elasticfilesystem", `file-system/${id}`) ||
@@ -172,21 +184,38 @@ export async function readAwsRolledBackRetained(
     if (recorded.has(id) || attemptsOf(tags) !== undefined) add(retained, { ...member, ...readBirth(system.CreationTime) });
     else if (claims(tags)) add(foreign, member);
   }
-  for (const { intent } of attempts) {
+  const logsFailed = new Set<AwsRolledBackCreate>();
+  for (const attempt of attempts) {
+    const { intent } = attempt;
     const name = awsResourceNames(intent).logGroup;
-    const groups = await pages(read, "DescribeLogGroups", { logGroupNamePrefix: name }, "logGroups", "nextToken");
-    const group = groups.find((row) => row.logGroupName === name);
-    if (group === undefined) continue;
     const member = { logicalId: "LogGroup", kind: "AWS::Logs::LogGroup" as const, id: name };
-    const reply = object((await read("CloudWatchLogs:ListTagsForResource", { resourceArn: group.logGroupArn ?? group.arn })).tags);
-    if (reply === undefined || Object.values(reply).some((value) => typeof value !== "string")) ownership("AWS returned unreadable log group tags.");
-    const tags = reply as Readonly<Record<string, string>>;
-    if (attemptsOf(tags) !== undefined) {
-      add(retained, { ...member, ...readBirth(typeof group.creationTime === "number" ? new Date(group.creationTime) : undefined) });
-    } else if (!knownStackIds.has(tags["aws:cloudformation:stack-id"] ?? "")) add(foreign, member);
+    try {
+      const groups = await pages(read, "DescribeLogGroups", { logGroupNamePrefix: name }, "logGroups", "nextToken");
+      const group = groups.find((row) => row.logGroupName === name);
+      if (group === undefined) continue;
+      const reply = object((await read("CloudWatchLogs:ListTagsForResource", { resourceArn: group.logGroupArn ?? group.arn })).tags);
+      if (reply === undefined || Object.values(reply).some((value) => typeof value !== "string")) ownership("AWS returned unreadable log group tags.");
+      const tags = reply as Readonly<Record<string, string>>;
+      if (attemptsOf(tags) !== undefined) {
+        add(retained, { ...member, ...readBirth(typeof group.creationTime === "number" ? new Date(group.creationTime) : undefined) });
+      } else if (!knownStackIds.has(tags["aws:cloudformation:stack-id"] ?? "")) add(foreign, member);
+    } catch (error: unknown) {
+      if (!(error instanceof AwsRequestFailure)) throw error;
+      logsFailed.add(attempt);
+    }
+  }
+  for (const attempt of attempts) {
+    const scoped = awsCanonical({ scope: attempt.intent.scope, network: attempt.intent.network }) === awsCanonical(pins);
+    for (const member of attempt.retained ?? []) {
+      if (!scoped ||
+          (member.kind === "AWS::EFS::FileSystem" && scanFailed) ||
+          (member.kind === "AWS::Logs::LogGroup" && logsFailed.has(attempt))) {
+        add(unverified, member);
+      }
+    }
   }
   const order = (a: AwsNativeIdentity, b: AwsNativeIdentity) => a.logicalId.localeCompare(b.logicalId) || a.id.localeCompare(b.id);
-  return { retained: retained.sort(order), foreign: foreign.sort(order) };
+  return { retained: retained.sort(order), foreign: foreign.sort(order), unverified: unverified.sort(order) };
 }
 
 // A first create CloudFormation rolled back (ROLLBACK_COMPLETE) ends under the ownership proof: the create result records

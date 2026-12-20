@@ -1,4 +1,4 @@
-import { mkdir, readFile, readlink, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, readlink, symlink, unlink, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { createServer } from "node:https";
 import { type AddressInfo, type LookupFunction, Socket, type TcpSocketConnectOpts } from "node:net";
@@ -546,6 +546,45 @@ test.each(["migration", "quiesce", "DeleteStack"] as const)(
     }
   },
 );
+
+test("a truncated activation result answers EVE_AWS_RECEIPT_CORRUPT with a recovery path instead of unproven ownership forever", async () => {
+  const txn = await transaction();
+  const deployment = await deployed(txn);
+  const generations = join(txn.state, "generations");
+  const currentGeneration = (await readlink(txn.current)).split("/").at(-1)!;
+  const receipts = join(generations, currentGeneration, "receipts");
+  const files = await readdir(receipts);
+  const finalResult = files.filter((file) => file.endsWith("-activate-result.json"));
+  expect(finalResult).toHaveLength(1);
+  const corrupt = join(receipts, finalResult[0]!);
+  // Like a write the journal published short: the next command must name the corruption, never treat it as absent,
+  // and never send or prove anything new from it.
+  await writeFile(corrupt, (await readFile(corrupt, "utf8")).slice(0, 64));
+  for (const command of ["deploy", "destroy"] as const) {
+    const outcome = await txn.invoke(command);
+    expect(outcome.code).toBe(1);
+    expect(outcome.result, outcome.serialized).toMatchObject({ ok: false, error: {
+      code: "EVE_AWS_RECEIPT_CORRUPT", remediation: expect.stringContaining("eden deploy --target aws"),
+    } });
+    expect(outcome.serialized).toContain(finalResult[0]);
+    expect(outcome.result).not.toMatchObject({ deployment });
+  }
+  expect(txn.aws.writes).toHaveLength(13);
+  expect(await readlink(txn.current)).toBe(`generations/${currentGeneration}`);
+  // The recovery path: preserve a copy of the corrupt file outside the journal, remove the corrupt entry,
+  // then rerun. The journal re-proves the recorded activation from AWS reads and regenerates its receipt;
+  // nothing is resent and the deployment is never interrupted.
+  const preserved = join(txn.root, "preserved-receipt.json");
+  await writeFile(preserved, await readFile(corrupt, "utf8"));
+  await unlink(corrupt);
+  const before = txn.aws.writes.length;
+  const destroy = await txn.invoke("destroy");
+  expect(destroy.result, destroy.serialized).toMatchObject({ ok: true, status: "destroyed" });
+  expect(phases(txn).slice(before)).toEqual(["quiesce", "BatchDeleteImage", "DeleteStack"]);
+  const regenerated = await readFile(corrupt, "utf8");
+  expect(JSON.parse(regenerated)).toMatchObject({ phase: "activate", action: "UpdateStack" });
+  expect(regenerated).not.toContain(canary);
+});
 
 test("destroy under the same-instance shortcut still reads every other name and refuses an occupied repository", async () => {
   const txn = await transaction();

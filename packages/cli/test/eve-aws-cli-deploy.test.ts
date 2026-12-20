@@ -264,6 +264,87 @@ test("a same-name log group or a file system with a copied instance tag that are
   expect(txn.aws.writes).toHaveLength(writes);
 });
 
+test.each(["stack read", "inventory scan"] as const)(
+  "an unreadable rolled-back first create (%s) never gates promotion or destroy, and its inventory is reported incomplete, never absent",
+  async (fault) => {
+    const txn = await transaction();
+    txn.aws.control.rollback = "create";
+    const first = await txn.invoke("deploy");
+    expect(first.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+    const firstRetained = retainedOf(first.result);
+    const rolledBackStackId = txn.aws.stackId;
+    txn.aws.control.rollback = undefined;
+    // The operator removed the retained log group; reads about the abandoned attempt now fail, like a region-scoped
+    // policy answering a query for the old attempt's resources after the operator changed regions.
+    txn.aws.forgetRetained("log group");
+    txn.aws.control.readback = async (action, request, original) => {
+      if (fault === "stack read") {
+        if (action === "DescribeStacks" && request.StackName === rolledBackStackId) {
+          throw new AwsRequestFailure({ name: "AccessDeniedException", message: canary });
+        }
+      } else if (action === "DescribeFileSystems" && request.FileSystemId === undefined) {
+        throw new AwsRequestFailure({ name: "AccessDeniedException", message: canary });
+      }
+      return original();
+    };
+    const deploy = await txn.invoke("deploy");
+    expect(deploy.result, deploy.serialized).toMatchObject({ ok: true });
+    expect(deploy.serialized).not.toContain(canary);
+    const { FileSystem: liveFileSystem } = txn.aws.resources;
+    if (fault === "inventory scan") {
+      // The recorded members are listed as unverified, never as absent: they can still exist and bill.
+      expect(retainedIds(deploy.result, storage)).toEqual([]);
+      expect(deploy.result).toMatchObject({
+        retained: expect.arrayContaining([expect.objectContaining({ reason: expect.stringContaining("could not be read") })]),
+        warnings: expect.arrayContaining([expect.objectContaining({ id: "EVE_AWS_RETAINED_INCOMPLETE" })]),
+      });
+    } else {
+      expect(retainedIds(deploy.result, storage)).toEqual([firstRetained.fileSystem]);
+    }
+    const destroyed = await txn.invoke("destroy");
+    expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "destroyed",
+      retained: expect.arrayContaining([{ id: liveFileSystem, reason: storage }]) });
+  },
+);
+
+test("a rolled-back first create under another account or region is unverified from the journal, never read absent", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  const first = await txn.invoke("deploy");
+  expect(first.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  const firstRetained = retainedOf(first.result);
+  txn.aws.control.rollback = undefined;
+  // The operator moved the target to another region: the abandoned attempt's journal is rewritten to the scope it was
+  // attempted under. Its retained storage cannot be read with the selected scope at all, so the empty reads of this
+  // scope never prove it absent: the journal members are unverified even though the operator already removed them.
+  const generations = join(txn.state, "generations");
+  for (const generation of await readdir(generations)) {
+    const root = join(generations, generation);
+    const rewritten = async (file: string) => {
+      const before = await readFile(join(root, file), "utf8").catch(() => undefined);
+      if (before !== undefined) await writeFile(join(root, file), before.replaceAll("us-east-1", "eu-west-1"));
+    };
+    await rewritten("intent.json");
+    await rewritten("rolled-back.json");
+    await rewritten("not-landed.json");
+    for (const receipt of await readdir(join(root, "receipts")).catch(() => [] as string[])) await rewritten(join("receipts", receipt));
+  }
+  txn.aws.forgetRetained("all");
+  const deploy = await txn.invoke("deploy");
+  expect(deploy.result, deploy.serialized).toMatchObject({ ok: true });
+  expect(retainedIds(deploy.result, storage)).toEqual([]);
+  const incomplete = (result: { retained?: { id: string; reason: string }[] }) =>
+    (result.retained ?? []).filter(({ reason }) => reason.includes("could not be read")).map(({ id }) => id).sort();
+  expect(incomplete(deploy.result)).toEqual([firstRetained.fileSystem, firstRetained.logGroup].sort());
+  expect(deploy.result).toMatchObject({
+    warnings: expect.arrayContaining([expect.objectContaining({ id: "EVE_AWS_RETAINED_INCOMPLETE" })]),
+  });
+  const destroy = await txn.invoke("destroy");
+  expect(destroy.result, destroy.serialized).toMatchObject({ ok: true, status: "destroyed" });
+  expect(incomplete(destroy.result)).toEqual([firstRetained.fileSystem, firstRetained.logGroup].sort());
+  expect(retainedIds(destroy.result, storage)).toEqual([txn.aws.resources.FileSystem]);
+});
+
 test("destroy does not claim proved absence when the retained-storage reads fail", async () => {
   const txn = await transaction();
   txn.aws.control.rollback = "create";

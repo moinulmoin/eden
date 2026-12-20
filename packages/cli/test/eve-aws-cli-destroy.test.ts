@@ -285,6 +285,37 @@ test.each([true, false])("only accepts a deleted-cluster task refusal with exact
   else expect(await readlink(txn.current)).toBe(pointer);
 });
 
+test.each(["log group deleted", "log group replaced"] as const)("repeat destroy answers absent with the file system after the operator removed or replaced the retained log group (%s)", async (mode) => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const first = await txn.invoke("destroy");
+  expect(first.result, first.serialized).toMatchObject({ ok: true, status: "destroyed" });
+  const { FileSystem: fileSystem, LogGroup: logGroup } = txn.aws.resources;
+  if (mode === "log group deleted") txn.aws.forgetRetained("log group");
+  else {
+    // Like the operator deleting the retained log group and a new one taking its name: the later creation time
+    // proves the replacement, so the run reports the group's state as unreadable-in-place, never as absent.
+    const [original] = txn.aws.reads.filter(({ action }) => action === "DescribeLogGroups");
+    expect(original).toBeDefined();
+    const creationTime = 1770000000000 + 86_400_000;
+    txn.aws.control.readback = async (action, _request, original) => {
+      const reply = await original();
+      if (action !== "DescribeLogGroups") return reply;
+      return { logGroups: (reply.logGroups as AwsData[]).map((group) =>
+        group.logGroupName === logGroup ? { ...group, creationTime } : group) };
+    };
+  }
+  const repeat = await txn.invoke("destroy");
+  if (mode === "log group deleted") {
+    expect(repeat.result, repeat.serialized).toMatchObject({ ok: true, status: "absent",
+      retained: expect.arrayContaining([{ id: fileSystem, reason: "Encrypted session storage was retained and can still incur charges." }]) });
+    const ids = (repeat.result as { retained: { id: string }[] }).retained.map(({ id }) => id);
+    expect(ids).not.toContain(logGroup);
+  } else {
+    expect(repeat.result, repeat.serialized).toMatchObject({ ok: false, status: "failed", error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  }
+});
+
 test("retries a transport failure on an ECS read inside the destroy and completes", async () => {
   const txn = await transaction();
   expect((await txn.invoke("deploy")).result.ok).toBe(true);

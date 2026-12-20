@@ -23,18 +23,22 @@ import { EveCliError } from "./eve.js";
 
 export function awsRetained(
   config: AwsConfig, resources: readonly AwsNativeIdentity[], databaseFingerprint: string | undefined, command: "deploy" | "destroy",
+  unverified: readonly AwsNativeIdentity[] = [],
 ): readonly AwsRetainedItem[] {
+  const reason = (item: AwsNativeIdentity) =>
+    item.kind === "AWS::EFS::FileSystem" ? "Encrypted session storage was retained and can still incur charges."
+      : item.kind === "AWS::Logs::LogGroup" ? "The log group was retained."
+        : "ECS task or inactive revision metadata was not purged.";
+  const createdAt = (item: AwsNativeIdentity) =>
+    (item.kind === "AWS::EFS::FileSystem" || item.kind === "AWS::Logs::LogGroup") && item.birth !== undefined && "createdAt" in item.birth
+      ? { createdAt: item.birth.createdAt } : {};
   return [
-    ...resources.map((item) => {
-      const storage = item.kind === "AWS::EFS::FileSystem" || item.kind === "AWS::Logs::LogGroup";
-      return {
-        id: item.id,
-        reason: item.kind === "AWS::EFS::FileSystem" ? "Encrypted session storage was retained and can still incur charges."
-          : item.kind === "AWS::Logs::LogGroup" ? "The log group was retained."
-            : "ECS task or inactive revision metadata was not purged.",
-        ...(storage && item.birth !== undefined && "createdAt" in item.birth ? { createdAt: item.birth.createdAt } : {}),
-      };
-    }),
+    ...resources.map((item) => ({ id: item.id, reason: reason(item), ...createdAt(item) })),
+    ...unverified.map((item) => ({
+      id: item.id,
+      reason: `${reason(item)} Its existence could not be read, so it is listed from the journal, not from a fresh read.`,
+      ...createdAt(item),
+    })),
     { id: config.vpc, reason: "External VPC was not modified." },
     ...config.subnets.map((id) => ({ id, reason: "External subnet was not modified." })),
     ...(config.dbSecurityGroup === undefined ? [] : [{ id: config.dbSecurityGroup, reason: "External database client security group was not modified." }]),
@@ -53,6 +57,8 @@ export interface AwsDestroyProof {
   readonly retained: readonly AwsRetainedItem[];
   /** Resources holding a rolled-back attempt's name or instance tag that are not proved to be this target's. */
   readonly foreign: readonly AwsNativeIdentity[];
+  /** Retained members of rolled-back attempts the reads could not verify: listed from the journal, never as absent. */
+  readonly unverified: readonly AwsNativeIdentity[];
 }
 
 export async function destroyAwsTransaction(
@@ -71,7 +77,8 @@ export async function destroyAwsTransaction(
     // The storage every rolled-back first create retained, read now, whatever followed it: listed until a read shows it gone.
     // The live or tombstoned stack's own members are known from the history and left to their own listing.
     const reads = await readAwsRolledBackRetained(api.read, input, history.rolledBackCreates,
-      new Set([...awsKnownStackIds(history), ...(recovered.active === undefined ? [] : [recovered.active.native.stack.id])]));
+      new Set([...awsKnownStackIds(history), ...(recovered.active === undefined ? [] : [recovered.active.native.stack.id])]),
+      recovered.pins);
     // Every first create after the latest generation that CloudFormation refused, or rolled back and Eden deleted under the
     // ownership proof, is proved too. A rolled-back create, and a refused create whose retry under the same pinned instance
     // rolled back, hold the log group name and the file system the rollback retained; every other name is read.
@@ -91,7 +98,8 @@ export async function destroyAwsTransaction(
     const refusedFingerprint = refusedDeploy?.operation === "deploy" ? refusedDeploy.databaseFingerprint : undefined;
     if (tip === undefined) {
       if (await readAwsStack(api.read, config, selector, awsStackName(selector)) !== undefined) ownership("The AWS stack name is in use.");
-      emit({ status: "absent", birth: input.identity.instance, retained: awsRetained(config, reads.retained, refusedFingerprint, "destroy"), foreign: reads.foreign });
+      emit({ status: "absent", birth: input.identity.instance, retained: awsRetained(config, reads.retained, refusedFingerprint, "destroy", reads.unverified),
+        foreign: reads.foreign, unverified: reads.unverified });
       return;
     }
     if (tip?.tombstone !== undefined) {
@@ -99,11 +107,15 @@ export async function destroyAwsTransaction(
       const request = receipts.find(({ phase }) => phase === "delete");
       if (request === undefined || request.fields.stackId !== intent.stackId) throw awsIndeterminate();
       const tombstone = awsRecordedDeletion(tip, chain, request);
-      if (!await proveAwsDeleted(api.read, input, intent, request.requestToken, tombstone)) {
+      // The tombstone is settled proof, so this is a survey: a retained member a fresh read proves absent is dropped,
+      // and the answer lists what still exists — never the journal's recording as if it were a fresh read.
+      const survivors = await proveAwsDeleted(api.read, input, intent, request.requestToken, tombstone, undefined, true);
+      if (survivors === false) {
         ownership("The AWS tombstone does not have fresh exact deletion and native absence evidence.");
       }
-      emit({ status: "absent", birth: intent.instance, retained: awsRetained(config, [...tombstone.retained, ...reads.retained],
-        deployed?.operation === "deploy" ? deployed.databaseFingerprint : undefined, "destroy"), foreign: reads.foreign });
+      emit({ status: "absent", birth: intent.instance, retained: awsRetained(config, [...survivors, ...reads.retained],
+        deployed?.operation === "deploy" ? deployed.databaseFingerprint : undefined, "destroy", reads.unverified),
+        foreign: reads.foreign, unverified: reads.unverified });
       return;
     }
     if (deployed?.operation !== "deploy") ownership("AWS destroy needs a contained deployment intent or a verified tombstone.");
@@ -175,7 +187,8 @@ export async function destroyAwsTransaction(
       },
     });
     await journal.tombstone(tombstone, inspected.history.current?.pointer);
-    emit({ status: "destroyed", birth: intent.instance, retained: awsRetained(config, [...tombstone.retained, ...reads.retained], deployed.databaseFingerprint, "destroy"),
-      foreign: reads.foreign });
+    emit({ status: "destroyed", birth: intent.instance,
+      retained: awsRetained(config, [...tombstone.retained, ...reads.retained], deployed.databaseFingerprint, "destroy", reads.unverified),
+      foreign: reads.foreign, unverified: reads.unverified });
   });
 }

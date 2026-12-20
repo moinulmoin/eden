@@ -102,6 +102,35 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- Internal AWS journal writes are now atomic. Every intent, receipt,
+  response and terminal record is staged under a dotfile name the readers
+  skip, synced, published by one exclusive hard link, and the directory is
+  synced, before the mutation it records is sent. A write interrupted by a
+  crash, a file size limit or a full disk leaves either the complete file
+  or nothing at the final path, so the next command no longer reads a torn
+  receipt as proof or fails `EEXIST` behind it.
+- Internal AWS deploy and destroy no longer answer
+  `EVE_AWS_OWNERSHIP_UNPROVEN` forever when a journal receipt is truncated
+  or corrupt. A receipt that cannot be parsed or does not match its
+  canonical content answers `EVE_AWS_RECEIPT_CORRUPT`, naming the file.
+  Quarantining that file and rerunning the same command re-proves the
+  newest mutation from AWS reads and rewrites its receipt.
+- Internal AWS deploy and destroy no longer let a failing read of an
+  abandoned rolled-back first create gate the promotion or the destroy of
+  the separately proved active stack. The attempts' deletes were already
+  journaled proof, so their stacks are never re-read; a storage read that
+  fails now degrades the old inventory instead: the members it could not
+  read are listed from the journal with an unverified reason, never as
+  absent, under the new warning `EVE_AWS_RETAINED_INCOMPLETE`. An attempt
+  under another account, region or CloudFormation role cannot be read with
+  the selected scope at all, so its members are unverified unless a
+  physical id or the ownership tags still prove them.
+- Internal AWS repeat destroy no longer fails after the operator removed
+  the retained log group or file system the first destroy listed. The
+  settled tombstone is re-proved as a survey: a retained member a fresh
+  read proves absent is dropped, and the answer lists what still exists.
+  First destroy keeps the strict proof: a replaced or unreadable member
+  still fails instead of being treated as absent.
 - Internal AWS deploy no longer leaves an unpromoted service at desired 1.
   Any failure after activation, such as a serving fence exit 75 or 76 or an
   env file that changed, now quiesces and drains the exact candidate before

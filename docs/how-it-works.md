@@ -684,6 +684,20 @@ the result: an acknowledgement or an error code is not proof of the effect.
 `CURRENT` points to the last proved serving release; it is not a claim that
 the service is still up after an interrupted update.
 
+Every journal file — the intent, each receipt and response, and the
+terminal records — is written the same way: staged under a dotfile name in
+the same directory, which the readers skip, synced, then published by one
+exclusive hard link, and the directory is synced. A write interrupted
+anywhere leaves either the complete file or nothing at its final path,
+plus at most one dotfile; the mutation is sent only after its request
+receipt is published this way. A receipt that is truncated, unparseable or
+inconsistent with its own name is not proof, and it is not nothing either:
+the command answers `EVE_AWS_RECEIPT_CORRUPT` and names the file. The
+recovery path preserves the corrupt file outside the scanned names and
+reruns the same command, which re-proves the newest mutation from AWS reads
+and rewrites its receipt. The exact-resource checks in the troubleshooting
+guide cover a corrupt file that is not the newest mutation's.
+
 Before a new deploy or destroy can write to AWS, the provider checks the
 interrupted attempt under the target lock. It uses the exact stack ID,
 nonce, request events and native resource evidence. Eden closes a no-send
@@ -783,6 +797,24 @@ stack inventory recorded its physical id, or CloudFormation's stack-id tag
 and Eden's identity tags on it name the attempt. A resource that merely
 holds the name or carries the instance tag is reported as
 `EVE_AWS_FOREIGN_OCCUPANT`, never listed as retained and never deleted.
+
+These reads never gate the command's own proof. The rolled-back stack's
+delete is already journaled, so the old stack is never re-read, and the
+storage reads run before the command writes anything. A read of the
+abandoned storage that fails — a region-scoped policy, a throttled
+account, an attempt made under another account, region or role — degrades
+the old inventory instead of blocking the promotion or the destroy of the
+separately proved active stack: the members it could not read are listed
+from the journal with an unverified reason and the warning
+`EVE_AWS_RETAINED_INCOMPLETE`, never as absent. Restore the read access
+and the next command lists them from fresh reads again.
+
+A repeat destroy after the operator removed the retained storage re-proves
+the settled tombstone as a survey rather than failing on what it was told
+to remove: a retained file system or log group a fresh read proves absent
+is dropped, and the answer lists the storage that still exists. A member
+that was replaced under the same name, or one the reads cannot confirm,
+still fails the proof: neither its absence nor its identity is proved.
 
 Destroy's retained list covers one birth: the one it destroys (or, on a
 rerun, the one it destroyed), plus every rolled-back first create a fresh
