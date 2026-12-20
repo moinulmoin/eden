@@ -39,7 +39,6 @@ import {
 import {
   EVE_HOST_ENVIRONMENT as HOST_ENVIRONMENT,
   EVE_START_COMMAND as START_COMMAND,
-  type EveRuntimeFileIdentity,
   type EveRuntimeInputIdentity,
 } from "./eve-runtime-config.js";
 import type { EveGenerationStateWriter } from "./eve-target-state.js";
@@ -62,6 +61,7 @@ export type EvePackagingCode =
   | "SOURCE_RACE"
   | "EVE_BUILD_FAILED"
   | "EVE_ENV_FILE_SOURCE_ALIAS"
+  | "EVE_AWS_CREDENTIALS_IN_PROJECT"
   | "EVE_SANDBOX_PROVIDER"
   | typeof DOCKER_SANDBOX_POLICY_CODE
   | "UNSUPPORTED_EVE_OUTPUT"
@@ -73,6 +73,18 @@ export type EvePackagingCode =
   | "WORLD_MIGRATION_FAILED"
   | "CLEANUP_UNVERIFIED";
 
+export interface EveCredentialCaptureFile {
+  /**
+   * A file the AWS SDK reads for credentials in this run, resolved by the
+   * AWS provider with the SDK's own rules. Capture refuses a project file
+   * with the same device and inode or the same canonical path.
+   */
+  readonly source: string;
+  readonly dev: number | bigint;
+  readonly ino: number | bigint;
+  readonly canonicalPath: string;
+}
+
 export interface EveRuntimeConfigExclusion {
   /**
    * This path is opaque. The packaging worker only uses its lexical identity
@@ -80,6 +92,7 @@ export interface EveRuntimeConfigExclusion {
    */
   readonly envFilePath?: string;
   readonly envFileIdentity?: { readonly dev: number | bigint; readonly ino: number | bigint };
+  readonly credentialFiles?: readonly EveCredentialCaptureFile[];
   /**
    * The deployment-safety seam owns this identity. It may represent the
    * explicit env file and parsed runtime configuration without exposing values.
@@ -736,7 +749,7 @@ function isCredentialPath(relativePath: string): boolean {
     name.endsWith(".pem") || name.endsWith(".key") ||
     name.endsWith(".p12") || name.endsWith(".pfx") ||
     name.endsWith(".tfvars") ||
-    (name === "credentials" && parts[parts.length - 2]?.toLowerCase() === ".aws")
+    ((name === "credentials" || name === "config") && parts[parts.length - 2]?.toLowerCase() === ".aws")
   );
 }
 
@@ -778,10 +791,20 @@ function isPathExcluded(
   return { excluded: false, category: undefined };
 }
 
+interface CaptureProtection {
+  readonly envFile?: { readonly dev: bigint; readonly ino: bigint };
+  readonly credentials?: readonly {
+    readonly source: string;
+    readonly dev: bigint;
+    readonly ino: bigint;
+    readonly canonicalPath: string;
+  }[];
+}
+
 async function readStableFile(
   path: string,
   containmentRoot?: string,
-  envFileIdentity?: EveRuntimeFileIdentity,
+  protection?: CaptureProtection,
 ): Promise<StableFile> {
   const canonicalRoot = containmentRoot === undefined
     ? undefined
@@ -820,14 +843,26 @@ async function readStableFile(
     try {
       const opened = await handle.stat({ bigint: true });
       if (!opened.isFile()) return undefined;
-      if (envFileIdentity !== undefined &&
-        BigInt(opened.dev) === envFileIdentity.dev && BigInt(opened.ino) === envFileIdentity.ino) {
+      if (protection?.envFile !== undefined &&
+        BigInt(opened.dev) === protection.envFile.dev && BigInt(opened.ino) === protection.envFile.ino) {
         throw new EvePackagingError({
           code: "EVE_ENV_FILE_SOURCE_ALIAS",
           subject: "runtime configuration",
           reason: "A project source file is the same file as the explicit --env-file.",
           remediation: "Move the env file out of the project, or remove hard links to it from the project source, then rerun the same command.",
         });
+      }
+      const canonicalCandidate = parentBefore === undefined ? undefined : join(parentBefore, basename(path));
+      for (const file of protection?.credentials ?? []) {
+        if ((file.ino !== 0n && BigInt(opened.dev) === file.dev && BigInt(opened.ino) === file.ino) ||
+            canonicalCandidate === file.canonicalPath) {
+          throw new EvePackagingError({
+            code: "EVE_AWS_CREDENTIALS_IN_PROJECT",
+            subject: safeRelativePath(containmentRoot ?? dirname(path), path),
+            reason: `A project source file is the same file as ${file.source}, which the AWS SDK reads for credentials, and the project is copied into the image.`,
+            remediation: "Move the named AWS credential, config, web-identity or token-cache file out of the project, point the named variable or profile setting at its new path, then rerun the same command.",
+          });
+        }
       }
       if (
         opened.dev !== before.dev ||
@@ -900,9 +935,20 @@ async function captureInputs(
   })();
   const envFileIdentity = runtimeConfig?.envFileIdentity;
   const envInode = BigInt(envFileIdentity?.ino ?? 0n);
-  const protectedFile = envFileIdentity === undefined || envInode === 0n
-    ? undefined
-    : { dev: BigInt(envFileIdentity.dev), ino: envInode };
+  const credentialFiles = runtimeConfig?.credentialFiles ?? [];
+  const protection: CaptureProtection = {
+    ...(envFileIdentity !== undefined && envInode !== 0n
+      ? { envFile: { dev: BigInt(envFileIdentity.dev), ino: envInode } }
+      : {}),
+    ...(credentialFiles.length === 0 ? {} : {
+      credentials: credentialFiles.map((file) => ({
+        source: file.source,
+        dev: BigInt(file.dev),
+        ino: BigInt(file.ino),
+        canonicalPath: file.canonicalPath,
+      })),
+    }),
+  };
   const files: CapturedFile[] = [];
   const excludedRelativePaths: string[] = [];
 
@@ -968,7 +1014,7 @@ async function captureInputs(
       }
       let stable: StableFile;
       try {
-        stable = await readStableFile(candidate, root, protectedFile);
+        stable = await readStableFile(candidate, root, protection);
       } catch (error: unknown) {
         if (
           relativePath === "pnpm-lock.yaml" &&
@@ -2622,7 +2668,7 @@ async function sourceRaceErrorIfChanged(
     );
   } catch (error: unknown) {
     if (error instanceof EvePackagingError) {
-      if (error.code === "EVE_ENV_FILE_SOURCE_ALIAS") return error;
+      if (error.code === "EVE_ENV_FILE_SOURCE_ALIAS" || error.code === "EVE_AWS_CREDENTIALS_IN_PROJECT") return error;
       return new EvePackagingError({
         code: "SOURCE_RACE",
         subject: error.subject,

@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 
 import { AwsNotSettled } from "./eve-aws-api.js";
 import { prepareAwsRuntime, validateAwsRuntimeConfig, verifyAwsRuntime, type AwsPreparedRuntime } from "./eve-aws-build.js";
-import { readAwsConfig } from "./eve-aws-config.js";
+import { readAwsConfig, refuseAwsCredentialsInProject } from "./eve-aws-config.js";
 import {
   AWS_CHECK, awsFailure, awsProjectId, awsWithCleanupFailure, validateAwsHarnessOptions, type AwsCandidateSummary, type AwsCommandResult,
   type AwsDeployment, type AwsHarnessOptions, type AwsRetainedItem,
@@ -264,6 +264,7 @@ export async function runEveAwsCli(
         });
       });
     } else {
+      const credentialFiles = await refuseAwsCredentialsInProject(request.projectRoot, config.profile);
       let inputError: EveCliError | undefined;
       const inputs = await checkEveCandidateInputs(request, {
         async runtimeConfigLoader(path, invocationCwd) {
@@ -296,6 +297,7 @@ export async function runEveAwsCli(
       const state = eveGenerationStateWriter(layout, generationRoot);
       const packaged = await buildEveCandidate(request, {
         generationId,
+        credentialFiles,
         builder: createDockerEveProjectBuilder({
           nodeImage: DEFAULT_EVE_NODE_IMAGE,
           scope: {
@@ -320,10 +322,14 @@ export async function runEveAwsCli(
         });
       }
       if (built === null || !deployable) {
+        const packagingCheck = packaged.packaging.checks.find((entry) => entry.id === returnCode);
         throw new EveCliError({
           code: returnCode === "EVE_PACKAGE_READY" ? "EVE_BUILD_FAILED" : returnCode, source: "aws",
-          message: "The immutable AWS candidate could not be built.",
-          remediation: "Resolve the local packaging checks, then rerun eden preflight --target aws with the same selectors.",
+          message: returnCode === "EVE_AWS_CREDENTIALS_IN_PROJECT" && packagingCheck !== undefined
+            ? packagingCheck.reason
+            : "The immutable AWS candidate could not be built.",
+          remediation: packagingCheck?.remediation
+            ?? "Resolve the local packaging checks, then rerun eden preflight --target aws with the same selectors.",
         });
       }
       requireClearChecks(checks);

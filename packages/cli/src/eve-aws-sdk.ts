@@ -12,6 +12,9 @@ import * as secrets from "@aws-sdk/client-secrets-manager";
 import { GetCallerIdentityCommand, type GetCallerIdentityCommandOutput, STSClient } from "@aws-sdk/client-sts";
 import { fromIni } from "@aws-sdk/credential-provider-ini";
 import { defaultProvider } from "@aws-sdk/credential-provider-node";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { type AwsApi, type AwsData, AwsRequestFailure, awsFailureKind, awsFailureShown, object } from "./eve-aws-api.js";
@@ -72,8 +75,11 @@ export function createAwsApi(config: AwsConfig): AwsApi {
     maxAttempts: 1,
     requestHandler: { connectionTimeout: 5_000, requestTimeout: 15_000 },
   };
+  // Without a named profile, credentials come only from the environment or a workload role: the chain reads no
+  // shared credential or config file, so a default profile there is never selected on its own.
+  const noSharedFile = join(tmpdir(), `eden-aws-no-shared-file-${randomUUID()}`);
   const provider = config.profile === undefined
-    ? defaultProvider({ clientConfig })
+    ? defaultProvider({ clientConfig, filepath: noSharedFile, configFilepath: noSharedFile })
     : fromIni({ profile: config.profile, clientConfig });
   // One client per credentials object: a client per verification resolved DNS and shook TLS again on every
   // forced check, and one failed lookup after a burst of connections ended a live deploy.
@@ -92,8 +98,12 @@ export function createAwsApi(config: AwsConfig): AwsApi {
   const pin = async (force = false): Promise<Credentials> => {
     if (credentials === undefined || credentials.expiration !== undefined && credentials.expiration.getTime() - Date.now() < 60_000) {
       credentials = await provider().catch((error: unknown) => {
-        throw accessFailure("The selected AWS credentials are unavailable.", "AWS-CREDENTIALS-UNAVAILABLE", shown(kind(error)),
-          "Restore the selected AWS credentials, then rerun preflight.");
+        throw config.profile === undefined
+          ? accessFailure("No AWS credentials came from the environment or a workload role, and Eden does not use a default profile.",
+            "AWS-CREDENTIALS-UNAVAILABLE", shown(kind(error)),
+            "Set profile in the AWS config to the named AWS profile Eden should use, or provide credentials in the environment or through a workload role, then rerun preflight.")
+          : accessFailure("The selected AWS credentials are unavailable.", "AWS-CREDENTIALS-UNAVAILABLE", shown(kind(error)),
+            "Restore the selected AWS credentials, then rerun preflight.");
       });
     }
     const selected = credentials;

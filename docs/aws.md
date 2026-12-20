@@ -93,9 +93,30 @@ It holds no secrets.
 }
 ```
 
-- `profile` is optional. Without it, Eden uses the environment or role
-  credentials and refuses `AWS_PROFILE`. Eden always refuses AWS endpoint
-  and proxy overrides in the environment.
+- `profile` names the AWS profile Eden uses. Without it, Eden uses only
+  credentials from the environment or a workload role (ECS, EC2 or web
+  identity) and refuses `AWS_PROFILE`. It never picks the `[default]`
+  profile of your AWS files on its own; to use that profile, set
+  `"profile": "default"`. Eden always refuses AWS endpoint and proxy
+  overrides in the environment.
+- The AWS credential, config and web-identity files must be outside the
+  project, which Eden copies into the image. With a `profile` Eden resolves
+  the same chain the AWS SDK resolves: the shared credentials file, the
+  config file, and every `web_identity_token_file` and `credential_process`
+  file the profile reaches through `source_profile` entries, in either file.
+  When the chain uses SSO or `login_session`, the SDK's token cache
+  directory joins the set (`~/.aws/sso/cache`, or
+  `AWS_LOGIN_CACHE_DIRECTORY` if set, otherwise `~/.aws/login/cache`):
+  the directory itself must resolve outside the project and every file in
+  it is protected. Preflight and deploy stop with
+  `EVE_AWS_CREDENTIALS_IN_PROJECT` when one of
+  them, `AWS_WEB_IDENTITY_TOKEN_FILE` or
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` resolves inside the project, and
+  again at capture time when a project file is the same file as one of them —
+  a hard link or a link through a symlinked path. A file in the set that is
+  missing or unreadable stops the run with `EVE_AWS_CREDENTIALS_UNREADABLE`.
+  Destroy still runs. Eden never copies a `.aws/credentials` or
+  `.aws/config` file into the image, whatever the target.
 - `dbSecurityGroup` is optional: a security group with no inbound rules that
   your database already allows. Eden attaches it to the tasks.
 - `cfnRoleArn` selects a CloudFormation service role. The deploy policy on
@@ -130,7 +151,7 @@ the new one, so the agent is down during the update. Destroy needs the same
 ## Permissions
 
 Eden deploys with the AWS identity your config selects: the named `profile`,
-or the environment or role credentials when no profile is set. That identity
+or the environment or workload-role credentials when no profile is set. That identity
 needs two things:
 
 - the one-time account setup below, done once per account by an administrator;

@@ -48,10 +48,13 @@ until the checks in steps 1–4 have passed.
 2. **Package the project** (`packaging project — snapshot, frozen install, eve
    build`). Eden copies your project into a throwaway Linux/amd64 Docker
    builder, leaving out `node_modules`, `.git`, build caches, your env file,
-   any `.env*` file, and credential files such as `.npmrc`, `*.pem`, and
-   `*.key`. On a [file system with stable file identities](./security.md#secrets-and-the-env-file),
+   any `.env*` file, and credential files such as `.npmrc`, `*.pem`,
+   `*.key`, and `.aws/credentials` or `.aws/config` at any depth. On a
+   [file system with stable file identities](./security.md#secrets-and-the-env-file),
    Eden compares each opened source file with the verified `--env-file`
-   identity and refuses to copy a match. Inside the builder it runs the
+   identity and refuses to copy a match. An AWS run protects the files its
+   SDK reads for credentials the same way: a source file that is the same
+   file as one of them stops the run with `EVE_AWS_CREDENTIALS_IN_PROJECT`. Inside the builder it runs the
    exact-pinned npm version (default `11.13.0` when undeclared, npm 7 or newer
    when pinned) with frozen `npm ci --ignore-scripts --no-audit --no-fund`
    (no dependency lifecycle scripts), or the exact-pinned

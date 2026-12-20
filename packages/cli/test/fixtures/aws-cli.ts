@@ -26,6 +26,7 @@ vi.mock("../../src/eve-candidate.js", async (original) => ({
 }));
 
 export const prepareAwsRuntime = prepareRuntime;
+export const buildEveCandidateMock = buildEveCandidate;
 export const transactionConfig = defaultTransactionConfig;
 
 export function der(tag: number, ...fields: Uint8Array[]): Buffer {
