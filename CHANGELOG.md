@@ -23,6 +23,15 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Changed
 
+- The internal AWS target drops `cfnRoleArn`. AWS v1 passes no
+  CloudFormation service role, so the accepted config no longer carries the
+  field: a `cfnRoleArn` in the AWS config now fails fast with
+  `EVE_AWS_CONFIG_INVALID` naming the field, whatever its value, before any
+  other field check or AWS access. The internal deployer-policy and
+  service-role renderers are deleted with it; the documented operator policy
+  in `docs/aws-policy/` is unchanged. An exact stack that carries a service
+  role answers `EVE_AWS_SCOPE_MISMATCH`, since Eden never sets one.
+
 - Test Eve `1.21.0` with Postgres World `5.8.1`, `ai` `7.1.4` and
   `just-bash` `3.6.5`. The `eden skill` setup and the Cloudflare live check
   install the `just-bash` version the latest fixture pins instead of the
@@ -43,9 +52,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - The internal AWS provider can reconcile proved interrupted deployments
   and destroys without replaying writes, and can deploy a new instance of
   a destroyed target without reusing retained resources.
-- The internal AWS provider pins the instance before rendering grants and
-  keeps it across no-send attempts. It records synchronous AWS outcomes so
-  a proved CloudFormation refusal can close without replaying the request.
+- The internal AWS provider pins the instance locally and keeps it across
+  no-send attempts. It records synchronous AWS outcomes so a proved
+  CloudFormation refusal can close without replaying the request.
   Ambient proxy settings are refused.
 - The internal AWS provider uses the current tasks of a settled service
   when preparing to drain it, preserves distinct Postgres database names,
@@ -64,7 +73,7 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   reads CloudFormation made before it created the stack in a live run:
   `iam:GetAccountSummary`, `servicequotas:GetServiceQuota` and
   `ec2:DescribeNetworkAcls`, only through CloudFormation.
-- The documented AWS deploy policy passed one live run in the default mode
+- The documented AWS deploy policy passed one live run
   (2026-12-19 to 2026-12-20). `docs/aws.md` states what that run checked,
   the two requests AWS denied without failing a step, the 43 policy actions
   no run observed as their own CloudTrail event, and the cases no live run

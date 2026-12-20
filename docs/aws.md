@@ -119,8 +119,9 @@ It holds no secrets.
   `.aws/config` file into the image, whatever the target.
 - `dbSecurityGroup` is optional: a security group with no inbound rules that
   your database already allows. Eden attaches it to the tasks.
-- `cfnRoleArn` selects a CloudFormation service role. The deploy policy on
-  this page does not cover it.
+
+AWS v1 passes no CloudFormation service role: the config has no field for
+one, and one set in the JSON file fails with `EVE_AWS_CONFIG_INVALID`.
 
 ## Deploy, update and destroy
 
@@ -294,12 +295,10 @@ the ones only template properties that Eden never sets would use:
 - Security group attribute and rule-description changes.
 - `iam:CreateServiceLinkedRole`: the account setup above covers it.
 
-A test in `packages/cli/test/eve-aws-artifacts.test.ts` fails when Eden can
-send an action the policy does not allow, when the template gains a resource
-type whose handler permissions are not listed, and when the policy allows an
-action nothing needs. It checks action names and resource ARNs only. It does
-not evaluate conditions, so it cannot show that AWS grants a request under
-them.
+A test in `packages/cli/test/eve-aws-artifacts.test.ts` fails when an action
+Eden sends is missing from the policy. It checks action names only: it
+cannot show that AWS grants a request under the policy's resources and
+conditions.
 
 ### What the policy does not limit
 
@@ -312,8 +311,6 @@ those roles can be given. The policy needs no managed-policy attach for this.
 The identity can also read the runtime secret indirectly by deploying code
 that prints it. The security group writes are region-wide, as listed above.
 
-The policy covers the default mode only. With `cfnRoleArn` set, Eden passes a
-CloudFormation service role, and these policies refuse it.
 
 ### What a live run checked
 
@@ -321,7 +318,7 @@ One live run on 2026-12-19 and 2026-12-20, on Eden's test account in
 us-east-1, ran Eden's internal provider entry through the live harness
 (`validation/live-aws/run.mjs`), not the public `eden` CLI. Its identity had
 only `eden-deploy-1` to `eden-deploy-3` (as of commit 08ab7a0) and a region
-lock, in the default mode. It deployed, updated, restarted the task,
+lock. It deployed, updated, restarted the task,
 destroyed, and ran destroy again; every step passed. Its CloudTrail showed:
 
 - CloudFormation's three checks were allowed through `aws:CalledVia`.

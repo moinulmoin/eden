@@ -22,8 +22,6 @@ interface AwsStateLayout extends EveTargetStateLayout {
 interface AwsStackScope {
   readonly account: string;
   readonly region: string;
-  readonly cfnRoleArn: string | null;
-  readonly cfnRoleId?: string;
 }
 
 type AwsNetwork = Pick<AwsConfig, "vpc" | "subnets" | "hostname" | "certificateArn" | "dbSecurityGroup">;
@@ -307,19 +305,15 @@ function intentEvidence(layout: AwsStateLayout, value: AwsIntent): AwsIntent {
     unproven("The AWS intent does not match this project, selector and exact stack generation.");
   }
   const config = parseAwsConfig(JSON.stringify({
-    account: scope.account, region: scope.region, cfnRoleArn: scope.cfnRoleArn === null ? undefined : scope.cfnRoleArn,
+    account: scope.account, region: scope.region,
     vpc: network.vpc, subnets: network.subnets, hostname: network.hostname,
     certificateArn: network.certificateArn, dbSecurityGroup: network.dbSecurityGroup,
   }));
-  if (config.cfnRoleArn === undefined ? scope.cfnRoleId !== undefined : !matches(scope.cfnRoleId, AWS_ROLE_ID)) {
-    unproven("The AWS intent does not prove the configured CloudFormation role's birth identity.");
-  }
   const evidence = {
     schemaVersion: 1 as const, target: "aws" as const,
     generationId, priorGenerationId, operationNonce, stackName, stackId, templateDigest,
     projectId: value.projectId, environment, name, instance: value.instance,
-    scope: { account: config.account, region: config.region, cfnRoleArn: config.cfnRoleArn ?? null,
-      ...(scope.cfnRoleId === undefined ? {} : { cfnRoleId: scope.cfnRoleId }) },
+    scope: { account: config.account, region: config.region },
     network: {
       vpc: config.vpc, subnets: config.subnets, hostname: config.hostname, certificateArn: config.certificateArn,
       ...(config.dbSecurityGroup === undefined ? {} : { dbSecurityGroup: config.dbSecurityGroup }),

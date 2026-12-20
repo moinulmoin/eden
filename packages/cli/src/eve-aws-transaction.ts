@@ -129,7 +129,6 @@ export function awsStackOperation(
       fields,
       send: (token) => api.write(create ? "CreateStack" : "UpdateStack", {
         StackName: identifier, ClientRequestToken: token, Parameters: change.parameters, ...template,
-        ...(input.config.cfnRoleArn === undefined ? {} : { RoleARN: input.config.cfnRoleArn }),
         ...(create ? { Tags: change.tags } : {}),
         ...("stackPolicy" in change ? { StackPolicyBody: JSON.stringify(change.stackPolicy) } : {}),
         Capabilities: ["CAPABILITY_NAMED_IAM"],
@@ -250,7 +249,7 @@ export async function deployAwsTransaction(
   await runtimeConfig.revalidate();
   return withAwsLock(layout, "deploy", nonce, async () => {
     await api.assertScope();
-    const locked = await readAwsTarget(api, target.input.config, layout.selector, target.input);
+    const locked = await readAwsTarget(target.input.config, layout.selector, target.input);
     if (JSON.stringify(locked.history) !== JSON.stringify(target.history) ||
         locked.input.identity.instance !== target.input.identity.instance) throw awsBusy();
     const reconciled = await reconcileAwsTarget(api, clock, locked);

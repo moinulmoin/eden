@@ -66,8 +66,8 @@ export async function readAwsStack(
       stack.StackName !== name || typeof stack.StackStatus !== "string") {
     ownership("CloudFormation did not return the exact stack in the selected region and account.");
   }
-  if ((stack.RoleARN ?? undefined) !== config.cfnRoleArn) {
-    throw awsFailure("EVE_AWS_SCOPE_MISMATCH", "The live CloudFormation role is not the pinned role.");
+  if (stack.RoleARN !== undefined) {
+    throw awsFailure("EVE_AWS_SCOPE_MISMATCH", "The exact stack carries a CloudFormation service role Eden never sets.");
   }
   const { OperationNonce, DesiredCount } = stringFields(stack.Parameters, "ParameterKey", "ParameterValue");
   if (typeof OperationNonce !== "string" || !AWS_UUID.test(OperationNonce) || (DesiredCount !== "0" && DesiredCount !== "1")) {

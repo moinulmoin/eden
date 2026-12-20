@@ -63,7 +63,7 @@ export async function destroyAwsTransaction(
   const nonce = randomUUID();
   await withAwsLock(layout, "destroy", nonce, async () => {
     await api.assertScope();
-    const recovered = await reconcileAwsTarget(api, clock, await readAwsTarget(api, config, selector, harness));
+    const recovered = await reconcileAwsTarget(api, clock, await readAwsTarget(config, selector, harness));
     const { history, input } = recovered;
     const tip = history.generations[0];
     const chain = awsBirthHistory(history);
@@ -156,7 +156,6 @@ export async function destroyAwsTransaction(
       },
       send: (token) => api.write("DeleteStack", {
         StackName: intent.stackId, ClientRequestToken: token,
-        ...(config.cfnRoleArn === undefined ? {} : { RoleARN: config.cfnRoleArn }),
       }),
       observe: async (_reply, token) => {
         try {

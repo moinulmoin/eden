@@ -4,7 +4,7 @@ import { type AwsApi, type AwsClock, AwsRequestFailure, awsClock, object, owners
 import { requireAwsPreparedRuntime, validateAwsRuntimeConfig } from "./eve-aws-build.js";
 import type { AwsConfig } from "./eve-aws-config.js";
 import {
-  AWS_CHECK, AWS_ROLE_ID, awsFailure, awsProjectId, awsWarning, type AwsCommandResult, type AwsHarnessOptions,
+  AWS_CHECK, awsFailure, awsProjectId, awsWarning, type AwsCommandResult, type AwsHarnessOptions,
 } from "./eve-aws-contract.js";
 import { awsRetained, destroyAwsTransaction } from "./eve-aws-destroy.js";
 import { awsNeedsRecovery, inspectAwsTarget, readAwsTarget, type AwsTargetInspection } from "./eve-aws-inspect.js";
@@ -138,24 +138,10 @@ export function createAwsProvider(
     try {
       const api = await transport();
       await api.assertScope();
-      const { cfnRoleArn } = config;
-      if (cfnRoleArn === undefined) return api;
-      const name = cfnRoleArn.split("/").at(-1);
-      const readRoleId = async () => {
-        const role = object((await api.read("GetRole", { RoleName: name })).Role);
-        if (role?.Arn !== cfnRoleArn || role.RoleName !== name || typeof role.RoleId !== "string" || !AWS_ROLE_ID.test(role.RoleId)) {
-          throw awsFailure("EVE_AWS_SCOPE_MISMATCH", "IAM did not prove the selected CloudFormation role.");
-        }
-        return role.RoleId;
-      };
-      const cfnRoleId = await readRoleId();
-      return { ...api, cfnRoleId, async assertScope() {
-        await api.assertScope();
-        if (await readRoleId() !== cfnRoleId) throw awsFailure("EVE_AWS_SCOPE_MISMATCH", "The selected CloudFormation role was replaced.");
-      } };
+      return api;
     } catch (error: unknown) {
       if (error instanceof EveCliError) throw error;
-      throw awsFailure("EVE_AWS_ACCESS_FAILED", "AWS credentials or the pinned CloudFormation role could not be verified.");
+      throw awsFailure("EVE_AWS_ACCESS_FAILED", "The selected AWS credentials could not be verified.");
     }
   };
   return {
@@ -181,7 +167,7 @@ export function createAwsProvider(
         warnings: [],
         async readExact() {
           try {
-            const target = await readAwsTarget(api, config, request, options);
+            const target = await readAwsTarget(config, request, options);
             if (awsNeedsRecovery(target.history)) {
               if (request.command === "preflight") {
                 throw new EveCliError({

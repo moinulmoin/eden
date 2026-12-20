@@ -1,5 +1,5 @@
 import { proveAwsNamesFree } from "./eve-aws-absence.js";
-import { awsCanonical, type AwsApi, type AwsData, type AwsEvidenceCheck, type AwsRead, ownership } from "./eve-aws-api.js";
+import { awsCanonical, type AwsData, type AwsEvidenceCheck, type AwsRead, ownership } from "./eve-aws-api.js";
 import type { AwsConfig } from "./eve-aws-config.js";
 import { awsFailure, awsStackName, awsTags, type AwsHarnessOptions, type AwsSelector } from "./eve-aws-contract.js";
 import { awsBusy } from "./eve-aws-mutation.js";
@@ -18,17 +18,17 @@ export interface AwsKnownRelease {
   readonly imageDigest: string;
 }
 
-export function awsScopeAndNetwork(config: AwsConfig, cfnRoleId: string | undefined): Pick<AwsIntent, "scope" | "network"> {
-  const { account, region, cfnRoleArn, vpc, subnets, hostname, certificateArn, dbSecurityGroup } = config;
+export function awsScopeAndNetwork(config: AwsConfig): Pick<AwsIntent, "scope" | "network"> {
+  const { account, region, vpc, subnets, hostname, certificateArn, dbSecurityGroup } = config;
   return {
-    scope: { account, region, cfnRoleArn: cfnRoleArn ?? null, ...(cfnRoleId === undefined ? {} : { cfnRoleId }) },
+    scope: { account, region },
     network: { vpc, subnets, hostname, certificateArn, ...(dbSecurityGroup === undefined ? {} : { dbSecurityGroup }) },
   };
 }
 
 export function requireAwsConfig({ scope, network }: Pick<AwsIntent, "scope" | "network">, intent: AwsIntent): void {
   if (awsCanonical(scope) !== awsCanonical(intent.scope)) {
-    throw awsFailure("EVE_AWS_SCOPE_MISMATCH", "AWS account, region and CloudFormation role must match the recorded stack scope.");
+    throw awsFailure("EVE_AWS_SCOPE_MISMATCH", "AWS account and region must match the recorded stack scope.");
   }
   if (awsCanonical(network) !== awsCanonical(intent.network)) {
     throw awsFailure("EVE_AWS_DRIFT", "The AWS config does not match the recorded network, certificate and hostname.");
@@ -151,10 +151,10 @@ export interface AwsTargetInspection {
 }
 
 export async function readAwsTarget(
-  { cfnRoleId }: Pick<AwsApi, "cfnRoleId">, config: AwsConfig, selector: AwsSelector, harness: AwsHarnessOptions,
+  config: AwsConfig, selector: AwsSelector, harness: AwsHarnessOptions,
 ): Promise<AwsTargetInspection> {
   const layout = awsLayout(selector);
-  const pins = awsScopeAndNetwork(config, cfnRoleId);
+  const pins = awsScopeAndNetwork(config);
   const history = await readAwsHistory(layout);
   for (const { intent } of awsBirthHistory(history)) requireAwsConfig(pins, intent);
   const input: AwsStackInput = { ...harness, config, identity: await pinAwsBirth(layout, history) };

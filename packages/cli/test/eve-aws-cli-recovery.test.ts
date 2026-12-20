@@ -9,7 +9,7 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
 import { type AwsDeployment, awsResourceNames } from "../src/eve-aws-contract.js";
-import { renderAwsTargetGrants } from "../src/eve-aws-iam.js";
+import { awsLayout, pinAwsBirth, readAwsHistory } from "../src/eve-aws-state.js";
 import { createAwsApi } from "../src/eve-aws-sdk.js";
 import { EveCliError } from "../src/eve.js";
 import { canary, currentPointer, dbUrl, fakeProvider, fixture, jsonOutcome, phases, selfSigned, transaction, type Transaction, transactionConfig, unexpected } from "./fixtures/aws-cli.js";
@@ -237,22 +237,22 @@ async function expectNoReplay(txn: Transaction) {
   expect(responses.join("\n")).not.toContain(canary);
 }
 
-test("pins the granted instance across two no-send deploys and rotates only after delete proof", async () => {
-  const config = { ...transactionConfig, cfnRoleArn: "arn:aws:iam::123456789012:role/eden-test-provisioner" };
+test("pins the AWS birth instance across two no-send deploys and rotates only after delete proof", async () => {
+  const config = transactionConfig;
   const txn = await transaction(config);
   const selector = { projectRoot: txn.root, environment: "preview", name: "fixture" } as const;
-  const render = () => renderAwsTargetGrants(config, selector);
-  const [initial, concurrent] = await Promise.all([render(), render()]);
+  const pin = async () => {
+    const layout = awsLayout(selector);
+    return pinAwsBirth(layout, await readAwsHistory(layout));
+  };
+  const [initial, concurrent] = await Promise.all([pin(), pin()]);
   expect(concurrent).toEqual(initial);
-  const cluster = `arn:aws:ecs:${config.region}:${config.account}:cluster/${awsResourceNames(initial.identity).cluster}`;
-  expect(JSON.stringify(initial.caller)).toContain(cluster);
-  expect(JSON.stringify(initial.bootstrap)).toContain(cluster);
-  expect(JSON.parse(await readFile(join(txn.state, "birth-initial.json"), "utf8"))).toMatchObject({ identity: initial.identity });
+  expect(JSON.parse(await readFile(join(txn.state, "birth-initial.json"), "utf8"))).toMatchObject({ identity: initial });
   const { assertScope } = txn.aws.api;
   const intents = async () => (await txn.evidenceFiles("terminal", (path) => path.endsWith("/intent.json")))
     .map((text) => JSON.parse(text) as AwsData);
   txn.aws.control.readback = async (action, request, original) => {
-    if (action === "DescribeClusters") expect(request.clusters).toEqual([cluster]);
+    if (action === "DescribeClusters") expect(request.clusters).toEqual([`arn:aws:ecs:${config.region}:${config.account}:cluster/${awsResourceNames(initial).cluster}`]);
     return original();
   };
   for (const number of [1, 2]) {
@@ -266,45 +266,41 @@ test("pins the granted instance across two no-send deploys and rotates only afte
     expect(txn.aws.writes).toHaveLength(0);
     expect(txn.aws.reads.slice(readsBefore).some(({ action }) => action === "DescribeClusters")).toBe(true);
     expect(await intents()).toHaveLength(number);
-    expect(await render()).toEqual(initial);
+    expect(await pin()).toEqual(initial);
   }
-  expect((await intents()).map(({ instance }) => instance)).toEqual([initial.identity.instance, initial.identity.instance]);
+  expect((await intents()).map(({ instance }) => instance)).toEqual([initial.instance, initial.instance]);
   txn.aws.api.assertScope = assertScope;
   txn.aws.control.wrongScope = false;
   txn.aws.control.readback = undefined;
   await deployed(txn);
-  expect(txn.aws.births[0]?.instance).toBe(initial.identity.instance);
+  expect(txn.aws.births[0]?.instance).toBe(initial.instance);
   expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/abort.json"))).toHaveLength(2);
   const revive = dieAfter(txn, "DeleteStack");
   expect((await txn.invoke("destroy")).result.ok).toBe(false);
   expect(txn.aws.status).toBe("DELETE_COMPLETE");
-  expect(await render()).toEqual(initial);
+  expect(await pin()).toEqual(initial);
   revive();
   await destroyed(txn, "absent");
-  const next = await render();
+  const next = await pin();
+  expect(next.instance).not.toBe(initial.instance);
   const destroyIntent = (await intents()).find(({ operation }) => operation === "destroy")!;
   const nextPin = join(txn.state, `birth-${String(destroyIntent.generationId)}.json`);
   const savedPin = await readFile(nextPin, "utf8");
-  await writeFile(nextPin, `${JSON.stringify({ ...JSON.parse(savedPin) as AwsData, identity: initial.identity }, null, 2)}\n`);
+  await writeFile(nextPin, `${JSON.stringify({ ...JSON.parse(savedPin) as AwsData, identity: initial }, null, 2)}\n`);
   const before = txn.aws.writes.length;
-  await expect(render()).rejects.toMatchObject({ code: "EVE_AWS_OWNERSHIP_UNPROVEN" });
+  await expect(pin()).rejects.toMatchObject({ code: "EVE_AWS_OWNERSHIP_UNPROVEN" });
   expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
   expect(txn.aws.writes).toHaveLength(before);
   await writeFile(nextPin, savedPin);
-  const nextCluster = `arn:aws:ecs:${config.region}:${config.account}:cluster/${awsResourceNames(next.identity).cluster}`;
-  expect(nextCluster).not.toBe(cluster);
-  for (const doc of [next.caller, next.bootstrap]) {
-    expect(JSON.stringify(doc)).toContain(nextCluster);
-    expect(JSON.stringify(doc)).not.toContain(initial.identity.instance);
-  }
   await deployed(txn);
-  expect(txn.aws.births.at(-1)?.instance).toBe(next.identity.instance);
+  expect(txn.aws.births.at(-1)?.instance).toBe(next.instance);
   await expectNoReplay(txn);
 });
 
 test("a linked AWS birth record cannot authorize reads or a create", async () => {
   const txn = await transaction();
-  await renderAwsTargetGrants(transactionConfig, { projectRoot: txn.root, environment: "preview", name: "fixture" });
+  await pinAwsBirth(awsLayout({ projectRoot: txn.root, environment: "preview", name: "fixture" }),
+    await readAwsHistory(awsLayout({ projectRoot: txn.root, environment: "preview", name: "fixture" })));
   const pin = join(txn.state, "birth-initial.json");
   const foreign = join(txn.root, "other-birth.json");
   await writeFile(foreign, await readFile(pin, "utf8"));

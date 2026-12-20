@@ -26,7 +26,7 @@ function fixture(projectRoot: string) {
     projectId: awsProjectId(projectRoot), instance,
     environment: selector.environment, name: selector.name,
     schemaVersion: 1, target: "aws", generationId, priorGenerationId: null, operationNonce,
-    scope: { account: "123456789012", region: "us-east-1", cfnRoleArn: null },
+    scope: { account: "123456789012", region: "us-east-1" },
     network: {
       hostname, vpc: "vpc-11223344", subnets: ["subnet-11223344", "subnet-55667788"],
       certificateArn: "arn:aws:acm:us-east-1:123456789012:certificate/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
