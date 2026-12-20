@@ -415,7 +415,8 @@ export async function runEveAwsCli(
       if (index < 0) reportedChecks.push(failed);
       else reportedChecks[index] = failed;
     }
-    const retained = (items: readonly AwsRetainedItem[]) => items.map(({ id, reason }) => ({ id, reason: safeText(reason) }));
+    const retained = (items: readonly AwsRetainedItem[]) => items.map(({ id, reason, createdAt }) =>
+      ({ id, reason: safeText(reason), ...(createdAt === undefined ? {} : { createdAt }) }));
     const destroyStatus = error === undefined || destroy?.status === "destroyed" || destroy?.status === "absent" ? destroy?.status :
       destroy?.status === "indeterminate" || error.code === "DEPLOY_INDETERMINATE" ||
       error.code === "EVE_DESTROY_INDETERMINATE" || error.code === "EVE_DESTROY_ABSENCE_UNPROVEN" ? "indeterminate" : "failed";
@@ -441,7 +442,8 @@ export async function runEveAwsCli(
       const notices = output.warnings.flatMap(({ id, message, remediation }) => [
         `! ${id} — ${message}`,
         ...(remediation === undefined ? [] : [`  → ${remediation}`]),
-      ]).concat((output.retained ?? []).map(({ id, reason }) => `Retained ${id}: ${reason}`));
+      ]).concat((output.retained ?? []).map(({ id, reason, createdAt }) =>
+        `Retained ${id}${createdAt === undefined ? "" : ` (created ${createdAt})`}: ${reason}`));
       if (deployment?.dns.status === "pending") {
         notices.unshift(`Set the DNS-only CNAME ${deployment.dns.record.name} to ${deployment.dns.record.value}.`);
       }

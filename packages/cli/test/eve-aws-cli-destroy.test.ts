@@ -96,7 +96,18 @@ test("re-proves native absence on repeated destroy without writing", async () =>
     if (action !== "DescribeLogGroups") return reply;
     return { logGroups: (reply.logGroups as AwsData[]).map((group) => ({ ...group, retentionInDays: 30 })) };
   };
-  expect(destroy.result).toMatchObject({ retained: expect.arrayContaining([{ id: aws.resources.LogGroup, reason: "The log group was retained." }]) });
+  expect(destroy.result).toMatchObject({ retained: expect.arrayContaining([{ id: aws.resources.LogGroup, reason: "The log group was retained.", createdAt: expect.any(String) }]) });
+  expect((destroy.result as { retained: { id: string; reason: string }[] }).retained.filter(({ id }) => id.startsWith("postgres:")))
+    .toEqual([{ id: expect.stringMatching(/^postgres:/u), reason: "Eden does not delete the external PostgreSQL database." }]);
+  // Retained storage names its creation time as AWS reports it, so a manual delete can tell it from a same-name replacement.
+  const kept = (destroy.result as { retained: { id: string; reason: string; createdAt?: string }[] }).retained;
+  const fileSystem = kept.find(({ id }) => id.startsWith("fs-"))!;
+  const fsRead = await aws.api.read("DescribeFileSystems", { FileSystemId: fileSystem.id });
+  expect(fileSystem.createdAt).toBe(new Date((fsRead.FileSystems as AwsData[])[0]!.CreationTime as Date).toISOString());
+  const logRead = await aws.api.read("DescribeLogGroups", { logGroupNamePrefix: aws.resources.LogGroup });
+  const logBirth = (logRead.logGroups as AwsData[]).find(({ logGroupName }) => logGroupName === aws.resources.LogGroup)!.creationTime as number;
+  expect(kept.find(({ id }) => id === aws.resources.LogGroup)?.createdAt).toBe(new Date(logBirth).toISOString());
+  expect(kept.filter(({ createdAt }) => createdAt !== undefined).map(({ id }) => id).sort()).toEqual([fileSystem.id, aws.resources.LogGroup].sort());
   expect((await invoke("destroy")).result).toMatchObject({ ok: true, status: "absent", retained: (destroy.result as { retained: unknown }).retained });
   expect(aws.writes).toHaveLength(before);
   aws.control.readback = async (action, _request, original) => {

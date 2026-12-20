@@ -130,6 +130,10 @@ export interface AwsRetainedReads {
   readonly foreign: readonly AwsNativeIdentity[];
 }
 
+// The creation time a fresh read returned, so a listed member can be told from a same-name replacement; none when unreadable.
+const readBirth = (value: unknown): { birth?: { createdAt: string } } =>
+  value instanceof Date && Number.isFinite(value.getTime()) ? { birth: { createdAt: value.toISOString() } } : {};
+
 export async function readAwsRolledBackRetained(
   read: AwsRead, input: AwsStackInput, attempts: readonly AwsRolledBackCreate[], knownStackIds: ReadonlySet<string>,
 ): Promise<AwsRetainedReads> {
@@ -165,7 +169,7 @@ export async function readAwsRolledBackRetained(
     seen.add(id);
     const tags = tagMap(system.Tags);
     const member = { logicalId: "FileSystem", kind: "AWS::EFS::FileSystem" as const, id };
-    if (recorded.has(id) || attemptsOf(tags) !== undefined) add(retained, member);
+    if (recorded.has(id) || attemptsOf(tags) !== undefined) add(retained, { ...member, ...readBirth(system.CreationTime) });
     else if (claims(tags)) add(foreign, member);
   }
   for (const { intent } of attempts) {
@@ -177,8 +181,9 @@ export async function readAwsRolledBackRetained(
     const reply = object((await read("CloudWatchLogs:ListTagsForResource", { resourceArn: group.logGroupArn ?? group.arn })).tags);
     if (reply === undefined || Object.values(reply).some((value) => typeof value !== "string")) ownership("AWS returned unreadable log group tags.");
     const tags = reply as Readonly<Record<string, string>>;
-    if (attemptsOf(tags) !== undefined) add(retained, member);
-    else if (!knownStackIds.has(tags["aws:cloudformation:stack-id"] ?? "")) add(foreign, member);
+    if (attemptsOf(tags) !== undefined) {
+      add(retained, { ...member, ...readBirth(typeof group.creationTime === "number" ? new Date(group.creationTime) : undefined) });
+    } else if (!knownStackIds.has(tags["aws:cloudformation:stack-id"] ?? "")) add(foreign, member);
   }
   const order = (a: AwsNativeIdentity, b: AwsNativeIdentity) => a.logicalId.localeCompare(b.logicalId) || a.id.localeCompare(b.id);
   return { retained: retained.sort(order), foreign: foreign.sort(order) };

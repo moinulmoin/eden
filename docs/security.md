@@ -707,26 +707,31 @@ credential provider's message text never reaches the output. A credential
 refusal is never retried; a transport failure, a throttle or a 5xx is
 retried twice within one 20 second deadline.
 
-The default deployer uses scoped grants, but it needs an identity that can
-create the two ECS roles and author their inline policies. Treat that identity
-as an administrator of the AWS account. The role names do not limit the
-permissions the caller can assign to them. The documented deploy policy for
-this mode is in [`docs/aws-policy/`](./aws-policy/), described in
-[Deploy to AWS](./aws.md#permissions). It allows the calls CloudFormation
-makes for the stack only through CloudFormation (`aws:CalledVia`), and has no
-delete of the retained file system or log group. One live run on 2026-12-19
-and 2026-12-20 used only this policy in the default mode, and every step
-passed. 43 of its actions never appeared as their own event, so a live run
-has not proved them; [Deploy to AWS](./aws.md#what-was-not-checked-on-aws)
-lists them.
+In the default mode the deploy identity is equivalent to an administrator
+of the AWS account. Through CloudFormation it can create the two ECS roles
+with any inline policy, and it can run ECS tasks with them. The role names,
+the `aws:CalledVia` conditions and the pass-to-ECS condition do not limit
+what those roles can be given. Use AWS v1 only with trusted administrators,
+in an AWS account dedicated to Eden. The documented deploy policy for this
+mode is in [`docs/aws-policy/`](./aws-policy/), described in
+[Deploy to AWS](./aws.md#who-can-deploy). It is not a security boundary. It
+limits Eden's own calls to Eden's names, tags and region, allows the calls
+CloudFormation makes for the stack only through CloudFormation, and has no
+direct delete of the retained file system or log group. A task that runs
+with a role the identity wrote can still delete them. One live run on
+2026-12-19 and 2026-12-20 ran Eden's internal provider entry through the
+live harness, not the public `eden` CLI, with only this policy in the default
+mode, and every step passed. 43 of its actions never appeared as their own
+event, so a live run has not proved them;
+[Deploy to AWS](./aws.md#what-was-not-checked-on-aws) lists them.
 A fresh account also needs four service-linked roles, and a fifth for an RDS
 database, which an administrator creates once; the deploy policy cannot create
 them.
 
-Use bounded mode for least privilege. It moves provisioning to a separate
-CloudFormation service role. The service role and both ECS roles require
-separately approved permissions boundaries. The deployer policies cannot edit
-those boundaries.
+Bounded mode is the alternative. It moves provisioning to a separate
+CloudFormation service role, which the documented deploy policy refuses.
+The service role and both ECS roles require separately approved permissions
+boundaries. The deployer policies cannot edit those boundaries.
 
 In both modes, the rendered load balancer creation grant requires subnet IDs
 in the request. Every ID must match a subnet in the AWS config.
