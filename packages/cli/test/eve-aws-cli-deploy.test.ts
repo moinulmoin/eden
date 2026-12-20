@@ -1032,6 +1032,7 @@ test("a serving task without its native tags never proves the release", async ()
     const reply = await original();
     if (action !== "DescribeTasks") return reply;
     return { ...reply, tasks: (reply.tasks as AwsData[]).map((task) => {
+      if (!String(task.group).startsWith("service:")) return task;
       const untagged = { ...task };
       delete untagged.tags;
       return untagged;
@@ -1039,8 +1040,9 @@ test("a serving task without its native tags never proves the release", async ()
   };
   const result = await txn.invoke("deploy");
   expect(result.code).toBe(1);
-  expect(result.result).toMatchObject({ ok: false });
+  expect(result.result, result.serialized).toMatchObject({ ok: false });
   expect(result.result).not.toHaveProperty("deployment");
+  expect(phases(txn)).toEqual(expect.arrayContaining(["connectivity", "migration", "activate"]));
   expect(await currentPointer(txn.current)).toBeNull();
 });
 

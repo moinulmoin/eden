@@ -61,7 +61,8 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 - The documented AWS deploy policy passed one live run in the default mode
   (2026-12-19 to 2026-12-20). `docs/aws.md` states what that run checked,
   the two requests AWS denied without failing a step, the 43 policy actions
-  no run has used, and the cases no live run covered. It also shows how to
+  no run observed as their own CloudTrail event, and the cases no live run
+  covered. It also shows how to
   list file systems and log groups an earlier destroy kept, which destroy
   does not list again.
 

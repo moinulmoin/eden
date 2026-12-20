@@ -337,7 +337,8 @@ No live run covered these cases either. In each one Eden refuses or stays
   is refused or left indeterminate, never promoted.
 - **ECS forgetting a stopped task.** No run saw ECS answer `MISSING` for a
   task it had listed. Eden accepts that answer only for a stopped job task
-  it does not need; anywhere else it refuses.
+  it does not need, and in destroy for a recorded stopped task once it has
+  proved the cluster gone; anywhere else it refuses.
 - **How long a stopped task stays readable.** AWS documents at least one
   hour; no run measured it. Once a task Eden recorded can no longer be read,
   the command that needs it stays `DEPLOY_INDETERMINATE`.
@@ -405,7 +406,9 @@ group in a region that carries Eden's tags:
 aws resourcegroupstaggingapi get-resources --region us-east-1 --tag-filters Key=dev.eden.manager,Values=eden Key=dev.eden.provider,Values=aws --resource-type-filters elasticfilesystem:file-system logs:log-group --query 'ResourceTagMappingList[].ResourceARN' --output text
 ```
 
-Tags do not prove ownership, so check the `dev.eden.environment` and
+Run it with an identity that may call `tag:GetResources`, such as an
+administrator; the deploy policy does not grant it. Tags do not prove
+ownership, so check the `dev.eden.environment` and
 `dev.eden.name` tags before you delete anything. A resource deleted recently
 can still be listed for a while.
 
