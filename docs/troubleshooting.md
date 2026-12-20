@@ -2525,7 +2525,7 @@ If the intent records a CloudFormation role, run `aws iam get-role
 read. Include `--role-arn "$recorded_role_arn"` only after both match.
 
 ```sh
-aws cloudformation delete-stack --region "$region" \
+aws cloudformation delete-stack --profile "$profile" --region "$region" \
   --stack-name "$stack_arn" --client-request-token "$delete_request_token"
 ```
 

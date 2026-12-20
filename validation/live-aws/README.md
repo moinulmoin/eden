@@ -106,8 +106,8 @@ removes its reference again, and proves the engine as it found it on every
 path. ECS environment files are refused because their values
 aren't visible in those reads. It removes the runtime env files and canary
 list before calling destroy twice, records every destroy result in
-`destroyResults` (the rerun must answer `absent` for the same retained
-items), checks native absence and retentions, and verifies both look-alikes
+`destroyResults` (the rerun must answer `absent` with the same retained
+ids, compared sorted, none missing and none added), checks native absence and retentions, and verifies both look-alikes
 before removing them. IAM reads of the absence proof run under the deploy
 identity: the fixture identity carries no IAM permissions and is not widened.
 A native resource the absence proof still finds is named on the step and
@@ -175,9 +175,27 @@ names the AWS operation on SDK or pagination failures without exposing AWS
 error text. If sweep stops at a selected resource, its `remaining.reason`
 is the same code. Keep the exact IDs in `remaining`, including `potentiallyBillable`
 stack members, and verify charges separately. If provider reconciliation is
-unproved, keep the local `cleanup.recovery` directory when reported. It
-contains only canary-checked AWS records and nonsecret provider config; the
-runner removes the secret files and build scratch on normal exit. When an
+unproved, the runner keeps the run's scratch directory and reports it as
+`cleanup.recovery.directory`. The provider records stay in the project they
+were written in (`cleanup.recovery.project`), because Eden's project id is a
+hash of that path, and a copy elsewhere is a different target. The runner
+removes everything else in scratch, secret files first, and keeps only
+`project`, the nonsecret `aws.json` and `recovery.json`. It then checks what
+it kept for every canary. `recovery.json` holds the exact destroy arguments
+and the run's harness tags (`args`, `options`); the public `eden destroy`
+cannot pass those tags, and Eden refuses to operate a harness stack without
+them. Replay destroy from that directory with the internal provider built:
+
+```sh
+node validation/live-aws/run.mjs --live --recover /tmp/eden-live-aws-XXXXXX
+```
+
+It **calls AWS**. It prints Eden's one JSON destroy result and exits nonzero
+unless it is `ok`. Run it again until destroy answers `destroyed` or
+`absent`, then run sweep with `--apply`, then remove the directory. A
+missing or unreadable `recovery.json` answers `AWS_LIVE_RECOVER`. Without a
+recovery directory, the runner removes the secret files and build scratch on
+exit. When an
 `eden` invocation fails, the runner also keeps an evidence directory per
 failure, listed in `evidence` (`command`, `path`) and printed to stderr:
 Eden's parsed JSON result, its stdout and stderr, and the project folder
@@ -255,6 +273,7 @@ applying again.
 | `AWS_LIVE_SENTINEL`, `AWS_LIVE_UPDATE_PERSISTENCE`, `AWS_LIVE_MEMORY`, `AWS_LIVE_RESTART` | Use the reported task IDs to check the EFS mount, samples, exit reasons, and same-revision replacement. |
 | `AWS_LIVE_SECRETS` | Inspect the affected surface without printing runtime values. Don't share a raw artifact. |
 | `AWS_LIVE_DESTROY`, `AWS_LIVE_DESTROY_REPEAT`, `AWS_LIVE_ABSENCE`, `AWS_LIVE_FOREIGN_SURVIVAL`, `AWS_LIVE_CLEANUP` | Preserve checked receipts. Reconcile exact native resources, required retentions, and look-alikes before retrying. |
+| `AWS_LIVE_RECOVER` | Pass `--live --recover` with the `cleanup.recovery.directory` a run reported, with the internal provider built. Keep that directory until destroy answers `destroyed` or `absent`. |
 
 The public CA material in [`fixture/rds-roots.crt`](fixture/rds-roots.crt)
 contains the commercial-region, self-signed RSA2048 G1 roots from the

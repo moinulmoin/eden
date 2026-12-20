@@ -787,6 +787,10 @@ read still finds. Storage an earlier destroy listed for an earlier birth is
 not listed again. The `EVE_AWS_DATA_RETAINED` warning names the covered
 birth by its pinned instance ID.
 
+Both lists also name the external Postgres database. Deploy's entry says it
+ran the World schema setup there, in the migration job. Destroy's says Eden
+does not delete the database.
+
 The first CreateStack of a birth is preceded by a fresh `DescribeSubnets`
 read: each configured subnet must be a /27 or larger with at least 8 free
 IPv4 addresses, as AWS asks for a load balancer, or Eden answers

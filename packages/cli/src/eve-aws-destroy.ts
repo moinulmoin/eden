@@ -21,7 +21,9 @@ import { renderAwsStackPhase } from "./eve-aws-template.js";
 import { type AwsRemote, awsIntentBase, awsStackOperation, withAwsLock } from "./eve-aws-transaction.js";
 import { EveCliError } from "./eve.js";
 
-export function awsRetained(config: AwsConfig, resources: readonly AwsNativeIdentity[], databaseFingerprint: string | undefined): readonly AwsRetainedItem[] {
+export function awsRetained(
+  config: AwsConfig, resources: readonly AwsNativeIdentity[], databaseFingerprint: string | undefined, command: "deploy" | "destroy",
+): readonly AwsRetainedItem[] {
   return [
     ...resources.map((item) => ({
       id: item.id,
@@ -34,7 +36,9 @@ export function awsRetained(config: AwsConfig, resources: readonly AwsNativeIden
     ...(config.dbSecurityGroup === undefined ? [] : [{ id: config.dbSecurityGroup, reason: "External database client security group was not modified." }]),
     { id: config.certificateArn, reason: "External certificate was not modified." },
     { id: `dns:${config.hostname}`, reason: "External DNS was not modified." },
-    { id: databaseFingerprint === undefined ? "postgres:external" : `postgres:${databaseFingerprint}`, reason: "External PostgreSQL database was not modified." },
+    { id: databaseFingerprint === undefined ? "postgres:external" : `postgres:${databaseFingerprint}`, reason: command === "deploy"
+      ? "Deploy ran the World schema setup on the external PostgreSQL database. Eden does not delete it."
+      : "Eden does not delete the external PostgreSQL database." },
   ];
 }
 
@@ -83,7 +87,7 @@ export async function destroyAwsTransaction(
     const refusedFingerprint = refusedDeploy?.operation === "deploy" ? refusedDeploy.databaseFingerprint : undefined;
     if (tip === undefined) {
       if (await readAwsStack(api.read, config, selector, awsStackName(selector)) !== undefined) ownership("The AWS stack name is in use.");
-      emit({ status: "absent", birth: input.identity.instance, retained: awsRetained(config, reads.retained, refusedFingerprint), foreign: reads.foreign });
+      emit({ status: "absent", birth: input.identity.instance, retained: awsRetained(config, reads.retained, refusedFingerprint, "destroy"), foreign: reads.foreign });
       return;
     }
     if (tip?.tombstone !== undefined) {
@@ -95,7 +99,7 @@ export async function destroyAwsTransaction(
         ownership("The AWS tombstone does not have fresh exact deletion and native absence evidence.");
       }
       emit({ status: "absent", birth: intent.instance, retained: awsRetained(config, [...tombstone.retained, ...reads.retained],
-        deployed?.operation === "deploy" ? deployed.databaseFingerprint : undefined), foreign: reads.foreign });
+        deployed?.operation === "deploy" ? deployed.databaseFingerprint : undefined, "destroy"), foreign: reads.foreign });
       return;
     }
     if (deployed?.operation !== "deploy") ownership("AWS destroy needs a contained deployment intent or a verified tombstone.");
@@ -167,7 +171,7 @@ export async function destroyAwsTransaction(
       },
     });
     await journal.tombstone(tombstone, inspected.history.current?.pointer);
-    emit({ status: "destroyed", birth: intent.instance, retained: awsRetained(config, [...tombstone.retained, ...reads.retained], deployed.databaseFingerprint),
+    emit({ status: "destroyed", birth: intent.instance, retained: awsRetained(config, [...tombstone.retained, ...reads.retained], deployed.databaseFingerprint, "destroy"),
       foreign: reads.foreign });
   });
 }

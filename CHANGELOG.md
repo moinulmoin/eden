@@ -69,6 +69,25 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   covered. It also shows how to
   list file systems and log groups an earlier destroy kept, which destroy
   does not list again.
+- `docs/aws.md` and `docs/security.md` say up front that the AWS deploy
+  identity is equivalent to an account administrator: it can create the
+  task roles with any inline policy and run tasks with them. AWS v1 is for
+  trusted administrators in a dedicated account. The guide no longer says
+  retained data cannot be deleted, and it lists what the policy does limit.
+  The commands that delete retained storage name `--profile` and
+  `--region` and check the account with `aws sts get-caller-identity`
+  first. Both pages say the policy run used the internal provider entry,
+  not the public CLI.
+- The internal AWS deploy no longer says the database was not modified. Its
+  `retained` entry for the database says deploy ran the World schema setup;
+  destroy's says Eden does not delete the database. `docs/aws.md` asks for
+  a backup before deploy.
+- The live AWS harness keeps the provider records of an unproved cleanup in
+  the project they were written in, with the exact destroy arguments and
+  run tags in `recovery.json`. `run.mjs --live --recover <directory>`
+  replays that destroy. It used to copy them to a new directory, where
+  destroy could not reconcile them. The destroy rerun must list the same
+  retained ids as the first destroy, none missing and none added.
 
 ### Fixed
 

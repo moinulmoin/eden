@@ -97,6 +97,8 @@ test("re-proves native absence on repeated destroy without writing", async () =>
     return { logGroups: (reply.logGroups as AwsData[]).map((group) => ({ ...group, retentionInDays: 30 })) };
   };
   expect(destroy.result).toMatchObject({ retained: expect.arrayContaining([{ id: aws.resources.LogGroup, reason: "The log group was retained." }]) });
+  expect((destroy.result as { retained: { id: string; reason: string }[] }).retained.filter(({ id }) => id.startsWith("postgres:")))
+    .toEqual([{ id: expect.stringMatching(/^postgres:/u), reason: "Eden does not delete the external PostgreSQL database." }]);
   expect((await invoke("destroy")).result).toMatchObject({ ok: true, status: "absent", retained: (destroy.result as { retained: unknown }).retained });
   expect(aws.writes).toHaveLength(before);
   aws.control.readback = async (action, _request, original) => {

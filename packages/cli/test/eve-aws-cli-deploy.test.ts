@@ -49,6 +49,9 @@ test("creates an exact AWS deployment without replaying lost writes", async () =
     status: "deployed", stackId: aws.stackId, origin: `https://${transactionConfig.hostname}`,
     dns: { status: "pending", record: { type: "CNAME", name: transactionConfig.hostname, value: aws.alb } },
   }, warnings: expect.arrayContaining([expect.objectContaining({ id: "EVE_AWS_DNS_PENDING" })]) });
+  // The migration job ran the World schema setup, so deploy never claims the database was left as it was.
+  expect((first.result as { retained: { id: string; reason: string }[] }).retained.filter(({ id }) => id.startsWith("postgres:")))
+    .toEqual([{ id: "postgres:external", reason: "Deploy ran the World schema setup on the external PostgreSQL database. Eden does not delete it." }]);
   expect(healthy.mock.calls).toEqual([[aws.alb, transactionConfig.hostname], [aws.alb, transactionConfig.hostname]]);
   expect(cname).toHaveBeenCalledWith(transactionConfig.hostname);
   expect(phases(txn)).toEqual(["create", "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload",

@@ -59,6 +59,7 @@ const instructions = {
   ABSENCE: "Inspect native identities, task exits and the two expected retained resources.",
   FOREIGN_SURVIVAL: "Inspect the original look-alike log groups and private fixture DB by exact identity.",
   CLEANUP: "Inspect the remaining fixture or provider receipts. Remove only resources you can prove belong to this run.",
+  RECOVER: "Pass --live --recover with the cleanup.recovery directory a run reported, and keep that directory until destroy answers.",
 };
 
 function problem(id, detail) {
@@ -111,24 +112,35 @@ async function localCli(scratch, needles) {
   };
 }
 
-async function preserveReceipts(project, config, needles) {
+// Keeps the provider records where Eden wrote them. The project id hashes the project path, and destroy needs the run's
+// harness tags, so a copy elsewhere could not replay destroy. Everything else in scratch goes, secret files first; what is
+// kept is checked for every canary. recovery.json holds the exact destroy arguments and options `--recover` replays.
+async function keepRecovery(scratch, project, config, args, options, needles) {
   const records = join(project, awsRecords);
   if (!existsSync(records)) return;
   assert((await lstat(records)).isDirectory() && await realpath(records) === join(await realpath(project), awsRecords));
-  await assertCleanRecords(records, needles);
-  assertNoSecrets(await readFile(config, "utf8"), needles, "AWS recovery config");
-  const recovery = await mkdtemp(join(tmpdir(), "eden-live-aws-recovery-"));
-  try {
-    const destination = join(recovery, awsRecords);
-    await mkdir(resolve(destination, ".."), { recursive: true, mode: 0o700 });
-    await cp(records, destination, { recursive: true, verbatimSymlinks: true });
-    await cp(config, join(recovery, "aws.json"));
-    await assertCleanRecords(recovery, needles);
-    return recovery;
-  } catch (error) {
-    await rm(recovery, { recursive: true, force: true });
-    throw error;
+  assert(resolve(project, "..") === scratch && resolve(config, "..") === scratch);
+  const kept = new Set([basename(project), basename(config)]);
+  for (const entry of await readdir(scratch)) {
+    if (!kept.has(entry)) await rm(join(scratch, entry), { recursive: true, force: true });
   }
+  const recovery = { project, args, options };
+  await writeFile(join(scratch, "recovery.json"), JSON.stringify(recovery, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+  await assertCleanRecords(scratch, needles);
+  return { directory: scratch, ...recovery };
+}
+
+const recoveryEnv = () => ({
+  PATH: process.env.PATH, HOME: homedir(), TMPDIR: tmpdir(), DOCKER_CONFIG: process.env.DOCKER_CONFIG ?? join(homedir(), ".docker"),
+  EDEN_TELEMETRY: "off",
+});
+
+// Replays the provider's destroy from the kept project, with the run's exact arguments and harness tags.
+export async function recoverDestroy(directory, entry = internal) {
+  const { project, args, options } = JSON.parse(await readFile(join(directory, "recovery.json"), "utf8"));
+  assert(resolve(project, "..") === resolve(directory) && existsSync(join(project, awsRecords)) && args[0] === "destroy" &&
+    args[args.indexOf("--project") + 1] === project && !args.includes("--env-file") && options?.harnessTags);
+  return launchProvider({ args, options, project, env: recoveryEnv() }, entry);
 }
 
 const redacted = "<redacted>";
@@ -300,10 +312,13 @@ export async function runHarness(scope, {
     }
   }
 
+  const edenArgs = (command, config, envFile) => [command, "--target", "aws", "--aws-config", config, "--project", project,
+    "--env", environment, "--name", name, "--json", ...(envFile ? ["--env-file", envFile] : [])];
+  const edenOptions = () => ({ harnessTags: { runId, expiresAt } });
+
   async function eden(command, config, envFile) {
-    const args = [command, "--target", "aws", "--aws-config", config, "--project", project,
-      "--env", environment, "--name", name, "--json", ...(envFile ? ["--env-file", envFile] : [])];
-    const options = { harnessTags: { runId, expiresAt } };
+    const args = edenArgs(command, config, envFile);
+    const options = edenOptions();
     assertNoSecrets(JSON.stringify([args, options]), needles, "Eden argv");
     const alreadyTouched = providerTouched;
     if (command === "deploy") providerTouched = providerAmbiguous = true;
@@ -519,6 +534,8 @@ export async function runHarness(scope, {
     rememberDestroy("destroy-rerun", again);
     assert(again.ok && again.status === "absent" && !again.deployment);
     assertRetention(again, contexts.at(-1));
+    const ids = (command) => [...summary.destroyResults.find((item) => item.command === command).retained].sort();
+    assert.deepEqual(ids("destroy-rerun"), ids("destroy"), "The destroy rerun did not list the same retained ids.");
   }
 
   try {
@@ -636,7 +653,9 @@ export async function runHarness(scope, {
         remaining.push({ kind: "provider", selector: environment + "/" + name, ...(contexts.length && { id: contexts.at(-1).stack.id }) });
       }
       remaining.push(...nativeSurvivors.filter(({ id }) => !remaining.some((item) => item.id === id)));
-      await cleanup("provider-receipts", async () => { recovery = await preserveReceipts(project, cfg, needles); });
+      await cleanup("provider-receipts", async () => {
+        recovery = await keepRecovery(scratch, project, cfg, edenArgs("destroy", cfg), edenOptions(), needles);
+      });
     }
     if (safeRetentions) {
       for (const receipt of [safeRetentions.efs, safeRetentions.log]) {
@@ -671,7 +690,7 @@ export async function runHarness(scope, {
         remaining.push({ kind: "logs", id: receipt.id });
       }
     }
-    if (scratch) await cleanup("scratch", () => rm(scratch, { recursive: true, force: true }));
+    if (scratch && !recovery) await cleanup("scratch", () => rm(scratch, { recursive: true, force: true }));
     summary.exits = [...observed.values()].filter((task) => task.lastStatus === "STOPPED").map((task) => ({
       taskArn: task.taskArn, code: task.stopCode, exits: task.containers?.map(({ exitCode }) => exitCode),
     }));
@@ -697,7 +716,24 @@ export async function runHarness(scope, {
   }
 }
 
-if (entrypoint(import.meta.url)) {
+if (entrypoint(import.meta.url) && process.argv[3] === "--recover") {
+  const [enable, , directory, ...extra] = process.argv.slice(2);
+  let output;
+  try {
+    assert(enable === "--live" && directory && !extra.length);
+    output = existsSync(internal) ? await recoverDestroy(resolve(directory)) : { unavailable: true };
+  } catch {
+    output = undefined;
+  }
+  if (output?.unavailable || output === undefined || !output.stdout) {
+    process.stdout.write(JSON.stringify({ ok: false, error: problem("RECOVER",
+      output?.unavailable ? { providerCode: "INTERNAL_PROVIDER_NOT_BUILT" } : undefined) }) + "\n");
+    process.exitCode = 1;
+  } else {
+    process.stdout.write(output.stdout.endsWith("\n") ? output.stdout : output.stdout + "\n");
+    process.exitCode = output.exit === 0 ? 0 : 1;
+  }
+} else if (entrypoint(import.meta.url)) {
   let result;
   try {
     const [enable, flag, config, ...extra] = process.argv.slice(2);

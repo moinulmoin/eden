@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
@@ -12,7 +12,7 @@ import { promisify } from "node:util";
 import { expiryKey, harnessTags, managerKey, managerValue, runKey } from "./aws.mjs";
 import { assertCleanRecords } from "../live-docker/secrets.mjs";
 import { proveReaders, restart, restartWindow } from "./native.mjs";
-import { launchProvider, runHarness } from "./run.mjs";
+import { launchProvider, recoverDestroy, runHarness } from "./run.mjs";
 import { sweep } from "./sweep.mjs";
 
 const scope = {
@@ -965,6 +965,21 @@ test("the standalone harness requires an explicit live switch", async () => {
   await assert.rejects(command, (error) => error.code === 1 && JSON.parse(error.stdout).error.code === "AWS_LIVE_CONFIG" && !error.stderr);
 });
 
+test("recovery needs the live switch and a kept recovery directory, and answers one JSON refusal otherwise", async (t) => {
+  const runner = fileURLToPath(new URL("./run.mjs", import.meta.url));
+  const dir = await mkdtemp(join(tmpdir(), "eden-aws-offline-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const refused = (args) => promisify(execFile)(process.execPath, [runner, ...args]).then(() => assert.fail("recovery ran"), (error) => {
+    assert.equal(error.code, 1);
+    assert.equal(error.stdout.trim().split("\n").length, 1);
+    return JSON.parse(error.stdout).error;
+  });
+  assert.equal((await refused(["--recover", dir])).code, "AWS_LIVE_CONFIG");
+  const missing = await refused(["--live", "--recover", dir]);
+  assert.equal(missing.code, "AWS_LIVE_RECOVER");
+  assert.match(missing.remediation, /--live --recover/u);
+});
+
 test("the standalone sweeper rejects duplicate scope keys before constructing clients", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "eden-aws-offline-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -1011,11 +1026,11 @@ test("a matching fixture name and tags cannot substitute for a lost create token
   assert.equal(sim.stacks.size, 1);
 });
 
-test("an indeterminate provider result preserves checked receipts but not runtime files, and deletes the run's Eden stack before the fixture", async (t) => {
+test("an indeterminate provider result keeps checked receipts at their path, replays destroy there, and deletes the run's Eden stack before the fixture", async (t) => {
   let repository = () => skip;
   const sim = simulation({ intercept: (call) => repository(call) });
   const writesSeen = [];
-  let envFile, eden;
+  let envFile, eden, deployCall;
   const result = await runHarness(scope, {
     aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), setupCli: () => ({ env: {} }),
     async launch(call) {
@@ -1034,6 +1049,7 @@ test("an indeterminate provider result preserves checked receipts but not runtim
         await writeFile(join(records, "generations", "g1", "receipts", "0001-foundation-response.json"), JSON.stringify({ kind: "acknowledged" }));
         await writeFile(join(records, "generations", "g1", "container", "snapshot.txt"), "build output, not evidence");
         envFile = call.args[call.args.indexOf("--env-file") + 1];
+        deployCall = call;
       }
       return {
         exit: 1, stderr: "", stdout: JSON.stringify({
@@ -1048,7 +1064,7 @@ test("an indeterminate provider result preserves checked receipts but not runtim
     },
   });
   const recovery = result.cleanup.recovery;
-  if (recovery) t.after(() => rm(recovery, { recursive: true, force: true }));
+  if (recovery) t.after(() => rm(recovery.directory, { recursive: true, force: true }));
   assert.equal(result.error.providerCode, "DEPLOY_INDETERMINATE", JSON.stringify({ error: result.error, steps: result.steps, evidence: result.evidence, cleanup: result.cleanup && { failures: result.cleanup.failures, remaining: result.cleanup.remaining } }));
   assert.equal(result.cleanup.ok, false);
   assert.deepEqual(result.cleanup.failures, ["provider-reconciliation"]);
@@ -1057,12 +1073,34 @@ test("an indeterminate provider result preserves checked receipts but not runtim
     .map(({ operation, input }) => [operation, input.StackName ?? "images"]);
   assert.deepEqual(deleted, [["deleteStack", eden], ["batchDeleteImage", "images"], ["deleteStack", eden], ["deleteStack", result.fixtureStackId]]);
   assert.equal(result.providerStackRemoved[0].id, eden);
-  assert.equal((await stat(recovery)).mode & 0o777, 0o700);
-  assert.deepEqual(JSON.parse(await readFile(join(recovery, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")), {
+  // The records stay in the project they were written in: the project id hashes that path, and destroy needs the run's tags.
+  const config = deployCall.args[deployCall.args.indexOf("--aws-config") + 1];
+  const destroyArgs = ["destroy", ...deployCall.args.slice(1, deployCall.args.indexOf("--env-file"))];
+  assert.deepEqual(recovery, { directory: dirname(deployCall.project), project: deployCall.project, args: destroyArgs, options: deployCall.options });
+  assert.deepEqual(destroyArgs, ["destroy", "--target", "aws", "--aws-config", config, "--project", deployCall.project,
+    "--env", "preview", "--name", result.cleanup.remaining[0].selector.split("/")[1], "--json"]);
+  assert.equal((await stat(recovery.directory)).mode & 0o777, 0o700);
+  assert.deepEqual((await readdir(recovery.directory)).sort(), ["aws.json", "project", "recovery.json"]);
+  assert.deepEqual(JSON.parse(await readFile(join(recovery.directory, "recovery.json"), "utf8")), {
+    project: recovery.project, args: recovery.args, options: recovery.options,
+  });
+  assert.deepEqual(JSON.parse(await readFile(join(deployCall.project, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")), {
     name: result.cleanup.remaining[0].selector.split("/")[1],
   });
+  assert.deepEqual(Object.keys(JSON.parse(await readFile(config, "utf8"))).sort(),
+    ["account", "certificateArn", "dbSecurityGroup", "hostname", "profile", "region", "subnets", "vpc"]);
+  await assertCleanRecords(recovery.directory, [fixturePassword]);
   assert(!JSON.stringify(result).includes(fixturePassword));
   await assert.rejects(stat(envFile), { code: "ENOENT" });
+  // The documented recovery runs the provider's destroy from the kept project with the run's exact arguments and tags.
+  const stub = await mkdtemp(join(tmpdir(), "eden-live-aws-stub-"));
+  t.after(() => rm(stub, { recursive: true, force: true }));
+  const entry = join(stub, "eve-aws-cli.js");
+  await writeFile(entry, "export async function runEveAwsCli(argv, options) {\n" +
+    "  process.stdout.write(JSON.stringify({ argv, options, cwd: process.cwd() }));\n  return 0;\n}\n");
+  const replay = await recoverDestroy(recovery.directory, entry);
+  assert.equal(replay.exit, 0);
+  assert.deepEqual(JSON.parse(replay.stdout), { argv: destroyArgs, options: deployCall.options, cwd: await realpath(deployCall.project) });
   assert.equal(sim.stacks.size + sim.groups.size + sim.databases.size, 0);
   assert.deepEqual(result.evidence.map(({ command }) => command), ["deploy", "harness"]);
   const evidence = result.evidence[0].path;
@@ -1113,7 +1151,7 @@ test("a refused Eden-stack cleanup after an indeterminate provider result keeps 
       };
     },
   });
-  for (const path of [result.cleanup.recovery, ...result.evidence.map(({ path }) => path)]) {
+  for (const path of [result.cleanup.recovery?.directory, ...result.evidence.map(({ path }) => path)]) {
     if (path) t.after(() => rm(path, { recursive: true, force: true }));
   }
   assert.equal(result.cleanup.ok, false);
@@ -1149,7 +1187,7 @@ test("evidence kept for a failed provider call carries no runtime secret and nam
       };
     },
   });
-  if (result.cleanup.recovery) t.after(() => rm(result.cleanup.recovery, { recursive: true, force: true }));
+  if (result.cleanup.recovery) t.after(() => rm(result.cleanup.recovery.directory, { recursive: true, force: true }));
   for (const { path } of result.evidence ?? []) t.after(() => rm(path, { recursive: true, force: true }));
   assert.equal(result.error.providerCode, "EVE_AWS_OWNERSHIP_UNPROVEN");
   const evidence = result.evidence[0].path;
@@ -1189,7 +1227,7 @@ test("a failed provider call whose output carries a secret still leaves redacted
     },
   });
   for (const { path } of result.evidence ?? []) t.after(() => rm(path, { recursive: true, force: true }));
-  if (result.cleanup?.recovery) t.after(() => rm(result.cleanup.recovery, { recursive: true, force: true }));
+  if (result.cleanup?.recovery) t.after(() => rm(result.cleanup.recovery.directory, { recursive: true, force: true }));
   assert.equal(result.error.code, "AWS_LIVE_DEPLOY");
   assert.equal(result.error.providerCode, "EVE_AWS_OWNERSHIP_UNPROVEN");
   assert.deepEqual(result.evidence.map(({ command }) => command), ["deploy", "harness"]);
@@ -1253,7 +1291,7 @@ test("without the provider the harness reaches deploy, fails with its stable cod
 
 for (const scenario of [
   "definition", "override", "image", "failed admission", "unproved absence", "disk", "removal", "pull failure", "listing failure",
-  "shared reference", "survivor",
+  "shared reference", "survivor", "retention mismatch",
 ]) {
   test(`teardown after a simulated deploy: ${scenario}`, async (t) => {
     const repository = "disposable";
@@ -1284,7 +1322,8 @@ for (const scenario of [
     const imageDigest = "sha256:" + createHash("sha256").update(imageManifest).digest("hex");
     const reference = `${registry}/${repository}@${imageDigest}`;
     const unproved = scenario === "unproved absence";
-    const safeEnvironment = ["failed admission", "unproved absence", "shared reference", "survivor"].includes(scenario);
+    const mismatch = scenario === "retention mismatch";
+    const safeEnvironment = ["failed admission", "unproved absence", "shared reference", "survivor", "retention mismatch"].includes(scenario);
     const refusal = ["disk", "removal", "pull failure", "listing failure", "survivor"].includes(scenario) ? scenario : undefined;
     const commands = [], inspected = [], scanned = [], pulled = [], removed = [], capacity = [], configs = [];
     const engine = new Set(), references = new Set();
@@ -1517,7 +1556,8 @@ for (const scenario of [
           assert(sim.stacks.has(fixtureId) && sim.groups.has(foreign));
           assert(sim.files.has(filesystem) && sim.groups.has(log));
           for (const suffix of ["manager", "expiry"]) assert(sim.groups.has(groupArn(`/eden/${name}-foreign-${suffix}`)));
-          if (stopped) return send({ ok: true, status: "absent", retained });
+          // The rerun must list exactly what the first destroy listed; an extra id is not matching retention.
+          if (stopped) return send({ ok: true, status: "absent", retained: mismatch ? [...retained, { id: "fs-0fedcba987654321f", reason: "fixture retention" }] : retained });
           await sim.aws("AROADEPLOY").call("cfn", "deleteStack", { StackName: stackId, ClientRequestToken: uuid });
           stopped = true;
           return send({ ok: true, status: "destroyed", retained });
@@ -1578,7 +1618,7 @@ for (const scenario of [
         });
       },
     });
-    if (result.cleanup.recovery) t.after(() => rm(result.cleanup.recovery, { recursive: true, force: true }));
+    if (result.cleanup.recovery) t.after(() => rm(result.cleanup.recovery.directory, { recursive: true, force: true }));
     assert.equal(result.ok, false);
     assert.equal(result.error.code, safeEnvironment ? "AWS_LIVE_SESSION" : "AWS_LIVE_SECRETS");
     assert.deepEqual(result.deployments.map((deployment) => deployment.stackId), [stackId]);
@@ -1586,12 +1626,12 @@ for (const scenario of [
     assert.deepEqual(inspected, ["image", "removal"].includes(scenario) || safeEnvironment ? [{ kind: "image", id: imageId }] : []);
     assert.deepEqual(scanned, safeEnvironment ? [imageId] : []);
     const pullExpected = ["image", "removal", "failed admission", "unproved absence", "pull failure", "listing failure",
-      "shared reference", "survivor"].includes(scenario);
+      "shared reference", "survivor", "retention mismatch"].includes(scenario);
     assert.deepEqual(pulled, pullExpected ? [reference] : []);
     assert(sim.calls.filter(({ operation }) => operation === "getAuthorizationToken").every(({ principal }) => principal === "AROAFIXTURE"));
     // Removing the pull's only reference deletes the image with it, as on the engine; the id itself is never removed directly
     // here, and a reference the engine already held is never removed.
-    assert.deepEqual(removed, ["image", "failed admission", "unproved absence", "survivor", "pull failure"].includes(scenario)
+    assert.deepEqual(removed, ["image", "failed admission", "unproved absence", "survivor", "pull failure", "retention mismatch"].includes(scenario)
       ? [reference] : []);
     if (sharedReference) assert(references.has(reference) && engine.has(imageId));
     // The image is gone unless its removal failed or could not be proved, which the step then reports, or it was the engine's
@@ -1612,7 +1652,7 @@ for (const scenario of [
     }
     assert.deepEqual(result.destroyResults, [
       { command: "destroy", status: "destroyed", ok: true, retained: [filesystem, log] },
-      { command: "destroy-rerun", status: "absent", ok: true, retained: [filesystem, log] },
+      { command: "destroy-rerun", status: "absent", ok: true, retained: [filesystem, log, ...(mismatch ? ["fs-0fedcba987654321f"] : [])] },
     ]);
     assert(!JSON.stringify(result).includes(registryToken));
     assert.deepEqual(result.exits, [{ taskArn, code: "ServiceSchedulerInitiated", exits: [0] }]);
@@ -1624,7 +1664,8 @@ for (const scenario of [
     const name = sim.removed.get(stackId).StackName;
     const deletedGroups = sim.sent.filter(({ operation }) => operation === "deleteLogGroup").map(({ input }) => input.logGroupName);
     const lookalikes = [`/eden/${name}-foreign-manager`, `/eden/${name}-foreign-expiry`];
-    if (unproved || refusal === "survivor") {
+    const kept = unproved || refusal === "survivor" || mismatch;
+    if (kept) {
       assert.equal(result.cleanup.ok, false);
       assert.deepEqual(result.cleanup.failures, ["provider-destroy", "provider-reconciliation", "end-sweep"]);
       // Eden answered destroyed, so the provider is not listed; what stays is what still exists, including a native resource
@@ -1633,11 +1674,16 @@ for (const scenario of [
         ...(refusal === "survivor" ? [{ kind: "native", type: "AWS::EFS::AccessPoint", logical: "AccessPoint", id: accessPoint }] : []),
         { kind: "efs", id: filesystem }, { kind: "logs", id: log },
       ]);
-      if (unproved) {
+      if (unproved || mismatch) {
         const causes = await readFile(join(result.evidence.find(({ command }) => command === "harness").path, "step-causes.log"), "utf8");
-        assert.match(causes, /^\S+ CLEANUP provider-destroy NotFound: stub fault$/mu);
+        assert.match(causes, unproved ? /^\S+ CLEANUP provider-destroy NotFound: stub fault$/mu
+          : /^\S+ CLEANUP provider-destroy AssertionError: The destroy rerun did not list the same retained ids\.$/mu);
       }
-      assert.deepEqual(JSON.parse(await readFile(join(result.cleanup.recovery, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")), { stackId });
+      // The records stay where the provider wrote them, next to the config, with nothing else kept from scratch.
+      const { recovery } = result.cleanup;
+      assert.deepEqual([recovery.directory, recovery.project], [scratch, join(scratch, "project")]);
+      assert.deepEqual((await readdir(scratch)).sort(), ["aws.json", "project", "recovery.json"]);
+      assert.deepEqual(JSON.parse(await readFile(join(recovery.project, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")), { stackId });
       assert.deepEqual(deletedGroups, lookalikes);
       assert.deepEqual([...sim.files.keys()], [filesystem]);
       assert.deepEqual([...sim.groups.keys()], [foreign, log]);
@@ -1654,6 +1700,6 @@ for (const scenario of [
       assert.equal(sim.files.size, 0);
       assert.deepEqual([...sim.groups.keys()], [foreign]);
     }
-    await assert.rejects(stat(scratch), { code: "ENOENT" });
+    if (!kept) await assert.rejects(stat(scratch), { code: "ENOENT" });
   });
 }

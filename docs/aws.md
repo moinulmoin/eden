@@ -10,6 +10,35 @@ Load Balancer, in your AWS account. Conversation files live on EFS, the
 runtime environment in Secrets Manager, and workflows in your own Postgres
 database. Eden creates everything in one CloudFormation stack.
 
+## Who can deploy
+
+The deploy identity is equivalent to an administrator of the AWS account.
+Through CloudFormation it can create the roles `eden-*-execution` and
+`eden-*-task` with any inline policy, and it can run ECS tasks with those
+roles. Such a task can do whatever its inline policy allows, such as delete
+the retained file system and log group, or change resources Eden never
+created. The deploy policy is not a security boundary.
+
+Use the AWS target v1 only with trusted administrators, in an AWS account
+dedicated to Eden. The deploy policy does limit these things:
+
+- Eden's own calls go only to Eden's names (`eden-*`) in the selected
+  account. Regional resources, and reads AWS cannot scope to a resource, are
+  limited to the selected region. Stack creation must carry Eden's tags;
+  stack changes, the image upload and the secret value need them on the
+  resource.
+- The writes CloudFormation makes for the stack are allowed only through
+  CloudFormation (`aws:CalledVia`), so the identity cannot make them
+  directly.
+- IAM writes go only to the two role name patterns, as inline policies. The
+  policy has no managed-policy attach, no permissions boundary change and no
+  service-linked role creation.
+- It has no direct delete of the retained file system or log group.
+- It allows no CloudFormation service role.
+
+[Deploy policy](#deploy-policy) has the details, and
+[What the policy does not limit](#what-the-policy-does-not-limit) the gaps.
+
 ## Before you start
 
 You need:
@@ -29,7 +58,9 @@ You need:
   `@workflow/world-postgres`, paired with its Eve version.
 - A Postgres database for this target alone. The URL must be direct, not a
   transaction pooler, use TLS with `sslmode=verify-full`, and be reachable
-  over IPv4 from both subnets. The World needs `LISTEN` and `NOTIFY`.
+  over IPv4 from both subnets. The World needs `LISTEN` and `NOTIFY`. Each
+  deploy runs the World schema setup on it, which can create and change the
+  World's tables. Back the database up before you deploy.
 - An AWS account and region with the [account setup](#one-time-account-setup)
   done, and an identity with the [deploy policy](#deploy-policy).
 - A VPC with two public subnets in different availability zones. Each needs
@@ -41,8 +72,9 @@ You need:
 - A public ACM certificate that Amazon issued for that hostname, in the same
   account and region. Imported and private-CA certificates are refused.
 
-Eden does not create or change the VPC, the subnets, the database, the
-certificate or DNS.
+Eden does not create or change the VPC, the subnets, the certificate or
+DNS. It does not create the database, and destroy does not delete it; deploy
+runs the World schema setup on it.
 
 ## The AWS config
 
@@ -216,10 +248,11 @@ What the policy allows, and how it is scoped:
   file system creation (which must be encrypted). The policy allows them only
   through CloudFormation, in the selected region. A stack template could use
   them to add an inbound rule to any security group in that region.
-- **Retained data cannot be deleted.** The policy has no
+- **No direct delete of retained data.** The policy has no
   `elasticfilesystem:DeleteFileSystem` and no `logs:DeleteLogGroup`.
   CloudFormation keeps the file system and the log group on destroy, so it
-  never needs them.
+  never needs them. This does not protect the data: a task that runs with a
+  role the identity wrote can still delete them.
 
 The CloudFormation permissions come from each resource type's registry schema
 (the handler permissions for create, read, update and delete). Left out are
@@ -250,9 +283,13 @@ them.
 ### What the policy does not limit
 
 The deploy identity can create a stack named `eden-*` whose template writes
-any inline policy on the two task roles, and can then run a task with them. Treat it as an administrator of the account. The
-role names do not limit what those roles can be given. The identity can also
-read the runtime secret indirectly by deploying code that prints it.
+any inline policy on the two task roles, and can then run a task with them.
+That makes it equivalent to an administrator of the account, as
+[Who can deploy](#who-can-deploy) says. The role names, the `aws:CalledVia`
+conditions and the pass-to-ECS condition on `iam:PassRole` do not limit what
+those roles can be given. The policy needs no managed-policy attach for this.
+The identity can also read the runtime secret indirectly by deploying code
+that prints it. The security group writes are region-wide, as listed above.
 
 The policy covers the default mode only. With `cfnRoleArn` set, Eden passes a
 CloudFormation service role, and these policies refuse it.
@@ -260,10 +297,11 @@ CloudFormation service role, and these policies refuse it.
 ### What a live run checked
 
 One live run on 2026-12-19 and 2026-12-20, on Eden's test account in
-us-east-1, ran Eden with an identity that had only `eden-deploy-1` to
-`eden-deploy-3` (as of commit 08ab7a0) and a region lock, in the default
-mode. It deployed, updated, restarted the task, destroyed, and ran destroy
-again; every step passed. Its CloudTrail showed:
+us-east-1, ran Eden's internal provider entry through the live harness
+(`validation/live-aws/run.mjs`), not the public `eden` CLI. Its identity had
+only `eden-deploy-1` to `eden-deploy-3` (as of commit 08ab7a0) and a region
+lock, in the default mode. It deployed, updated, restarted the task,
+destroyed, and ran destroy again; every step passed. Its CloudTrail showed:
 
 - CloudFormation's three checks were allowed through `aws:CalledVia`.
 - The load balancer's calls to EC2 for CloudFormation were allowed under the
@@ -406,28 +444,43 @@ warning `EVE_AWS_DATA_RETAINED`:
 The list covers the birth the warning names and every rolled-back first
 create a fresh read still finds. Storage that an earlier destroy of the same
 environment and name listed is not listed again. It stays, and the file
-system keeps billing, until you delete it. To list every file system and log
-group in a region that carries Eden's tags:
+system keeps billing, until you delete it.
+
+Run these commands with an identity that may call `tag:GetResources` and
+delete the resources, such as an administrator; the deploy policy grants
+neither. Name the profile and region on every command, and check the
+account first. Set them to the account and region in your AWS config:
 
 ```sh
-aws resourcegroupstaggingapi get-resources --region us-east-1 --tag-filters Key=dev.eden.manager,Values=eden Key=dev.eden.provider,Values=aws --resource-type-filters elasticfilesystem:file-system logs:log-group --query 'ResourceTagMappingList[].ResourceARN' --output text
+profile=eden-admin
+region=us-east-1
+account=123456789012
+test "$(aws sts get-caller-identity --profile "$profile" --region "$region" --query Account --output text)" = "$account" && echo "account ok"
 ```
 
-Run it with an identity that may call `tag:GetResources`, such as an
-administrator; the deploy policy does not grant it. Tags do not prove
-ownership, so check the `dev.eden.environment` and
-`dev.eden.name` tags before you delete anything. A resource deleted recently
-can still be listed for a while.
-
-Remove the file system and the log group when you no longer need them:
+Stop if it does not print `account ok`. To list every file system and log
+group in the region that carries Eden's tags:
 
 ```sh
-aws efs delete-file-system --file-system-id fs-0123456789abcdef0
-aws logs delete-log-group --log-group-name /eden/aws/eden-0123456789abcdef01234567/11111111-2222-4333-8444-555555555555
+aws resourcegroupstaggingapi get-resources --profile "$profile" --region "$region" --tag-filters Key=dev.eden.manager,Values=eden Key=dev.eden.provider,Values=aws --resource-type-filters elasticfilesystem:file-system logs:log-group --query 'ResourceTagMappingList[].ResourceARN' --output text
 ```
 
-Use the IDs destroy listed. A later deploy with the same `--env` and `--name`
-creates a new file system and log group; it does not reuse these.
+Tags do not prove ownership: anyone can set them. Delete only a file system
+or log group whose ID a destroy listed in `retained`, and use that exact ID.
+A resource deleted recently can still be listed for a while.
+
+Remove the file system and the log group when you no longer need them. Each
+command checks the account again, then deletes the exact ID destroy listed:
+
+```sh
+test "$(aws sts get-caller-identity --profile "$profile" --region "$region" --query Account --output text)" = "$account" &&
+  aws efs delete-file-system --profile "$profile" --region "$region" --file-system-id fs-0123456789abcdef0
+test "$(aws sts get-caller-identity --profile "$profile" --region "$region" --query Account --output text)" = "$account" &&
+  aws logs delete-log-group --profile "$profile" --region "$region" --log-group-name /eden/aws/eden-0123456789abcdef01234567/11111111-2222-4333-8444-555555555555
+```
+
+A later deploy with the same `--env` and `--name` creates a new file system
+and log group; it does not reuse these.
 
 ## How long it takes
 
