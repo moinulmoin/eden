@@ -425,8 +425,7 @@ the agent sleeps takes about 10–15 seconds.
   a refusal. A corroborated quiesce refusal checks the prior phase's current
   service tasks; a pending or possibly landed quiesce still needs its exact
   predecessors and drain proof. Do not replay the request or start the old task. Only the AWS
-  account owner can handle a dropped delete outside Eden as documented,
-  after verifying the recorded role ARN and role ID if one was set. For the
+  account owner can handle a dropped delete outside Eden as documented. For the
   diagnostic `AWS-READ-FAILED`, a native read failed; the diagnostic names
   the read and the error kind with its HTTP status. A transport error or
   throttling was retried twice first; a 4xx refusal was not. Check the

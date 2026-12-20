@@ -20,7 +20,6 @@ export function withAwsEvidence<T>(
 }
 
 export interface AwsApi {
-  readonly cfnRoleId?: string;
   assertScope(): Promise<void>;
   read: AwsRead;
   write(action: string, input: Readonly<AwsData>): Promise<AwsData>;
@@ -178,8 +177,7 @@ export function withTransientReadRetry(api: AwsApi, attempts = 3): AwsApi {
       }
     }
   };
-  return { ...(api.cfnRoleId === undefined ? {} : { cfnRoleId: api.cfnRoleId }), assertScope: () => api.assertScope(), read,
-    write: (action, input) => api.write(action, input) };
+  return { assertScope: () => api.assertScope(), read, write: (action, input) => api.write(action, input) };
 }
 
 // The one diagnostic a failed read leaves: the Eden read's name and the failure's kind, never a service's message text.

@@ -52,7 +52,7 @@ const REMEDIATIONS = {
     "or add an allow-bidirectional exclusion for the configured VPC or both subnets, or choose subnets that already have one. " +
     "Wait for any pending update to finish, then rerun eden preflight --target aws with the same AWS config and selectors.",
   EVE_AWS_POSTGRES_UNAVAILABLE: "Supply a direct TLS Postgres endpoint reachable from both task subnets, then deploy again.",
-  EVE_AWS_SCOPE_MISMATCH: "Select the recorded AWS account, region and role before retrying.",
+  EVE_AWS_SCOPE_MISMATCH: "Select the recorded AWS account and region before retrying.",
   EVE_AWS_WORLD_REQUIRED: "Configure compiled @workflow/world-postgres paired with Eve and rerun preflight.",
 } as const;
 

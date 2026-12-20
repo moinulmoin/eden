@@ -46,8 +46,7 @@ run's explicit allowlist, not auto-detected values. Replace every example ID:
   put AWS keys, an env file, a DB URL, or auth tokens in the config. Use the
   standard AWS profile files and service endpoints. Credentials need to remain
   valid through cleanup; the harness SDK pins each resolved credential set for
-  its lifetime. An optional `cfnRoleArn` pins the provider's approved
-  CloudFormation role in the same account; the fixture doesn't use it.
+  its lifetime.
 - Verify the VPC, two public subnets in different AZs, regional capacity and
   quotas before running. Use an issued ACM cert for the hostname in the selected
   region. Eden doesn't own the VPC, subnets, certificate, or DNS. Probes connect

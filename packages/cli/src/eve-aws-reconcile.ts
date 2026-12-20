@@ -212,7 +212,6 @@ export async function deleteAwsRolledBackCreate(
     },
     send: (request) => api.write("DeleteStack", {
       StackName: stack.id, ClientRequestToken: request,
-      ...(input.config.cfnRoleArn === undefined ? {} : { RoleARN: input.config.cfnRoleArn }),
     }),
     observe: async (_reply, request) => {
       // Only the exact stack's own DELETE_COMPLETE record with this request's delete events proves the delete; a name
@@ -460,30 +459,30 @@ export async function reconcileAwsTarget(api: AwsApi, clock: AwsClock, target: A
   const journal = await openAwsJournal(layout, intent, "recover");
   if ("abort" in proof) {
     await journal.abort(history.current?.pointer);
-    return reconcileAwsTarget(api, clock, await readAwsTarget(api, input.config, layout.selector, input));
+    return reconcileAwsTarget(api, clock, await readAwsTarget(input.config, layout.selector, input));
   }
   if ("rolledBackDelete" in proof) {
     if (proof.rolledBackDelete !== undefined) await journal.writeReceipt("result", proof.rolledBackDelete);
     await journal.rolledBack(history.current?.pointer, proof.retained);
-    return reconcileAwsTarget(api, clock, await readAwsTarget(api, input.config, layout.selector, input));
+    return reconcileAwsTarget(api, clock, await readAwsTarget(input.config, layout.selector, input));
   }
   if ("rolledBackCreate" in proof) {
     // The proof above read only; the delete is journaled here like any other write, after the history was rechecked.
     const { stack, request } = proof.rolledBackCreate;
     const retained = await deleteAwsRolledBackCreate(api, clock, input, journal, intent, stack, request);
     await journal.rolledBack(history.current?.pointer, retained);
-    return reconcileAwsTarget(api, clock, await readAwsTarget(api, input.config, layout.selector, input));
+    return reconcileAwsTarget(api, clock, await readAwsTarget(input.config, layout.selector, input));
   }
   if ("notLanded" in proof) {
     await journal.markNotLanded(history.current?.pointer);
-    const refreshed = await readAwsTarget(api, input.config, layout.selector, input);
+    const refreshed = await readAwsTarget(input.config, layout.selector, input);
     return proof.active === undefined ? refreshed
       : { ...refreshed, active: { ...proof.active, chain: awsBirthHistory(refreshed.history) } };
   }
   if (proof.result !== undefined) await journal.writeReceipt("result", proof.result);
   if ("tombstone" in proof) {
     await journal.tombstone(proof.tombstone, history.current?.pointer);
-    return readAwsTarget(api, input.config, layout.selector, input);
+    return readAwsTarget(input.config, layout.selector, input);
   }
   const { active } = proof;
   const settled = { intent, receipts: [...tip!.receipts, ...(proof.result === undefined ? [] : [proof.result])],

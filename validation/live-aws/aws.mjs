@@ -51,7 +51,7 @@ export async function readConfig(path, live) {
   const keys = [...source.matchAll(/("(?:\\.|[^"\\])*")(\s*:)?/gsu)]
     .filter(([, , colon]) => colon).map(([, key]) => JSON.parse(key));
   assert(new Set(keys).size === keys.length);
-  const liveFields = ["vpc", "subnets", "hostname", "certificateArn", "cfnRoleArn", "fixtureProfile"];
+  const liveFields = ["vpc", "subnets", "hostname", "certificateArn", "fixtureProfile"];
   assert(config && typeof config === "object" && !Array.isArray(config) &&
     Object.keys(config).every((key) => ["account", "region", "profile", ...liveFields].includes(key)));
   assert(typeof config.account === "string" && twelveDigits.test(config.account) &&
@@ -69,7 +69,6 @@ export async function readConfig(path, live) {
       Array.isArray(config.subnets) && config.subnets.length === 2 && config.subnets[0] !== config.subnets[1] &&
       config.subnets.every((id) => typeof id === "string" && /^subnet-(?:[0-9a-f]{8}|[0-9a-f]{17})$/u.test(id)));
     assert(config.fixtureProfile && arnSuffix(config, "acm", config.certificateArn, /^certificate\/[0-9a-f-]{36}$/u));
-    if (config.cfnRoleArn !== undefined) assert(arnSuffix(config, "iam", config.cfnRoleArn, /^role\/[\w+=,.@/-]+$/u));
   }
   return config;
 }

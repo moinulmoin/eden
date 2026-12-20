@@ -1,9 +1,10 @@
-import { link, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, test, vi } from "vitest";
 
 import { EveCliError } from "../src/eve.js";
+import { parseAwsConfig, readAwsConfig } from "../src/eve-aws-config.js";
 import { AwsRequestFailure } from "../src/eve-aws-api.js";
 import { AWS_FENCE_REFUSED_ENV_KEYS, AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure, type AwsDeployment } from "../src/eve-aws-contract.js";
 import {
@@ -11,6 +12,97 @@ import {
 } from "./fixtures/aws-cli.js";
 
 const retained = [{ id: "fs-11223344", reason: "The owned file system is retained." }];
+
+const awsConfig = {
+  account: "123456789012",
+  region: "us-east-1",
+  vpc: "vpc-11223344",
+  subnets: ["subnet-11223344", "subnet-55667788"],
+  hostname: "eve.example.test",
+  certificateArn: "arn:aws:acm:us-east-1:123456789012:certificate/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+};
+
+test("refuses a cfnRoleArn with one fast config error and no AWS access, whatever its value", async () => {
+  for (const value of [
+    "arn:aws:iam::123456789012:role/eden-test-provisioner", "not-an-arn", null, 42,
+  ]) {
+    const { settings } = await fixture();
+    const configFlag = settings.config.split("=", 2)[1]!;
+    await writeFile(configFlag, JSON.stringify({ ...awsConfig, cfnRoleArn: value }));
+    const provider = fakeProvider();
+    const outcome = await jsonOutcome(["deploy", ...Object.values(settings)], provider);
+    expect(outcome.code).toBe(1);
+    expect(outcome.result).toMatchObject({ ok: false, error: {
+      code: "EVE_AWS_CONFIG_INVALID",
+      message: expect.stringContaining("cfnRoleArn"),
+      remediation: expect.stringContaining("nonsecret AWS config"),
+    } });
+    expect(provider).not.toHaveBeenCalled();
+  }
+  expect(() => parseAwsConfig(JSON.stringify({ cfnRoleArn: "anything", account: 1 }))).toThrow(expect.objectContaining({
+    code: "EVE_AWS_CONFIG_INVALID", message: expect.stringContaining("cfnRoleArn"),
+  }));
+});
+
+test("the nonsecret AWS file resolves from cwd and preserves explicit optional inputs", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-aws-config-")));
+  try {
+    const details = { ...awsConfig, profile: "eden-sandbox", dbSecurityGroup: "sg-11223344" };
+    const path = join(root, "aws.json");
+    await writeFile(path, JSON.stringify(details));
+    await expect(readAwsConfig(root, "aws.json")).resolves.toEqual(details);
+    expect(parseAwsConfig(JSON.stringify(awsConfig))).toEqual(awsConfig);
+    await writeFile(path, Buffer.from([0xff]));
+    await expect(readAwsConfig(root, path)).rejects.toMatchObject({
+      code: "EVE_AWS_CONFIG_INVALID", remediation: expect.stringContaining("nonsecret AWS config and retry"),
+    });
+    await expect(readAwsConfig(root, "missing.json")).rejects.toMatchObject({ code: "EVE_AWS_CONFIG_INVALID" });
+    await expect(readAwsConfig(root, ".")).rejects.toMatchObject({ code: "EVE_AWS_CONFIG_INVALID" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  ["array", "[]"],
+  ["invalid JSON", "fixture-do-not-print"],
+  ["unknown credential field", JSON.stringify({ ...awsConfig, fixture_do_not_print: "fixture-do-not-print" })],
+  ["unknown AWS endpoint field", JSON.stringify({ ...awsConfig, endpoint: "https://fixture-do-not-print.invalid" })],
+  ["duplicate decoded key", JSON.stringify(awsConfig).replace("{", '{"\u0061ccount":"fixture-do-not-print",')],
+  ["nested key hidden by a duplicate field", JSON.stringify(awsConfig).replace("{", '{"account":{"fixture-do-not-print":1,"fixture-do-not-print":2},')],
+  ["numeric account", JSON.stringify({ ...awsConfig, account: 123456789012 })],
+  ["empty profile", JSON.stringify({ ...awsConfig, profile: "" })],
+  ["null option", JSON.stringify({ ...awsConfig, dbSecurityGroup: null })],
+  ["invalid region", JSON.stringify({ ...awsConfig, region: "https://us-east-1" })],
+  ["wrong VPC type", JSON.stringify({ ...awsConfig, vpc: "subnet-11223344" })],
+  ["one subnet", JSON.stringify({ ...awsConfig, subnets: ["subnet-11223344"] })],
+  ["same subnet twice", JSON.stringify({ ...awsConfig, subnets: ["subnet-11223344", "subnet-11223344"] })],
+  ["invalid SG ID", JSON.stringify({ ...awsConfig, dbSecurityGroup: "sg-abc" })],
+  ["IP hostname", JSON.stringify({ ...awsConfig, hostname: "127.0.0.1" })],
+  ["wildcard hostname", JSON.stringify({ ...awsConfig, hostname: "*.example.test" })],
+  ["uppercase hostname", JSON.stringify({ ...awsConfig, hostname: "EVE.example.test" })],
+  ["port in hostname", JSON.stringify({ ...awsConfig, hostname: "eve.example.test:443" })],
+  ["URI hostname", JSON.stringify({ ...awsConfig, hostname: "https://eve.example.test/path" })],
+  ["trailing dot", JSON.stringify({ ...awsConfig, hostname: "eve.example.test." })],
+  ["ALB rule hostname limit", JSON.stringify({ ...awsConfig, hostname: `${"a".repeat(63)}.${"b".repeat(63)}.test` })],
+  ["nonletter final label", JSON.stringify({ ...awsConfig, hostname: "eve.example.xn--p1ai" })],
+  ["malformed certificate ARN", JSON.stringify({ ...awsConfig, certificateArn: "arn:aws:acm:us-east-1:123456789012:certificate/not-an-id" })],
+])("refuses %s with one safe config error and a next action", (_label, text) => {
+  expect(() => parseAwsConfig(text)).toThrow(expect.objectContaining({
+    code: "EVE_AWS_CONFIG_INVALID", source: "aws",
+    message: expect.not.stringContaining("fixture-do-not-print"),
+    remediation: expect.stringContaining("retry"),
+  }));
+});
+
+test.each([
+  { certificateArn: awsConfig.certificateArn.replace("123456789012", "321098765432") },
+  { certificateArn: awsConfig.certificateArn.replace("us-east-1", "us-west-2") },
+])("refuses another certificate ARN scope even if the syntax is valid", (fields) => {
+  expect(() => parseAwsConfig(JSON.stringify({ ...awsConfig, ...fields }))).toThrow(expect.objectContaining({
+    code: "EVE_AWS_SCOPE_MISMATCH", remediation: expect.stringContaining("account and region"),
+  }));
+});
 
 test.each(["DescribeRouteTables", "DescribeCertificate"].flatMap((action) => (["503", "timeout"] as const).map((kind) => [action, kind] as const)))(
   "reports the failed %s read with retry guidance for %s", async (action, kind) => {

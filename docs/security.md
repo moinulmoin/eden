@@ -735,7 +735,7 @@ all within the same command, the capture does not refuse it. A link to the
 replaced inode is still refused, and a link added before or after the
 command is caught.
 
-In the default mode the deploy identity is equivalent to an administrator
+The deploy identity is equivalent to an administrator
 of the AWS account. Through CloudFormation it can create the two ECS roles
 with any inline policy, and it can run ECS tasks with them. The role names,
 the `aws:CalledVia` conditions and the pass-to-ECS condition do not limit
@@ -756,16 +756,14 @@ A fresh account also needs four service-linked roles, and a fifth for an RDS
 database, which an administrator creates once; the deploy policy cannot create
 them.
 
-Bounded mode is the alternative. It moves provisioning to a separate
-CloudFormation service role, which the documented deploy policy refuses.
-The service role and both ECS roles require separately approved permissions
-boundaries. The deployer policies cannot edit those boundaries.
+A CloudFormation service role is not supported: AWS v1 passes none, and a
+`cfnRoleArn` field in the AWS config fails fast with `EVE_AWS_CONFIG_INVALID`.
 
-In both modes, the rendered load balancer creation grant requires subnet IDs
+The rendered load balancer creation grant requires subnet IDs
 in the request. Every ID must match a subnet in the AWS config.
 
-Four reads cannot be scoped to one resource, so the caller documents and the
-documented deploy policy allow them more widely. None returns a secret value:
+Four reads cannot be scoped to one resource, so the
+documented deploy policy allows them more widely. None returns a secret value:
 
 - `ecs:ListTaskDefinitions` and `ec2:DescribeSecurityGroupReferences` on `*`
   in the selected region. AWS exposes no resource type for them. Eden lists
@@ -778,14 +776,14 @@ documented deploy policy allow them more widely. None returns a secret value:
 - `cloudformation:GetStackPolicy` on the target stack ARN pattern, read by
   the stack's UUID.
 
-The caller documents and the documented deploy policy's `NetworkRead`
-statement also allow `ec2:DescribeVpcBlockPublicAccessOptions` and
+The documented deploy policy's `NetworkRead`
+statement also allows `ec2:DescribeVpcBlockPublicAccessOptions` and
 `ec2:DescribeVpcBlockPublicAccessExclusions` on `*` in the selected region,
-like the other EC2 describe reads. The CloudFormation service role
-does not get them. Eden only reads VPC Block Public Access; it never changes
-the account's block or creates an exclusion, and it never changes a route.
+like the other EC2 describe reads. Eden only reads VPC Block Public Access;
+it never changes the account's block or creates an exclusion, and it never
+changes a route.
 
-In either mode, a deployer can indirectly access runtime secrets by replacing
+A deployer can indirectly access runtime secrets by replacing
 application code. AWS administrators can read or change resources they already
 control. Application stdout and stderr are outside Eden's redaction.
 
@@ -804,12 +802,7 @@ or DNS. Destroy retains the conversation file system and log group. The
 template sets seven-day event retention; destroy doesn't prove the current
 retention setting.
 Each new birth uses a different log group and ECS names. The documented
-deploy policy matches every birth by name pattern. In bounded mode, use the
-exact birth's generated grants; no released command prints them yet. Eden pins the instance locally before it renders
-them and keeps it through attempts that never send a write. After a proved
-destroy, render both the bootstrap and caller documents again for the new
-birth, and apply the bootstrap if you use a service role. The old documents
-do not grant access to the new log group or cluster.
+deploy policy matches every birth by name pattern.
 
 Eden uses direct AWS access. It refuses ambient
 `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` (including lower-case

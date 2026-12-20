@@ -608,15 +608,14 @@ export async function runHarness(scope, {
     await step("DOCKER", async () => { cli = await setupCli(scratch, needles); });
     cfg = join(scratch, "aws.json");
     const {
-      profile, account, region, vpc, subnets, hostname, certificateArn, cfnRoleArn,
+      profile, account, region, vpc, subnets, hostname, certificateArn,
     } = scope;
-    const providerConfig = { profile, account, region, vpc, subnets, hostname, certificateArn, cfnRoleArn, dbSecurityGroup: db.clientGroup };
+    const providerConfig = { profile, account, region, vpc, subnets, hostname, certificateArn, dbSecurityGroup: db.clientGroup };
     await writeFile(cfg, JSON.stringify(providerConfig), { mode: 0o600, flag: "wx" });
     const bad = join(scratch, "wrong-account.json");
     const other = account === "000000000000" ? "999999999999" : "000000000000";
     await writeFile(bad, JSON.stringify({
       ...providerConfig, account: other, certificateArn: certificateArn.replace(":" + account + ":", ":" + other + ":"),
-      cfnRoleArn: cfnRoleArn?.replace(":" + account + ":", ":" + other + ":"),
     }), { mode: 0o600, flag: "wx" });
     const before = await step("PREFLIGHT_ABSENCE", async () => {
       const inventory = await sweep(aws, scope, { runId });

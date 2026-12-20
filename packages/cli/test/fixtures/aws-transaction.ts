@@ -127,7 +127,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   const fixtureErrors: string[] = [];
   const control = {
     lose: new Set<string>(), drop: new Set<string>(), wrongScope: false, reusedStack: false, failConnectivity: 0, failMigration: 0,
-    drainDelay: 0, provisionerRoleId: "AROA11112222333344445",
+    drainDelay: 0,
     mutation: undefined as BeforeWrite | undefined, afterWrite: undefined as AfterWrite | undefined,
     readback: undefined as ((action: string, request: AwsData, original: () => Promise<AwsData>) => Promise<AwsData>) | undefined,
     // Like real AWS: a load balancer's node interfaces are created and attached after CREATE_COMPLETE. The hook says
@@ -289,7 +289,6 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
               StackName: gone.stack.id.split("/").at(-2), StackId: gone.stack.id, StackStatus: "DELETE_COMPLETE", Outputs: [],
               Tags: Object.entries(gone.stack.tags).map(([Key, Value]) => ({ Key, Value })),
               Parameters: [{ ParameterKey: "OperationNonce", ParameterValue: gone.nonce }, { ParameterKey: "DesiredCount", ParameterValue: "0" }],
-              ...(config.cfnRoleArn === undefined ? {} : { RoleARN: config.cfnRoleArn }),
             }] };
           }
           return noStack(id);
@@ -301,7 +300,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           StackName: names.stack, StackId: reused ? reusedId : infra.stack.id,
           StackStatus: selected() ? status : "CREATE_COMPLETE", Tags: tagList("stack").map(({ key, value }) => ({ Key: key, Value: value })),
           Parameters: [{ ParameterKey: "OperationNonce", ParameterValue: nonce }, { ParameterKey: "DesiredCount", ParameterValue: String(desired) }],
-          Outputs: outputs, ...(config.cfnRoleArn === undefined ? {} : { RoleARN: config.cfnRoleArn }),
+          Outputs: outputs,
         }] };
       }
       case "GetTemplate": return matchesStack(request.StackName) ? { TemplateBody: JSON.stringify(template) } : noStack(request.StackName);
@@ -371,9 +370,6 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           Versions: Object.entries(versionMap()).map(([VersionId, VersionStages]) => ({ VersionId, VersionStages })) };
       case "GetRole": {
         const name = String(request.RoleName);
-        if (config.cfnRoleArn !== undefined && name === config.cfnRoleArn.split("/").at(-1)) {
-          return { Role: { RoleName: name, Arn: config.cfnRoleArn, RoleId: control.provisionerRoleId } };
-        }
         const execution = name === names.executionRole;
         if (!selected() || (!execution && name !== names.taskRole)) return fail("NoSuchEntity", `The role with name ${name} cannot be found.`);
         const props = as(template?.Resources[execution ? "ExecutionRole" : "TaskRole"]?.Properties);

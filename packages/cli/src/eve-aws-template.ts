@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { awsPartition, type AwsConfig } from "./eve-aws-config.js";
 import {
   AWS_DIGEST, AWS_ENV_NAME, AWS_FENCE_REFUSED_ENV_KEYS, AWS_GENERATION_ID, AWS_SESSIONS_PATH, AWS_UUID, awsFailure,
-  awsResourceNames, awsStackName, awsTags, validateAwsHarnessOptions, type AwsHarnessOptions, type AwsTargetIdentity,
+  awsResourceNames, awsTags, validateAwsHarnessOptions, type AwsHarnessOptions, type AwsTargetIdentity,
 } from "./eve-aws-contract.js";
 import { EVE_RESERVED_HOST_VARIABLES } from "./eve-runtime-config.js";
 import { EveCliError } from "./eve.js";
@@ -61,12 +61,6 @@ const retained = { DeletionPolicy: "Retain", UpdateReplacePolicy: "Retain" } as 
 const DB_URL = "WORKFLOW_POSTGRES_URL";
 const ENTRY = { "Fn::FindInMap": ["EdenEntry", "Source", "Value"] } as const;
 
-export function awsBoundaryArns(config: AwsConfig, selector: AwsTargetIdentity) {
-  const stem = awsStackName(selector);
-  const prefix = `arn:${awsPartition(config.region)}:iam::${config.account}:policy/eden/${stem}`;
-  return { provisioner: `${prefix}-cfn-boundary`, execution: `${prefix}-execution-boundary`, task: `${prefix}-task-boundary` };
-}
-
 export function validateAwsSecretKeys(keys: readonly string[]): void {
   if (!keys.includes(DB_URL)) throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The explicit runtime environment must contain WORKFLOW_POSTGRES_URL.");
   const host = new Set<string>([
@@ -101,11 +95,6 @@ function foundation(input: AwsStackInput) {
   const { config, identity } = input;
   const names = awsResourceNames(identity);
   const partition = awsPartition(config.region);
-  const boundaries = config.cfnRoleArn === undefined ? undefined : awsBoundaryArns(config, identity);
-  const configuredRoleName = config.cfnRoleArn?.split("/").at(-1)?.toLowerCase();
-  if (configuredRoleName === names.executionRole || configuredRoleName === names.taskRole) {
-    throw awsFailure("EVE_AWS_CONFIG_INVALID", "AWS config cfnRoleArn cannot name an ECS task or execution role.");
-  }
   const trust = {
     Version: "2012-10-17",
     Statement: [{
@@ -138,7 +127,6 @@ function foundation(input: AwsStackInput) {
     ExecutionRole: resource("AWS::IAM::Role", {
       RoleName: names.executionRole,
       AssumeRolePolicyDocument: trust,
-      ...(boundaries === undefined ? {} : { PermissionsBoundary: boundaries.execution }),
       Policies: [{
         PolicyName: "eden-execution",
         PolicyDocument: {
@@ -164,7 +152,6 @@ function foundation(input: AwsStackInput) {
     TaskRole: resource("AWS::IAM::Role", {
       RoleName: names.taskRole,
       AssumeRolePolicyDocument: trust,
-      ...(boundaries === undefined ? {} : { PermissionsBoundary: boundaries.task }),
       Tags: cfnTags(input, "task-role"),
     }),
     TaskSecurityGroup: resource("AWS::EC2::SecurityGroup", {

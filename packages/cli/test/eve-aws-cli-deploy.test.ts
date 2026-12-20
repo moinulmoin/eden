@@ -462,25 +462,6 @@ test("deploys with the shipped entry, which the candidate template carries once"
   expect(JSON.parse(String(body)).Mappings).toEqual({ EdenEntry: { Source: { Value: EVE_AWS_ENTRY_SOURCE } } });
 });
 
-test.each(["during-deploy", "between-deploys"] as const)("refuses a provisioner recreated under the same ARN %s", async (mode) => {
-  const cfnRoleArn = "arn:aws:iam::123456789012:role/eden-test-provisioner";
-  const txn = await transaction({ ...transactionConfig, cfnRoleArn });
-  if (mode === "during-deploy") {
-    txn.aws.control.mutation = async (phase) => {
-      if (phase === "create") txn.aws.control.provisionerRoleId = "AROA55556666777788889";
-    };
-  } else {
-    const first = await txn.invoke("deploy");
-    expect(first.result.ok, first.serialized).toBe(true);
-    txn.aws.control.provisionerRoleId = "AROA55556666777788889";
-  }
-  const start = txn.aws.writes.length;
-  const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_SCOPE_MISMATCH" } });
-  expect(phases(txn).slice(start)).toEqual(mode === "during-deploy" ? ["create"] : []);
-  expect(txn.aws.writes[0]?.request.RoleARN).toBe(cfnRoleArn);
-});
-
 test("the exact public CNAME only verifies DNS after HTTPS through that hostname", async () => {
   const txn = await transaction();
   txn.cname.mockResolvedValueOnce([`${txn.aws.alb}.`]);
