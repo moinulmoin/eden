@@ -186,8 +186,11 @@ async function readTasks(
   return { tasks, stale };
 }
 
-export async function readAwsTasks(read: AwsRead, clusterArn: string, arns: readonly string[]): Promise<readonly AwsData[]> {
-  return (await readTasks(proofReader(read), clusterArn, arns)).tasks;
+// `agedOut` names tasks a durable receipt already proved STOPPED: ECS may have expired them, and only those may be missing.
+export async function readAwsTasks(
+  read: AwsRead, clusterArn: string, arns: readonly string[], agedOut?: ReadonlySet<string>,
+): Promise<readonly AwsData[]> {
+  return (await readTasks(proofReader(read), clusterArn, arns, agedOut)).tasks;
 }
 
 export async function readAwsJobTasks(

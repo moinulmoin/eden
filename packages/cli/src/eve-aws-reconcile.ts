@@ -381,9 +381,13 @@ async function proveAwsLiveRecovery(
   const observed = result === undefined ? receipts : [...receipts, result];
   const jobs = settled ? [] : observed.filter(({ action }) => action === "RunTask");
   for (const { fields: { taskArn } } of jobs) if (taskArn !== undefined) inspectTasks.add(taskArn);
+  // A job whose durable result receipt recorded it STOPPED with its exit code is terminal: ECS may expire it, and a fresh
+  // drain proof below stands in for the read. A pending job was observed above from fresh reads only; its success is never inferred.
+  const terminal = new Set(receipts.flatMap(({ action, fields: { taskArn, exitCode } }) =>
+    action === "RunTask" && taskArn !== undefined && exitCode !== undefined ? [taskArn] : []));
   const observedChain = [{ ...tip, receipts: observed }, ...chain.slice(1)];
   const active = await inspectAwsLive(target, read, observedChain, change, (change === pending ? prior : change)?.fields.resources,
-    [...inspectTasks], checking, refused?.requestToken);
+    [...inspectTasks], checking, refused?.requestToken, terminal);
   const { native } = active;
   if ((refused !== undefined && refused.fields.stackId !== native.stack.id) ||
       observed.some(({ fields }) => fields.stackId !== undefined && fields.stackId !== native.stack.id)) {
@@ -392,6 +396,11 @@ async function proveAwsLiveRecovery(
   }
   for (const { requestToken, fields } of jobs) {
     checking("DescribeTasks (recorded STOPPED status and exit code)", native.ecs.clusterArn, fields.taskArn, requestToken);
+    if (fields.taskArn !== undefined && native.expiredTasks.includes(fields.taskArn)) {
+      checking("DescribeTasks (expired job) and a fresh drain proof", native.ecs.clusterArn, fields.taskArn, requestToken);
+      if (native.stack.desired !== 0 || !isAwsDrained(native)) ownership("A recorded job expired from ECS before the exact stack was proved drained.");
+      continue;
+    }
     const observedTask = native.tasks.find(({ arn }) => arn === fields.taskArn);
     if (fields.exitCode === undefined || observedTask?.exitCode !== fields.exitCode || observedTask.status !== "STOPPED" ||
         observedTask.interfaceId !== fields.eniId) ownership("The exact ECS job does not match its recorded exit evidence.");

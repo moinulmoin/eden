@@ -337,11 +337,17 @@ No live run covered these cases either. In each one Eden refuses or stays
   is refused or left indeterminate, never promoted.
 - **ECS forgetting a stopped task.** No run saw ECS answer `MISSING` for a
   task it had listed. Eden accepts that answer only for a stopped job task
-  it does not need, and in destroy for a recorded stopped task once it has
-  proved the cluster gone; anywhere else it refuses.
+  it does not need, in destroy for a recorded stopped task once it has
+  proved the cluster gone, and for a job whose recorded result already
+  proved it stopped with its exit code once fresh reads prove the stack at
+  desired 0 and drained. Anywhere else it refuses.
 - **How long a stopped task stays readable.** AWS documents at least one
   hour; no run measured it. Once a task Eden recorded can no longer be read,
-  the command that needs it stays `DEPLOY_INDETERMINATE`.
+  the command that needs it stays `DEPLOY_INDETERMINATE`, except for a
+  finished job as above. After `EVE_HEALTH_FAILED` quiesced a candidate,
+  deploy and destroy still proceed once its stopped tasks expire (offline
+  tests). A job still pending when ECS forgets it stays indeterminate; Eden
+  never infers that it succeeded.
 - **How long stack events stay readable.** Eden needs the events of its own
   request to prove an update or a delete. Without them it stays
   indeterminate; it never decides from missing events that a request did not
@@ -485,10 +491,10 @@ details.
 | `EVE_AWS_DRIFT` | Restore the recorded resource configuration or reconcile the listed IDs before retrying. |
 | `EVE_AWS_UPDATE_ROLLED_BACK` | CloudFormation rolled the update back. Deploy again, or destroy. |
 | `EVE_AWS_CREATE_ROLLED_BACK` | CloudFormation rolled the first create back and kept the file system and log group. Delete a retained resource only when it holds a name the next deploy needs. The log group does: delete it unless you want its logs; until then deploy answers `EVE_AWS_OWNERSHIP_UNPROVEN`. The file system holds the agent's sandbox data and has no name; do not delete it as a step to deploy again. Then deploy again. |
-| `EVE_AWS_FENCE_FAILED`, `EVE_AWS_FENCE_REFUSED`, `EVE_AWS_FENCE_LOST` | The task could not hold its database lock. Keep the service down, check the named task and the direct Postgres endpoint, then deploy or destroy. |
+| `EVE_AWS_FENCE_FAILED`, `EVE_AWS_FENCE_REFUSED`, `EVE_AWS_FENCE_LOST` | The task could not hold its database lock. For a serving task, Eden quiesced the candidate to desired 0 before answering (diagnostic `AWS-QUIESCED`). Keep the service down, check the named task and the direct Postgres endpoint, then deploy or destroy. |
 | `EVE_AWS_DATABASE_SHARED` | Give this target its own database. |
-| `EVE_HEALTH_FAILED` | The new task did not become the healthy backend in time. Eden stopped it (desired 0) before answering, so it is not serving; `CURRENT` keeps the previous release. Check the ECS task, target health and the HTTPS endpoint, then deploy again or destroy. |
-| `DEPLOY_INDETERMINATE` | AWS did not prove the outcome. Keep the journal and run the same command again; it reconciles from reads. |
+| `EVE_HEALTH_FAILED` | The new task did not become the healthy backend in time, or ECS no longer meant to keep it running. Eden stopped it (desired 0) before answering, so it is not serving; `CURRENT` keeps the previous release. The load balancer and storage remain and can still cost money. Check the ECS task, target health and the HTTPS endpoint, then deploy again or destroy. |
+| `DEPLOY_INDETERMINATE` | AWS did not prove the outcome. Keep the journal and run the same command again; it reconciles from reads. When the message says the service may still serve and bill, a deploy failed after activation and Eden could not prove and stop the new task. Run destroy, or deploy, with the same config and selectors soon; either stops the exact candidate first. |
 | `EVE_DEPLOY_BUSY` | Another command holds the target. Wait for it; never remove its lock while it runs. |
 | `EVE_AWS_DNS_PENDING` (warning) | Add the returned DNS-only CNAME and check the hostname. |
 | `EVE_AWS_DATA_RETAINED` (warning) | Review the listed file system, logs and external resources; remove them separately when no longer needed. |

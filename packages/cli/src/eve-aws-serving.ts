@@ -7,13 +7,53 @@ import type { AwsConfig } from "./eve-aws-config.js";
 import { AWS_DIGEST, awsFailure, awsResourceNames, awsTags, type AwsDeployment } from "./eve-aws-contract.js";
 import { awsArn, sameTags, tagMap } from "./eve-aws-stack.js";
 import type { AwsStackInput } from "./eve-aws-template.js";
+import { EveRuntimeConfigError } from "./eve-runtime-config.js";
 import { EveCliError } from "./eve.js";
 
 export function awsServingFailed(): EveCliError {
   return new EveCliError({
     code: "EVE_HEALTH_FAILED", source: "aws",
     message: "The exact AWS service did not prove its sole healthy task through the load balancer. Eden quiesced the candidate to desired 0; it is not serving.",
-    remediation: "Inspect the recorded ECS task, target health and configured HTTPS endpoint before deploying again.",
+    remediation: "Inspect the recorded ECS task, target health and configured HTTPS endpoint, then run eden deploy --target aws to deploy again " +
+      "or eden destroy --target aws to remove the stack. Until then the load balancer and storage remain and can still incur charges.",
+  });
+}
+
+// A failure after activation, once the exact candidate is quiesced and drained: the original answer, with what Eden did.
+function stated(error: unknown): EveCliError | undefined {
+  if (error instanceof EveRuntimeConfigError) {
+    return new EveCliError({ code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws" });
+  }
+  return error instanceof EveCliError ? error : undefined;
+}
+
+export function awsCandidateQuiesced(failure: unknown): unknown {
+  const error = stated(failure);
+  if (error === undefined) return failure;
+  return new EveCliError({
+    code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws",
+    diagnostics: [...error.diagnostics, { code: "AWS-QUIESCED", source: "aws",
+      message: "Eden quiesced the unpromoted candidate to desired 0 and proved its tasks stopped and its network drained; it is not serving. " +
+        "The load balancer and storage remain and can still incur charges until eden destroy --target aws." }],
+  });
+}
+
+// A failure after activation when the exact candidate could not be proved and quiesced: nothing more is changed blindly.
+export function awsCandidateNotQuiesced(error: unknown, cleanup?: unknown): EveCliError {
+  const named = (value: unknown, fallback: string) => {
+    const known = stated(value);
+    return known === undefined ? [{ code: fallback, source: "aws" as const, message: "An unlisted error." }]
+      : [...known.diagnostics, { code: known.code, source: "aws" as const, message: known.message }];
+  };
+  const what = stated(error)?.code ?? "an unlisted error";
+  return new EveCliError({
+    code: "DEPLOY_INDETERMINATE", source: "aws",
+    message: `The deploy failed after activation (${what}) and Eden could not prove and quiesce the unpromoted candidate. ` +
+      "It may still serve and bill.",
+    remediation: "Keep AWS CURRENT and the journal. Run eden destroy --target aws, or eden deploy --target aws, with the same AWS config " +
+      "and selectors: either reconciles the recorded activation and quiesces the exact candidate before any other change. " +
+      "If it refuses, follow the AWS reconciliation steps in docs/troubleshooting.md. Until then the service may serve and bill.",
+    diagnostics: [...named(error, "AWS-DEPLOY-FAILED"), ...(cleanup === undefined ? [] : named(cleanup, "AWS-QUIESCE-FAILED"))],
   });
 }
 
@@ -30,6 +70,7 @@ export interface AwsTaskProof {
   readonly definition: string;
   readonly service: boolean;
   readonly status: string;
+  readonly desired: string;
   readonly exitCode?: number;
   readonly interfaceId?: string;
   readonly privateIp?: string;
@@ -51,12 +92,13 @@ export function proveAwsTask(
 ): AwsTaskProof {
   const names = awsResourceNames(input.identity);
   const stem = awsArn(input.config, "ecs", `task/${names.cluster}/`);
-  const { taskArn: arn, lastStatus: status } = task;
+  const { taskArn: arn, lastStatus: status, desiredStatus: desired } = task;
   const service = expected.role === "service";
   const group = service ? `service:${names.service}` : `eden-${expected.token ?? ""}`;
   const started = service ? typeof task.startedBy === "string" && /^ecs-svc\/\d{1,25}$/u.test(task.startedBy) : task.startedBy === expected.token;
   if (typeof arn !== "string" || !arn.startsWith(stem) || !/^[a-f0-9]{32}$/u.test(arn.slice(stem.length)) ||
       typeof status !== "string" || !["PROVISIONING", "PENDING", "ACTIVATING", "RUNNING", "DEACTIVATING", "STOPPING", "DEPROVISIONING", "STOPPED"].includes(status) ||
+      (desired !== "RUNNING" && desired !== "STOPPED") || (status === "STOPPED" && desired !== "STOPPED") ||
       task.clusterArn !== clusterArn || task.taskDefinitionArn !== expected.definition || task.group !== group || !started ||
       task.launchType !== "FARGATE" || task.platformVersion !== "1.4.0" ||
       (task.capacityProviderName !== undefined && task.capacityProviderName !== "FARGATE") || task.enableExecuteCommand === true ||
@@ -96,7 +138,7 @@ export function proveAwsTask(
     ownership("The task network attachment is incomplete or ambiguous.");
   }
   return {
-    arn, status, definition: expected.definition, service,
+    arn, status, desired, definition: expected.definition, service,
     ...(image?.exitCode === undefined ? {} : { exitCode: image.exitCode }),
     ...(typeof interfaceId === "string" ? { interfaceId } : {}),
     ...(typeof privateIp === "string" ? { privateIp } : {}),
@@ -108,7 +150,7 @@ export async function proveAwsServingEni(
 ): Promise<{ readonly eniId: string } | undefined> {
   const { config } = input;
   const { interfaceId, privateIp } = task;
-  if (task.status !== "RUNNING" || interfaceId === undefined || privateIp === undefined) return undefined;
+  if (task.status !== "RUNNING" || task.desired !== "RUNNING" || interfaceId === undefined || privateIp === undefined) return undefined;
   const [first] = targets;
   const target = object(first?.Target);
   if (targets.length !== 1 || target?.Id !== privateIp || target.Port !== 8080) {

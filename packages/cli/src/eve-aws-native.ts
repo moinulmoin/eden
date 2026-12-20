@@ -92,6 +92,7 @@ export async function readAwsOwnedRepository(input: AwsStackInput, read: AwsRead
 export async function inspectAwsNative(
   input: AwsStackInput, stack: AwsStack, digest: string, read: AwsRead, taskExpectation: AwsTaskResolver,
   exactTaskArns: readonly string[] = [], checking?: AwsEvidenceCheck, recordedMembers: readonly AwsNativeIdentity[] = [],
+  agedOut: ReadonlySet<string> = new Set(),
 ) {
   proveStackOwner(stack, input);
   const recordedId = (logicalId: string) => recordedMembers.find((member) => member.logicalId === logicalId)?.id;
@@ -118,13 +119,15 @@ export async function inspectAwsNative(
     if (typeof task.taskArn !== "string" || tasks.has(task.taskArn)) ownership("The ECS task inventory is malformed or repeated.");
     tasks.set(task.taskArn, task);
   }
+  const expiredTasks: string[] = [];
   if (exactTaskArns.length !== 0) {
-    const exact = await readAwsTasks(read, ecs.clusterArn, [...new Set(exactTaskArns)]);
+    const exact = await readAwsTasks(read, ecs.clusterArn, [...new Set(exactTaskArns)], agedOut);
     for (const task of exact) {
       if (typeof task.taskArn !== "string" || !exactTaskArns.includes(task.taskArn)) ownership("ECS returned an unrelated exact task.");
       tasks.set(task.taskArn, task);
     }
-    if (exact.length !== new Set(exactTaskArns).size) ownership("An exact recorded predecessor could not be proved in ECS.");
+    for (const arn of new Set(exactTaskArns)) if (!tasks.has(arn) && agedOut.has(arn)) expiredTasks.push(arn);
+    if (exact.length + expiredTasks.length !== new Set(exactTaskArns).size) ownership("An exact recorded predecessor could not be proved in ECS.");
   }
   const proofs = [...tasks.values()].map((task) => proveAwsTask(input, task, ecs.clusterArn, taskExpectation(task, ecs.definitions)));
   const enis = proofs.flatMap((task) => task.interfaceId === undefined ? [] : [task.interfaceId]);
@@ -166,7 +169,7 @@ export async function inspectAwsNative(
     const endpoint = object(row.Target);
     return typeof endpoint?.Id !== "string" || !endpointKeys.has(endpoint.Id) || endpoint.Port !== 8080;
   })) ownership("An unknown endpoint is registered on the exact target group.");
-  return { ...infrastructure, stack, digest, resources, members, repository, secret, ecs, tasks: proofs };
+  return { ...infrastructure, stack, digest, resources, members, repository, secret, ecs, tasks: proofs, expiredTasks };
 }
 
 export type AwsNative = Awaited<ReturnType<typeof inspectAwsNative>>;

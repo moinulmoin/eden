@@ -174,7 +174,7 @@ export function lastAwsStackReceipt(receipts: readonly AwsPhaseReceipt[]): Stack
 export async function inspectAwsLive(
   target: AwsTargetInspection, read: AwsRead, chain: readonly AwsGenerationEvidence[], change: StackReceipt,
   expectedMembers: Readonly<AwsNative["resources"]> | undefined, taskArns: readonly string[], checking?: AwsEvidenceCheck,
-  refusedToken?: string,
+  refusedToken?: string, agedOut?: ReadonlySet<string>,
 ): Promise<NonNullable<AwsTargetInspection["active"]>> {
   const { input } = target;
   const { config, identity } = input;
@@ -206,7 +206,7 @@ export async function inspectAwsLive(
   if (!await readAwsCommitEvents(read, id, change.requestToken, status, refusedToken)) {
     ownership("The exact stack lacks the recorded lifecycle events and request token.");
   }
-  const native = await inspectAwsNative(input, stack, templateDigest, read, awsTaskResolver(chain), taskArns, checking, expectedMembers);
+  const native = await inspectAwsNative(input, stack, templateDigest, read, awsTaskResolver(chain), taskArns, checking, expectedMembers, agedOut);
   checking?.("ListStackResources (exact member inventory)", id);
   if (expectedMembers !== undefined) {
     const members = expectedMembers.filter(({ kind }) => kind !== "AWS::ECS::Task");
@@ -223,7 +223,7 @@ export async function inspectAwsLive(
       ownership("The live AWS members do not agree with the contained promotion.");
     }
   }
-  return { native, chain, taskArns };
+  return { native, chain, taskArns: taskArns.filter((arn) => !native.expiredTasks.includes(arn)) };
 }
 
 export async function inspectAwsTarget(read: AwsRead, target: AwsTargetInspection): Promise<AwsTargetInspection> {

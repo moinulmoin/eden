@@ -603,11 +603,74 @@ test.each([
   } });
   expect(aws.reads.filter(({ action }) => /^(?:GetLogEvents|FilterLogEvents|StartQuery)$/u.test(action))).toEqual([]);
   expect(result.result).not.toHaveProperty("deployment");
-  expect(phases(txn).at(-1)).toBe(role === "migration" ? "migration" : "activate");
+  // A serving failure after activation quiesces and drains the exact candidate before the fence code returns.
+  expect(phases(txn).slice(-2)).toEqual(role === "migration" ? ["connectivity", "migration"] : ["activate", "quiesce"]);
+  expect(aws.desired).toBe(0);
+  if (role === "serving") {
+    expect(result.result.error!.diagnostics).toContainEqual(expect.objectContaining({ code: "AWS-QUIESCED",
+      message: expect.stringContaining("it is not serving") }));
+  }
   expect(phases(txn).filter((phase) => phase === "migration")).toHaveLength(1);
   expect(txn.healthy).not.toHaveBeenCalled();
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
 });
+
+test.each(["quiesced", "unproved"] as const)("an env-file race after the first HTTPS check returns EVE_ENV_FILE_RACE only once the candidate is %s", async (mode) => {
+  const txn = await transaction();
+  const { aws } = txn;
+  let raced = false;
+  txn.healthy.mockImplementation(async () => {
+    if (!raced) await writeFile(join(txn.root, "runtime.input"), "CHANGED=1\n");
+    raced = true;
+    return true;
+  });
+  if (mode === "unproved") {
+    aws.control.readback = async (action, _request, original) => {
+      const answer = await original();
+      return raced && action === "DescribeTargetHealth" && aws.desired === 1
+        ? { TargetHealthDescriptions: [{ Target: { Id: "10.0.0.200", Port: 8080 }, TargetHealth: { State: "healthy" } }] } : answer;
+    };
+  }
+  const result = await txn.invoke("deploy");
+  expect(result.code).toBe(1);
+  expect(result.result).not.toHaveProperty("deployment");
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  if (mode === "quiesced") {
+    expect(result.result, result.serialized).toMatchObject({ ok: false, error: { code: "EVE_ENV_FILE_RACE",
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "AWS-QUIESCED" })]) } });
+    expect(phases(txn).slice(-2)).toEqual(["activate", "quiesce"]);
+    expect(aws.desired).toBe(0);
+  } else {
+    // The candidate cannot be re-proved, so nothing is changed blindly and the answer says it may still serve.
+    expect(result.result, result.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+      message: expect.stringContaining("EVE_ENV_FILE_RACE"),
+      remediation: expect.stringMatching(/eden destroy --target aws.*may serve and bill/u),
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "EVE_ENV_FILE_RACE" })]) } });
+    expect(result.result.error!.message).toContain("It may still serve and bill.");
+    expect(phases(txn).at(-1)).toBe("activate");
+    expect(aws.desired).toBe(1);
+  }
+});
+
+test.each(["first", "second"] as const)("does not promote a running task ECS intends to stop in the %s serving proof", async (proof) => {
+  const txn = await transaction();
+  const { aws } = txn;
+  let stopping = proof === "first";
+  txn.healthy.mockImplementation(async () => { stopping = true; return true; });
+  aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (!stopping || aws.desired !== 1 || action !== "DescribeTasks") return reply;
+    return { ...reply, tasks: (reply.tasks as AwsData[]).map((task) =>
+      task.group === `service:${aws.names.service}` ? { ...task, desiredStatus: "STOPPED" } : task) };
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.result, result.serialized).toMatchObject({ ok: false, error: { code: "EVE_HEALTH_FAILED" } });
+  expect(result.result).not.toHaveProperty("deployment");
+  expect(txn.healthy).toHaveBeenCalledTimes(proof === "first" ? 0 : 1);
+  expect(phases(txn).slice(-2)).toEqual(["activate", "quiesce"]);
+  expect(aws.desired).toBe(0);
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+}, 60_000);
 
 test.each(["target-ip", "eni-ip"] as const)("does not promote HTTPS without an exact serving %s", async (mode) => {
   const txn = await transaction();
@@ -623,9 +686,20 @@ test.each(["target-ip", "eni-ip"] as const)("does not promote HTTPS without an e
     return answer;
   };
   const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: false, error: { code: mode === "target-ip" ? "EVE_AWS_DRIFT" : "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  if (mode === "target-ip") {
+    // The activation's own reads find a foreign backend: the candidate is not proved, so it is not quiesced blindly.
+    expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+      message: expect.stringContaining("It may still serve and bill."),
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "EVE_AWS_DRIFT" })]) } });
+    expect(phases(txn).at(-1)).toBe("activate");
+    expect(txn.aws.desired).toBe(1);
+  } else {
+    expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN",
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "AWS-QUIESCED" })]) } });
+    expect(phases(txn).slice(-2)).toEqual(["activate", "quiesce"]);
+    expect(txn.aws.desired).toBe(0);
+  }
   expect(result.result).not.toHaveProperty("deployment");
-  expect(phases(txn).at(-1)).toBe("activate");
   expect(txn.healthy).not.toHaveBeenCalled();
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
 });
