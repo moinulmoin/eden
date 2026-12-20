@@ -435,7 +435,7 @@ export async function runHarness(scope, {
   async function secrets(context, memoryMiB) {
     const observedTasks = await rememberTasks(context);
     const definitions = new Set([...observedTasks.map((task) => task.taskDefinitionArn),
-      context.out.ServiceTaskDefinitionArn, context.out.MigrationTaskDefinitionArn, context.out.ConnectivityTaskDefinitionArn]);
+      context.out.ServiceTaskDefinitionArn, context.out.MigrationTaskDefinitionArn]);
     for (const id of definitions) {
       const td = await definition(aws, scope, id);
       assertSafeNodeEnvironment(td.containerDefinitions);

@@ -49,6 +49,23 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   `google/gemini-helium` with medium reasoning, and `eve init` writes it into
   `agent/agent.ts`. Eden reads the AI Gateway routing the same way whichever
   model a project names.
+- The internal AWS target shortens its update downtime. The target group
+  health check now runs every 10 seconds with a 5-second timeout and two
+  counts each way instead of the defaults, and the load balancer drains a
+  deregistered task for 15 seconds instead of 300. The separate database
+  connectivity job is gone: the migration job itself proves TLS on two
+  distinct PostgreSQL sessions and a `LISTEN`/`NOTIFY` round-trip both ways
+  before it touches the database, and the stack carries two task definitions
+  instead of three. The repository sets `EmptyOnDelete`, so destroy no
+  longer untags or deletes images one by one; CloudFormation empties the
+  repository when the stack goes, images another writer pushed included, and
+  `docs/security.md` says so. One static stack policy, set at creation,
+  protects the file system, access point, log group, cluster, repository,
+  runtime secret, load balancer and target group from replacement and
+  deletion; the per-phase policies, the `GetStackPolicy` verification and
+  the destroy-time untag loop are deleted with it, and the documented deploy
+  policy no longer needs `cloudformation:GetStackPolicy` or
+  `ecr:BatchDeleteImage`.
 - The internal AWS provider can reconcile proved interrupted deployments
   and destroys without replaying writes, and can deploy a new instance of
   a destroyed target without reusing retained resources.

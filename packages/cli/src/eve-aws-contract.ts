@@ -143,7 +143,6 @@ export function awsResourceNames(selector: Pick<AwsTargetIdentity, "environment"
     logGroup: `/eden/aws/${stem}/${selector.instance}`,
     secret: `eden/aws/${stem}`,
     serviceFamily: `${birth}-service`,
-    connectivityFamily: `${birth}-connectivity`,
     migrationFamily: `${birth}-migration`,
     albSecurityGroup: `${stem}-alb`,
     taskSecurityGroup: `${stem}-task`,

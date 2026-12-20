@@ -432,8 +432,8 @@ the agent sleeps takes about 10–15 seconds.
   host's reachability to AWS for the former and the exact-resource checks
   for the latter, then rerun the same command.
 - `EVE_AWS_UPDATE_ROLLED_BACK` means CloudFormation rolled the update back
-  and the stack events for Eden's request token, the status, the template,
-  the protection and the native state all agree on the previous committed
+  and the stack events for Eden's request token, the status, the template
+  and the native state all agree on the previous committed
   state: after a candidate update the service is down at desired 0, after
   the first deploy's candidate the stack is back on its first create, after
   a quiesce it is back on its committed state, after an activation the new

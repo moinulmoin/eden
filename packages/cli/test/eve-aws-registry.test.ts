@@ -5,7 +5,7 @@ import { expect, test } from "vitest";
 import { AwsRequestFailure, type AwsData, type AwsRead } from "../src/eve-aws-api.js";
 import type { AwsConfig } from "../src/eve-aws-config.js";
 import {
-  publishAwsImage, readAwsImages, readAwsRepository, untagAwsImage, type AwsArchive, type AwsMutation,
+  publishAwsImage, readAwsImages, readAwsRepository, type AwsArchive, type AwsMutation,
 } from "../src/eve-aws-registry.js";
 import { EveCliError } from "../src/eve.js";
 
@@ -140,13 +140,7 @@ function registry(lost: readonly string[] = []) {
       manifests.set(imageDigest as string, imageManifest as string);
       return { image: { ...scope, imageId: { imageTag, imageDigest }, imageManifest, imageManifestMediaType } };
     }
-    expect(action).toBe("BatchDeleteImage");
-    const [selection] = input.imageIds as [{ imageTag: string }];
-    expect(selection).toEqual({ imageTag: tag });
-    const imageDigest = tags.get(tag);
-    tags.delete(tag);
-    if (imageDigest !== undefined && ![...tags.values()].includes(imageDigest)) manifests.delete(imageDigest);
-    return { imageIds: [{ imageTag: tag, imageDigest }], failures: [] };
+    throw new Error(`Unexpected registry write: ${action}`);
   }
   const mutate: AwsMutation = async (action, input, fields, evidence) => {
     const reply = write(action, input);
@@ -301,59 +295,15 @@ test("reads every image page, refusing partial pages, token loops, and foreign t
   }
 });
 
-test("untags only the exact recorded tag and proves lost delete replies from a complete inventory", async () => {
-  const image = artifact();
-  const fake = registry(["BatchDeleteImage"]);
-  fake.seed(tag, image);
-  fake.seed(otherTag, image);
-  fake.seed("aws-33333333-3333-4333-8333-333333333333", image);
-  await untagAwsImage(fake.read, fake.mutate, repo, tag, image.digest, image.configDigest);
-  expect(fake.writes).toEqual([{ action: "BatchDeleteImage", input: { ...scope, imageIds: [{ imageTag: tag }] } }]);
-  expect([...fake.tags.keys()]).toHaveLength(2);
-  expect(fake.tags.get(otherTag)).toBe(image.digest);
-  expect(fake.calls.filter(({ action }) => action === "ListImages").map(({ input }) => input.nextToken))
-    .toEqual([undefined, "1", "2", undefined, "1"]);
-});
-
-test("won't certify untag from a lost reply when a later inventory page is unreadable", async () => {
-  const image = artifact();
-  const fake = registry(["BatchDeleteImage"]);
-  fake.seed(tag, image);
-  fake.seed(otherTag, image);
-  fake.seed("aws-33333333-3333-4333-8333-333333333333", image);
-  const read: AwsRead = (action, input) =>
-    action === "ListImages" && input.nextToken !== undefined && fake.writes.length > 0
-      ? Promise.reject(new AwsRequestFailure({ name: "RepositoryNotFoundException", message: remoteValue }))
-      : fake.read(action, input);
-  const result = untagAwsImage(read, fake.mutate, repo, tag, image.digest, image.configDigest);
-  await expect(result).rejects.toMatchObject(unproven);
-  await expect(result).rejects.not.toThrow(remoteValue);
-  expect(fake.writes).toHaveLength(1);
-  expect(fake.receipts).toEqual([]);
-});
-
-test("refuses a delete NotFound for another tag even if the recorded tag no longer appears", async () => {
-  const image = artifact();
-  const fake = registry();
-  fake.seed(tag, image);
-  const mutate: AwsMutation = (action, input, fields, evidence) => fake.mutate(action, input, fields, () => evidence({
-    imageIds: [], failures: [{ imageId: { imageTag: otherTag }, failureCode: "ImageNotFound" }],
-  }));
-  await expect(untagAwsImage(fake.read, mutate, repo, tag, image.digest, image.configDigest)).rejects.toMatchObject(unproven);
-  expect(fake.writes).toHaveLength(1);
-  expect(fake.receipts).toEqual([]);
-});
-
-test("accepts dangling digest-only metadata only for a recorded removal and a separately absent manifest", async () => {
+test("refuses dangling digest-only metadata whether or not its manifest still reads", async () => {
   const image = artifact();
   const fake = registry();
   fake.seed(tag, image);
   const known = recorded(image);
-  await untagAwsImage(fake.read, fake.mutate, repo, tag, image.digest, image.configDigest);
   fake.untagged.add(image.digest);
+  fake.tags.delete(tag);
+  fake.manifests.delete(image.digest);
   await expect(readAwsImages(fake.read, repo, known)).rejects.toMatchObject(unproven);
-  await expect(readAwsImages(fake.read, repo, known, recorded(image, otherTag))).rejects.toMatchObject(unproven);
-  await expect(readAwsImages(fake.read, repo, known, known)).resolves.toEqual(new Map());
   fake.manifests.set(image.digest, image.manifest);
-  await expect(readAwsImages(fake.read, repo, known, known)).rejects.toMatchObject(unproven);
+  await expect(readAwsImages(fake.read, repo, known)).rejects.toMatchObject(unproven);
 });

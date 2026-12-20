@@ -707,7 +707,7 @@ test.each([
 
 const MIB = 1024 * 1024;
 test.each([
-  ["an image whose uncached parts exceed the journal", [1, 20_000, 20_000, 20_000, 1], /60002 MiB of layer data can need 12019 journaled AWS mutations.*at most 9999/u],
+  ["an image whose uncached parts exceed the journal", [1, 20_000, 20_000, 20_000, 1], /60002 MiB of layer data can need 12018 journaled AWS mutations.*at most 9999/u],
   ["a layer that needs more than 4,200 parts of 5 MiB", [1, 21_001, 1], /21001 MiB can need more than 4200 ECR upload parts/u],
 ])("deploy refuses %s before it drains the serving release", async (_case, sizes, message) => {
   const txn = await transaction();

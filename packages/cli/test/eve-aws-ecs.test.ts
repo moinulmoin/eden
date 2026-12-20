@@ -32,7 +32,6 @@ const creationTime = new Date("2026-12-03T11:00:00.000Z");
 const ownershipError = { code: "EVE_AWS_OWNERSHIP_UNPROVEN", remediation: expect.stringContaining("reconcile") };
 const driftError = { code: "EVE_AWS_DRIFT", remediation: expect.stringContaining("configuration") };
 const entrySource = "process.exit(0)";
-const connectivitySource = "process.exit(1)";
 
 const tags = (role: string, release?: string) =>
   Object.entries(awsTags(input.identity, role, release)).map(([key, value]) => ({ key, value }));
@@ -56,7 +55,7 @@ function foundation() {
         expect(request).toEqual({ cluster: clusterArn });
         return { serviceArns: [] };
       case "ListTaskDefinitions":
-        expect([names.serviceFamily, names.connectivityFamily, names.migrationFamily]).toContain(request.familyPrefix);
+        expect([names.serviceFamily, names.migrationFamily]).toContain(request.familyPrefix);
         expect(request.status).toBe("ACTIVE");
         return { taskDefinitionArns: [] };
       case "ListTasks":
@@ -77,7 +76,7 @@ function candidate() {
   const imageDigest = `sha256:${"b".repeat(64)}`;
   const phase = renderAwsStackPhase(input, {
     phase: "candidate",
-    candidate: { release, imageDigest, secretVersion, secretKeys: ["WORKFLOW_POSTGRES_URL", "EVE_AUTH_TOKEN"], entrySource, connectivitySource },
+    candidate: { release, imageDigest, secretVersion, secretKeys: ["WORKFLOW_POSTGRES_URL", "EVE_AUTH_TOKEN"], entrySource },
   });
   if (phase.phase !== "candidate") throw new Error("Expected the candidate");
   const { ServiceDefinition, MigrationDefinition } = phase.template.Resources;
@@ -97,7 +96,6 @@ function candidate() {
   };
   const outputs = {
     ...base.stack.outputs, ServiceArn: serviceArn, ServiceTaskDefinitionArn: serviceDefinitionArn,
-    ConnectivityTaskDefinitionArn: `${scope}task-definition/${names.connectivityFamily}:1`,
     MigrationTaskDefinitionArn: `${scope}task-definition/${names.migrationFamily}:1`,
     RepositoryUri: `123456789012.dkr.ecr.us-east-1.amazonaws.com/${names.repository}`,
     ExecutionRoleArn: `arn:aws:iam::123456789012:role/${names.executionRole}`,
@@ -111,18 +109,17 @@ function candidate() {
   const members = {
     ...base.members, Service: member("Service", "AWS::ECS::Service", serviceArn),
     ServiceDefinition: member("ServiceDefinition", "AWS::ECS::TaskDefinition", serviceDefinitionArn),
-    ConnectivityDefinition: member("ConnectivityDefinition", "AWS::ECS::TaskDefinition", outputs.ConnectivityTaskDefinitionArn),
     MigrationDefinition: member("MigrationDefinition", "AWS::ECS::TaskDefinition", outputs.MigrationTaskDefinitionArn),
   };
-  const definition = (mode: "serve" | "probe" | "migrate", family: string, name: string, revision: number) => {
+  const definition = (mode: "serve" | "migrate", family: string, name: string, revision: number) => {
     const serving = mode === "serve";
     const container = {
       name, image: `${outputs.RepositoryUri}@${imageDigest}`, essential: true, workingDirectory: "/workspace", cpu: 0,
-      entryPoint: ["node", "--input-type=commonjs", "-e", mode === "probe" ? connectivitySource : entrySource, "--"],
+      entryPoint: ["node", "--input-type=commonjs", "-e", entrySource, "--"],
       command: [mode], stopTimeout: 30, readonlyRootFilesystem: false, privileged: false, environment: [], volumesFrom: [],
       links: [], environmentFiles: [], dnsServers: [], dnsSearchDomains: [], extraHosts: [], dockerSecurityOptions: [],
       dockerLabels: {}, ulimits: [], systemControls: [], credentialSpecs: [], restartPolicy: { enabled: false },
-      ...(mode === "probe" ? {} : { linuxParameters: { devices: [], initProcessEnabled: true, tmpfs: [] } }),
+      linuxParameters: { devices: [], initProcessEnabled: true, tmpfs: [] },
       secrets: (serving ? ["WORKFLOW_POSTGRES_URL", "EVE_AUTH_TOKEN"] : ["WORKFLOW_POSTGRES_URL"])
         .map((key) => ({ name: key, valueFrom: `${outputs.RuntimeSecretArn}:${key}::${secretVersion}` })),
       portMappings: serving ? [{ containerPort: 8080, hostPort: 8080, protocol: "tcp" }] : [],
@@ -152,8 +149,7 @@ function candidate() {
   };
   const serving = definition("serve", names.serviceFamily, "eve", 2);
   const definitions = [
-    [serving, "service"], [definition("probe", names.connectivityFamily, "connectivity", 1), "connectivity"],
-    [definition("migrate", names.migrationFamily, "migration", 1), "migration"],
+    [serving, "service"], [definition("migrate", names.migrationFamily, "migration", 1), "migration"],
   ] as const;
   const deploymentArn = `${scope}service-deployment/${names.cluster}/${names.service}/example-deployment`;
   const serviceRevisionArn = `${scope}service-revision/${names.cluster}/${names.service}/12345678`;
@@ -283,13 +279,12 @@ test("refuses a foreign task request without reading AWS or accepting a wrong-ID
   });
 });
 
-test("accepts AWS defaults while independently proving the three pinned definitions and stable service", async () => {
+test("accepts AWS defaults while independently proving the two pinned definitions and stable service", async () => {
   const { stack, template, members, read } = candidate();
   const result = await verifyAwsEcs(input, stack, template, members, read);
   expect(result.service).toMatchObject({ serviceArn, pendingCount: 0, runningCount: 0, stable: true });
   expect(result.definitions).toEqual({
-    ServiceDefinition: serviceDefinitionArn, ConnectivityDefinition: stack.outputs.ConnectivityTaskDefinitionArn,
-    MigrationDefinition: stack.outputs.MigrationTaskDefinitionArn,
+    ServiceDefinition: serviceDefinitionArn, MigrationDefinition: stack.outputs.MigrationTaskDefinitionArn,
   });
   expect(result.resources).toContainEqual({
     ...members.ServiceDefinition, parentId: stack.id, birth: { createdAt: creationTime.toISOString() },

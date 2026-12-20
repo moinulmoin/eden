@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { proveAwsNamesFree } from "./eve-aws-absence.js";
 import { AwsNotSettled, type AwsApi, type AwsClock, type AwsData, beforeDeadline, ownership } from "./eve-aws-api.js";
 import { type AwsPreparedRuntime } from "./eve-aws-build.js";
-import { EVE_AWS_CONNECTIVITY_SOURCE } from "./eve-aws-connectivity.js";
 import { AWS_DIGEST, AWS_GENERATION_ID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags, awsWithCleanupFailure } from "./eve-aws-contract.js";
 import {
   type AwsKnownRelease, type AwsTargetInspection, awsKnownImages, awsLatestVersion, awsTaskResolver,
@@ -211,7 +210,7 @@ export function awsStackOperation(
         : `CloudFormation rolled back the quiesce. The stack is back on its committed state at desired ${prior.stack.desired}.`;
     return awsFailure("EVE_AWS_UPDATE_ROLLED_BACK", message, diagnostics);
   };
-  const registryMutation = (phase: "image" | "untag", guard: (action: string) => Promise<void>): AwsMutation =>
+  const registryMutation = (phase: "image", guard: (action: string) => Promise<void>): AwsMutation =>
     (action, request, fields, evidence) => mutate({
       phase, action: action as "InitiateLayerUpload", fields, timeout: 25_000, guard: () => guard(action),
       send: () => api.write(action, request),
@@ -262,7 +261,7 @@ export async function deployAwsTransaction(
     }
     const build = renderAwsStackPhase(input, { phase: "candidate", candidate: {
       release: generationId, imageDigest: candidate.imageDigest, secretVersion,
-      secretKeys: configuration.secretKeys, entrySource, connectivitySource: EVE_AWS_CONNECTIVITY_SOURCE,
+      secretKeys: configuration.secretKeys, entrySource,
     } });
     if (build.phase !== "candidate") ownership("The exact candidate stack template could not be rendered.");
     const first = active === undefined
@@ -282,7 +281,7 @@ export async function deployAwsTransaction(
     const journal = await openAwsJournal(layout, intent, "start");
     const operation = awsStackOperation(remote, input, journal, intent, inspected.history.current?.pointer);
     const jobs = new Map<string, string>();
-    const { known, removed } = awsKnownImages(chain);
+    const known = awsKnownImages(chain);
     const oldSecret = awsLatestVersion(chain);
     const oldResolver = awsTaskResolver(chain);
     const candidateResolver = awsTaskResolver(chain, candidate, jobs);
@@ -297,19 +296,19 @@ export async function deployAwsTransaction(
       } else {
         const current = await operation.refresh(active.native, oldResolver, active.taskArns);
         requireAwsVersions(current, chain, oldSecret);
-        await readAwsImages(api.read, current.repository, known, removed);
+        await readAwsImages(api.read, current.repository, known);
         await verifyAwsCertificate(input.config, api.read, () => clock.now());
         return current.tasks.filter((task) => task.status !== "STOPPED" || active.taskArns.includes(task.arn))
           .map((task) => task.arn);
       }
     }, true);
     requireAwsVersions(native, chain, oldSecret);
-    await readAwsImages(api.read, native.repository, known, removed);
+    await readAwsImages(api.read, native.repository, known);
     await publishAwsImage(api.read, operation.registryMutation("image", async (action) => {
       await operation.requireLive(native);
       const repository = await readAwsOwnedRepository(input, api.read, native.repository.resource);
       compareAwsMembers([native.repository.resource], [repository.resource]);
-      if (action === "PutImage") await readAwsImages(api.read, repository, known, removed);
+      if (action === "PutImage") await readAwsImages(api.read, repository, known);
     }), native.repository, generationId, ready.archive);
     known.set(generationId, { digest: ready.archive.digest, configDigest: ready.archive.configDigest });
     await operation.mutate({
@@ -340,10 +339,10 @@ export async function deployAwsTransaction(
       const current = await operation.refresh(native, resolver);
       requireAwsVersions(current, chain, secretVersion);
       if (!isAwsDrained(current)) ownership("The exact task network is not proved stopped and drained.");
-      await readAwsImages(api.read, current.repository, known, removed);
+      await readAwsImages(api.read, current.repository, known);
     };
     native = await operation.change(build, native, candidateResolver, () => guardedZero(oldResolver), true);
-    for (const [phase, logicalId] of [["connectivity", "ConnectivityDefinition"], ["migration", "MigrationDefinition"]] as const) {
+    for (const [phase, logicalId] of [["migration", "MigrationDefinition"]] as const) {
       const definition = native.ecs.definitions[logicalId];
       const taskGroup = native.members.TaskSecurityGroup?.id;
       if (definition === undefined || taskGroup === undefined) ownership("The exact stack job or task network is missing.");
@@ -371,9 +370,7 @@ export async function deployAwsTransaction(
       });
       if (phase === "migration") rejectAwsFenceExit(task, "migration");
       if (task.exitCode !== 0) {
-        throw phase === "connectivity"
-          ? awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The exact task-network PostgreSQL connectivity job did not succeed.")
-          : awsFailure("EVE_AWS_FENCE_FAILED", "The exact migration task did not succeed. Serving was not started.");
+        throw awsFailure("EVE_AWS_FENCE_FAILED", "The exact migration task did not succeed. Serving was not started.");
       }
       const drained = await beforeDeadline(clock, 120_000, async () => {
         const refreshed = await operation.refresh(native, candidateResolver, [task.arn]);
@@ -433,7 +430,7 @@ export async function deployAwsTransaction(
       if (verified === undefined || verified.task.arn !== proved.task.arn || verified.eniId !== proved.eniId ||
           verified.current.albDnsName !== proved.current.albDnsName ||
           !await serving.healthy(proved.current.albDnsName, input.config.hostname)) throw awsServingFailed();
-      await readAwsImages(api.read, verified.current.repository, known, removed);
+      await readAwsImages(api.read, verified.current.repository, known);
       // Earlier rolled-back first creates keep their storage until a read shows it gone; the result lists what is still there.
       // The history predates this command's own generation, so the serving stack's id is added by hand.
       const retainedReads = await readAwsRolledBackRetained(api.read, input, inspected.history.rolledBackCreates,

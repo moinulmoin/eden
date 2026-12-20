@@ -60,8 +60,8 @@ const MIB = 1024 * 1024;
 const MAX_PARTS = 4200;
 const MIN_PART = 5 * MIB;
 // A deploy journals, besides the image's uploads: the first stack change, PutImage, PutSecretValue, the candidate change,
-// the connectivity and migration jobs and the activation.
-const DEPLOY_MUTATIONS = 7;
+// the migration job and the activation.
+const DEPLOY_MUTATIONS = 6;
 
 function isDigest(value: unknown): value is string {
   return typeof value === "string" && AWS_DIGEST.test(value);
@@ -358,7 +358,7 @@ export async function publishAwsImage(
 }
 
 export async function proveAwsRegistryWrite(
-  read: AwsRead, repo: AwsRepository, action: "CompleteLayerUpload" | "PutImage" | "BatchDeleteImage",
+  read: AwsRead, repo: AwsRepository, action: "CompleteLayerUpload" | "PutImage",
   fields: AwsReceiptFields,
 ): Promise<boolean> {
   const scope = registryScope(repo);
@@ -372,32 +372,18 @@ export async function proveAwsRegistryWrite(
   if (imageTag === undefined || !isDigest(imageDigest) || !isDigest(imageConfigDigest)) return false;
   const image = { digest: imageDigest, configDigest: imageConfigDigest };
   const byTag = await readManifest(read, scope, { imageTag }, image);
-  return action === "PutImage" ? byTag && await readManifest(read, scope, { imageDigest }, image) : !byTag;
+  return byTag && await readManifest(read, scope, { imageDigest }, image);
 }
 
 export async function readAwsImages(
   read: AwsRead, repo: AwsRepository, expected: ReadonlyMap<string, AwsImage>,
-  removed: ReadonlyMap<string, AwsImage> = new Map(),
 ): Promise<ReadonlyMap<string, AwsImage>> {
   const scope = registryScope(repo);
   const { tagged, untagged } = await imageInventory(read, scope);
-  const removedDigests = new Map<string, AwsImage>();
-  for (const [tag, image] of removed) {
-    const known = expected.get(tag);
-    if (tagged.has(tag) || known?.digest !== image.digest || known.configDigest !== image.configDigest) {
-      ownership("ECR tag removal evidence does not match the recorded tag and manifest.");
-    }
-    const previous = removedDigests.get(image.digest);
-    if (previous !== undefined && previous.configDigest !== image.configDigest) {
-      ownership("ECR tag removal receipts disagree about the exact manifest config.");
-    }
-    removedDigests.set(image.digest, image);
-  }
-  for (const digest of untagged) {
-    const image = removedDigests.get(digest);
-    if (image === undefined || await readManifest(read, scope, { imageDigest: digest }, image)) {
-      ownership("ECR has an untagged image that is not proved to be stale metadata from a recorded tag removal.");
-    }
+  // Eden never untags: the repository is emptied by EmptyOnDelete when CloudFormation deletes it.
+  // Any untagged image is foreign.
+  if (untagged.size !== 0) {
+    ownership("ECR has an untagged image outside the recorded inventory.");
   }
   const verified = new Map<string, AwsImage>();
   const digests = new Map<string, string>();
@@ -417,33 +403,9 @@ export async function readAwsImages(
     }
     verified.set(tag, { digest, configDigest: image.configDigest });
   }
-  if ([...expected.keys()].some((tag) => !verified.has(tag) && !removed.has(tag))) {
+  if ([...expected.keys()].some((tag) => !verified.has(tag))) {
     ownership("ECR did not return every recorded immutable image tag.");
   }
   return verified;
 }
 
-export async function untagAwsImage(
-  read: AwsRead, mutate: AwsMutation, repo: AwsRepository, tag: string, digest: string, configDigest: string,
-): Promise<void> {
-  const scope = registryScope(repo);
-  if (!AWS_GENERATION_ID.test(tag) || !isDigest(digest) || !isDigest(configDigest) ||
-      (await imageInventory(read, scope)).tagged.get(tag) !== digest ||
-      !await readManifest(read, scope, { imageDigest: digest }, { digest, configDigest })) {
-    ownership("ECR cannot remove a tag without its exact recorded manifest and config.");
-  }
-  const identity = { repositoryArn: repo.arn, imageTag: tag, imageDigest: digest, imageConfigDigest: configDigest };
-  await mutate("BatchDeleteImage", { ...scope, imageIds: [{ imageTag: tag }] }, identity, async (reply) => {
-    if (reply !== undefined) {
-      const { result, failure } = singleBatchOutcome(reply, "imageIds");
-      if (!(result?.imageTag === tag && result.imageDigest === digest) &&
-          !isMissingImage(failure, { imageTag: tag }) && !isMissingImage(failure, { imageTag: tag, imageDigest: digest })) {
-        ownership("ECR did not return an outcome for the exact tag and digest to remove.");
-      }
-    }
-    const observed = (await imageInventory(read, scope)).tagged.get(tag);
-    if (observed === undefined) return identity;
-    if (observed !== digest) ownership("The ECR tag changed to another digest during removal.");
-    return undefined;
-  });
-}

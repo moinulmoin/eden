@@ -1447,7 +1447,6 @@ for (const scenario of [
     const service = ecsArn("service/disposable/eve");
     const definition = ecsArn("task-definition/disposable:1");
     const migration = ecsArn("task-definition/disposable-migration:1");
-    const connectivity = ecsArn("task-definition/disposable-connectivity:1");
     const taskArn = ecsArn("task/disposable/" + "1".repeat(32));
     const balancer = elbArn("loadbalancer/app/disposable/11111111");
     const target = elbArn("targetgroup/disposable/22222222");
@@ -1532,7 +1531,7 @@ for (const scenario of [
         }
         case "describeTaskDefinition": {
           const id = input.taskDefinition;
-          assert([definition, migration, connectivity].includes(id));
+          assert([definition, migration].includes(id));
           const container = { name: "eve" };
           const td = { taskDefinitionArn: id, containerDefinitions: [container] };
           if (id === definition) {
@@ -1550,7 +1549,7 @@ for (const scenario of [
           return { taskDefinition: td, tags: taskTags };
         }
         case "listTaskDefinitions":
-          assert(stopped && [repository, "disposable-migration", "disposable-connectivity"].includes(input.familyPrefix));
+          assert(stopped && [repository, "disposable-migration"].includes(input.familyPrefix));
           assert.deepEqual(input, { familyPrefix: input.familyPrefix, status: "ACTIVE" });
           return { taskDefinitionArns: [] };
         // Native absence after the delete, one refusal per member kind the provider's template can emit.
@@ -1720,7 +1719,7 @@ for (const scenario of [
         const out = {
           DesiredCount: "1", OperationNonce: "deployed",
           ClusterArn: cluster, ServiceArn: service, ServiceTaskDefinitionArn: definition,
-          MigrationTaskDefinitionArn: migration, ConnectivityTaskDefinitionArn: connectivity,
+          MigrationTaskDefinitionArn: migration,
           FileSystemId: filesystem, LogGroupName: logName, RuntimeSecretArn: runtimeSecret,
           AccessPointId: accessPoint, TargetGroupArn: target, AlbDnsName: albDns,
           RepositoryArn: `arn:aws:ecr:${scope.region}:${scope.account}:repository/${repository}`,
@@ -1733,7 +1732,6 @@ for (const scenario of [
           stackMember("Service", "AWS::ECS::Service", service),
           stackMember("ServiceDefinition", "AWS::ECS::TaskDefinition", definition),
           stackMember("MigrationDefinition", "AWS::ECS::TaskDefinition", migration),
-          stackMember("ConnectivityDefinition", "AWS::ECS::TaskDefinition", connectivity),
           stackMember("FileSystem", "AWS::EFS::FileSystem", filesystem),
           stackMember("LogGroup", "AWS::Logs::LogGroup", logName),
           stackMember("RuntimeSecret", "AWS::SecretsManager::Secret", runtimeSecret),

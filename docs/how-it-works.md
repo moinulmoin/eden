@@ -721,7 +721,7 @@ observes it as usual. A stack still settled on its previous committed
 state, under the same nonce and desired count, with no event under the
 token, allows exactly one resend under the same token, which
 [UpdateStack](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStack.html)
-deduplicates. The full original guard (native refresh, stack policy,
+deduplicates. The full original guard (native refresh,
 images and certificate) runs again first and must find the state the
 request recorded, or nothing is sent and the command ends
 `DEPLOY_INDETERMINATE`, naming the guard's refusal and saying the first
@@ -766,8 +766,8 @@ possibly current service and answers `DEPLOY_INDETERMINATE`. Live runs
 measured 150 to 227 seconds from the image pull's end to the first admitted
 request at 512 MiB and 1 GiB alike. The serving task runs on 0.25 vCPU with
 1 GiB of memory; at 512 MiB a live run measured 82% and 85% of the limit
-(Eve plus the Fargate EFS supervisor), at 1 GiB 35%. The connectivity and
-migration jobs run on 0.25 vCPU with 512 MiB. If an outcome is unknown, Eden
+(Eve plus the Fargate EFS supervisor), at 1 GiB 35%. The migration job runs
+on 0.25 vCPU with 512 MiB. If an outcome is unknown, Eden
 keeps the journal and stops; preflight reports the
 interruption instead of taking the lock. If a read finishes after the
 observation deadline, Eden leaves that request pending for the next
@@ -864,7 +864,7 @@ the retry guidance.
 
 After deploy saves the image archive and before its first AWS write, it
 counts the journaled mutations the transaction could need: every image blob
-as uncached at ECR's smallest 5 MiB upload part, plus the 7 stack, secret and
+as uncached at ECR's smallest 5 MiB upload part, plus the 6 stack, secret and
 job mutations. Over the journal's 9,999, it stops with
 `EVE_AWS_IMAGE_TOO_LARGE` before the old release is drained. `eden preflight`
 does not save the archive and does not run this count.
@@ -888,7 +888,7 @@ does not waive proof of the exact predecessors in a pending quiesce.
 A corroborated eligible quiesce refusal uses the unchanged committed
 phase's current service tasks. Its recorded predecessor may have expired;
 Eden still requires the refused-token event check before closing it.
-A connectivity or migration job whose recorded result proved it stopped
+A migration job whose recorded result proved it stopped
 with its exit code may also expire. A stopped task never runs again, so Eden
 accepts its absence. A stack at desired 0 must still read drained. A stack
 left at desired 1, as after a refused quiesce, is quiesced and drained from
@@ -957,6 +957,10 @@ server session that still holds another task's lock.
 Before taking the lock, the wrapper claims a fresh session with a random
 nonce. It refuses a session that already has a nonce or the lock. It
 checks the nonce and backend before every lock attempt.
+Before the migration runs, the job proves on a second connection that both
+sessions speak TLS to distinct PostgreSQL backends and that
+`LISTEN`/`NOTIFY` round-trips in both directions; a failed proof ends the
+task with `EDEN_AWS_FENCE_CONNECT` before any table change.
 The wrapper enables client TCP keepalive and sets and checks server-side
 keepalive while claiming the session. The server settings target
 about 15 seconds to notice a dead connection, so a disconnected holder does

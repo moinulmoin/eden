@@ -68,10 +68,8 @@ const MUTATIONS = {
   image: ["InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload", "PutImage"],
   secret: ["PutSecretValue"],
   candidate: ["UpdateStack"],
-  connectivity: ["RunTask"],
   migration: ["RunTask"],
   activate: ["UpdateStack"],
-  untag: ["BatchDeleteImage"],
   delete: ["DeleteStack"],
 } as const;
 
@@ -379,7 +377,7 @@ function receiptFields(intent: AwsIntent, fields: AwsReceiptFields): Record<stri
   if ((fields.repositoryArn !== undefined && fields.repositoryArn !== scoped("ecr", `repository/${names.repository}`)) ||
       (fields.secretArn !== undefined && !fields.secretArn.startsWith(scoped("secretsmanager", `secret:${names.secret}-`))) ||
       (fields.taskArn !== undefined && !fields.taskArn.startsWith(scoped("ecs", `task/${names.cluster}/`))) ||
-      (fields.taskDefinitionArn !== undefined && ![names.serviceFamily, names.migrationFamily, names.connectivityFamily]
+      (fields.taskDefinitionArn !== undefined && ![names.serviceFamily, names.migrationFamily]
         .some((name) => fields.taskDefinitionArn!.startsWith(scoped("ecs", `task-definition/${name}:`))))) {
     unproven("An AWS phase receipt names a resource outside this target.");
   }
@@ -495,7 +493,7 @@ function followsAwsReceipt(intent: AwsIntent, previous: AwsPhaseReceipt | undefi
       next.fields.templateDigest === intent.templateDigest && next.fields.desiredCount === 0;
   }
   if (intent.operation === "destroy") {
-    return (previous.phase === "quiesce" || previous.phase === "untag") && (next.phase === "untag" || next.phase === "delete");
+    return previous.phase === "quiesce" && next.phase === "delete";
   }
   switch (previous.phase) {
     case "foundation":
@@ -504,8 +502,7 @@ function followsAwsReceipt(intent: AwsIntent, previous: AwsPhaseReceipt | undefi
         next.phase === "delete" && next.fields.rolledBackCreate === true);
     case "image": return next.phase === (previous.action === "PutImage" ? "secret" : "image");
     case "secret": return next.phase === "candidate";
-    case "candidate": return next.phase === "connectivity";
-    case "connectivity": return previous.fields.exitCode === 0 && next.phase === "migration";
+    case "candidate": return next.phase === "migration";
     case "migration": return previous.fields.exitCode === 0 && next.phase === "activate";
     case "activate": return next.phase === "quiesce" && next.fields.desiredCount === 0;
     default: return false;

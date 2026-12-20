@@ -12,7 +12,7 @@ import {
   awsDeletionInventory, awsKnownStackIds, awsRecordedDeletion, proveAwsDeleted, proveAwsRefusedFoundation, readAwsRolledBackRetained,
   reconcileAwsTarget,
 } from "./eve-aws-reconcile.js";
-import { readAwsImages, untagAwsImage } from "./eve-aws-registry.js";
+import { readAwsImages } from "./eve-aws-registry.js";
 import { readAwsStack } from "./eve-aws-stack.js";
 import {
   type AwsIntent, type AwsNativeIdentity, awsLayout, openAwsJournal,
@@ -118,11 +118,11 @@ export async function destroyAwsTransaction(
     const journal = await openAwsJournal(layout, intent, "start");
     const operation = awsStackOperation(remote, input, journal, intent, inspected.history.current?.pointer);
     const resolver = awsTaskResolver(chain);
-    const { known, removed } = awsKnownImages(chain);
+    const known = awsKnownImages(chain);
     const version = awsLatestVersion(chain);
     const drained = await operation.change(renderAwsStackPhase(input, { phase: "quiesce", nonce }), active.native, resolver, async () => {
       const current = await operation.refresh(active.native, resolver, active.taskArns);
-      await readAwsImages(api.read, current.repository, known, removed);
+      await readAwsImages(api.read, current.repository, known);
       requireAwsVersions(current, chain, version);
       return current.tasks.filter((task) => task.status !== "STOPPED" || active.taskArns.includes(task.arn))
         .map((task) => task.arn);
@@ -134,25 +134,15 @@ export async function destroyAwsTransaction(
       requireAwsVersions(current, chain, version);
       return current;
     };
-    const observed = await readAwsImages(api.read, drained.repository, known, removed);
-    const untag = operation.registryMutation("untag", async () => {
-      const current = await proveEmptyNetwork();
-      await readAwsImages(api.read, current.repository, known, removed);
-    });
-    for (const [tag, image] of observed) {
-      await untagAwsImage(api.read, untag, drained.repository, tag, image.digest, image.configDigest);
-      removed.set(tag, image);
-    }
+    // EmptyOnDelete makes CloudFormation empty the repository when the stack deletes it; nothing is untagged first.
+    await readAwsImages(api.read, drained.repository, known);
     const resources = [...drained.resources, ...stopped];
     const tombstone = awsDeletionInventory(resources, chain);
     await operation.mutate({
       phase: "delete", action: "DeleteStack", timeout: 15 * 60_000,
       fields: { stackId: intent.stackId, templateDigest: drained.digest, desiredCount: 0, resources },
       guard: async () => {
-        const current = await proveEmptyNetwork();
-        if ((await readAwsImages(api.read, current.repository, known, removed)).size !== 0) {
-          ownership("The exact ECR repository cannot be emptied by deleting unproved manifests.");
-        }
+        await proveEmptyNetwork();
       },
       send: (token) => api.write("DeleteStack", {
         StackName: intent.stackId, ClientRequestToken: token,
