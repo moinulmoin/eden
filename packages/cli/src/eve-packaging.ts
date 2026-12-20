@@ -737,11 +737,12 @@ function isEnvironmentFile(name: string): boolean {
   return normalizedName.startsWith(".env") || normalizedName.endsWith(".env");
 }
 
-function isCredentialPath(relativePath: string): boolean {
+function isCredentialPath(relativePath: string, regularFile: boolean): boolean {
   const parts = relativePath.split("/");
   const originalName = parts[parts.length - 1];
   if (originalName === undefined) return false;
   const name = originalName.toLowerCase();
+  const awsDirectory = parts[parts.length - 2]?.toLowerCase() === ".aws";
   return (
     EVE_EXCLUDED_FILE_NAMES.has(originalName) ||
     EVE_EXCLUDED_FILE_NAMES.has(name) ||
@@ -749,13 +750,19 @@ function isCredentialPath(relativePath: string): boolean {
     name.endsWith(".pem") || name.endsWith(".key") ||
     name.endsWith(".p12") || name.endsWith(".pfx") ||
     name.endsWith(".tfvars") ||
-    ((name === "credentials" || name === "config") && parts[parts.length - 2]?.toLowerCase() === ".aws")
+    (awsDirectory && (
+      name === "credentials" ||
+      // A regular file named config is credential-shaped; a directory there
+      // holds application files that ship with their names intact.
+      (name === "config" && regularFile)
+    ))
   );
 }
 
 function isPathExcluded(
   relativePath: string,
   runtimeEnvRelativePath: string | undefined,
+  regularFile = true,
 ): { readonly excluded: boolean; readonly category: string | undefined } {
   const parts = relativePath.split("/");
   const name = parts[parts.length - 1];
@@ -779,7 +786,7 @@ function isPathExcluded(
   if (name !== undefined && isEnvironmentFile(name)) {
     return { excluded: true, category: "runtime-env" };
   }
-  if (isCredentialPath(relativePath)) {
+  if (isCredentialPath(relativePath, regularFile)) {
     return { excluded: true, category: "credentials" };
   }
   if (
@@ -981,7 +988,7 @@ async function captureInputs(
         excludedRelativePaths.push(relativePath);
         continue;
       }
-      const exclusion = isPathExcluded(relativePath, runtimeEnvRelativePath);
+      const exclusion = isPathExcluded(relativePath, runtimeEnvRelativePath, entry.isFile());
       if (exclusion.excluded) {
         excludedRelativePaths.push(relativePath);
         continue;
@@ -2332,7 +2339,7 @@ async function assertGeneratedTreesExcludeSecrets(
       const candidate = join(directory, entry.name);
       if (
         isEnvironmentFile(entry.name) ||
-        isCredentialPath(relativePath)
+        isCredentialPath(relativePath, entry.isFile())
       ) {
         throw new EvePackagingError({
           code: "SECRET_EXCLUSION_FAILED",

@@ -45,7 +45,9 @@ How Eden handles it on Cloudflare:
   `.aws/credentials` and `.aws/config` at any depth, `*.tfvars`, `secrets.json`,
   `credentials.json`,
   `service-account.json`, `*.pem`, `*.key`). These names match in any letter
-  case. Public SSH keys (`*.pub`) are not excluded. If the
+  case. Public SSH keys (`*.pub`) are not excluded. The `.aws/config` entry
+  covers only a regular file: a directory of that name is application data
+  and ships with its contents. If the
   install or `eve build` output still contains one of those files, or a
   symbolic link that points outside the project, the deploy stops with
   `SECRET_EXCLUSION_FAILED`.

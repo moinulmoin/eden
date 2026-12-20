@@ -6,11 +6,13 @@ import type {
 } from "./eve-control-plane.js";
 
 export function safeText(value: string): string {
-  // The separator after the scheme stays on one line: a newline there would
-  // swallow the first word of the next line — which can itself be a scheme
-  // whose value must be masked — instead of masking that word's value.
+  // Any whitespace separates a scheme from the value it masks, including a
+  // newline or a non-breaking space. A word after the whitespace that is
+  // itself a scheme is masked with its own value as one unit instead of
+  // being swallowed here, so a line-ending `Bearer` does not unmask the next
+  // line's credential.
   return redactEveRuntimeOutput(value)
-    .replace(/(^|[\s"'=:])(?:Bearer|Token)[ \t]+\S+/giu, "$1[redacted]")
+    .replace(/(^|[\s"'=:])(?:Bearer|Token)\s+(?!(?:Bearer|Token)\s)\S+/giu, "$1[redacted]")
     .slice(0, 2_000);
 }
 
