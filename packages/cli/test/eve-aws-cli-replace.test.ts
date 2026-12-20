@@ -135,22 +135,6 @@ test("a rolled-back status without any event for the request's token is not a ro
   expect(await txn.evidenceFiles("terminal")).not.toContainEqual(expect.stringMatching(/"rolledBack": true/));
 });
 
-test("a rolled-back update whose service points at the unrecorded revision is drift, not a definite rollback", async () => {
-  const txn = await transaction();
-  expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  txn.aws.control.rollback = "candidate";
-  txn.aws.control.readback = async (action, _request, original) => {
-    const answer = await original();
-    if (action !== "DescribeServices" || txn.aws.writes.at(-1)?.phase !== "candidate") return answer;
-    return { ...answer, services: (answer.services as AwsData[]).map((service) => ({
-      ...service, taskDefinition: `${service.taskDefinition.slice(0, -2)}:2`,
-    })) };
-  };
-  const second = await txn.invoke("deploy");
-  expect(second.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_DRIFT" } });
-  expect(await txn.evidenceFiles("terminal")).not.toContainEqual(expect.stringMatching(/"rolledBack": true/));
-});
-
 test("an activation CloudFormation rolls back answers its own definite code and the next deploy completes", async () => {
   const txn = await transaction();
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
@@ -289,88 +273,14 @@ test("a failed exact migration stays at zero and never restarts the old release"
   expect(await readlink(txn.current)).not.toBe(previous);
 });
 
-test("deploys while the load balancer's second node interface appears and attaches after CREATE_COMPLETE", async () => {
-  const txn = await transaction();
-  const seen: string[] = [];
-  txn.aws.control.albEniSettle = () => {
-    const next = seen.length === 0 ? "missing" : seen.length === 1 ? "available" : "attached";
-    seen.push(next);
-    return next as "missing" | "available" | "attached";
-  };
-  const first = await txn.invoke("deploy");
-  expect(first.result.ok, first.serialized).toBe(true);
-  expect(seen.slice(0, 3)).toEqual(["missing", "available", "attached"]);
-  expect(txn.aws.fixtureErrors).toEqual([]);
-  const stackReads = txn.aws.reads.filter(({ action }) => action === "DescribeNetworkInterfaces").length;
-  expect(stackReads).toBeGreaterThanOrEqual(3);
-});
-
-test("a load balancer whose node interfaces never attach still ends with the stable code after the deadline", async () => {
-  const txn = await transaction();
-  txn.aws.control.albEniSettle = () => "missing";
-  const first = await txn.invoke("deploy");
-  expect(first.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
-  expect(phases(txn)).not.toContain("candidate");
-});
-
-test.each([
-  ["attached to a foreign owner while another node interface covers its subnet", { Attachment: { InstanceOwnerId: "amazon-eks", Status: "attached" }, Status: "in-use" }],
-  ["attached but not in use", { Attachment: { InstanceOwnerId: "amazon-elb", Status: "attached" }, Status: "attaching" }],
-  ["in use with no attachment", { Attachment: undefined }],
-  ["outside the configured subnets", { SubnetId: "subnet-99998888" }],
-])("a load balancer node interface that is %s refuses at once", async (_case, patch) => {
-  const txn = await transaction();
-  txn.aws.control.readback = async (action, _request, original) => {
-    const reply = await original();
-    if (action !== "DescribeNetworkInterfaces") return reply;
-    const rows = (reply as { NetworkInterfaces: AwsData[] }).NetworkInterfaces;
-    const alb = rows.filter((eni) => typeof eni.Description === "string" && eni.Description.startsWith("ELB "));
-    return { NetworkInterfaces: rows.map((eni) => eni === alb[0] ? { ...eni, ...patch } : eni) };
-  };
-  const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_DRIFT" } });
-  expect(phases(txn)).not.toContain("candidate");
-});
-
-test("a pending node interface is not skipped while attached ones already cover every subnet", async () => {
-  const txn = await transaction();
-  txn.aws.control.readback = async (action, _request, original) => {
-    const reply = await original();
-    if (action !== "DescribeNetworkInterfaces") return reply;
-    const rows = (reply as { NetworkInterfaces: AwsData[] }).NetworkInterfaces;
-    const alb = rows.find((eni) => typeof eni.Description === "string" && eni.Description.startsWith("ELB "))!;
-    return { NetworkInterfaces: [...rows, { ...alb, NetworkInterfaceId: "eni-dddd3333", PrivateIpAddress: "10.0.3.7",
-      Status: "available", Attachment: undefined }] };
-  };
-  const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
-  expect(phases(txn)).not.toContain("candidate");
-});
-
-test("a load balancer node interface that is wrong refuses at once rather than after the deadline", async () => {
-  const txn = await transaction();
-  txn.aws.control.readback = async (action, _request, original) => {
-    const reply = await original();
-    if (action !== "DescribeNetworkInterfaces") return reply;
-    const rows = (reply as { NetworkInterfaces: AwsData[] }).NetworkInterfaces;
-    return { NetworkInterfaces: rows.map((eni) => typeof eni.Description === "string" && eni.Description.startsWith("ELB ")
-      ? { ...eni, RequesterId: "amazon-eks" } : eni) };
-  };
-  const first = await txn.invoke("deploy");
-  expect(first.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_DRIFT" } });
-});
-
-test.each(["stale-nonce", "foreign-reference"] as const)("refuses a recorded deployment with %s before quiescing", async (mode) => {
+test("refuses a recorded deployment with a stale nonce before quiescing", async () => {
   const txn = await transaction();
   const first = await txn.invoke("deploy");
   expect(first.result.ok, first.serialized).toBe(true);
   const start = txn.aws.writes.length;
   txn.aws.control.readback = async (action, _request, original) => {
-    if (mode === "foreign-reference" && action === "DescribeSecurityGroupReferences") {
-      return { SecurityGroupReferenceSet: [{ GroupId: txn.aws.resources.TaskSecurityGroup, ReferencingVpcId: "vpc-99999999" }] };
-    }
     const reply = await original();
-    if (mode === "stale-nonce" && action === "DescribeStacks") {
+    if (action === "DescribeStacks") {
       const [stack] = reply.Stacks as Record<string, unknown>[];
       return { Stacks: [{ ...stack, Parameters: [{ ParameterKey: "OperationNonce", ParameterValue: "99999999-9999-4999-8999-999999999999" },
         { ParameterKey: "DesiredCount", ParameterValue: "1" }] }] };
@@ -378,7 +288,7 @@ test.each(["stale-nonce", "foreign-reference"] as const)("refuses a recorded dep
     return reply;
   };
   const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: false, error: { code: mode === "stale-nonce" ? "EVE_DEPLOY_BUSY" : "EVE_AWS_DRIFT" } });
+  expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_DEPLOY_BUSY" } });
   expect(txn.aws.writes).toHaveLength(start);
   expect(txn.aws.desired).toBe(1);
 });

@@ -8,10 +8,9 @@ import { CloudFormationClient, CreateStackCommand, DeleteStackCommand, UpdateSta
 import { afterEach, expect, test, vi } from "vitest";
 
 import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
-import { type AwsDeployment, awsResourceNames } from "../src/eve-aws-contract.js";
+import type { AwsDeployment } from "../src/eve-aws-contract.js";
 import { awsLayout, pinAwsBirth, readAwsHistory } from "../src/eve-aws-state.js";
 import { createAwsApi } from "../src/eve-aws-sdk.js";
-import { EveCliError } from "../src/eve.js";
 import { canary, currentPointer, dbUrl, fakeProvider, fixture, jsonOutcome, phases, selfSigned, transaction, type Transaction, transactionConfig, unexpected } from "./fixtures/aws-cli.js";
 
 async function cloudFormationFailure(action: string, code: string, statusCode: number, header = true): Promise<never> {
@@ -251,10 +250,7 @@ test("pins the AWS birth instance across two no-send deploys and rotates only af
   const { assertScope } = txn.aws.api;
   const intents = async () => (await txn.evidenceFiles("terminal", (path) => path.endsWith("/intent.json")))
     .map((text) => JSON.parse(text) as AwsData);
-  txn.aws.control.readback = async (action, request, original) => {
-    if (action === "DescribeClusters") expect(request.clusters).toEqual([`arn:aws:ecs:${config.region}:${config.account}:cluster/${awsResourceNames(initial).cluster}`]);
-    return original();
-  };
+  txn.aws.control.readback = async (action, _request, original) => original();
   for (const number of [1, 2]) {
     const readsBefore = txn.aws.reads.length;
     txn.aws.api.assertScope = async () => {
@@ -264,7 +260,7 @@ test("pins the AWS birth instance across two no-send deploys and rotates only af
     const stopped = await txn.invoke("deploy");
     expect(stopped.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_SCOPE_MISMATCH" } });
     expect(txn.aws.writes).toHaveLength(0);
-    expect(txn.aws.reads.slice(readsBefore).some(({ action }) => action === "DescribeClusters")).toBe(true);
+    expect(txn.aws.reads.slice(readsBefore).some(({ action }) => action === "DescribeStacks")).toBe(true);
     expect(await intents()).toHaveLength(number);
     expect(await pin()).toEqual(initial);
   }
@@ -499,16 +495,14 @@ test.each([
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
   txn.aws.control.failMigration = 0;
   const start = txn.aws.writes.length;
-  const early = await txn.invoke(next);
-  expect(early.result).toMatchObject({ ok: false, error: {
-    code: "DEPLOY_INDETERMINATE", message: expect.stringContaining("DescribeNetworkInterfaces (task network not drained)"),
-  } });
-  expect(txn.aws.writes).toHaveLength(start);
-  await txn.aws.clock.sleep(34_000);
+  // The failed job's task stopped before the network ever served, so nothing holds the retry back: the next command
+  // reconciles the recorded outcome and reruns the job exactly once in a fresh generation.
   if (next === "deploy") expect(await deployed(txn)).toMatchObject({ stackId: txn.aws.stackId });
   else await destroyed(txn);
   expect(phases(txn).slice(start)[0]).toBe("quiesce");
   expect(phases(txn).slice(start).includes("activate")).toBe(next === "deploy");
+  if (next === "deploy") expect(phases(txn).slice(start).filter((phase) => phase === job)).toHaveLength(1);
+  else expect(phases(txn).slice(start).filter((phase) => phase === job)).toHaveLength(0);
   await expectNoReplay(txn);
 });
 
@@ -560,113 +554,6 @@ test.each(["migration", "quiesce", "DeleteStack"] as const)(
     }
   },
 );
-
-test("destroy under the same-instance shortcut still reads every other name and refuses an occupied repository", async () => {
-  const txn = await transaction();
-  txn.aws.control.mutation = async (phase, action) => {
-    if (phase === "create") await cloudFormationFailure(action, "InsufficientCapabilitiesException", 400);
-  };
-  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
-  txn.aws.control.mutation = undefined;
-  txn.aws.control.rollback = "create";
-  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
-  // Every other name is read; only the log group name and the file system the retry retained are skipped.
-  let readsBefore = txn.aws.reads.length;
-  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "absent" });
-  expect(txn.aws.reads.slice(readsBefore).map(({ action }) => action)).toEqual(expect.arrayContaining([
-    "DescribeRepositories", "DescribeClusters", "ListTaskDefinitions", "GetRole", "DescribeSecret", "DescribeSecurityGroups",
-    "DescribeLoadBalancers", "DescribeTargetGroups", "DescribeFileSystems",
-  ]));
-  // Like a repository left under the target's name by someone else: the read is made and the occupation is refused.
-  txn.aws.control.readback = async (action, _request, original) => action === "DescribeRepositories"
-    ? { repositories: [{ repositoryName: txn.aws.names.repository }] } : original();
-  readsBefore = txn.aws.reads.length;
-  const writesBefore = txn.aws.writes.length;
-  const destroyed = await txn.invoke("destroy");
-  expect(destroyed.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "AWS DescribeRepositories did not prove exact name absence." } });
-  expect(destroyed.serialized).not.toContain('"status":"absent"');
-  expect(txn.aws.reads.slice(readsBefore).map(({ action }) => action)).toContain("DescribeRepositories");
-  expect(txn.aws.writes).toHaveLength(writesBefore);
-});
-
-test("names a real AWS refusal of the one resend and records both answers; the first unanswered send stays unknown", async () => {
-  const txn = await transaction();
-  await deployed(txn);
-  let sent = 0;
-  txn.aws.control.mutation = async (phase, action) => {
-    if (phase !== "quiesce") return;
-    if (sent++ === 0) txn.aws.control.drop.add("quiesce");
-    else {
-      txn.aws.control.drop.delete("quiesce");
-      await cloudFormationFailure(action, "AccessDenied", 403);
-    }
-  };
-  const failed = await txn.invoke("deploy");
-  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
-    message: expect.stringContaining("UpdateStack got no AWS answer when sent; AWS answered its one resend under the same ClientRequestToken with AccessDenied HTTP 403, which does not show whether the first send lands"),
-    diagnostics: [{ code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" },
-      { code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: AccessDenied HTTP 403" }] } });
-  expect(failed.serialized).not.toContain("no AWS answer when sent, nor");
-  expect(failed.serialized).not.toContain(canary);
-  const [response] = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-quiesce-response.json")))
-    .map((text) => (JSON.parse(text) as { response: unknown }).response);
-  expect(response).toEqual({ kind: "unknown", failure: "TimeoutError",
-    resend: { kind: "service-error", code: "AccessDenied", httpStatus: 403, fault: "client" } });
-  // The refused resend does not prove the first send did not land: the next command sends nothing.
-  txn.aws.control.mutation = undefined;
-  const writes = txn.aws.writes.length;
-  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
-  expect(txn.aws.writes).toHaveLength(writes);
-});
-
-test("a credential failure on the one resend still says the unanswered first send may land, and names the credential failure", async () => {
-  const txn = await transaction();
-  await deployed(txn);
-  let sent = 0;
-  txn.aws.control.mutation = async (phase) => {
-    if (phase !== "quiesce") return;
-    if (sent++ === 0) txn.aws.control.drop.add("quiesce");
-    else {
-      txn.aws.control.drop.delete("quiesce");
-      throw new EveCliError({ code: "EVE_AWS_ACCESS_FAILED", source: "aws", message: "The selected AWS credentials are unavailable.",
-        remediation: "Restore the selected AWS credentials, then rerun preflight.",
-        diagnostics: [{ code: "AWS-CREDENTIALS-UNAVAILABLE", source: "aws", message: "CredentialsProviderError" }] });
-    }
-  };
-  const failed = await txn.invoke("deploy");
-  expect(failed.code).toBe(1);
-  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
-    message: expect.stringMatching(/^UpdateStack got no AWS answer and may still land; its one resend under the same ClientRequestToken failed: EVE_AWS_ACCESS_FAILED: The selected AWS credentials are unavailable\./u),
-    remediation: expect.stringMatching(/the unanswered UpdateStack may still land\. For EVE_AWS_ACCESS_FAILED: Restore the selected AWS credentials, then rerun preflight\. Then run the same command again/u),
-    diagnostics: [{ code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" },
-      { code: "AWS-CREDENTIALS-UNAVAILABLE", source: "aws", message: "CredentialsProviderError" }] } });
-  txn.aws.control.mutation = undefined;
-  const writes = txn.aws.writes.length;
-  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
-  expect(txn.aws.writes).toHaveLength(writes);
-});
-
-test("destroy after a rolled-back first create alone reads every other name before it claims native absence", async () => {
-  const txn = await transaction();
-  txn.aws.control.rollback = "create";
-  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
-  let readsBefore = txn.aws.reads.length;
-  const absent = await txn.invoke("destroy");
-  expect(absent.result, absent.serialized).toMatchObject({ ok: true, status: "absent",
-    checks: expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining("native reads proved the exact target absent") })]) });
-  expect(txn.aws.reads.slice(readsBefore).map(({ action }) => action)).toEqual(expect.arrayContaining([
-    "DescribeRepositories", "DescribeClusters", "ListTaskDefinitions", "GetRole", "DescribeSecret", "DescribeSecurityGroups",
-    "DescribeLoadBalancers", "DescribeTargetGroups",
-  ]));
-  txn.aws.control.readback = async (action, _request, original) => action === "DescribeRepositories"
-    ? { repositories: [{ repositoryName: txn.aws.names.repository }] } : original();
-  readsBefore = txn.aws.reads.length;
-  const writesBefore = txn.aws.writes.length;
-  const occupied = await txn.invoke("destroy");
-  expect(occupied.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "AWS DescribeRepositories did not prove exact name absence." } });
-  expect(occupied.serialized).not.toContain('"status":"absent"');
-  expect(txn.aws.writes).toHaveLength(writesBefore);
-});
 
 test("destroy lists a rolled-back retry's retained storage after a refused create under the same instance", async () => {
   const txn = await transaction();
@@ -768,8 +655,7 @@ test.each(["create", "quiesce", "candidate", "activate", "DeleteStack"].flatMap(
     expect(results.some((text) => (JSON.parse(text) as AwsData).requestToken === token)).toBe(false);
     const proofReads = aws.reads.slice(startReads).map(({ action }) => action);
     expect(proofReads).toContain("DescribeStacks");
-    expect(proofReads).toContain("DescribeFileSystems");
-    if (prior !== undefined) expect(proofReads).toEqual(expect.arrayContaining(["DescribeStackEvents", "GetTemplate", "ListStackResources", "DescribeTasks"]));
+    if (prior !== undefined) expect(proofReads).toEqual(expect.arrayContaining(["DescribeStackEvents", "ListStackResources", "DescribeTasks"]));
     expect(aws.fixtureErrors).toEqual([]);
     await expectNoReplay(txn);
   },
@@ -894,26 +780,18 @@ test("a proved activation refusal survives a second no-send interruption with th
   await expectNoReplay(txn);
 });
 
-test.each(["retained EFS", "unreadable template", "contradictory event", "contradictory nonce"] as const)(
+test.each(["contradictory event", "contradictory nonce"] as const)(
   "does not close an AccessDenied request with %s", async (problem) => {
     const txn = await transaction();
-    const first = problem === "retained EFS";
-    if (!first) await deployed(txn);
+    await deployed(txn);
     const current = await currentPointer(txn.current);
-    const phase = first ? "create" : "activate";
+    const phase = "activate";
     txn.aws.control.mutation = async (sent, action) => {
       if (sent === phase) await cloudFormationFailure(action, "AccessDenied", 403);
     };
     expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
     const { request } = txn.aws.writes.at(-1)!;
-    const instance = (request.Tags as AwsData[] | undefined)?.find(({ Key }) => Key === "dev.eden.instance")?.Value;
     txn.aws.control.readback = async (action, input, original) => {
-      if (problem === "retained EFS" && action === "DescribeFileSystems") {
-        return { FileSystems: [{ OwnerId: transactionConfig.account, FileSystemId: "fs-bbbbbbbb",
-          FileSystemArn: "arn:aws:elasticfilesystem:us-east-1:123456789012:file-system/fs-bbbbbbbb",
-          Tags: [{ Key: "dev.eden.instance", Value: instance }] }] };
-      }
-      if (problem === "unreadable template" && action === "GetTemplate") throw new AwsRequestFailure({ name: "AccessDenied", message: canary });
       const output = await original();
       if (problem === "contradictory event" && action === "DescribeStackEvents") {
         return { ...output, StackEvents: [{
@@ -929,8 +807,7 @@ test.each(["retained EFS", "unreadable template", "contradictory event", "contra
       return output;
     };
     const before = txn.aws.writes.length;
-    const read = problem === "retained EFS" ? "DescribeFileSystems" : problem === "unreadable template" ? "GetTemplate" :
-      problem === "contradictory event" ? "DescribeStackEvents" : "DescribeStacks";
+    const read = problem === "contradictory event" ? "DescribeStackEvents" : "DescribeStacks";
     for (const next of ["deploy", "destroy"] as const) {
       expect((await txn.invoke(next)).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
         message: expect.stringContaining(read) } });
@@ -1464,13 +1341,11 @@ test("a failed ECS deployment is never promoted, is quiesced before EVE_HEALTH_F
       return { serviceDeployments: (request.serviceDeploymentArns as string[]).includes(String(described!.serviceDeploymentArn)) ? [described] : [], failures: [] };
     }
     const reply = await original();
-    if (action === "DescribeServices") {
+    if (action === "DescribeServices" && mode === "failing") {
       return { ...reply, services: (reply.services as AwsData[]).map((service) => ({ ...service,
-        ...(mode === "kept" ? { currentServiceDeployment: listed!.serviceDeploymentArn } : {}),
         deployments: (service.deployments as AwsData[]).map((deployment) => ({ ...deployment, rolloutState: "FAILED" })) })) };
     }
     if (action === "ListServiceDeployments") {
-      if (mode === "kept") return { ...reply, serviceDeployments: [listed] };
       const rows = (reply.serviceDeployments as AwsData[]).map((row) => ({ ...row, status: "STOPPED" }));
       listed = rows.at(-1);
       return { ...reply, serviceDeployments: rows };

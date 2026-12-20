@@ -1,5 +1,4 @@
 import * as acm from "@aws-sdk/client-acm";
-import * as autoscaling from "@aws-sdk/client-application-auto-scaling";
 import * as cfn from "@aws-sdk/client-cloudformation";
 import * as logs from "@aws-sdk/client-cloudwatch-logs";
 import * as ec2 from "@aws-sdk/client-ec2";
@@ -7,7 +6,6 @@ import * as ecr from "@aws-sdk/client-ecr";
 import * as ecs from "@aws-sdk/client-ecs";
 import * as efs from "@aws-sdk/client-efs";
 import * as elb from "@aws-sdk/client-elastic-load-balancing-v2";
-import * as iam from "@aws-sdk/client-iam";
 import * as secrets from "@aws-sdk/client-secrets-manager";
 import { GetCallerIdentityCommand, type GetCallerIdentityCommandOutput, STSClient } from "@aws-sdk/client-sts";
 import { fromIni } from "@aws-sdk/credential-provider-ini";
@@ -23,17 +21,15 @@ import { awsFailure } from "./eve-aws-contract.js";
 import { EveCliError } from "./eve.js";
 
 const services = [
-  [cfn, "CloudFormationClient", "DescribeStacks DescribeStackEvents ListStackResources GetTemplate", "CreateStack UpdateStack DeleteStack", "cloudformation"],
-  [ecs, "ECSClient", "DescribeClusters DescribeServices DescribeTasks DescribeTaskDefinition DescribeServiceDeployments ListTagsForResource ListServices ListServiceDeployments ListTasks ListTaskDefinitions", "RunTask", "ecs"],
-  [ecr, "ECRClient", "DescribeRepositories ListTagsForResource ListImages DescribeImages BatchGetImage GetRepositoryPolicy GetLifecyclePolicy GetAuthorizationToken", "", "ecr"],
-  [secrets, "SecretsManagerClient", "DescribeSecret ListSecretVersionIds GetResourcePolicy ListSecrets", "PutSecretValue", "secretsmanager"],
-  [logs, "CloudWatchLogsClient", "DescribeLogGroups ListTagsForResource", "", "logs"],
-  [ec2, "EC2Client", "DescribeVpcs DescribeVpcAttribute DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeSecurityGroupReferences DescribeNetworkInterfaces DescribeVpcBlockPublicAccessOptions DescribeVpcBlockPublicAccessExclusions", "", "ec2"],
-  [efs, "EFSClient", "DescribeFileSystems DescribeFileSystemPolicy DescribeAccessPoints DescribeMountTargets DescribeMountTargetSecurityGroups ListTagsForResource", "", "elasticfilesystem"],
-  [elb, "ElasticLoadBalancingV2Client", "DescribeLoadBalancers DescribeLoadBalancerAttributes DescribeTargetGroups DescribeTargetGroupAttributes DescribeListeners DescribeListenerCertificates DescribeRules DescribeTags DescribeTargetHealth", "", "elasticloadbalancing"],
-  [iam, "IAMClient", "GetRole ListRolePolicies GetRolePolicy ListAttachedRolePolicies ListInstanceProfilesForRole", "", "iam"],
+  [cfn, "CloudFormationClient", "DescribeStacks DescribeStackEvents ListStackResources", "CreateStack UpdateStack DeleteStack", "cloudformation"],
+  [ecs, "ECSClient", "DescribeServices DescribeTasks ListTasks", "RunTask", "ecs"],
+  [ecr, "ECRClient", "ListImages DescribeImages BatchGetImage GetAuthorizationToken", "", "ecr"],
+  [secrets, "SecretsManagerClient", "ListSecretVersionIds", "PutSecretValue", "secretsmanager"],
+  [logs, "CloudWatchLogsClient", "DescribeLogGroups", "", "logs"],
+  [ec2, "EC2Client", "DescribeVpcs DescribeSubnets DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeVpcBlockPublicAccessOptions DescribeVpcBlockPublicAccessExclusions", "", "ec2"],
+  [efs, "EFSClient", "DescribeFileSystems", "", "elasticfilesystem"],
+  [elb, "ElasticLoadBalancingV2Client", "DescribeTargetHealth", "", "elasticloadbalancing"],
   [acm, "ACMClient", "DescribeCertificate", "", "acm"],
-  [autoscaling, "ApplicationAutoScalingClient", "DescribeScalableTargets", "", "application-autoscaling"],
 ] as const;
 
 const methods = new Map<string, { readonly service: (typeof services)[number]; readonly write: boolean; readonly command: string }>();

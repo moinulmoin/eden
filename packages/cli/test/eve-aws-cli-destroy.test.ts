@@ -89,6 +89,33 @@ test("re-proves native absence on repeated destroy without writing", async () =>
   expect(aws.writes).toHaveLength(before);
 });
 
+test("a same-name log group that is not the retained one is listed as unverified, never with its creation time", async () => {
+  const txn = await transaction();
+  const { aws, invoke } = txn;
+  expect((await invoke("deploy")).result.ok).toBe(true);
+  const destroy = await invoke("destroy");
+  expect(destroy.result.ok, destroy.serialized).toBe(true);
+  type Item = { id: string; reason: string; createdAt?: string };
+  const retained = (result: unknown) => (result as { retained: Item[] }).retained;
+  const own = retained(destroy.result).find(({ id }) => id === aws.resources.LogGroup)!;
+  expect(own.reason).toBe("The log group was retained.");
+  expect(own.createdAt).toEqual(expect.any(String));
+
+  // The operator deletes the retained group and a different group with the same name appears: the repeat destroy
+  // still lists the name, but cannot claim it is the group Eden created.
+  aws.recreateLogGroup();
+  const repeat = await invoke("destroy");
+  expect(repeat.result.ok, repeat.serialized).toBe(true);
+  const replacement = retained(repeat.result).find(({ id }) => id === aws.resources.LogGroup)!;
+  expect(replacement.reason).toBe("A log group with this name exists, but Eden cannot verify it is the one Eden created.");
+  expect(replacement.createdAt).toBeUndefined();
+  expect(replacement.createdAt).not.toBe(own.createdAt);
+  // The id-keyed file system is unaffected by the name collision.
+  expect(retained(repeat.result).find(({ id }) => id.startsWith("fs-"))).toMatchObject({
+    reason: "Encrypted session storage was retained and can still incur charges.", createdAt: expect.any(String),
+  });
+});
+
 test("names the birth its retained list covers; a later birth's destroy does not list an earlier destroyed birth again", async () => {
   const txn = await transaction();
   const retainedOf = (result: unknown) => (result as { retained: { id: string }[] }).retained.map(({ id }) => id);
@@ -193,67 +220,20 @@ test.each(["unknown-delete", "unreadable-absence"] as const)("preserves CURRENT 
     return original();
   };
   const result = await txn.invoke("destroy");
-  expect(result.result).toMatchObject({ ok: false, status: "indeterminate",
-    error: { code: mode === "unknown-delete" ? "DEPLOY_INDETERMINATE" : "EVE_DESTROY_ABSENCE_UNPROVEN" } });
+  // The delete itself is proved, but the retained-storage verification cannot complete when its read fails, so the
+  // command fails before the tombstone and CURRENT stays for the next destroy to reconcile.
+  expect(result.result).toMatchObject({ ok: false,
+    error: { code: mode === "unknown-delete" ? "DEPLOY_INDETERMINATE" : "EVE_AWS_OWNERSHIP_UNPROVEN" } });
   if (mode === "unreadable-absence") {
-    expect(result.result).toMatchObject({ error: { diagnostics: [
+    expect(result.result).toMatchObject({ status: "failed", error: { diagnostics: [
       { code: "AWS-READ-FAILED", source: "aws", message: "DescribeFileSystems: AccessDenied" },
     ] } });
     expect(result.serialized).not.toContain(canary);
+  } else {
+    expect(result.result).toMatchObject({ status: "indeterminate" });
   }
   expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
   expect(await readlink(txn.current)).toBe(current);
-});
-
-test.each(["denied", "timeout"] as const)("keeps CURRENT after an unreadable task response even with an absent cluster (%s)", async (kind) => {
-  const txn = await transaction();
-  expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  const clusterArn = txn.aws.resources.Cluster;
-  const pointer = await readlink(txn.current);
-  txn.aws.control.readback = async (action, request, original) => {
-    if (txn.aws.status === "DELETE_COMPLETE" && action === "DescribeTasks" && request.cluster === clusterArn) {
-      if (kind === "timeout") throw new Error(canary);
-      throw new AwsRequestFailure({ name: "AccessDeniedException", message: canary, $fault: "client",
-        $metadata: { httpStatusCode: 403, requestId: "synthetic-ecs-response" }, $response: { statusCode: 403 } });
-    }
-    return original();
-  };
-  const outcome = await txn.invoke("destroy");
-  expect(outcome.code).toBe(1);
-  expect(outcome.result).toMatchObject({ ok: false, status: "indeterminate", error: {
-    code: "EVE_DESTROY_ABSENCE_UNPROVEN",
-    diagnostics: [{ code: "AWS-READ-FAILED", source: "aws", message: `DescribeTasks: ${kind === "denied" ? "AccessDenied HTTP 403" : "unlisted error"}` }],
-  } });
-  expect(outcome.serialized).not.toContain(canary);
-  expect(await txn.aws.api.read("DescribeClusters", { clusters: [clusterArn] })).toEqual({
-    clusters: [], failures: [{ arn: clusterArn, reason: "MISSING" }],
-  });
-  expect(await readlink(txn.current)).toBe(pointer);
-  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
-});
-
-test.each([true, false])("only accepts a deleted-cluster task refusal with exact absence (proved: %s)", async (proved) => {
-  const txn = await transaction();
-  expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  const clusterArn = txn.aws.resources.Cluster;
-  const pointer = await readlink(txn.current);
-  txn.aws.control.readback = async (action, request, original) => {
-    if (txn.aws.status === "DELETE_COMPLETE" && action === "DescribeTasks" && request.cluster === clusterArn) {
-      throw new AwsRequestFailure({ name: "ClusterNotFoundException", message: canary, $fault: "client",
-        $metadata: { httpStatusCode: 400, requestId: "synthetic-ecs-response" }, $response: { statusCode: 400 } });
-    }
-    if (!proved && txn.aws.status === "DELETE_COMPLETE" && action === "DescribeClusters" && String(request.clusters) === clusterArn) {
-      return { clusters: [{ clusterArn, clusterName: txn.aws.names.cluster, status: "ACTIVE" }], failures: [] };
-    }
-    return original();
-  };
-  const { result } = await txn.invoke("destroy");
-  expect(result).toMatchObject(proved ? { ok: true, status: "destroyed" } : {
-    ok: false, status: "indeterminate", error: { code: "EVE_DESTROY_ABSENCE_UNPROVEN" },
-  });
-  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
-  if (proved) await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
-  else expect(await readlink(txn.current)).toBe(pointer);
 });
 
 test("retries a transport failure on an ECS read inside the destroy and completes", async () => {
@@ -309,26 +289,10 @@ test.each([
   };
   const outcome = await txn.invoke("destroy");
   expect(outcome.result).toMatchObject({ ok: false, error: {
-    code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "AWS did not confirm the exact ECS or Application Auto Scaling read.",
+    code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "A required exact AWS inventory could not be read during destroy.",
     diagnostics: [{ code: "AWS-READ-FAILED", source: "aws", message: `DescribeServices: ${shown}` }],
   } });
   expect(outcome.serialized).not.toContain(canary);
   expect(calls).toBe(3);
-  expect(typeof (await readlink(txn.current))).toBe("string");
-});
-
-test("names the ECS read when an exact inventory read stays unreadable through destroy", async () => {
-  const txn = await transaction();
-  expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  txn.aws.control.readback = async (action, _request, original) => {
-    if (action === "DescribeNetworkInterfaces") throw new AwsRequestFailure({ name: "TimeoutError", message: canary });
-    return original();
-  };
-  const outcome = await txn.invoke("destroy");
-  expect(outcome.result).toMatchObject({ ok: false, error: {
-    code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "AWS did not prove the exact DescribeNetworkInterfaces for this stack.",
-    diagnostics: [{ code: "AWS-READ-FAILED", source: "aws", message: "DescribeNetworkInterfaces: TimeoutError" }],
-  } });
-  expect(outcome.serialized).not.toContain(canary);
   expect(typeof (await readlink(txn.current))).toBe("string");
 });

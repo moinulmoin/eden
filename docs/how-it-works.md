@@ -701,16 +701,11 @@ the current pointer in place and does not
 quiesce the service. A fresh deploy quiesces under a new nonce, verifies that
 the tasks and network drained, then runs and activates the new candidate. It
 never starts an old revision to recover. The drain check needs zero tasks,
-no ECS deployment in progress and no interface in the task security group
-that still has an attachment; a deployment that failed earlier does not
-block it. Fargate keeps a stopped task's interface in that group for minutes
-after the task stops: detached first, then with no attachment, then gone.
-Eden waits for the attachment to go and counts what is left as Fargate's to
-reclaim only while it is still ECS-managed, of type `interface`, in a
-configured subnet, in the exact task and database security groups, and
-described by an ECS attachment ARN. Destroy then deletes the stack while
-CloudFormation retries the security group deletion until the interface is
-gone. If it outlasts the delete observation deadline, destroy reports
+no ECS deployment in progress and no registered target left in the target
+group; a deployment that failed earlier does not block it. Destroy then
+deletes the stack while
+CloudFormation retries the security group deletion until the stopped tasks'
+interfaces are gone. If it outlasts the delete observation deadline, destroy reports
 `DEPLOY_INDETERMINATE` and the next run reconciles exact absence. A read
 that fails on a transport error or throttling is retried twice, never once
 the observation deadline has passed. A write is never retried, with one
@@ -779,10 +774,9 @@ Storage that a rolled-back first create retained stays listed until a read
 shows it gone: deploy's result once it is promoted, destroy and its rerun
 read every file system and log group again and list a member only when the
 attempt's own
-stack inventory recorded its physical id, or CloudFormation's stack-id tag
-and Eden's identity tags on it name the attempt. A resource that merely
-holds the name or carries the instance tag is reported as
-`EVE_AWS_FOREIGN_OCCUPANT`, never listed as retained and never deleted.
+stack inventory recorded its physical id and a fresh read still finds it.
+A resource the name resolves to with a different creation time is not the
+member the inventory recorded and is not listed.
 
 Destroy's retained list covers one birth: the one it destroys (or, on a
 rerun, the one it destroyed), plus every rolled-back first create a fresh

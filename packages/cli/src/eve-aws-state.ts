@@ -57,6 +57,8 @@ export interface AwsNativeIdentity {
   readonly parentId?: string;
   readonly birth?: { readonly roleId: string } | { readonly createdAt: string };
   readonly configuration?: string;
+  /** Output-time annotation, never journaled: the name resolves to a member whose creation time is not the recorded one. */
+  readonly unverifiedName?: true;
 }
 
 /** The most mutations one transaction's journal holds: receipts are numbered with four digits. */

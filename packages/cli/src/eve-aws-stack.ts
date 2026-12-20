@@ -1,9 +1,9 @@
-import { AwsRequestFailure, type AwsRead, inventoryPages, object, ownership, pages, rows } from "./eve-aws-api.js";
+import { AwsRequestFailure, type AwsRead, inventoryPages, ownership, pages, rows } from "./eve-aws-api.js";
 import type { EveCliDiagnostic } from "./eve.js";
 import { awsPartition, type AwsConfig } from "./eve-aws-config.js";
 import { AWS_UUID, awsFailure, awsStackName, awsTags, type AwsTargetIdentity } from "./eve-aws-contract.js";
 import type { AwsNativeIdentity } from "./eve-aws-state.js";
-import { awsTemplateDigest, type AwsCfnTemplate, type AwsStackInput } from "./eve-aws-template.js";
+import type { AwsStackInput } from "./eve-aws-template.js";
 
 export interface AwsStack {
   readonly id: string;
@@ -160,7 +160,8 @@ export async function readAwsRequestEvents(read: AwsRead, stackId: string, token
 }
 
 // What a rolled-back first create left in place: the members CloudFormation skipped deleting, from the stack's own
-// inventory, by logical id, resource type and physical id.
+// inventory, by logical id, resource type and physical id. A retained storage member carries its creation time: the
+// name is not identity, and a member re-created under it later is not the member this inventory recorded.
 export async function readAwsRetainedMembers(read: AwsRead, stackId: string): Promise<readonly AwsNativeIdentity[]> {
   const retained: AwsNativeIdentity[] = [];
   for (const row of await pages(read, "ListStackResources", { StackName: stackId }, "StackResourceSummaries")) {
@@ -171,9 +172,39 @@ export async function readAwsRetainedMembers(read: AwsRead, stackId: string): Pr
         typeof PhysicalResourceId !== "string" || !/^[\w.:/-]{1,512}$/u.test(PhysicalResourceId)) {
       ownership("The rolled-back stack returned an unreadable retained member.");
     }
-    retained.push({ logicalId: LogicalResourceId, kind: ResourceType as AwsNativeIdentity["kind"], id: PhysicalResourceId });
+    const member: AwsNativeIdentity = { logicalId: LogicalResourceId, kind: ResourceType as AwsNativeIdentity["kind"], id: PhysicalResourceId };
+    const birth = ResourceType === "AWS::EFS::FileSystem" || ResourceType === "AWS::Logs::LogGroup"
+      ? await readAwsStorageBirth(read, member) : undefined;
+    retained.push(birth === undefined ? member : { ...member, birth });
   }
   return retained.sort((a, b) => a.logicalId.localeCompare(b.logicalId));
+}
+
+// The creation time of a retained storage member, in the form the journal compares against a later read of the same
+// name. A member the operator already removed reads as absent and records no birth: the inventory still names it, and
+// the next listing's own read finds nothing there either.
+export async function readAwsStorageBirth(read: AwsRead, member: AwsNativeIdentity): Promise<{ readonly createdAt: string } | undefined> {
+  if (member.kind === "AWS::EFS::FileSystem") {
+    const reply = await read("DescribeFileSystems", { FileSystemId: member.id }).catch((error: unknown) => {
+      if (error instanceof AwsRequestFailure && error.identifies("FileSystemNotFound", member.id)) return undefined;
+      throw error;
+    });
+    if (reply === undefined) return undefined;
+    const systems = rows(reply.FileSystems);
+    if (systems.length === 0) return undefined;
+    const creationTime = systems.length === 1 && systems[0]?.FileSystemId === member.id ? systems[0].CreationTime : undefined;
+    if (!(creationTime instanceof Date)) ownership("EFS did not return the exact retained file system's creation time.");
+    return { createdAt: creationTime.toISOString() };
+  }
+  const reply = await read("DescribeLogGroups", { logGroupNamePrefix: member.id });
+  const groups = rows(reply.logGroups);
+  const match = groups.filter((group) => group.logGroupName === member.id);
+  if (match.length === 0) return undefined;
+  const creationTime = match.length === 1 ? match[0]?.creationTime : undefined;
+  if (typeof creationTime !== "number" || !Number.isSafeInteger(creationTime) || creationTime <= 0) {
+    ownership("CloudWatch Logs did not return the exact retained log group's creation time.");
+  }
+  return { createdAt: new Date(creationTime).toISOString() };
 }
 
 export type AwsRollbackProof =
@@ -213,41 +244,6 @@ export function awsUnprovedDiagnostics(status: string, events: AwsRequestEvents)
   ];
 }
 
-
-export async function readAwsTemplate(read: AwsRead, stackId: string, expectedDigest: string): Promise<AwsCfnTemplate> {
-  const result = await read("GetTemplate", { StackName: stackId, TemplateStage: "Original" });
-  try {
-    if (typeof result.TemplateBody !== "string" || Buffer.byteLength(result.TemplateBody) > 51_200) throw new Error();
-    const value = object(JSON.parse(result.TemplateBody));
-    if (value?.AWSTemplateFormatVersion !== "2010-09-09" || object(value.Resources) === undefined) throw new Error();
-    const template = value as unknown as AwsCfnTemplate;
-    if (awsTemplateDigest(template) === expectedDigest) return template;
-  } catch {
-    return ownership("The live stack template could not be checked against the recorded digest.");
-  }
-  throw awsFailure("EVE_AWS_DRIFT", "The live AWS template does not match its committed digest.");
-}
-
-export async function readAwsStackMembers(
-  read: AwsRead, stackId: string, template: AwsCfnTemplate,
-): Promise<Readonly<Record<string, AwsNativeIdentity>>> {
-  const members = await pages(read, "ListStackResources", { StackName: stackId }, "StackResourceSummaries");
-  const result: Record<string, AwsNativeIdentity> = Object.create(null) as Record<string, AwsNativeIdentity>;
-  for (const row of members) {
-    const { LogicalResourceId: logicalId, ResourceType: kind, PhysicalResourceId: id, ResourceStatus: status } = row;
-    if (typeof logicalId !== "string" || typeof kind !== "string" || typeof id !== "string" || id.length === 0 ||
-        !Object.hasOwn(template.Resources, logicalId) || kind !== template.Resources[logicalId]?.Type ||
-        Object.hasOwn(result, logicalId) ||
-        (status !== "CREATE_COMPLETE" && status !== "UPDATE_COMPLETE" && status !== "UPDATE_ROLLBACK_COMPLETE")) {
-      ownership("The stack member inventory has an unknown, duplicate or uncommitted identity.");
-    }
-    result[logicalId] = { logicalId, kind: kind as AwsNativeIdentity["kind"], id };
-  }
-  if (Object.keys(result).length !== Object.keys(template.Resources).length) {
-    ownership("The stack did not return every expected native member.");
-  }
-  return result;
-}
 
 export async function readAwsCommitEvents(
   read: AwsRead, stackId: string, token: string, status: "CREATE_COMPLETE" | "UPDATE_COMPLETE" | "DELETE_COMPLETE",

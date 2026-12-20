@@ -4,12 +4,9 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
 
-import {
-  AwsRequestFailure, awsBirth, awsConfiguration, object, ownership, pages, rows, type AwsData, type AwsRead,
-} from "./eve-aws-api.js";
-import { awsPartition, type AwsConfig } from "./eve-aws-config.js";
-import { AWS_DIGEST, AWS_GENERATION_ID, awsFailure, awsWithCleanupFailure } from "./eve-aws-contract.js";
-import { awsArn, tagMap } from "./eve-aws-stack.js";
+import { AwsRequestFailure, object, ownership, pages, rows, type AwsData, type AwsRead } from "./eve-aws-api.js";
+import { awsPartition } from "./eve-aws-config.js";
+import { AWS_DIGEST, AWS_GENERATION_ID, awsWithCleanupFailure } from "./eve-aws-contract.js";
 import type { AwsPhaseReceipt } from "./eve-aws-state.js";
 import { EveCliError } from "./eve.js";
 
@@ -79,55 +76,6 @@ function requireUnpaged(reply: AwsData): void {
       reply.IsTruncated === true || reply.isTruncated === true) {
     ownership("ECR returned an incomplete single-request result.");
   }
-}
-
-export async function readAwsRepository(
-  read: AwsRead, config: AwsConfig, name: string, expectedArn: string,
-): Promise<{ id: string; uri: string; createdAt: string; tags: Readonly<Record<string, string>>; configuration: string }> {
-  const scope = registryScope({ name, arn: expectedArn });
-  if (expectedArn !== awsArn(config, "ecr", `repository/${name}`)) {
-    ownership("The ECR repository ARN is outside the selected scope.");
-  }
-  const uri = `${registryHost(scope)}/${name}`;
-  const reply = await registryRead(read, "DescribeRepositories", { registryId: config.account, repositoryNames: [name] });
-  requireUnpaged(reply);
-  const repositories = rows(reply.repositories);
-  const repository = repositories[0];
-  if (repositories.length !== 1 || repository?.repositoryArn !== expectedArn || repository.registryId !== config.account ||
-      repository.repositoryName !== name || repository.repositoryUri !== uri) {
-    ownership("ECR did not return the exact repository ARN, name, registry and URI.");
-  }
-  const { createdAt } = awsBirth(repository.createdAt);
-  const encryption = object(repository.encryptionConfiguration);
-  if (repository.imageTagMutability !== "IMMUTABLE" || encryption?.encryptionType !== "AES256" ||
-      encryption.kmsKey !== undefined || rows(repository.imageTagMutabilityExclusionFilters, true).length !== 0) {
-    throw awsFailure("EVE_AWS_DRIFT", "The exact ECR repository no longer has immutable tags and default encryption.");
-  }
-  for (const [action, code, policy, key] of [
-    ["GetRepositoryPolicy", "RepositoryPolicyNotFoundException", "Repository", "policyText"],
-    ["GetLifecyclePolicy", "LifecyclePolicyNotFoundException", "Lifecycle", "lifecyclePolicyText"],
-  ] as const) {
-    const absent = `${policy} policy does not exist for the repository with name '${name}' in the registry with id '${config.account}'`;
-    let policyReply: AwsData | undefined;
-    try {
-      policyReply = object(await read(action, registryRequest(scope)));
-    } catch (error: unknown) {
-      if (error instanceof AwsRequestFailure && error.says(code, absent)) continue;
-      if (error instanceof EveCliError) throw error;
-      return ownership("ECR did not prove policy absence for the exact repository and registry.");
-    }
-    if (policyReply?.registryId !== config.account || policyReply.repositoryName !== name ||
-        typeof policyReply[key] !== "string" || policyReply[key] === "") {
-      ownership("ECR returned incomplete or mismatched repository policy evidence.");
-    }
-    throw awsFailure("EVE_AWS_DRIFT", "The exact ECR repository has a repository or lifecycle policy.");
-  }
-  const tagsReply = await registryRead(read, "ECR:ListTagsForResource", { resourceArn: expectedArn });
-  requireUnpaged(tagsReply);
-  return {
-    id: name, uri, createdAt, tags: tagMap(rows(tagsReply.tags)),
-    configuration: awsConfiguration({ uri, imageTagMutability: "IMMUTABLE", encryptionType: "AES256", policy: null, lifecycle: null }),
-  };
 }
 
 async function imageInventory(read: AwsRead, scope: RegistryScope) {

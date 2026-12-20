@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { proveAwsNamesFree } from "./eve-aws-absence.js";
-import { AwsNotSettled, type AwsApi, type AwsClock, type AwsData, beforeDeadline, ownership } from "./eve-aws-api.js";
+import { type AwsApi, type AwsClock, type AwsData, beforeDeadline, ownership } from "./eve-aws-api.js";
 import { type AwsPreparedRuntime } from "./eve-aws-build.js";
 import { AWS_GENERATION_ID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags, awsWithCleanupFailure } from "./eve-aws-contract.js";
 import {
@@ -10,15 +9,13 @@ import {
 } from "./eve-aws-inspect.js";
 import { type AwsJournal, awsBusy, awsCleanup, awsIndeterminate, awsMutations, isAwsRefusedWrite } from "./eve-aws-mutation.js";
 import {
-  type AwsNative, type AwsTaskResolver, awsTaskReceipt, compareAwsMembers, inspectAwsNative, isAwsDrained, proveAwsRolledBackUpdate,
-  readAwsOwnedRepository,
-} from "./eve-aws-native.js";
+  type AwsNative, type AwsTaskResolver, awsTaskReceipt, inspectAwsNative, isAwsDrained, verifyAwsRetained,
+} from "./eve-aws-live.js";
 import { readAwsSubnetCapacity, requireAwsAlbCapacity, verifyAwsCertificate } from "./eve-aws-network.js";
-import { awsKnownStackIds, deleteAwsRolledBackCreate, readAwsRolledBackRetained, reconcileAwsTarget } from "./eve-aws-reconcile.js";
+import { deleteAwsRolledBackCreate, reconcileAwsTarget } from "./eve-aws-reconcile.js";
 import { publishAwsImage, readAwsImages, type AwsMutation } from "./eve-aws-registry.js";
-import { proveAwsSecretAbsent, readAwsSecret } from "./eve-aws-secret.js";
 import {
-  type AwsServingTransport, awsCandidateNotQuiesced, awsCandidateQuiesced, awsPublicDns, awsServingFailed, proveAwsServingEni, rejectAwsFenceExit,
+  type AwsServingTransport, awsCandidateNotQuiesced, awsCandidateQuiesced, awsPublicDns, awsServingFailed, awsServingTarget, rejectAwsFenceExit,
 } from "./eve-aws-serving.js";
 import {
   type AwsRequestEvents, type AwsStack, awsRolledBackDiagnostics, awsRollbackProof, awsStackOutcome, awsUnprovedDiagnostics,
@@ -98,11 +95,8 @@ export function awsStackOperation(
     }
     return live;
   };
-  const refresh = async (prior: AwsNative, tasks: AwsTaskResolver, exactTasks: readonly string[] = []): Promise<AwsNative> => {
-    const snapshot = await inspectAwsNative(input, await requireLive(prior), prior.digest, read, tasks, exactTasks);
-    compareAwsMembers(prior.resources, snapshot.resources);
-    return snapshot;
-  };
+  const refresh = async (prior: AwsNative, tasks: AwsTaskResolver, exactTasks: readonly string[] = []): Promise<AwsNative> =>
+    inspectAwsNative(input, await requireLive(prior), prior.digest, read, tasks, exactTasks);
   const change = async (
     change: AwsStackChange, prior: AwsNative | undefined, taskResolver: AwsTaskResolver,
     guard: () => Promise<readonly string[] | void>, drain = false,
@@ -152,9 +146,7 @@ export function awsStackOperation(
         if (outcome !== undefined) {
           const events = await readAwsRequestEvents(read, stack.id, token);
           if (outcome === "rolled-back") {
-            const settled = await awsRolledBack(stack, events, token, fields, change.phase, prior!, taskResolver, drain ? [...exactTasks] : [])
-              .catch((error: unknown) => { if (error instanceof AwsNotSettled) return undefined; throw error; });
-            return settled === undefined ? undefined : { failed: settled };
+            return { failed: await awsRolledBack(stack, events, token, fields, change.phase, prior!, taskResolver, drain ? [...exactTasks] : []) };
           }
           const diagnostics = awsUnprovedDiagnostics(stack.status, events);
           if (outcome === "failed") throw awsIndeterminate(undefined, diagnostics);
@@ -164,10 +156,8 @@ export function awsStackOperation(
         const commit = create ? "CREATE_COMPLETE" : "UPDATE_COMPLETE";
         if (stack.nonce !== intent.operationNonce || stack.status !== commit || stack.desired !== wanted ||
             !await readAwsCommitEvents(read, stack.id, token, commit)) return undefined;
-        const result = await inspectAwsNative(input, stack, digest, read, taskResolver, drain ? [...exactTasks] : [])
-          .catch((error: unknown) => { if (error instanceof AwsNotSettled) return undefined; throw error; });
+        const result = await inspectAwsNative(input, stack, digest, read, taskResolver, drain ? [...exactTasks] : []);
         if (result === undefined) return undefined;
-        if (prior !== undefined) compareAwsMembers(prior.resources, result.resources, change.phase === "candidate");
         if (drain) {
           for (const task of result.tasks) if (task.status !== "STOPPED") exactTasks.add(task.arn);
           if (!isAwsDrained(result)) return undefined;
@@ -203,7 +193,9 @@ export function awsStackOperation(
         [...diagnostics, ...retained.map((member) => ({ code: "AWS-RETAINED", source: "aws" as const,
           message: `${member.logicalId} ${member.kind} ${member.id}` }))]);
     }
-    await proveAwsRolledBackUpdate(read, input, prior, stack, taskResolver, exactTasks);
+    // The rollback returned the stack to the prior committed phase: the live inventory must still match its snapshot.
+    const recovered = await inspectAwsNative(input, stack, prior.digest, read, taskResolver, exactTasks);
+    if (recovered.stack.desired !== prior.stack.desired) ownership("The rolled-back stack is not at its committed desired count.");
     await journal.markNotLanded(pointer);
     const message = phase === "candidate" ? (prior.stack.status === "CREATE_COMPLETE" ? ROLLED_BACK.first : ROLLED_BACK.candidate)
       : phase === "activate" ? ROLLED_BACK.activate
@@ -224,9 +216,8 @@ export function awsStackOperation(
 
 export interface AwsDeployProof {
   readonly promotion: AwsPromotion;
-  /** The storage earlier rolled-back first creates retained, read before the promotion, and the foreign occupants beside it. */
+  /** The storage earlier rolled-back first creates retained, read before the promotion. */
   readonly retained: readonly AwsNativeIdentity[];
-  readonly foreign: readonly AwsNativeIdentity[];
 }
 
 export async function deployAwsTransaction(
@@ -284,7 +275,6 @@ export async function deployAwsTransaction(
         if (await readAwsStack(api.read, input.config, input.identity, intent.stackName) !== undefined) {
           ownership("The stack name is no longer free.");
         }
-        await proveAwsNamesFree(input.config, input.identity, api.read, (name, arn) => proveAwsSecretAbsent(api.read, input.config, name, arn));
       } else {
         const current = await operation.refresh(active.native, oldResolver, active.taskArns);
         requireAwsVersions(current, chain, oldSecret);
@@ -298,9 +288,7 @@ export async function deployAwsTransaction(
     await readAwsImages(api.read, native.repository, known);
     const imageDigest = await publishAwsImage(api.read, operation.registryMutation("image", async () => {
       await operation.requireLive(native);
-      const repository = await readAwsOwnedRepository(input, api.read, native.repository.resource);
-      compareAwsMembers([native.repository.resource], [repository.resource]);
-      await readAwsImages(api.read, repository, known);
+      await readAwsImages(api.read, native.repository, known);
     }), native.repository, generationId, ready.imageId, ready.pushImage, layout.selector.projectRoot);
     const candidate: AwsKnownRelease = { generationId, imageDigest };
     known.set(generationId, { digest: imageDigest, configDigest: ready.imageId });
@@ -326,12 +314,10 @@ export async function deployAwsTransaction(
         if (reply !== undefined && (reply.ARN !== native.secret.resource.id || reply.VersionId !== secretVersion)) {
           ownership("Secrets Manager acknowledged a different resource or version.");
         }
-        await operation.requireLive(native);
-        const secret = await readAwsSecret(input, api.read, native.secret.resource);
-        compareAwsMembers([native.secret.resource], [secret.resource]);
-        if (secret.current !== secretVersion || !secret.versions.has(secretVersion)) return undefined;
-        requireAwsVersions({ ...native, secret }, chain, secretVersion);
-        return { result: secret };
+        const current = await operation.refresh(native, oldResolver);
+        if (current.secret.current !== secretVersion || !current.secret.versions.has(secretVersion)) return undefined;
+        requireAwsVersions(current, chain, secretVersion);
+        return { result: current.secret };
       },
     });
     const guardedZero = async (resolver: AwsTaskResolver) => {
@@ -413,8 +399,8 @@ export async function deployAwsTransaction(
             !Array.isArray(service.deployments) || service.deployments.length !== 1 || primary?.status !== "PRIMARY" ||
             primary.rolloutState !== "COMPLETED" || primary.taskDefinition !== serviceDefinition ||
             tasks.length !== 1 || task?.definition !== serviceDefinition || task.status !== "RUNNING" || task.desired !== "RUNNING") return undefined;
-        const eni = await proveAwsServingEni(input, api.read, task, securityGroup, current.targets);
-        return eni === undefined ? undefined : { current, task, eniId: eni.eniId };
+        void securityGroup;
+        return awsServingTarget(task, current.targets) ? { current, task, eniId: task.interfaceId ?? "" } : undefined;
       };
       const proved = await beforeDeadline(clock, SERVING_DEADLINE, async () => {
         const found = await servingProof();
@@ -430,11 +416,17 @@ export async function deployAwsTransaction(
           verified.current.albDnsName !== proved.current.albDnsName ||
           !await serving.healthy(proved.current.albDnsName, input.config.hostname)) throw awsServingFailed();
       await readAwsImages(api.read, verified.current.repository, known);
-      // Earlier rolled-back first creates keep their storage until a read shows it gone; the result lists what is still there.
-      // The history predates this command's own generation, so the serving stack's id is added by hand.
-      const retainedReads = await readAwsRolledBackRetained(api.read, input, inspected.history.rolledBackCreates,
-        new Set([...awsKnownStackIds(inspected.history), verified.current.stack.id]));
-      const deployment: AwsDeployment = {
+      // Earlier rolled-back first creates keep their retained storage, as each delete's own inventory recorded it.
+      const recordedRetained = new Map<string, AwsNativeIdentity>();
+      for (const attempt of inspected.history.rolledBackCreates) {
+        for (const member of attempt.retained ?? []) {
+          const key = member.kind + ":" + member.id;
+          const earlier = recordedRetained.get(key);
+          const created = (item: AwsNativeIdentity) => item.birth !== undefined && "createdAt" in item.birth ? item.birth.createdAt : undefined;
+          if (earlier === undefined || (created(member) ?? "") >= (created(earlier) ?? "")) recordedRetained.set(key, member);
+        }
+      }
+      const retainedReads = { retained: await verifyAwsRetained(api.read, [...recordedRetained.values()]) };      const deployment: AwsDeployment = {
         status: "deployed", origin: `https://${input.config.hostname}`, dns, stackId: verified.current.stack.id,
         taskDefinitionArn: serviceDefinition, taskArn: proved.task.arn, imageDigest: candidate.imageDigest,
       };

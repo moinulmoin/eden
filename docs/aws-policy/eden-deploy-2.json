@@ -2,32 +2,9 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "FileSystemRead",
-      "Effect": "Allow",
-      "Action": [
-        "elasticfilesystem:DescribeFileSystemPolicy",
-        "elasticfilesystem:DescribeAccessPoints",
-        "elasticfilesystem:DescribeMountTargets",
-        "elasticfilesystem:DescribeMountTargetSecurityGroups",
-        "elasticfilesystem:ListTagsForResource"
-      ],
-      "Resource": [
-        "arn:aws:elasticfilesystem:AWS_REGION:AWS_ACCOUNT_ID:file-system/*",
-        "arn:aws:elasticfilesystem:AWS_REGION:AWS_ACCOUNT_ID:access-point/*"
-      ]
-    },
-    {
       "Sid": "LoadBalancerRead",
       "Effect": "Allow",
       "Action": [
-        "elasticloadbalancing:DescribeLoadBalancers",
-        "elasticloadbalancing:DescribeLoadBalancerAttributes",
-        "elasticloadbalancing:DescribeTargetGroups",
-        "elasticloadbalancing:DescribeTargetGroupAttributes",
-        "elasticloadbalancing:DescribeListeners",
-        "elasticloadbalancing:DescribeListenerCertificates",
-        "elasticloadbalancing:DescribeRules",
-        "elasticloadbalancing:DescribeTags",
         "elasticloadbalancing:DescribeTargetHealth"
       ],
       "Resource": "*",
@@ -44,19 +21,6 @@
         "acm:DescribeCertificate"
       ],
       "Resource": "arn:aws:acm:AWS_REGION:AWS_ACCOUNT_ID:certificate/*"
-    },
-    {
-      "Sid": "ScalingRead",
-      "Effect": "Allow",
-      "Action": [
-        "application-autoscaling:DescribeScalableTargets"
-      ],
-      "Resource": "*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestedRegion": "AWS_REGION"
-        }
-      }
     },
     {
       "Sid": "CfnRoles",

@@ -1,21 +1,19 @@
-import { proveAwsNamesFree, proveAwsNativeAbsence } from "./eve-aws-absence.js";
-import { type AwsApi, type AwsClock, type AwsEvidenceCheck, type AwsRead, awsCanonical, beforeDeadline, isAwsStackRefusal, object, ownership, pages, AwsNotSettled } from "./eve-aws-api.js";
-import { awsIdentityTags, awsResourceNames } from "./eve-aws-contract.js";
+import { type AwsApi, type AwsClock, type AwsEvidenceCheck, type AwsRead, awsCanonical, beforeDeadline, isAwsStackRefusal, ownership } from "./eve-aws-api.js";
+import { awsResourceNames } from "./eve-aws-contract.js";
 import {
   type AwsTargetInspection, awsBirthHistory, awsKnownImages, awsLatestVersion,
   awsNeedsRecovery, inspectAwsLive, isAwsStackReceipt, lastAwsStackReceipt, readAwsTarget, requireAwsVersions,
 } from "./eve-aws-inspect.js";
 import { AWS_JOB_OBSERVATION_MS, readAwsJobExit } from "./eve-aws-jobs.js";
+import { awsTaskReceipt, isAwsDrained } from "./eve-aws-live.js";
 import { type AwsJournal, awsBusy, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
-import { awsTaskReceipt, compareAwsMembers, isAwsDrained, proveAwsTaskRevisions } from "./eve-aws-native.js";
 import { proveAwsRegistryWrite, readAwsImages } from "./eve-aws-registry.js";
-import { proveAwsSecretAbsent } from "./eve-aws-secret.js";
 import {
   awsArn, awsRollbackProof, awsStackOutcome, awsUnprovedDiagnostics, proveStackOwner, readAwsCommitEvents, readAwsRequestEvents,
-  readAwsRetainedMembers, readAwsStack, sameTags, tagMap, type AwsStack,
+  readAwsRetainedMembers, readAwsStack, type AwsStack,
 } from "./eve-aws-stack.js";
 import {
-  type AwsGenerationEvidence, type AwsIntent, type AwsNativeIdentity, type AwsPhaseReceipt, type AwsRolledBackCreate, type AwsTombstone,
+  type AwsGenerationEvidence, type AwsIntent, type AwsNativeIdentity, type AwsPhaseReceipt, type AwsTombstone,
   openAwsJournal, readAwsHistory,
 } from "./eve-aws-state.js";
 import type { AwsStackInput } from "./eve-aws-template.js";
@@ -44,7 +42,9 @@ export function awsRecordedDeletion(
       fields.templateDigest !== quiesce.fields.templateDigest || fields.resources.length !== quiesce.fields.resources.length) {
     ownership("The DeleteStack request does not match the recorded drained stack.");
   }
-  compareAwsMembers(quiesce.fields.resources, fields.resources);
+  if (!sameRecordedMembers(quiesce.fields.resources, fields.resources)) {
+    ownership("The DeleteStack request inventory does not match the recorded drained stack.");
+  }
   const tombstone = awsDeletionInventory(fields.resources, chain);
   if (tip.tombstone !== undefined && awsCanonical({ deleted: tip.tombstone.deleted, retained: tip.tombstone.retained }) !== awsCanonical(tombstone)) {
     ownership("The contained AWS tombstone does not agree with the proved delete inventory.");
@@ -52,9 +52,18 @@ export function awsRecordedDeletion(
   return tombstone;
 }
 
+function sameRecordedMembers(before: readonly AwsNativeIdentity[], after: readonly AwsNativeIdentity[]): boolean {
+  const strip = (list: readonly AwsNativeIdentity[]) =>
+    list.map(({ logicalId, kind, id, parentId }) => ({ logicalId, kind, id, ...(parentId === undefined ? {} : { parentId }) }));
+  return awsCanonical(strip(before)) === awsCanonical(strip(after));
+}
+
+// CloudFormation's DELETE_COMPLETE on the exact stack is the authoritative deletion proof: the service only reports it
+// after every resource handler confirmed its deletion, and Retain members are recorded in the tombstone, not claimed gone.
 export async function proveAwsDeleted(
   read: AwsRead, input: AwsStackInput, intent: AwsIntent, token: string, tombstone: AwsTombstone, checking?: AwsEvidenceCheck,
 ): Promise<boolean> {
+  void tombstone;
   const { stackId, stackName, operationNonce } = intent;
   if (stackId === null) ownership("The AWS destroy record has no exact stack UUID.");
   const { config } = input;
@@ -71,8 +80,6 @@ export async function proveAwsDeleted(
   if (await readAwsStack(read, config, intent, stackName) !== undefined) {
     ownership("The AWS stack name has been reused. It cannot be treated as the recorded deleted stack.");
   }
-  checking?.("recorded native absence and retention inventory", stackId, token);
-  await proveAwsNativeAbsence(config, intent, read, tombstone, (name, arn) => proveAwsSecretAbsent(read, config, name, arn), checking);
   return true;
 }
 
@@ -86,107 +93,17 @@ type AwsRecovery =
   | { readonly tombstone: AwsTombstone; readonly result?: AwsPhaseReceipt }
   | AwsLiveRecovery;
 
-// `held` names the instance of a rolled-back retry under the same pinned instance: its retained log group holds the log group
-// name and its file system the instance, so only those two checks are skipped; every other name is read as before.
+// A refused first create never landed: CloudFormation rejects CreateStack before provisioning when the name is taken,
+// and a partial create rolls back under the same token instead of refusing. The name's absence is the whole proof.
 export async function proveAwsRefusedFoundation(
   read: AwsRead, input: AwsStackInput, intent: AwsIntent, request: AwsPhaseReceipt, checking?: AwsEvidenceCheck, held?: string,
 ): Promise<void> {
+  void held;
   const { config, identity } = input;
   checking?.("DescribeStacks (refused first create)", intent.stackName, request.requestToken);
   if (await readAwsStack(read, config, identity, intent.stackName) !== undefined) {
     ownership("An AWS stack exists after the recorded CreateStack refusal.");
   }
-  checking?.("DescribeRepositories, DescribeClusters, ListTaskDefinitions, GetRole, DescribeLogGroups, DescribeSecret, DescribeSecurityGroups and ELB name absence reads",
-    intent.stackName, request.requestToken);
-  await proveAwsNamesFree(config, identity, read, (name, arn) => proveAwsSecretAbsent(read, config, name, arn), held === undefined ? {} : { logGroupHeld: true });
-  checking?.("DescribeFileSystems (retained birth inventory)", intent.instance, request.requestToken);
-  const systems = await pages(read, "DescribeFileSystems", {}, "FileSystems", "Marker", "NextMarker");
-  const seen = new Set<string>();
-  for (const system of systems) {
-    if (typeof system.FileSystemId !== "string" || !/^fs-[a-f0-9]{8,40}$/u.test(system.FileSystemId) ||
-        system.FileSystemArn !== awsArn(config, "elasticfilesystem", `file-system/${system.FileSystemId}`) ||
-        system.OwnerId !== config.account || seen.has(system.FileSystemId)) ownership("EFS returned an unproved file system identity.");
-    seen.add(system.FileSystemId);
-    if (held === undefined && tagMap(system.Tags)["dev.eden.instance"] === intent.instance) {
-      checking?.("DescribeFileSystems (retained birth still exists)", system.FileSystemId, intent.instance, request.requestToken);
-      ownership("The first AWS create may have left an exact retained file system.");
-    }
-  }
-}
-
-// The stack ids of every generation in the line (the live or tombstoned stack included): a founding intent carries no stack
-// id, its foundation receipt does.
-export function awsKnownStackIds(history: { readonly generations: readonly AwsGenerationEvidence[] }): ReadonlySet<string> {
-  return new Set(history.generations.map(({ intent, receipts }) =>
-    intent.stackId ?? receipts.find(({ phase }) => phase === "foundation")?.fields.stackId).filter((id): id is string => id !== undefined));
-}
-
-// The storage the rolled-back first creates retained, read now rather than recalled. A member is this target's only when
-// its physical id is the one the attempt's own stack inventory recorded, or when CloudFormation's stack-id tag and Eden's
-// identity tags on it name the attempt: a resource that merely holds the name or the instance tag is a foreign occupant,
-// reported and never listed as retained or deleted.
-export interface AwsRetainedReads {
-  readonly retained: readonly AwsNativeIdentity[];
-  readonly foreign: readonly AwsNativeIdentity[];
-}
-
-// The creation time a fresh read returned, so a listed member can be told from a same-name replacement; none when unreadable.
-const readBirth = (value: unknown): { birth?: { createdAt: string } } =>
-  value instanceof Date && Number.isFinite(value.getTime()) ? { birth: { createdAt: value.toISOString() } } : {};
-
-export async function readAwsRolledBackRetained(
-  read: AwsRead, input: AwsStackInput, attempts: readonly AwsRolledBackCreate[], knownStackIds: ReadonlySet<string>,
-): Promise<AwsRetainedReads> {
-  const { config, identity } = input;
-  for (const { notLanded } of attempts) {
-    const exact = await readAwsStack(read, config, identity, notLanded.fields.stackId!);
-    if (exact !== undefined && exact.status !== "DELETE_COMPLETE") ownership("The rolled-back first create's stack is not proved deleted.");
-  }
-  const retained: AwsNativeIdentity[] = [];
-  const foreign: AwsNativeIdentity[] = [];
-  if (attempts.length === 0) return { retained, foreign };
-  // Attempts under one pinned instance share names; a member is listed once.
-  const listed = new Set<string>();
-  const add = (list: AwsNativeIdentity[], member: AwsNativeIdentity) => {
-    if (listed.has(member.kind + ":" + member.id)) return;
-    listed.add(member.kind + ":" + member.id);
-    list.push(member);
-  };
-  const recorded = new Set(attempts.flatMap(({ retained }) => (retained ?? []).map(({ id }) => id)));
-  const attemptsOf = (tags: Readonly<Record<string, string>>): AwsRolledBackCreate | undefined => attempts.find(({ intent, notLanded }) =>
-    tags["aws:cloudformation:stack-id"] === notLanded.fields.stackId && sameTags(tags, awsIdentityTags(intent)));
-  // A resource that carries an attempt's instance tag without the proof is a foreign occupant, unless it is the live or
-  // tombstoned stack's own (its stack id is known from the history; that path lists it).
-  const claims = (tags: Readonly<Record<string, string>>): boolean =>
-    attempts.some(({ intent }) => tags["dev.eden.instance"] === intent.instance) &&
-    !knownStackIds.has(tags["aws:cloudformation:stack-id"] ?? "");
-  const seen = new Set<string>();
-  for (const system of await pages(read, "DescribeFileSystems", {}, "FileSystems", "Marker", "NextMarker")) {
-    const id = system.FileSystemId;
-    if (typeof id !== "string" || !/^fs-[a-f0-9]{8,40}$/u.test(id) ||
-        system.FileSystemArn !== awsArn(config, "elasticfilesystem", `file-system/${id}`) ||
-        system.OwnerId !== config.account || seen.has(id)) ownership("EFS returned an unproved file system identity.");
-    seen.add(id);
-    const tags = tagMap(system.Tags);
-    const member = { logicalId: "FileSystem", kind: "AWS::EFS::FileSystem" as const, id };
-    if (recorded.has(id) || attemptsOf(tags) !== undefined) add(retained, { ...member, ...readBirth(system.CreationTime) });
-    else if (claims(tags)) add(foreign, member);
-  }
-  for (const { intent } of attempts) {
-    const name = awsResourceNames(intent).logGroup;
-    const groups = await pages(read, "DescribeLogGroups", { logGroupNamePrefix: name }, "logGroups", "nextToken");
-    const group = groups.find((row) => row.logGroupName === name);
-    if (group === undefined) continue;
-    const member = { logicalId: "LogGroup", kind: "AWS::Logs::LogGroup" as const, id: name };
-    const reply = object((await read("CloudWatchLogs:ListTagsForResource", { resourceArn: group.logGroupArn ?? group.arn })).tags);
-    if (reply === undefined || Object.values(reply).some((value) => typeof value !== "string")) ownership("AWS returned unreadable log group tags.");
-    const tags = reply as Readonly<Record<string, string>>;
-    if (attemptsOf(tags) !== undefined) {
-      add(retained, { ...member, ...readBirth(typeof group.creationTime === "number" ? new Date(group.creationTime) : undefined) });
-    } else if (!knownStackIds.has(tags["aws:cloudformation:stack-id"] ?? "")) add(foreign, member);
-  }
-  const order = (a: AwsNativeIdentity, b: AwsNativeIdentity) => a.logicalId.localeCompare(b.logicalId) || a.id.localeCompare(b.id);
-  return { retained: retained.sort(order), foreign: foreign.sort(order) };
 }
 
 // A first create CloudFormation rolled back (ROLLBACK_COMPLETE) ends under the ownership proof: the create result records
@@ -275,9 +192,7 @@ async function proveAwsRecovery(
         if (create) return { rolledBackCreate: { stack: live, request: pending } };
         const committed = lastAwsStackReceipt(receipts) ?? lastAwsStackReceipt(chain[1]?.receipts ?? []);
         if (committed?.fields.templateDigest === undefined) ownership("The rolled-back update has no committed template to prove.");
-        checking("GetTemplate and the native inventory of the previous committed phase", live.id, committed.fields.templateDigest);
-        const { active } = await proveAwsLiveRecovery(read, clock, target, receipts.length === 0 ? chain.slice(1) : chain, undefined, checking);
-        await proveAwsTaskRevisions(read, input, active.native);
+        checking("ListStackResources and the native inventory of the previous committed phase", live.id, committed.fields.templateDigest);        const { active } = await proveAwsLiveRecovery(read, clock, target, receipts.length === 0 ? chain.slice(1) : chain, undefined, checking);
         return { notLanded: true, active };
       }
       // Still rolling back, the rollback itself failed, or the events do not tie the rolled-back status to this request:
@@ -362,7 +277,7 @@ async function proveAwsLiveRecovery(
   let result = pending;
   if (pending?.phase === "migration") {
     const { fields, phase, requestToken } = pending;
-    const cluster = awsArn(config, "ecs", `cluster/${awsResourceNames(identity).cluster}`);
+    const cluster = awsArn(config, "ecs", `cluster/${awsResourceNames(input.identity).cluster}`);
     checking("ListTasks/DescribeTasks (startedBy, exact task and exit code)", cluster, fields.taskDefinitionArn, requestToken);
     const logical = "MigrationDefinition";
     if (fields.stackId !== change.fields.stackId || fields.taskDefinitionArn === undefined ||
@@ -416,16 +331,15 @@ async function proveAwsLiveRecovery(
   if (native.stack.desired === 0 && !isAwsDrained(native)) {
     const live = native.tasks.filter(({ status }) => status !== "STOPPED").map(({ arn }) => arn);
     if (live.length !== 0) checking("DescribeTasks (predecessors are not STOPPED)", native.ecs.clusterArn, change.requestToken, ...live);
-    else if (native.attachedTaskEnis.length !== 0) checking("DescribeNetworkInterfaces (task network not drained)", native.members.TaskSecurityGroup?.id, change.requestToken);
     else if (native.targets.length !== 0) checking("DescribeTargetHealth (targets still registered)", native.members.TargetGroup?.id, change.requestToken);
-    else checking("DescribeServices/ListServiceDeployments (service not quiescent)", native.ecs.serviceArn, change.requestToken);
+    else checking("DescribeServices (service not quiescent)", native.ecs.serviceArn ?? "", change.requestToken);
     ownership("The exact predecessor and task network have not drained.");
   }
   if (result === change) {
     result = { ...change, fields: { ...change.fields, stackId: native.stack.id,
       resources: native.stack.desired === 0 ? [...native.resources, ...awsTaskReceipt(native)] : native.resources } };
   }
-  checking("DescribeSecret/ListSecretVersionIds (exact ARN and current version)", native.secret.resource.id, awsLatestVersion(observedChain));
+  checking("ListSecretVersionIds (exact ARN and current version)", native.secret.resource.id, awsLatestVersion(observedChain));
   requireAwsVersions(native, observedChain, awsLatestVersion(observedChain));
   checking("ListImages/DescribeImages (exact immutable image inventory)", native.repository.arn);
   const known = awsKnownImages(observedChain);
@@ -449,7 +363,6 @@ export async function reconcileAwsTarget(api: AwsApi, clock: AwsClock, target: A
     proof = await proveAwsRecovery(api, clock, target, tip!, checking);
   } catch (error: unknown) {
     if (error instanceof EveCliError && (error.code === "EVE_AWS_SCOPE_MISMATCH" || error.code === "DEPLOY_INDETERMINATE")) throw error;
-    if (error instanceof AwsNotSettled) throw awsIndeterminate(`AWS reconciliation found a committed resource still provisioning: ${error.message}`);
     throw awsIndeterminate(`AWS reconciliation could not prove ${reads} for ${[...new Set(ids)].join(", ")}.`);
   }
   await api.assertScope();

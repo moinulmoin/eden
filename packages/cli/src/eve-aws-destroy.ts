@@ -7,13 +7,12 @@ import {
   awsBirthHistory, awsKnownImages, awsLatestVersion, awsTaskResolver, inspectAwsTarget, readAwsTarget, requireAwsVersions,
 } from "./eve-aws-inspect.js";
 import { awsIndeterminate } from "./eve-aws-mutation.js";
-import { awsTaskReceipt, isAwsDrained } from "./eve-aws-native.js";
+import { awsTaskReceipt, isAwsDrained, verifyAwsRetained } from "./eve-aws-live.js";
 import {
-  awsDeletionInventory, awsKnownStackIds, awsRecordedDeletion, proveAwsDeleted, proveAwsRefusedFoundation, readAwsRolledBackRetained,
-  reconcileAwsTarget,
+  awsDeletionInventory, awsRecordedDeletion, proveAwsDeleted, proveAwsRefusedFoundation, reconcileAwsTarget,
 } from "./eve-aws-reconcile.js";
 import { readAwsImages } from "./eve-aws-registry.js";
-import { readAwsStack } from "./eve-aws-stack.js";
+import { readAwsStack, readAwsStorageBirth } from "./eve-aws-stack.js";
 import {
   type AwsIntent, type AwsNativeIdentity, awsLayout, openAwsJournal,
 } from "./eve-aws-state.js";
@@ -29,10 +28,11 @@ export function awsRetained(
       const storage = item.kind === "AWS::EFS::FileSystem" || item.kind === "AWS::Logs::LogGroup";
       return {
         id: item.id,
-        reason: item.kind === "AWS::EFS::FileSystem" ? "Encrypted session storage was retained and can still incur charges."
+        reason: item.unverifiedName === true ? "A log group with this name exists, but Eden cannot verify it is the one Eden created."
+          : item.kind === "AWS::EFS::FileSystem" ? "Encrypted session storage was retained and can still incur charges."
           : item.kind === "AWS::Logs::LogGroup" ? "The log group was retained."
             : "ECS task or inactive revision metadata was not purged.",
-        ...(storage && item.birth !== undefined && "createdAt" in item.birth ? { createdAt: item.birth.createdAt } : {}),
+        ...(storage && item.unverifiedName !== true && item.birth !== undefined && "createdAt" in item.birth ? { createdAt: item.birth.createdAt } : {}),
       };
     }),
     { id: config.vpc, reason: "External VPC was not modified." },
@@ -51,8 +51,6 @@ export interface AwsDestroyProof {
   /** The birth whose storage the list covers, with every rolled-back first create; an earlier destroyed birth's is not listed again. */
   readonly birth: string;
   readonly retained: readonly AwsRetainedItem[];
-  /** Resources holding a rolled-back attempt's name or instance tag that are not proved to be this target's. */
-  readonly foreign: readonly AwsNativeIdentity[];
 }
 
 export async function destroyAwsTransaction(
@@ -68,10 +66,19 @@ export async function destroyAwsTransaction(
     const tip = history.generations[0];
     const chain = awsBirthHistory(history);
     const deployed = chain.find(({ intent }) => intent.operation === "deploy")?.intent;
-    // The storage every rolled-back first create retained, read now, whatever followed it: listed until a read shows it gone.
+    // The storage every rolled-back first create retained, as each delete's own stack inventory recorded it.
     // The live or tombstoned stack's own members are known from the history and left to their own listing.
-    const reads = await readAwsRolledBackRetained(api.read, input, history.rolledBackCreates,
-      new Set([...awsKnownStackIds(history), ...(recovered.active === undefined ? [] : [recovered.active.native.stack.id])]));
+    const recorded = new Map<string, AwsNativeIdentity>();
+    for (const attempt of history.rolledBackCreates) {
+      for (const member of attempt.retained ?? []) {
+        // The same name again means a retry re-created what it names: the record with the later creation time is what is live.
+        const key = member.kind + ":" + member.id;
+        const earlier = recorded.get(key);
+        const created = (item: AwsNativeIdentity) => item.birth !== undefined && "createdAt" in item.birth ? item.birth.createdAt : undefined;
+        if (earlier === undefined || (created(member) ?? "") >= (created(earlier) ?? "")) recorded.set(key, member);
+      }
+    }
+    const reads = { retained: [...recorded.values()] };
     // Every first create after the latest generation that CloudFormation refused, or rolled back and Eden deleted under the
     // ownership proof, is proved too. A rolled-back create, and a refused create whose retry under the same pinned instance
     // rolled back, hold the log group name and the file system the rollback retained; every other name is read.
@@ -91,7 +98,7 @@ export async function destroyAwsTransaction(
     const refusedFingerprint = refusedDeploy?.operation === "deploy" ? refusedDeploy.databaseFingerprint : undefined;
     if (tip === undefined) {
       if (await readAwsStack(api.read, config, selector, awsStackName(selector)) !== undefined) ownership("The AWS stack name is in use.");
-      emit({ status: "absent", birth: input.identity.instance, retained: awsRetained(config, reads.retained, refusedFingerprint, "destroy"), foreign: reads.foreign });
+      emit({ status: "absent", birth: input.identity.instance, retained: awsRetained(config, await verifyAwsRetained(api.read, reads.retained), refusedFingerprint, "destroy") });
       return;
     }
     if (tip?.tombstone !== undefined) {
@@ -102,8 +109,9 @@ export async function destroyAwsTransaction(
       if (!await proveAwsDeleted(api.read, input, intent, request.requestToken, tombstone)) {
         ownership("The AWS tombstone does not have fresh exact deletion and native absence evidence.");
       }
-      emit({ status: "absent", birth: intent.instance, retained: awsRetained(config, [...tombstone.retained, ...reads.retained],
-        deployed?.operation === "deploy" ? deployed.databaseFingerprint : undefined, "destroy"), foreign: reads.foreign });
+      emit({ status: "absent", birth: intent.instance, retained: awsRetained(config,
+        await verifyAwsRetained(api.read, [...tombstone.retained, ...reads.retained]),
+        deployed?.operation === "deploy" ? deployed.databaseFingerprint : undefined, "destroy") });
       return;
     }
     if (deployed?.operation !== "deploy") ownership("AWS destroy needs a contained deployment intent or a verified tombstone.");
@@ -136,7 +144,14 @@ export async function destroyAwsTransaction(
     };
     // EmptyOnDelete makes CloudFormation empty the repository when the stack deletes it; nothing is untagged first.
     await readAwsImages(api.read, drained.repository, known);
-    const resources = [...drained.resources, ...stopped];
+    // Retained storage is stamped with its creation time while it is still the exact stack member: a same-name
+    // replacement the operator creates after the delete then reads as a different group, never as Eden's own.
+    const storage = await Promise.all(drained.resources.map(async (resource) => {
+      if (resource.kind !== "AWS::EFS::FileSystem" && resource.kind !== "AWS::Logs::LogGroup") return resource;
+      const birth = resource.birth ?? await readAwsStorageBirth(api.read, resource);
+      return birth === undefined ? resource : { ...resource, birth };
+    }));
+    const resources = [...storage, ...stopped];
     const tombstone = awsDeletionInventory(resources, chain);
     await operation.mutate({
       phase: "delete", action: "DeleteStack", timeout: 15 * 60_000,
@@ -163,8 +178,10 @@ export async function destroyAwsTransaction(
         }
       },
     });
+    // The listing is verified before the tombstone: a storage read that fails fails the command with the deployment
+    // still recorded, and the next destroy reconciles instead of emitting a list nothing verified.
+    const verified = await verifyAwsRetained(api.read, [...tombstone.retained, ...reads.retained]);
     await journal.tombstone(tombstone, inspected.history.current?.pointer);
-    emit({ status: "destroyed", birth: intent.instance, retained: awsRetained(config, [...tombstone.retained, ...reads.retained], deployed.databaseFingerprint, "destroy"),
-      foreign: reads.foreign });
+    emit({ status: "destroyed", birth: intent.instance, retained: awsRetained(config, verified, deployed.databaseFingerprint, "destroy") });
   });
 }

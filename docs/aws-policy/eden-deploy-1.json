@@ -7,8 +7,7 @@
       "Action": [
         "cloudformation:DescribeStacks",
         "cloudformation:DescribeStackEvents",
-        "cloudformation:ListStackResources",
-        "cloudformation:GetTemplate"
+        "cloudformation:ListStackResources"
       ],
       "Resource": "arn:aws:cloudformation:AWS_REGION:AWS_ACCOUNT_ID:stack/eden-*/*"
     },
@@ -80,26 +79,19 @@
       "Sid": "EcsRead",
       "Effect": "Allow",
       "Action": [
-        "ecs:DescribeClusters",
         "ecs:DescribeServices",
-        "ecs:DescribeTasks",
-        "ecs:DescribeServiceDeployments",
-        "ecs:ListServiceDeployments",
-        "ecs:ListTagsForResource"
+        "ecs:DescribeTasks"
       ],
       "Resource": [
         "arn:aws:ecs:AWS_REGION:AWS_ACCOUNT_ID:cluster/eden-*",
         "arn:aws:ecs:AWS_REGION:AWS_ACCOUNT_ID:service/eden-*/eden-*",
-        "arn:aws:ecs:AWS_REGION:AWS_ACCOUNT_ID:task/eden-*/*",
-        "arn:aws:ecs:AWS_REGION:AWS_ACCOUNT_ID:task-definition/eden-*:*",
-        "arn:aws:ecs:AWS_REGION:AWS_ACCOUNT_ID:service-deployment/eden-*/eden-*/*"
+        "arn:aws:ecs:AWS_REGION:AWS_ACCOUNT_ID:task/eden-*/*"
       ]
     },
     {
       "Sid": "EcsList",
       "Effect": "Allow",
       "Action": [
-        "ecs:ListServices",
         "ecs:ListTasks"
       ],
       "Resource": "*",
@@ -109,20 +101,6 @@
         },
         "ArnLike": {
           "ecs:cluster": "arn:aws:ecs:AWS_REGION:AWS_ACCOUNT_ID:cluster/eden-*"
-        }
-      }
-    },
-    {
-      "Sid": "EcsTaskDefinitionRead",
-      "Effect": "Allow",
-      "Action": [
-        "ecs:DescribeTaskDefinition",
-        "ecs:ListTaskDefinitions"
-      ],
-      "Resource": "*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestedRegion": "AWS_REGION"
         }
       }
     },
@@ -169,32 +147,13 @@
       }
     },
     {
-      "Sid": "RoleRead",
-      "Effect": "Allow",
-      "Action": [
-        "iam:GetRole",
-        "iam:GetRolePolicy",
-        "iam:ListRolePolicies",
-        "iam:ListAttachedRolePolicies",
-        "iam:ListInstanceProfilesForRole"
-      ],
-      "Resource": [
-        "arn:aws:iam::AWS_ACCOUNT_ID:role/eden-*-execution",
-        "arn:aws:iam::AWS_ACCOUNT_ID:role/eden-*-task"
-      ]
-    },
-    {
       "Sid": "RepositoryRead",
       "Effect": "Allow",
       "Action": [
-        "ecr:DescribeRepositories",
-        "ecr:ListTagsForResource",
         "ecr:ListImages",
         "ecr:DescribeImages",
         "ecr:BatchCheckLayerAvailability",
-        "ecr:BatchGetImage",
-        "ecr:GetRepositoryPolicy",
-        "ecr:GetLifecyclePolicy"
+        "ecr:BatchGetImage"
       ],
       "Resource": "arn:aws:ecr:AWS_REGION:AWS_ACCOUNT_ID:repository/eden-*"
     },
@@ -232,9 +191,7 @@
       "Sid": "SecretRead",
       "Effect": "Allow",
       "Action": [
-        "secretsmanager:DescribeSecret",
-        "secretsmanager:ListSecretVersionIds",
-        "secretsmanager:GetResourcePolicy"
+        "secretsmanager:ListSecretVersionIds"
       ],
       "Resource": "arn:aws:secretsmanager:AWS_REGION:AWS_ACCOUNT_ID:secret:eden/aws/eden-*"
     },
@@ -253,19 +210,6 @@
       }
     },
     {
-      "Sid": "SecretList",
-      "Effect": "Allow",
-      "Action": [
-        "secretsmanager:ListSecrets"
-      ],
-      "Resource": "*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestedRegion": "AWS_REGION"
-        }
-      }
-    },
-    {
       "Sid": "LogGroupList",
       "Effect": "Allow",
       "Action": [
@@ -279,28 +223,14 @@
       }
     },
     {
-      "Sid": "LogGroupRead",
-      "Effect": "Allow",
-      "Action": [
-        "logs:ListTagsForResource",
-        "logs:ListTagsLogGroup"
-      ],
-      "Resource": "arn:aws:logs:AWS_REGION:AWS_ACCOUNT_ID:log-group:/eden/aws/*"
-    },
-    {
       "Sid": "NetworkRead",
       "Effect": "Allow",
       "Action": [
         "ec2:DescribeVpcs",
-        "ec2:DescribeVpcAttribute",
         "ec2:DescribeSubnets",
-        "ec2:DescribeAvailabilityZones",
         "ec2:DescribeRouteTables",
         "ec2:DescribeInternetGateways",
         "ec2:DescribeSecurityGroups",
-        "ec2:DescribeSecurityGroupRules",
-        "ec2:DescribeSecurityGroupReferences",
-        "ec2:DescribeNetworkInterfaces",
         "ec2:DescribeVpcBlockPublicAccessOptions",
         "ec2:DescribeVpcBlockPublicAccessExclusions"
       ],

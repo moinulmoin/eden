@@ -58,9 +58,10 @@ export type AwsWriteResponse =
 export function isAwsStackRefusal(action: string, response: AwsWriteResponse | undefined): boolean {
   if ((action !== "CreateStack" && action !== "UpdateStack" && action !== "DeleteStack") ||
       response?.kind !== "service-error" || response.fault !== "client" || response.retryable === true) return false;
+  // AlreadyExistsException joins the definite refusals: CloudFormation answers it before anything of the create lands.
   return (response.httpStatus === 403 && /^(?:AccessDenied|AccessDeniedException)$/u.test(response.code)) ||
     (response.httpStatus === 400 && (response.code === "ValidationError" ||
-      (action === "CreateStack" && /^InsufficientCapabilities(?:Exception)?$/u.test(response.code))));
+      (action === "CreateStack" && (/^InsufficientCapabilities(?:Exception)?$/u.test(response.code) || response.code === "AlreadyExistsException"))));
 }
 
 export class AwsRequestFailure extends Error {
@@ -189,19 +190,6 @@ export function awsReadDiagnostic(error: unknown, action?: string): EveCliDiagno
 
 export function unconfirmedRead(message: string, error: unknown, action?: string): never {
   throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", message, [awsReadDiagnostic(error, action)]);
-}
-
-// Thrown by an inspection that read a correct resource AWS has not finished provisioning. The mutation's
-// observe loop polls again inside its deadline; a stack that never settles ends with the stable code.
-export class AwsNotSettled extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "AwsNotSettled";
-  }
-}
-
-export function notSettled(message: string): never {
-  throw new AwsNotSettled(message);
 }
 
 export function rows(value: unknown, absentMeansEmpty = false): readonly AwsData[] {

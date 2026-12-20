@@ -26,9 +26,7 @@ const REMEDIATIONS = {
   EVE_AWS_DATABASE_SHARED: "Give this target its own database or stop the independently proved other target before retrying.",
   EVE_AWS_DATA_RETAINED: "Review the listed file systems, logs and external resources; remove them separately only if no longer needed.",
   EVE_AWS_DNS_PENDING: "Set the returned DNS-only CNAME and verify the hostname.",
-  EVE_AWS_DRIFT: "Restore the recorded resource configuration or reconcile the listed native IDs before retrying.",
   EVE_AWS_FENCE_FAILED: "Keep the service down. Check the named fence failure, then run deploy to reconcile or destroy with the same AWS config and selectors.",
-  EVE_AWS_FOREIGN_OCCUPANT: "Inspect the named resource and its owner before deploying again. Eden neither lists it as retained nor deletes it; it stays with whoever owns it.",
   EVE_AWS_FENCE_LOST: "Keep the service down. EDEN_AWS_FENCE_LOST means the wrapper lost proof after acquiring the lock. " +
     "Check the named ECS task and use the direct Postgres endpoint; a transaction pooler can move the holder to a different session. " +
     "A direct retry can report EDEN_AWS_FENCE_BUSY until the pooler closes the old lock-holding session. " +
@@ -77,7 +75,7 @@ export function awsWithCleanupFailure(error: EveCliError | undefined, cleanup: E
   });
 }
 
-export function awsWarning(id: "EVE_AWS_DNS_PENDING" | "EVE_AWS_DATA_RETAINED" | "EVE_AWS_FOREIGN_OCCUPANT", message: string): EvePreflightWarning {
+export function awsWarning(id: "EVE_AWS_DNS_PENDING" | "EVE_AWS_DATA_RETAINED", message: string): EvePreflightWarning {
   return { id, message, remediation: REMEDIATIONS[id] };
 }
 

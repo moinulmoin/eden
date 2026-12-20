@@ -5,13 +5,12 @@ import { chmod, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
-import { ECRClient, ListTagsForResourceCommand, type ListTagsForResourceResponse } from "@aws-sdk/client-ecr";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { AwsRequestFailure, type AwsData, type AwsRead } from "../src/eve-aws-api.js";
 import type { AwsConfig } from "../src/eve-aws-config.js";
 import {
-  publishAwsImage, readAwsImages, readAwsRepository, type AwsMutation,
+  publishAwsImage, readAwsImages, type AwsMutation,
 } from "../src/eve-aws-registry.js";
 import { EveCliError } from "../src/eve.js";
 
@@ -27,7 +26,6 @@ const repo = {
 const scope = { repositoryName: repo.name, registryId: config.account };
 const repositoryUri = `${config.account}.dkr.ecr.${config.region}.amazonaws.com/${repo.name}`;
 const registryHost = `${config.account}.dkr.ecr.${config.region}.amazonaws.com`;
-const createdAt = new Date("2026-12-03T10:00:00.000Z");
 const tag = "aws-11111111-1111-4111-8111-111111111111";
 const otherTag = "aws-22222222-2222-4222-8222-222222222222";
 const imageId = `sha256:${"c".repeat(64)}`;
@@ -40,28 +38,6 @@ afterEach(async () => {
   await Promise.all(tempRoots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 
-function repositoryRead(overrides: AwsData = {}): AwsRead {
-  return async (action, input) => {
-    if (action === "DescribeRepositories") {
-      expect(input).toEqual({ registryId: config.account, repositoryNames: [repo.name] });
-      return { repositories: [{
-        ...scope, repositoryArn: repo.arn, repositoryUri, createdAt,
-        imageTagMutability: "IMMUTABLE", encryptionConfiguration: { encryptionType: "AES256" }, ...overrides,
-      }] };
-    }
-    if (action === "ECR:ListTagsForResource") {
-      expect(input).toEqual({ resourceArn: repo.arn });
-      return { tags: [{ Key: "dev.eden.manager", Value: "eden" }] } satisfies ListTagsForResourceResponse;
-    }
-    expect(input).toEqual(scope);
-    const policy = action === "GetRepositoryPolicy" ? "Repository" : "Lifecycle";
-    expect(action).toBe(`Get${policy}Policy`);
-    throw new AwsRequestFailure({
-      name: `${policy}PolicyNotFoundException`,
-      message: `${policy} policy does not exist for the repository with name '${repo.name}' in the registry with id '${config.account}'`,
-    });
-  };
-}
 
 const digestOf = (bytes: string | Buffer) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 // What docker push sends: a schema-2 manifest whose config descriptor is the verified local image's digest, keyed by
@@ -191,68 +167,6 @@ async function staged() {
 }
 
 const escapees = async (scratch: string) => (await readdir(scratch)).filter((name) => name.startsWith("eden-aws-ecr-"));
-
-test("proves the exact native private repository and both scoped policy absences", async () => {
-  await expect(readAwsRepository(repositoryRead(), config, repo.name, repo.arn)).resolves.toEqual({
-    id: repo.name, uri: repositoryUri, createdAt: createdAt.toISOString(),
-    tags: { "dev.eden.manager": "eden" }, configuration: expect.stringMatching(/^[a-f0-9]{64}$/u),
-  });
-  await expect(readAwsRepository(repositoryRead({ repositoryUri: remoteValue }), config, repo.name, repo.arn))
-    .rejects.toMatchObject(unproven);
-  await expect(readAwsRepository(repositoryRead({ imageTagMutability: "IMMUTABLE_WITH_EXCLUSION" }), config, repo.name, repo.arn))
-    .rejects.toMatchObject({ code: "EVE_AWS_DRIFT", remediation: expect.any(String) });
-  await expect(readAwsRepository(repositoryRead({ encryptionConfiguration: { encryptionType: "KMS" } }), config, repo.name, repo.arn))
-    .rejects.toMatchObject({ code: "EVE_AWS_DRIFT", remediation: expect.any(String) });
-});
-
-test("reads the pinned ECR SDK's capitalized tag members without changing the lowercase response field", async () => {
-  const client = new ECRClient({
-    region: config.region, maxAttempts: 1, credentials: { accessKeyId: "fixture", secretAccessKey: "fixture" },
-    requestHandler: { async handle() {
-      return { response: { statusCode: 200, headers: { "content-type": "application/x-amz-json-1.1" },
-        body: Buffer.from('{"tags":[{"Key":"dev.eden.manager","Value":"eden"}]}') } };
-    } },
-  });
-  try {
-    const read: AwsRead = async (action, input) => action === "ECR:ListTagsForResource"
-      ? client.send(new ListTagsForResourceCommand({ resourceArn: String(input.resourceArn) }))
-      : repositoryRead()(action, input);
-    await expect(readAwsRepository(read, config, repo.name, repo.arn)).resolves.toMatchObject({ tags: { "dev.eden.manager": "eden" } });
-  } finally {
-    client.destroy();
-  }
-});
-
-test.each([
-  [{ key: "dev.eden.manager", value: "eden" }],
-  [{ Key: "dev.eden.manager", Value: "eden" }, { Key: "dev.eden.manager", Value: "foreign" }],
-])("refuses wrongly cased or duplicate ECR tags", async (tags) => {
-  const read: AwsRead = async (action, input) => action === "ECR:ListTagsForResource" ? { tags } : repositoryRead()(action, input);
-  await expect(readAwsRepository(read, config, repo.name, repo.arn)).rejects.toMatchObject(unproven);
-});
-
-test("refuses generic NotFound, wrong-registry typed absence, and present policies without revealing their payload", async () => {
-  for (const name of ["RepositoryNotFoundException", "RepositoryPolicyNotFoundException"]) {
-    const read: AwsRead = async (action, input) => {
-      if (action !== "GetRepositoryPolicy") return repositoryRead()(action, input);
-      throw new AwsRequestFailure({
-        name,
-        message: `Repository policy does not exist for the repository with name '${repo.name}' in the registry with id '${
-          name === "RepositoryNotFoundException" ? config.account : remoteValue
-        }'`,
-      });
-    };
-    const result = readAwsRepository(read, config, repo.name, repo.arn);
-    await expect(result).rejects.toMatchObject(unproven);
-    await expect(result).rejects.not.toThrow(remoteValue);
-  }
-  const read: AwsRead = (action, input) => action === "GetLifecyclePolicy"
-    ? Promise.resolve({ ...scope, lifecyclePolicyText: remoteValue })
-    : repositoryRead()(action, input);
-  const result = readAwsRepository(read, config, repo.name, repo.arn);
-  await expect(result).rejects.toMatchObject({ code: "EVE_AWS_DRIFT", remediation: expect.any(String) });
-  await expect(result).rejects.not.toThrow(remoteValue);
-});
 
 describe.sequential("the ephemeral Docker push publication", () => {
   test("publishes through a disposable Docker configuration and pins the read-back manifest digest", async () => {

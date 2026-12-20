@@ -50,6 +50,22 @@
   policy no longer needs `cloudformation:GetStackPolicy` or
   `ecr:BatchDeleteImage`.
 
+
+- The internal AWS target drops its per-resource proof layer. The
+  CloudFormation member inventory and the journal are the proof of what a
+  stack holds; the separate template, policy, task-definition, IAM-role,
+  repository-policy, security-group, load-balancer and network-interface
+  drift readers are deleted, and `EVE_AWS_DRIFT` and the
+  `EVE_AWS_FOREIGN_OCCUPANT` warning go with them. A name or tag alone is
+  no longer evidence either way: what the journal recorded and the exact
+  stack's own inventory show is what is listed. Retained storage is
+  verified by a fresh read before it is listed, so a resource the operator
+  already removed stops being named, and one the operator re-created under
+  the same name is not listed as the original attempt's. The deployer
+  policy in `docs/aws-policy/` shrinks to the reads and writes the CLI
+  still performs, and the `@aws-sdk/client-iam` and
+  `@aws-sdk/client-application-auto-scaling` packages are no longer
+  needed.
 ## 0.17.4 — 2026-12-20
 
 Eve `1.21.0` compatibility and stricter secret handling in builds.
