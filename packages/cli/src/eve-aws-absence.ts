@@ -26,7 +26,6 @@ function target(config: AwsConfig, selector: Selector) {
     elb: arn("elasticloadbalancing", ""),
     definitions: [
       ["ServiceDefinition", names.serviceFamily],
-      ["ConnectivityDefinition", names.connectivityFamily],
       ["MigrationDefinition", names.migrationFamily],
     ] as const,
   };

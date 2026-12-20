@@ -103,8 +103,8 @@ function dieAfter(txn: Transaction, stopped: string) {
 test("refreshes a stale stopped-task listing when destroy reconciles a lost job reply", async () => {
   const txn = await transaction();
   const { aws } = txn;
-  aws.control.lose.add("connectivity");
-  const restore = dieAfter(txn, "connectivity");
+  aws.control.lose.add("migration");
+  const restore = dieAfter(txn, "migration");
   const first = await txn.invoke("deploy");
   expect(first.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
     message: expect.stringContaining("RunTask got no AWS answer and may still land; the reads did not prove its outcome: an AWS read failed") } });
@@ -129,7 +129,7 @@ test("refreshes a stale stopped-task listing when destroy reconciles a lost job 
   expect(inventories).toBe(2);
   expect(aws.reads.some(({ action, request }) => action === "DescribeTasks" && (request.tasks as string[]).includes(stale!))).toBe(true);
   expect(aws.writes.filter(({ action }) => action === "RunTask")).toHaveLength(1);
-  const results = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-connectivity-result.json")))
+  const results = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-migration-result.json")))
     .map((text) => JSON.parse(text) as AwsData);
   expect(results).toMatchObject([{ requestToken: startedBy, fields: { startedBy, exitCode: 0 } }]);
 });
@@ -137,12 +137,12 @@ test("refreshes a stale stopped-task listing when destroy reconciles a lost job 
 test.each(["finishes", "stays pending"] as const)("reconciles without replay when the exact interrupted job %s", async (outcome) => {
   const txn = await transaction();
   const { aws } = txn;
-  aws.control.lose.add("connectivity");
-  const restore = dieAfter(txn, "connectivity");
+  aws.control.lose.add("migration");
+  const restore = dieAfter(txn, "migration");
   const interrupt = aws.control.afterWrite!;
   let job: AwsData | undefined;
   aws.control.afterWrite = (...args) => {
-    if (args[0] === "connectivity") [job] = args[3].tasks as AwsData[];
+    if (args[0] === "migration") [job] = args[3].tasks as AwsData[];
     return interrupt(...args);
   };
   expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
@@ -174,7 +174,7 @@ test.each(["finishes", "stays pending"] as const)("reconciles without replay whe
     }) };
   };
   const result = await txn.invoke("destroy");
-  const receipts = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-connectivity-result.json")))
+  const receipts = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-migration-result.json")))
     .map((text) => JSON.parse(text) as AwsData);
   if (outcome === "finishes") {
     expect(result.result, result.serialized).toMatchObject({ ok: true, status: "destroyed" });
@@ -225,8 +225,6 @@ async function expectNoReplay(txn: Transaction) {
   expect(new Set(tokens).size).toBe(tokens.length);
   const publish = txn.aws.writes.filter(({ phase }) => phase === "PutImage").map(({ request }) => request.imageTag);
   expect(new Set(publish).size).toBe(publish.length);
-  const untag = txn.aws.writes.filter(({ phase }) => phase === "BatchDeleteImage").map(({ request }) => JSON.stringify(request.imageIds));
-  expect(new Set(untag).size).toBe(untag.length);
   const requests = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-request.json")))
     .map((text) => String((JSON.parse(text) as { requestToken: string }).requestToken));
   expect(requests).toHaveLength(txn.aws.writes.length);
@@ -455,7 +453,7 @@ test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretVal
     expect(txn.aws.nonce).not.toBe(nonce);
     expect(phases(txn).slice(start)[0]).toBe("quiesce");
     expect(phases(txn).slice(start, -4)).not.toContain("create");
-    expect(phases(txn).slice(start).slice(-4)).toEqual(["candidate", "connectivity", "migration", "activate"]);
+    expect(phases(txn).slice(start).slice(-3)).toEqual(["candidate", "migration", "activate"]);
     if (phase === "CompleteLayerUpload") {
       const { registryId, repositoryName, uploadId, layerDigests } = interrupted.request;
       expect(txn.aws.writes.slice(start).filter(({ action }) => action === phase).map(({ request }) => request))
@@ -467,18 +465,15 @@ test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretVal
 );
 
 test.each([
-  ["connectivity", "EVE_AWS_POSTGRES_UNAVAILABLE", "deploy"],
   ["migration", "EVE_AWS_FENCE_REFUSED", "deploy"],
   ["migration", "EVE_AWS_FENCE_REFUSED", "destroy"],
 ] as const)("a first %s failure at zero can be followed by %s and %s", async (job, code, next) => {
   const txn = await transaction();
-  if (job === "connectivity") txn.aws.control.failConnectivity = 1;
-  else txn.aws.control.failMigration = 75;
+  txn.aws.control.failMigration = 75;
   expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code } });
   expect(phases(txn).at(-1)).toBe(job);
   expect(txn.aws.desired).toBe(0);
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
-  txn.aws.control.failConnectivity = 0;
   txn.aws.control.failMigration = 0;
   const start = txn.aws.writes.length;
   const early = await txn.invoke(next);
@@ -815,8 +810,7 @@ test.each(["create", "quiesce", "candidate", "activate", "DeleteStack"] as const
     expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"))).toEqual([]);
     aws.control.readback = undefined;
     await destroyed(txn, phase === "create" ? "absent" : "destroyed");
-    const deletes = phase === "create" || phase === "DeleteStack" ? []
-      : phase === "quiesce" ? ["BatchDeleteImage"] : ["BatchDeleteImage", "BatchDeleteImage"];
+    const deletes: string[] = [];
     expect(phases(txn).slice(before)).toEqual(phase === "create" ? [] : ["quiesce", ...deletes, "DeleteStack"]);
     const [closed] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"));
     expect(JSON.parse(closed!)).toMatchObject({ action, requestToken: token });
@@ -1331,28 +1325,7 @@ test.each((["deploy", "destroy"] as const).flatMap((next) => (["refused", "unkno
   },
 );
 
-test("names the failed stack policy read without echoing AWS diagnostics", async () => {
-  const txn = await transaction();
-  const { stackId } = await deployed(txn);
-  const pointer = await readlink(txn.current);
-  const revive = dieAfter(txn, "quiesce");
-  expect((await txn.invoke("deploy")).result.ok).toBe(false);
-  revive();
-  const before = txn.aws.writes.length;
-  const canary = "private policy read diagnostic";
-  txn.aws.control.readback = async (action, _request, original) => {
-    if (action === "GetStackPolicy") throw new AwsRequestFailure({ name: "AccessDenied", message: canary });
-    return original();
-  };
-  const refused = await txn.invoke("destroy");
-  expect(refused.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
-    message: `AWS reconciliation could not prove GetStackPolicy for ${stackId}.` } });
-  expect(refused.serialized).not.toContain(canary);
-  expect(await readlink(txn.current)).toBe(pointer);
-  expect(txn.aws.writes).toHaveLength(before);
-});
-
-test.each(["BatchDeleteImage", "DeleteStack"] as const)("reconciles a landed %s without sending it again", async (phase) => {
+test.each(["DeleteStack"] as const)("reconciles a landed %s without sending it again", async (phase) => {
   const txn = await transaction();
   const previous = await deployed(txn);
   const oldPointer = await readlink(txn.current);
@@ -1523,13 +1496,13 @@ test.each(["destroy", "deploy"] as const)("after a health-failure quiesce whose 
   const start = aws.writes.length;
   if (next === "destroy") {
     await destroyed(txn);
-    expect(phases(txn).slice(start)).toEqual(["quiesce", "BatchDeleteImage", "DeleteStack"]);
+    expect(phases(txn).slice(start)).toEqual(["quiesce", "DeleteStack"]);
   } else {
     await deployed(txn);
     expect(phases(txn).slice(start)[0]).toBe("quiesce");
     expect(phases(txn).at(-1)).toBe("activate");
   }
-  expect(aws.writes.filter(({ action }) => action === "RunTask")).toHaveLength(next === "deploy" ? 4 : 2);
+  expect(aws.writes.filter(({ action }) => action === "RunTask")).toHaveLength(next === "deploy" ? 2 : 1);
 }, 60_000);
 
 async function refusedHealthQuiesce(txn: Transaction) {
@@ -1567,7 +1540,7 @@ test.each(["destroy", "deploy"] as const)("after a refused health-failure quiesc
   const start = aws.writes.length;
   if (next === "destroy") {
     await destroyed(txn);
-    expect(phases(txn).slice(start)).toEqual(["quiesce", "BatchDeleteImage", "DeleteStack"]);
+    expect(phases(txn).slice(start)).toEqual(["quiesce", "DeleteStack"]);
   } else {
     await deployed(txn);
     expect(phases(txn).slice(start)[0]).toBe("quiesce");

@@ -275,7 +275,7 @@ async function proveAwsRecovery(
         if (create) return { rolledBackCreate: { stack: live, request: pending } };
         const committed = lastAwsStackReceipt(receipts) ?? lastAwsStackReceipt(chain[1]?.receipts ?? []);
         if (committed?.fields.templateDigest === undefined) ownership("The rolled-back update has no committed template to prove.");
-        checking("GetTemplate, GetStackPolicy and the native inventory of the previous committed phase", live.id, committed.fields.templateDigest);
+        checking("GetTemplate and the native inventory of the previous committed phase", live.id, committed.fields.templateDigest);
         const { active } = await proveAwsLiveRecovery(read, clock, target, receipts.length === 0 ? chain.slice(1) : chain, undefined, checking);
         await proveAwsTaskRevisions(read, input, active.native);
         return { notLanded: true, active };
@@ -365,14 +365,14 @@ async function proveAwsLiveRecovery(
       pending.fields.repositoryArn, pending.fields.uploadId, pending.fields.layerDigest, pending.requestToken);
     ownership("An interrupted ECR upload cannot be observed by a read.");
   }
-  if (pending?.phase === "connectivity" || pending?.phase === "migration") {
+  if (pending?.phase === "migration") {
     const { fields, phase, requestToken } = pending;
     const cluster = awsArn(config, "ecs", `cluster/${awsResourceNames(identity).cluster}`);
     checking("ListTasks/DescribeTasks (startedBy, exact task and exit code)", cluster, fields.taskDefinitionArn, requestToken);
-    const logical = phase === "connectivity" ? "ConnectivityDefinition" : "MigrationDefinition";
+    const logical = "MigrationDefinition";
     if (fields.stackId !== change.fields.stackId || fields.taskDefinitionArn === undefined ||
         fields.taskDefinitionArn !== change.fields.resources?.find(({ logicalId }) => logicalId === logical)?.id ||
-        fields.imageDigest === undefined || fields.imageDigest !== awsKnownImages(chain).known.get(intent.generationId)?.digest) {
+        fields.imageDigest === undefined || fields.imageDigest !== awsKnownImages(chain).get(intent.generationId)?.digest) {
       ownership("The interrupted RunTask request does not match the exact candidate.");
     }
     const { taskDefinitionArn, imageDigest } = fields;
@@ -421,7 +421,7 @@ async function proveAwsLiveRecovery(
   }
   checking("DescribeSecret/ListSecretVersionIds (exact ARN and current version)", native.secret.resource.id, awsLatestVersion(observedChain));
   requireAwsVersions(native, observedChain, awsLatestVersion(observedChain));
-  if (pending?.action === "CompleteLayerUpload" || pending?.action === "PutImage" || pending?.action === "BatchDeleteImage") {
+  if (pending?.action === "CompleteLayerUpload" || pending?.action === "PutImage") {
     checking(pending.action === "CompleteLayerUpload" ? "BatchCheckLayerAvailability" : "BatchGetImage",
       native.repository.arn, pending.fields.imageTag, pending.fields.layerDigest ?? pending.fields.imageDigest, pending.requestToken);
     if (!await proveAwsRegistryWrite(read, native.repository, pending.action, pending.fields)) {
@@ -429,8 +429,8 @@ async function proveAwsLiveRecovery(
     }
   }
   checking("ListImages/BatchGetImage (exact immutable image inventory)", native.repository.arn);
-  const { known, removed } = awsKnownImages(observedChain);
-  await readAwsImages(read, native.repository, known, removed);
+  const known = awsKnownImages(observedChain);
+  await readAwsImages(read, native.repository, known);
   return { active, ...(result === undefined ? {} : { result }) };
 }
 

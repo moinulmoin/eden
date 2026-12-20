@@ -2,7 +2,6 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 
-import { EVE_AWS_CONNECTIVITY_SOURCE } from "../dist/eve-aws-connectivity.js";
 import { EVE_AWS_ENTRY_SOURCE } from "../dist/eve-aws-entry.js";
 import { parseAwsConfig } from "../src/eve-aws-config.js";
 import { AWS_REQUEST_ACTIONS } from "../src/eve-aws-sdk.js";
@@ -39,7 +38,7 @@ const widest: AwsStackInput = {
 };
 const shipped = {
   release: `aws-${nonce}`, imageDigest: `sha256:${"b".repeat(64)}`, secretVersion: "33333333-3333-4333-8333-333333333333",
-  secretKeys: ["WORKFLOW_POSTGRES_URL"], entrySource: EVE_AWS_ENTRY_SOURCE, connectivitySource: EVE_AWS_CONNECTIVITY_SOURCE,
+  secretKeys: ["WORKFLOW_POSTGRES_URL"], entrySource: EVE_AWS_ENTRY_SOURCE,
 };
 
 test("keeps the rendered template inside the CloudFormation inline limit with the shipped entry and the widest inputs", () => {
@@ -72,20 +71,22 @@ test("retains the file system and the log group on delete and replacement", () =
   }
 });
 
-test("no stack policy statement names a logical id the template does not define", () => {
-  for (const phase of [
-    renderAwsStackPhase(input, { phase: "foundation", nonce }),
-    renderAwsStackPhase(input, { phase: "candidate", candidate: shipped }),
-  ]) {
-    if (phase.phase === "quiesce" || phase.phase === "activate") throw new Error("Unexpected AWS stack phase");
-    const known = new Set(Object.keys(phase.template.Resources));
-    const policy = phase.stackPolicy as unknown as { Statement: { Resource: string | string[] }[] };
-    const named = policy.Statement.flatMap((statement) => statement.Resource)
-      .filter((id): id is string => id.startsWith("LogicalResourceId/")).map((id) => id.slice("LogicalResourceId/".length));
-    for (const id of named) expect(known, `${phase.phase} stack policy names ${id}`).toContain(id);
-    for (const id of ["ServiceDefinition", "ConnectivityDefinition", "MigrationDefinition"]) {
-      expect(named, `${phase.phase} leaves task definitions replaceable`).not.toContain(id);
-    }
+test("the foundation carries the one static stack policy and the candidate carries none", () => {
+  const foundation = renderAwsStackPhase(input, { phase: "foundation", nonce });
+  const candidate = renderAwsStackPhase(input, { phase: "candidate", candidate: shipped });
+  if (foundation.phase !== "foundation" || candidate.phase !== "candidate") throw new Error("Unexpected AWS stack phase");
+  expect(candidate).not.toHaveProperty("stackPolicy");
+  const policy = foundation.stackPolicy as unknown as { Statement: { Effect: string; Action: string[]; Resource: string | string[] }[] };
+  const [allow, deny] = policy.Statement;
+  expect(policy.Statement).toHaveLength(2);
+  expect(allow).toMatchObject({ Effect: "Allow", Action: ["Update:Modify", "Update:Replace", "Update:Delete"], Resource: "*" });
+  expect(deny).toMatchObject({ Effect: "Deny", Action: ["Update:Replace", "Update:Delete"] });
+  const known = new Set(Object.keys(foundation.template.Resources));
+  const named = [deny!.Resource].flat().map((id) => id.replace("LogicalResourceId/", ""));
+  expect([...named].sort()).toEqual(["AccessPoint", "Alb", "Cluster", "FileSystem", "LogGroup", "Repository", "RuntimeSecret", "TargetGroup"]);
+  for (const id of named) expect(known, `the stack policy names ${id}`).toContain(id);
+  for (const id of ["Service", "ServiceDefinition", "MigrationDefinition"]) {
+    expect(named, `the stack policy leaves ${id} replaceable`).not.toContain(id);
   }
 });
 

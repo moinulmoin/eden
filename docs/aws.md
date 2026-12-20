@@ -341,7 +341,8 @@ Two requests in the run were denied. Neither failed a step:
 
 ### What was not checked on AWS
 
-The run used 124 distinct actions. 43 of the policy's 161 actions never
+The run used 124 distinct actions. 43 of the policy's 161 actions at commit
+`08ab7a0` never
 appeared as their own CloudTrail event, in that run or in an earlier run
 with administrator access. A live run has not proved them:
 
@@ -387,8 +388,8 @@ and the handler permissions against the CloudFormation registry schemas
 No live run covered these cases either. In each one Eden refuses or stays
 `DEPLOY_INDETERMINATE`:
 
-- **A job that fails to start.** Every connectivity and migration job the
-  live runs recorded started and exited 0. Eden counts a job only with the exact
+- **A job that fails to start.** Every migration job the live runs recorded
+  started and exited 0. Eden counts a job only with the exact
   task's image digest and container exit code; a stopped task without them
   is refused or left indeterminate, never promoted.
 - **ECS forgetting a stopped task.** No run saw ECS answer `MISSING` for a
@@ -414,10 +415,10 @@ No live run covered these cases either. In each one Eden refuses or stays
 - **How IAM, EC2 and the load balancer return a refusal.** These services
   use the AWS query protocol, which can omit the request ID header. Eden
   reads such a refusal as unknown until its reads prove no effect.
-- **A second writer in the image repository.** Destroy removes each of
-  Eden's image tags after checking its digest. Another writer that recreates
-  the tag between those two calls can lose it. Keep one writer per
-  repository.
+- **A second writer in the image repository.** Destroy relies on the
+  repository's `EmptyOnDelete` behavior: CloudFormation deletes every image
+  in it when the stack goes, images another writer pushed included. Keep one
+  writer per repository.
 
 An `AccessDenied` names the missing action. Report it with the command that
 failed.
@@ -427,8 +428,8 @@ failed.
 One CloudFormation stack named `eden-` and a digest, with:
 
 - a private ECR repository with immutable tags;
-- an ECS cluster, one service at one task, and three task definitions: the
-  service, a database connectivity check and a database migration;
+- an ECS cluster, one service at one task, and two task definitions: the
+  service and a database migration;
 - two IAM roles: one for ECS to pull the image, write logs and read the
   secret, one for the task to mount its file system;
 - one Secrets Manager secret holding the env file;
@@ -441,8 +442,8 @@ One CloudFormation stack named `eden-` and a digest, with:
   group.
 
 The serving task is Fargate Linux x86_64, platform 1.4.0, 0.25 vCPU and
-1 GiB, with a public IPv4 address for egress. The connectivity and
-migration jobs run on 0.25 vCPU and 512 MiB. No NAT gateway is created.
+1 GiB, with a public IPv4 address for egress. The migration job runs on
+0.25 vCPU and 512 MiB. No NAT gateway is created.
 
 ## What destroy keeps
 
@@ -546,14 +547,17 @@ and log group; it does not reuse these.
 ## How long it takes
 
 Measured in Eden's live runs on 2026-12-19, in us-east-1, including the
-local build and the image upload:
+local build and the image upload. Those runs still ran a separate
+connectivity job, drained for 300 seconds and used slower target-group
+health checks than the current template:
 
 - A first deploy took about 18 minutes (1,090 and 1,109 seconds).
 - An update took about 22 to 24 minutes (1,322 to 1,437 seconds). The agent
   was down for 14 to 16 minutes of it, from the stop request to the new
   task's steady state.
-- Stopping the serving task took about 6 minutes. The load balancer drains
-  connections for 300 seconds, then ECS sends `SIGTERM`. ECS waits up to 30
+- Stopping the serving task took about 6 minutes. Those runs drained
+  connections for 300 seconds, then ECS sent `SIGTERM`. The target group now
+  drains for 15 seconds. ECS waits up to 30
   seconds; Eve closes its server within 25, and the wrapper keeps the
   database lock until Eve has exited. Each stop the live runs recorded ended
   with exit code 0.

@@ -689,8 +689,8 @@ default trust policy; Eden never disables TLS verification. Explicit destroy
 does not depend on certificate acceptance.
 
 The templates use private ECR and reference secret keys by version in ECS.
-They contain no runtime values, and the migration and connectivity task
-definitions receive only the database variable. The execution role can read
+They contain no runtime values, and the migration task
+definition receives only the database variable. The execution role can read
 the target secret to inject it. The serving task role can mount and write
 only its conversation file system through its access point. One-shot jobs
 have no task role or file system mount.
@@ -762,19 +762,17 @@ A CloudFormation service role is not supported: AWS v1 passes none, and a
 The rendered load balancer creation grant requires subnet IDs
 in the request. Every ID must match a subnet in the AWS config.
 
-Four reads cannot be scoped to one resource, so the
+Three reads cannot be scoped to one resource, so the
 documented deploy policy allows them more widely. None returns a secret value:
 
 - `ecs:ListTaskDefinitions` and `ec2:DescribeSecurityGroupReferences` on `*`
   in the selected region. AWS exposes no resource type for them. Eden lists
-  the three exact task-definition families and describes references only on
+  the exact task-definition families and describes references only on
   the exact security groups it owns.
 - `secretsmanager:ListSecrets` in the selected region. Eden filters by the
   exact secret name, includes secrets scheduled for deletion, reads every
   page and compares each returned name, then confirms with a read of that one
   secret. The list returns names and metadata, never values.
-- `cloudformation:GetStackPolicy` on the target stack ARN pattern, read by
-  the stack's UUID.
 
 The documented deploy policy's `NetworkRead`
 statement also allows `ec2:DescribeVpcBlockPublicAccessOptions` and
@@ -788,10 +786,10 @@ application code. AWS administrators can read or change resources they already
 control. Application stdout and stderr are outside Eden's redaction.
 
 Eden owns the target's ECR repository and is its only writer. Do not let
-another tool publish or delete tags there. An immutable tag can still be
-deleted and recreated. Eden checks the recorded digest before a tag-only
-delete, but AWS does not compare the digest and delete the tag atomically.
-A second writer can lose a tag if it recreates it between those two calls.
+another tool publish or delete images there. Destroy relies on the
+repository's `EmptyOnDelete` behavior: CloudFormation empties the
+repository when the stack goes, so a foreign image another writer pushed
+into it is deleted with Eden's own.
 
 Each target needs a dedicated Postgres database. The session lock used by
 participating processes is not a hard distributed fence. Eden validates the

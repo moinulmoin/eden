@@ -126,7 +126,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   const reads: { action: string; request: AwsData }[] = [];
   const fixtureErrors: string[] = [];
   const control = {
-    lose: new Set<string>(), drop: new Set<string>(), wrongScope: false, reusedStack: false, failConnectivity: 0, failMigration: 0,
+    lose: new Set<string>(), drop: new Set<string>(), wrongScope: false, reusedStack: false, failMigration: 0,
     drainDelay: 0,
     mutation: undefined as BeforeWrite | undefined, afterWrite: undefined as AfterWrite | undefined,
     readback: undefined as ((action: string, request: AwsData, original: () => Promise<AwsData>) => Promise<AwsData>) | undefined,
@@ -245,7 +245,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   };
   const stack = (status: string): [string, string, string, string] => ["eden", "AWS::CloudFormation::Stack", status, ""];
   const definitionsOf = (reason: string): [string, string, string, string][] =>
-    ["ServiceDefinition", "ConnectivityDefinition", "MigrationDefinition"].map((id) => [id, "AWS::ECS::TaskDefinition", "UPDATE_FAILED", reason]);
+    ["ServiceDefinition", "MigrationDefinition"].map((id) => [id, "AWS::ECS::TaskDefinition", "UPDATE_FAILED", reason]);
   const versionMap = () => Object.fromEntries(versions.map((id, index) => [
     id, index === versions.length - 1 ? ["AWSCURRENT"] : index === versions.length - 2 ? ["AWSPREVIOUS"] : [],
   ]));
@@ -304,7 +304,6 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         }] };
       }
       case "GetTemplate": return matchesStack(request.StackName) ? { TemplateBody: JSON.stringify(template) } : noStack(request.StackName);
-      case "GetStackPolicy": return matchesStack(request.StackName) ? { StackPolicyBody: policy } : noStack(request.StackName);
       case "DescribeStackEvents": {
         const id = matchesStack(request.StackName) ? infra.stack.id : request.StackName;
         const scoped = events.filter((event) => event.StackId === id);
@@ -582,7 +581,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           record(input, [stack("UPDATE_IN_PROGRESS"),
             ...definitionsOf(`Replacement type updates not supported on stack with disable-rollback.`),
             stack("UPDATE_IN_PROGRESS"),
-            ...["ServiceDefinition", "ConnectivityDefinition", "MigrationDefinition"].map((id) =>
+            ...["ServiceDefinition", "MigrationDefinition"].map((id) =>
               [id, "AWS::ECS::TaskDefinition", "UPDATE_ROLLBACK_COMPLETE", "Rollback succeeded for the failed resources."] as [string, string, string, string]),
             stack("UPDATE_FAILED")]);
           status = "UPDATE_FAILED";
@@ -610,7 +609,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         else for (const body of [input.StackPolicyBody, input.StackPolicyDuringUpdateBody]) checkPolicy(body, template!.Resources, "update");
         const effective = phase === "create" ? input.StackPolicyBody : input.StackPolicyBody ?? input.StackPolicyDuringUpdateBody ?? policy;
         const denied = protectedIds(effective);
-        const replaced = (phase === "candidate" ? ["ServiceDefinition", "ConnectivityDefinition", "MigrationDefinition"] : [])
+        const replaced = (phase === "candidate" ? ["ServiceDefinition", "MigrationDefinition"] : [])
           .filter((id) => denied.has(id));
         if (replaced.length > 0) {
           fail("AccessDenied", `Stack ${names.stack} cannot be updated: protected resources [${replaced.join(", ")}] would be replaced `
@@ -620,7 +619,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           retireDefinitions();
           serviceLive = true;
           revision++;
-          const familyNames = { ServiceDefinition: names.serviceFamily, ConnectivityDefinition: names.connectivityFamily, MigrationDefinition: names.migrationFamily };
+          const familyNames = { ServiceDefinition: names.serviceFamily, MigrationDefinition: names.migrationFamily };
           for (const [logical, family] of Object.entries(familyNames)) currentDefs[logical] = arn("ecs", `task-definition/${family}:${revision}`);
           for (const [logical, taskDefinitionArn] of Object.entries(currentDefs)) {
             const props = as(resolve(as(template!.Resources[logical]?.Properties), bindings(), true));
@@ -649,7 +648,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           for (const arn of Object.values(currentDefs)) definitions.get(arn)!.native.status = "ACTIVE";
           infra = infrastructure(currentServiceTask !== undefined);
           const rollback = (status: string, reason: string): [string, string, string, string][] =>
-            ["ServiceDefinition", "ConnectivityDefinition", "MigrationDefinition"].map((id) => [id, "AWS::ECS::TaskDefinition", status, reason]);
+            ["ServiceDefinition", "MigrationDefinition"].map((id) => [id, "AWS::ECS::TaskDefinition", status, reason]);
           if (control.rollback === "candidate-stuck") {
             record(input, [stack("UPDATE_IN_PROGRESS"), ...definitionsOf("Resource creation cancelled"), stack("UPDATE_FAILED"),
               stack("UPDATE_ROLLBACK_IN_PROGRESS")]);
@@ -713,22 +712,11 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         requireSecret(input.SecretId);
         versions.push(String(input.ClientRequestToken));
         return { ARN: secretArn, VersionId: newest(versions) };
-      case "connectivity":
       case "migration": {
         const job = newTask(String(input.taskDefinition),
-          phase, String(input.startedBy), String(input.group), phase === "migration" ? control.failMigration : control.failConnectivity,
+          phase, String(input.startedBy), String(input.group), control.failMigration,
           input.tags === undefined ? [] : array(input.tags));
         return { tasks: [job], failures: [] };
-      }
-      case "BatchDeleteImage": {
-        const account = String(input.registryId ?? config.account);
-        if (!selected() || input.repositoryName !== registry.repositoryName || account !== registry.registryId) {
-          return noRepository(input.repositoryName, account);
-        }
-        const imageTag = String(array(input.imageIds)[0]?.imageTag);
-        const imageDigest = images.get(imageTag)?.imageDigest;
-        images.delete(imageTag);
-        return { imageIds: [{ imageTag, imageDigest }], failures: [] };
       }
       case "DeleteStack":
         if (!matchesStack(input.StackName)) return noStack(input.StackName);
@@ -766,8 +754,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
       const phase = action === "CreateStack" ? "create" : action === "UpdateStack"
         ? request.TemplateBody === undefined ? array(request.Parameters).some((row) => row.ParameterValue === "1") ? "activate" : "quiesce" : "candidate"
         : action === "RunTask" && typeof request.taskDefinition === "string"
-          ? request.taskDefinition === currentDefs.ConnectivityDefinition ? "connectivity"
-            : request.taskDefinition === currentDefs.MigrationDefinition ? "migration" : action
+          ? request.taskDefinition === currentDefs.MigrationDefinition ? "migration" : action
           : action;
       const recorded = Object.fromEntries(Object.entries(request).filter(([key]) => key !== "SecretString" && key !== "layerPartBlob"));
       writes.push({ phase, action, request: recorded, time });

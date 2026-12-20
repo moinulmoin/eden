@@ -207,11 +207,11 @@ export function awsInfrastructureFixture(
       TargetGroupArn: ids.TargetGroup, TargetGroupName: names.targetGroup, VpcId: config.vpc, LoadBalancerArns: [ids.Alb],
       TargetType: "ip", IpAddressType: "ipv4", Protocol: "HTTP", ProtocolVersion: "HTTP1", Port: 8080,
       HealthCheckEnabled: true, HealthCheckProtocol: "HTTP", HealthCheckPort: "traffic-port", HealthCheckPath: "/eve/v1/health",
-      HealthCheckIntervalSeconds: 30, HealthCheckTimeoutSeconds: 5, HealthyThresholdCount: 5, UnhealthyThresholdCount: 2,
+      HealthCheckIntervalSeconds: 10, HealthCheckTimeoutSeconds: 5, HealthyThresholdCount: 2, UnhealthyThresholdCount: 2,
       Matcher: { HttpCode: "200" },
     }] },
     DescribeTargetGroupAttributes: { Attributes: kv({
-      "deregistration_delay.timeout_seconds": "300", "slow_start.duration_seconds": "0", "stickiness.enabled": "false",
+      "deregistration_delay.timeout_seconds": "15", "slow_start.duration_seconds": "0", "stickiness.enabled": "false",
       "stickiness.type": "lb_cookie", "stickiness.lb_cookie.duration_seconds": "86400", "load_balancing.algorithm.type": "round_robin",
     }) },
     DescribeTargetHealth: { TargetHealthDescriptions: serving ? [{

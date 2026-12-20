@@ -98,7 +98,7 @@ function response(action: string, input: Readonly<AwsData>): AwsData {
       expect(input).toEqual({ taskDefinition: definitionArn });
       return { taskDefinition: inactiveDefinition };
     case "ListTaskDefinitions":
-      expect([names.serviceFamily, names.connectivityFamily, names.migrationFamily]).toContain(input.familyPrefix);
+      expect([names.serviceFamily, names.migrationFamily]).toContain(input.familyPrefix);
       expect(["ACTIVE", "INACTIVE"]).toContain(input.status);
       return { taskDefinitionArns: input.familyPrefix === names.serviceFamily && input.status === "INACTIVE" ? [definitionArn] : [] };
     case "DescribeFileSystems":

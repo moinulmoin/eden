@@ -348,12 +348,12 @@ try {
       shipped.error?.code !== "DEPLOY_INDETERMINATE" || !taskStates.has("RUNNING/RUNNING")) {
     throw new Error(`The shipped transaction did not reach the emulator's non-executing job: ${outcome(shipped)}`);
   }
-  report("Connectivity job observation", "emulated", [...taskStates].join(" → "));
+  report("Migration job observation", "emulated", [...taskStates].join(" → "));
   const beforeDestroy = log.length;
   const destroyed = await destroy(config, selectorFor("eden"));
   report("Destroy of the deployed target", destroyed.outcome, outcome(destroyed));
   if (destroyed.error?.code !== "DEPLOY_INDETERMINATE" || between(beforeDestroy, "write").length !== 0) {
-    throw new Error("Destroy did not retain the unproved running connectivity job without writing");
+    throw new Error("Destroy did not retain the unproved running migration job without writing");
   }
   process.exitCode = refused.length === 0 ? 0 : 1;
 } catch (error) {

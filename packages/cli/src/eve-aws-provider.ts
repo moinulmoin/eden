@@ -222,7 +222,7 @@ export function createAwsProvider(
             ...result, command: "eden deploy", candidate: { ...result.candidate, imageDigest: promotion.deployment.imageDigest },
             deployment: promotion.deployment, retained: awsRetained(config, retained, undefined, "deploy"), warnings,
             checks: [...result.checks,
-              check(AWS_CHECK.fence, "passed", "The exact connectivity and fenced migration jobs finished successfully before serving."),
+              check(AWS_CHECK.fence, "passed", "The exact fenced migration job finished successfully before serving."),
               check(AWS_CHECK.serving, "passed", "The exact task is the sole healthy backend and passed TLS health through the ALB.")],
           };
           onPromotion(outcome);

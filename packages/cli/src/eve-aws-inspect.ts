@@ -45,28 +45,19 @@ export function awsBirthHistory(history: AwsHistory): readonly AwsGenerationEvid
   return history.generations.filter(({ intent }) => intent.instance === instance);
 }
 
-export function awsKnownImages(history: readonly AwsGenerationEvidence[]): { known: AwsKnownImages; removed: AwsKnownImages } {
+export function awsKnownImages(history: readonly AwsGenerationEvidence[]): AwsKnownImages {
   const known: AwsKnownImages = new Map();
-  const removed: AwsKnownImages = new Map();
   for (const { intent, receipts } of [...history].reverse()) {
     for (const { action, fields: { imageTag, imageDigest, imageConfigDigest } } of receipts) {
-      if (action !== "PutImage" && action !== "BatchDeleteImage") continue;
+      if (action !== "PutImage") continue;
       if (imageTag === undefined || imageDigest === undefined || imageConfigDigest === undefined) ownership("An AWS image receipt lacks an exact tag, digest or config.");
-      if (action === "PutImage") {
-        if (intent.operation !== "deploy" || imageTag !== intent.generationId || imageConfigDigest !== intent.candidate.imageId || known.has(imageTag)) {
-          ownership("An AWS publication does not match its exact candidate image or repeats a tag.");
-        }
-        known.set(imageTag, { digest: imageDigest, configDigest: imageConfigDigest });
-      } else {
-        const image = known.get(imageTag);
-        if (intent.operation !== "destroy" || image?.digest !== imageDigest || image.configDigest !== imageConfigDigest || removed.has(imageTag)) {
-          ownership("An AWS image removal does not match one recorded publication.");
-        }
-        removed.set(imageTag, image);
+      if (intent.operation !== "deploy" || imageTag !== intent.generationId || imageConfigDigest !== intent.candidate.imageId || known.has(imageTag)) {
+        ownership("An AWS publication does not match its exact candidate image or repeats a tag.");
       }
+      known.set(imageTag, { digest: imageDigest, configDigest: imageConfigDigest });
     }
   }
-  return { known, removed };
+  return known;
 }
 
 export function awsLatestVersion(history: readonly AwsGenerationEvidence[]): string | undefined {
@@ -117,14 +108,14 @@ export function awsTaskResolver(
     }
     const match = typeof task.taskArn === "string" ? exactJobs.get(task.taskArn) : undefined;
     const job = match?.receipt;
-    if (match !== undefined && job !== undefined && (job.phase === "connectivity" || job.phase === "migration") &&
+    if (match !== undefined && job !== undefined && job.phase === "migration" &&
         job.fields.taskDefinitionArn === task.taskDefinitionArn && job.fields.taskDefinitionArn !== undefined &&
         job.fields.startedBy === job.requestToken && job.fields.imageDigest !== undefined) {
       return { definition: job.fields.taskDefinitionArn, imageDigest: job.fields.imageDigest, release: match.release, role: job.phase, token: job.requestToken };
     }
     if (candidate !== undefined) {
       for (const [logicalId, role] of [
-        ["ServiceDefinition", "service"], ["ConnectivityDefinition", "connectivity"], ["MigrationDefinition", "migration"],
+        ["ServiceDefinition", "service"], ["MigrationDefinition", "migration"],
       ] as const) {
         const definition = definitions[logicalId];
         const token = role === "service" ? undefined : jobs.get(role);
@@ -253,8 +244,8 @@ export async function inspectAwsTarget(read: AwsRead, target: AwsTargetInspectio
   if (change?.phase !== "activate" || change.fields.resources === undefined) ownership("The AWS promotion has no exact activation receipt.");
   const active = await inspectAwsLive(target, read, awsBirthHistory(history), change, change.fields.resources, []);
   requireAwsVersions(active.native, active.chain, awsLatestVersion(active.chain));
-  const { known, removed } = awsKnownImages(active.chain);
-  await readAwsImages(read, active.native.repository, known, removed);
+  const known = awsKnownImages(active.chain);
+  await readAwsImages(read, active.native.repository, known);
   if (known.get(tip.intent.generationId)?.digest !== tip.promotion.deployment.imageDigest) ownership("The AWS promotion has no exact image publication.");
   return { ...target, active };
 }

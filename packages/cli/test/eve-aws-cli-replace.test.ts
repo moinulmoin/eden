@@ -37,7 +37,6 @@ test("a candidate update CloudFormation rolls back answers a definite code and t
   expect(second.result).toMatchObject({ ok: false, error: {
     code: "EVE_AWS_UPDATE_ROLLED_BACK", source: "aws", diagnostics: [
       { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "MigrationDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
-      { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "ConnectivityDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
       { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "ServiceDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
     ],
   } });
@@ -52,7 +51,7 @@ test("a candidate update CloudFormation rolls back answers a definite code and t
   txn.aws.control.rollback = undefined;
   const third = await txn.invoke("deploy");
   expect(third.result.ok, third.serialized).toBe(true);
-  expect(phases(txn).slice(-4)).toEqual(["candidate", "connectivity", "migration", "activate"]);
+  expect(phases(txn).slice(-3)).toEqual(["candidate", "migration", "activate"]);
   expect(txn.aws.desired).toBe(1);
   expect(txn.aws.resources.ServiceDefinition).not.toBe(definitions.ServiceDefinition);
 });
@@ -197,22 +196,6 @@ test("the request's events are read only back to the operation before it, howeve
   expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"rolledBack": true/));
 });
 
-test("a stack policy with any member Eden does not render is drift before any write, for deploy and destroy", async () => {
-  const txn = await transaction();
-  expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  const start = txn.aws.writes.length;
-  txn.aws.control.readback = async (action, _request, original) => {
-    const answer = await original();
-    if (action !== "GetStackPolicy" || typeof answer.StackPolicyBody !== "string") return answer;
-    const policy = JSON.parse(answer.StackPolicyBody) as { Statement: Record<string, unknown>[] };
-    policy.Statement[1]!.Condition = { StringEquals: { ResourceType: ["AWS::S3::Bucket"] } };
-    return { ...answer, StackPolicyBody: JSON.stringify(policy) };
-  };
-  expect(await txn.invoke("deploy")).toMatchObject({ result: { ok: false, error: { code: "EVE_AWS_DRIFT" } } });
-  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: false, error: { code: "EVE_AWS_DRIFT" } } });
-  expect(txn.aws.writes).toHaveLength(start);
-});
-
 test("a stack created with rollback disabled refuses the replacement update the way CloudFormation does", async () => {
   const txn = await transaction();
   txn.aws.control.mutation = async (_phase, action, request) => {
@@ -299,7 +282,7 @@ test("a failed exact migration stays at zero and never restarts the old release"
   expect(recovered.result.ok, recovered.serialized).toBe(true);
   const forwarded = txn.aws.writes.slice(end);
   expect(forwarded[0]?.phase).toBe("quiesce");
-  expect(forwarded.slice(-4).map(({ phase }) => phase)).toEqual(["candidate", "connectivity", "migration", "activate"]);
+  expect(forwarded.slice(-3).map(({ phase }) => phase)).toEqual(["candidate", "migration", "activate"]);
   expect((recovered.result as { deployment: AwsDeployment }).deployment.taskDefinitionArn)
     .not.toBe((first.result as { deployment: AwsDeployment }).deployment.taskDefinitionArn);
   expect(new Set(txn.aws.writes.filter(({ phase }) => phase === "migration").map(({ request }) => request.clientToken)).size).toBe(3);
@@ -377,7 +360,7 @@ test("a load balancer node interface that is wrong refuses at once rather than a
   expect(first.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_DRIFT" } });
 });
 
-test.each(["stale-nonce", "foreign-reference", "changed-policy"] as const)("refuses a recorded deployment with %s before quiescing", async (mode) => {
+test.each(["stale-nonce", "foreign-reference"] as const)("refuses a recorded deployment with %s before quiescing", async (mode) => {
   const txn = await transaction();
   const first = await txn.invoke("deploy");
   expect(first.result.ok, first.serialized).toBe(true);
@@ -386,7 +369,6 @@ test.each(["stale-nonce", "foreign-reference", "changed-policy"] as const)("refu
     if (mode === "foreign-reference" && action === "DescribeSecurityGroupReferences") {
       return { SecurityGroupReferenceSet: [{ GroupId: txn.aws.resources.TaskSecurityGroup, ReferencingVpcId: "vpc-99999999" }] };
     }
-    if (mode === "changed-policy" && action === "GetStackPolicy") return { StackPolicyBody: "{}" };
     const reply = await original();
     if (mode === "stale-nonce" && action === "DescribeStacks") {
       const [stack] = reply.Stacks as Record<string, unknown>[];

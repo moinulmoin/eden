@@ -12,7 +12,6 @@ import { EveCliError } from "./eve.js";
 
 const definitionOutputs = {
   ServiceDefinition: "ServiceTaskDefinitionArn",
-  ConnectivityDefinition: "ConnectivityTaskDefinitionArn",
   MigrationDefinition: "MigrationTaskDefinitionArn",
 } as const;
 const taskStatus = new Set(["PROVISIONING", "PENDING", "ACTIVATING", "RUNNING", "DEACTIVATING", "STOPPING", "DEPROVISIONING", "STOPPED", "DELETED"]);
@@ -485,13 +484,13 @@ export async function verifyAwsEcs(
     TargetGroup: stack.outputs.TargetGroupArn, TaskSecurityGroup: stack.outputs.TaskSecurityGroupId,
   };
   const families = {
-    ServiceDefinition: names.serviceFamily, ConnectivityDefinition: names.connectivityFamily, MigrationDefinition: names.migrationFamily,
+    ServiceDefinition: names.serviceFamily, MigrationDefinition: names.migrationFamily,
   };
   const release = candidate
     ? tagMap(list(record(template.Resources.ServiceDefinition?.Properties).Tags))["dev.eden.release"] ??
       ownership("The ECS candidate template does not identify its exact release.")
     : undefined;
-  const roles = { ServiceDefinition: "service", ConnectivityDefinition: "connectivity", MigrationDefinition: "migration" };
+  const roles = { ServiceDefinition: "service", MigrationDefinition: "migration" };
   for (const logicalId of Object.keys(definitionOutputs) as (keyof typeof definitionOutputs)[]) {
     const output = stack.outputs[definitionOutputs[logicalId]];
     if (!candidate) {
@@ -624,7 +623,7 @@ export async function verifyAwsEcs(
   }
 
   for (const [logicalId, family] of [
-    ["ServiceDefinition", names.serviceFamily], ["ConnectivityDefinition", names.connectivityFamily], ["MigrationDefinition", names.migrationFamily],
+    ["ServiceDefinition", names.serviceFamily], ["MigrationDefinition", names.migrationFamily],
   ] as const) {
     const expected = definitions[logicalId];
     const active = await listAwsFamilyDefinitions(read, input.config, family, "ACTIVE");

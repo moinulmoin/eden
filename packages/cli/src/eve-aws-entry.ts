@@ -9,9 +9,14 @@ export const EVE_AWS_REFUSED_ENV_KEYS = Object.freeze([
 type LockRow = { pid: number; held: boolean | null };
 type LockClient = {
   connect(): Promise<void>;
-  query<Row>(text: string, values: string[]): Promise<{ rows: Row[] }>;
+  query<Row>(text: string, values?: string[]): Promise<{ rows: Row[] }>;
+  end(): Promise<void>;
   on(event: "end" | "error", listener: () => void): void;
+  on(event: "notification", listener: (event: { channel: string; payload?: string; processId: number }) => void): void;
 };
+type LockClientClass = new (config: {
+  connectionString: string; ssl: ConnectionOptions; keepAlive: boolean; keepAliveInitialDelayMillis: number;
+}) => LockClient;
 
 function runEveAwsEntry(startArgs: readonly string[], refusedKeys: readonly string[]): void {
   // Guard against accidental preloads, such as a tracer that patches pg or child_process.
@@ -207,6 +212,7 @@ function runEveAwsEntry(startArgs: readonly string[], refusedKeys: readonly stri
 
     let childArgs: string[];
     let client: LockClient;
+    let clientClass: LockClientClass;
     try {
       const world = realpathSync("/workspace/node_modules/@workflow/world-postgres/package.json");
       if (mode === "serve") {
@@ -217,12 +223,8 @@ function runEveAwsEntry(startArgs: readonly string[], refusedKeys: readonly stri
       } else {
         childArgs = [realpathSync(join(dirname(world), "bin", "setup.js"))];
       }
-      const { Client } = createRequire(world)("pg") as {
-        Client: new (config: {
-          connectionString: string; ssl: ConnectionOptions; keepAlive: boolean; keepAliveInitialDelayMillis: number;
-        }) => LockClient;
-      };
-      client = new Client({
+      clientClass = (createRequire(world)("pg") as { Client: LockClientClass }).Client;
+      client = new clientClass({
         connectionString: config.connectionString, ssl: config.ssl, keepAlive: true, keepAliveInitialDelayMillis: 5_000,
       });
     } catch {
@@ -261,8 +263,57 @@ function runEveAwsEntry(startArgs: readonly string[], refusedKeys: readonly stri
       if (remaining <= 250 || performance.now() >= deadline) return fenceFailed("BUSY");
     }
 
+    if (mode === "migrate") {
+      // Before any migration runs, prove on a second connection that both sessions speak TLS to
+      // distinct PostgreSQL backends and that LISTEN/NOTIFY round-trips in both directions.
+      const peer = new clientClass({
+        connectionString: config.connectionString, ssl: config.ssl, keepAlive: true, keepAliveInitialDelayMillis: 5_000,
+      });
+      try {
+        await before(Math.min(deadline, performance.now() + 15_000), async () => {
+          let fail: () => void = () => undefined;
+          const broken = new Promise<never>((_, reject) => {
+            fail = () => reject(new Error());
+          });
+          peer.on("error", () => fail());
+          const guard = <T,>(step: Promise<T>): Promise<T> => Promise.race([step, broken]);
+          const proof = "SELECT pg_catalog.pg_backend_pid() AS pid, ssl FROM pg_catalog.pg_stat_ssl " +
+            "WHERE pid = pg_catalog.pg_backend_pid()";
+          await guard(peer.connect());
+          const [own, other] = await guard(Promise.all([
+            client.query<{ pid: number; ssl: boolean }>(proof),
+            peer.query<{ pid: number; ssl: boolean }>(proof),
+          ]));
+          const left = own.rows[0];
+          const right = other.rows[0];
+          if (own.rows.length !== 1 || other.rows.length !== 1 || left === undefined || right === undefined ||
+              !Number.isSafeInteger(left.pid) || !Number.isSafeInteger(right.pid) || left.pid !== backend ||
+              left.pid === right.pid || left.ssl !== true || right.ssl !== true) throw new Error();
+          const channel = `eden_${randomBytes(16).toString("hex")}`;
+          const sentOwn = randomBytes(16).toString("hex");
+          const sentPeer = randomBytes(16).toString("hex");
+          const delivered = (target: LockClient, payload: string, from: number) => new Promise<void>((resolve) => {
+            target.on("notification", (event) => {
+              if (event.channel === channel && event.payload === payload && event.processId === from) resolve();
+            });
+          });
+          const roundTrip = guard(Promise.all([delivered(client, sentPeer, right.pid), delivered(peer, sentOwn, left.pid)]));
+          await guard(Promise.all([client.query(`LISTEN "${channel}"`), peer.query(`LISTEN "${channel}"`)]));
+          await guard(Promise.all([
+            client.query("SELECT pg_catalog.pg_notify($1, $2)", [channel, sentOwn]),
+            peer.query("SELECT pg_catalog.pg_notify($1, $2)", [channel, sentPeer]),
+            roundTrip,
+          ]));
+        });
+      } catch {
+        return fenceFailed("CONNECT");
+      } finally {
+        void peer.end().catch(() => undefined);
+      }
+    }
+
     acquired = true;
-    const startAt = performance.now() + 15_000;
+    const startAt = performance.now() + (mode === "migrate" ? 5_000 : 15_000);
     while (!failed) {
       const sent = performance.now();
       const { rows: [row] } = await before(sent + 5000, () => client.query<LockRow>(heartbeat, [key, nonce]));

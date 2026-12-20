@@ -76,7 +76,7 @@ export interface AwsTaskExpectation {
   readonly definition: string;
   readonly imageDigest: string;
   readonly release: string;
-  readonly role: "service" | "connectivity" | "migration";
+  readonly role: "service" | "migration";
   readonly token?: string;
 }
 

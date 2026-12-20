@@ -31,7 +31,6 @@ export interface AwsCandidateInput {
   readonly secretVersion: string;
   readonly secretKeys: readonly string[];
   readonly entrySource: string;
-  readonly connectivitySource: string;
 }
 
 type AwsStackPhase =
@@ -45,7 +44,7 @@ type StackParameter =
 
 export type AwsStackChange = (
   | { readonly phase: "foundation"; readonly template: AwsCfnTemplate; readonly stackPolicy: CfnObject; readonly tags: readonly CfnObject[] }
-  | { readonly phase: "candidate"; readonly template: AwsCfnTemplate; readonly stackPolicy: CfnObject }
+  | { readonly phase: "candidate"; readonly template: AwsCfnTemplate }
   | { readonly phase: "quiesce" | "activate"; readonly usePreviousTemplate: true }
 ) & { readonly parameters: readonly StackParameter[] };
 
@@ -111,7 +110,7 @@ function foundation(input: AwsStackInput) {
     Repository: resource("AWS::ECR::Repository", {
       RepositoryName: names.repository,
       ImageTagMutability: "IMMUTABLE",
-      EmptyOnDelete: false,
+      EmptyOnDelete: true,
       Tags: cfnTags(input, "repository"),
     }),
     Cluster: resource("AWS::ECS::Cluster", { ClusterName: names.cluster, Tags: cfnTags(input, "cluster") }),
@@ -252,7 +251,12 @@ function foundation(input: AwsStackInput) {
       Protocol: "HTTP",
       Port: 8080,
       HealthCheckPath: "/eve/v1/health",
+      HealthCheckIntervalSeconds: 10,
+      HealthCheckTimeoutSeconds: 5,
+      HealthyThresholdCount: 2,
+      UnhealthyThresholdCount: 2,
       Matcher: { HttpCode: "200" },
+      TargetGroupAttributes: [{ Key: "deregistration_delay.timeout_seconds", Value: "15" }],
       Tags: cfnTags(input, "target-group"),
     }),
     Listener: resource("AWS::ElasticLoadBalancingV2::Listener", {
@@ -296,11 +300,11 @@ function candidateResources(input: AwsStackInput, candidate: AwsCandidateInput) 
   const { config, identity } = input;
   const names = awsResourceNames(identity);
   if (!AWS_GENERATION_ID.test(candidate.release) || !AWS_DIGEST.test(candidate.imageDigest) || !AWS_UUID.test(candidate.secretVersion) ||
-      !candidate.entrySource || !candidate.connectivitySource) {
+      !candidate.entrySource) {
     throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", "The AWS candidate needs an exact generation, image digest, secret version and reviewed entries.");
   }
   validateAwsSecretKeys(candidate.secretKeys);
-  const taskDefinition = (mode: "serve" | "probe" | "migrate", family: string, name: string) => {
+  const taskDefinition = (mode: "serve" | "migrate", family: string, name: string) => {
     const serving = mode === "serve";
     return resource("AWS::ECS::TaskDefinition", {
       Family: family,
@@ -326,10 +330,10 @@ function candidateResources(input: AwsStackInput, candidate: AwsCandidateInput) 
         Image: concatenate(attribute("Repository", "RepositoryUri"), "@", candidate.imageDigest),
         Essential: true,
         WorkingDirectory: "/workspace",
-        EntryPoint: ["node", "--input-type=commonjs", "-e", mode === "probe" ? candidate.connectivitySource : ENTRY, "--"],
+        EntryPoint: ["node", "--input-type=commonjs", "-e", ENTRY, "--"],
         Command: [mode],
         StopTimeout: 30,
-        ...(mode === "probe" ? {} : { LinuxParameters: { InitProcessEnabled: true } }),
+        LinuxParameters: { InitProcessEnabled: true },
         RestartPolicy: { Enabled: false },
         Secrets: (serving ? [...candidate.secretKeys].sort() : [DB_URL]).map((key) => ({
           Name: key,
@@ -349,7 +353,6 @@ function candidateResources(input: AwsStackInput, candidate: AwsCandidateInput) 
   };
   return {
     ServiceDefinition: taskDefinition("serve", names.serviceFamily, "eve"),
-    ConnectivityDefinition: taskDefinition("probe", names.connectivityFamily, "connectivity"),
     MigrationDefinition: taskDefinition("migrate", names.migrationFamily, "migration"),
     Service: resource("AWS::ECS::Service", {
       ServiceName: names.service,
@@ -381,26 +384,21 @@ function candidateResources(input: AwsStackInput, candidate: AwsCandidateInput) 
   };
 }
 
-const TASK_DEFINITION_IDS = ["ServiceDefinition", "ConnectivityDefinition", "MigrationDefinition"];
-
-export function awsStackProtection(logicalIds: readonly string[]): CfnObject {
-  return {
-    Statement: [
-      { Effect: "Allow", Action: ["Update:Modify", "Update:Replace", "Update:Delete"], Principal: "*", Resource: "*" },
-      { Effect: "Deny", Action: ["Update:Replace", "Update:Delete"], Principal: "*", Resource: logicalIds.map((id) => `LogicalResourceId/${id}`) },
-    ],
-  };
-}
-
-// The protection every candidate phase renders, whatever the candidate holds: the foundation's ids and Service.
-export function awsCandidateStackProtection(input: AwsStackInput): CfnObject {
-  return awsStackProtection([...Object.keys(foundation(input).resources), "Service"]);
-}
-
-export function awsProtectedLogicalIds(template: AwsCfnTemplate): readonly string[] {
-  const ids = Object.keys(template.Resources);
-  return ids.includes("Service") ? ids.filter((id) => !TASK_DEFINITION_IDS.includes(id)) : ids;
-}
+// The one stack policy, set at creation and never changed: the storage, log group, cluster, repository,
+// secret, load balancer and target group can never be replaced or deleted by a stack update.
+// The service and task definitions are never protected: every deploy replaces them.
+const AWS_STACK_POLICY: CfnObject = {
+  Statement: [
+    { Effect: "Allow", Action: ["Update:Modify", "Update:Replace", "Update:Delete"], Principal: "*", Resource: "*" },
+    {
+      Effect: "Deny",
+      Action: ["Update:Replace", "Update:Delete"],
+      Principal: "*",
+      Resource: ["FileSystem", "AccessPoint", "LogGroup", "Cluster", "Repository", "RuntimeSecret", "Alb", "TargetGroup"]
+        .map((id) => `LogicalResourceId/${id}`),
+    },
+  ],
+};
 
 export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase): AwsStackChange {
   validateAwsHarnessOptions(input);
@@ -422,7 +420,7 @@ export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase):
       phase: "foundation",
       parameters: changeParameters,
       tags: cfnTags(input, "stack"),
-      stackPolicy: awsStackProtection(Object.keys(base.resources)),
+      stackPolicy: AWS_STACK_POLICY,
       template: inline({
         AWSTemplateFormatVersion: "2010-09-09",
         Description: "Eden AWS target foundation",
@@ -443,14 +441,12 @@ export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase):
       ...base.outputs,
       ServiceArn: { Value: attribute("Service", "ServiceArn") },
       ServiceTaskDefinitionArn: { Value: ref("ServiceDefinition") },
-      ConnectivityTaskDefinitionArn: { Value: ref("ConnectivityDefinition") },
       MigrationTaskDefinitionArn: { Value: ref("MigrationDefinition") },
     },
   });
   return {
     phase: "candidate",
     parameters: changeParameters,
-    stackPolicy: awsCandidateStackProtection(input),
     template: candidate,
   };
 }

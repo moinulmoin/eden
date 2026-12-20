@@ -115,7 +115,7 @@ The check creates a VPC, two subnets, a routed internet gateway, a public
 hosted zone, and an issued ACM certificate in the emulator. It then runs the
 identity pin, the network and certificate reads, the names-free inspection,
 deploy with the shipped entry, and destroy. Deploy must reach the candidate
-stack update and start the connectivity job. The emulator does not execute
+stack update and start the migration job. The emulator does not execute
 the job, so Eden must wait its observation window and report
 `DEPLOY_INDETERMINATE` after observing the task RUNNING.
 
@@ -139,7 +139,7 @@ The script prints one table row per step with the verdict and the failure
 code. One line names the Docker Engine version, its storage driver and
 status, and whether the image ID was the config digest or an index or
 manifest digest. One JSON summary follows with the same facts. It exits 0
-when the transaction reaches the non-executing connectivity job and every
+when the transaction reaches the non-executing migration job and every
 refusal was an expected absence,
 1 when the emulator refused a request for any other reason, 2 when
 the harness failed, and 70 when a request tried to leave loopback. On a

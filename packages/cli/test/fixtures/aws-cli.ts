@@ -227,7 +227,7 @@ export async function transactionWithLostReplies() {
   const txn = await transaction();
   const { aws } = txn;
   for (const action of ["create", "candidate", "activate", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretValue",
-    "connectivity", "migration", "BatchDeleteImage", "DeleteStack"]) aws.control.lose.add(action);
+    "migration", "DeleteStack"]) aws.control.lose.add(action);
   aws.control.drainDelay = 1_000;
   const seenRequests = new Set<string>();
   aws.control.mutation = async (phase, action, input) => {

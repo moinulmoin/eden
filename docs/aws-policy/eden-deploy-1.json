@@ -8,8 +8,7 @@
         "cloudformation:DescribeStacks",
         "cloudformation:DescribeStackEvents",
         "cloudformation:ListStackResources",
-        "cloudformation:GetTemplate",
-        "cloudformation:GetStackPolicy"
+        "cloudformation:GetTemplate"
       ],
       "Resource": "arn:aws:cloudformation:AWS_REGION:AWS_ACCOUNT_ID:stack/eden-*/*"
     },
@@ -205,8 +204,7 @@
         "ecr:InitiateLayerUpload",
         "ecr:UploadLayerPart",
         "ecr:CompleteLayerUpload",
-        "ecr:PutImage",
-        "ecr:BatchDeleteImage"
+        "ecr:PutImage"
       ],
       "Resource": "arn:aws:ecr:AWS_REGION:AWS_ACCOUNT_ID:repository/eden-*",
       "Condition": {

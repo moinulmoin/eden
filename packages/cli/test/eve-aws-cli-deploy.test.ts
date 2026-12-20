@@ -55,9 +55,9 @@ test("creates an exact AWS deployment without replaying lost writes", async () =
   expect(healthy.mock.calls).toEqual([[aws.alb, transactionConfig.hostname], [aws.alb, transactionConfig.hostname]]);
   expect(cname).toHaveBeenCalledWith(transactionConfig.hostname);
   expect(phases(txn)).toEqual(["create", "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload",
-    "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload", "PutImage", "PutSecretValue", "candidate", "connectivity", "migration", "activate"]);
+    "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload", "PutImage", "PutSecretValue", "candidate", "migration", "activate"]);
   expect(aws.writes.filter(({ action }) => action === "RunTask").map(({ request }) => request.taskDefinition))
-    .toEqual([aws.resources.ConnectivityDefinition, aws.resources.MigrationDefinition]);
+    .toEqual([aws.resources.MigrationDefinition]);
   const responses = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-response.json")))
     .map((text) => JSON.parse(text) as { response: { kind: string }; action: string });
   expect(responses.map(({ response, action }) => [action, response.kind])).toEqual(aws.writes.map(({ phase, action }) =>
@@ -282,7 +282,6 @@ test("destroy does not claim proved absence when the retained-storage reads fail
 
 const rolledBackCandidate = [
   { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "MigrationDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
-  { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "ConnectivityDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
   { code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "ServiceDefinition AWS::ECS::TaskDefinition UPDATE_FAILED" },
 ];
 
@@ -614,7 +613,7 @@ test.each([
   expect(aws.reads.filter(({ action }) => /^(?:GetLogEvents|FilterLogEvents|StartQuery)$/u.test(action))).toEqual([]);
   expect(result.result).not.toHaveProperty("deployment");
   // A serving failure after activation quiesces and drains the exact candidate before the fence code returns.
-  expect(phases(txn).slice(-2)).toEqual(role === "migration" ? ["connectivity", "migration"] : ["activate", "quiesce"]);
+  expect(phases(txn).slice(-2)).toEqual(role === "migration" ? ["candidate", "migration"] : ["activate", "quiesce"]);
   expect(aws.desired).toBe(0);
   if (role === "serving") {
     expect(result.result.error!.message).toContain("Eden quiesced the candidate to desired 0; it is not serving.");
@@ -885,7 +884,7 @@ test("resends once, under the same token and the full guard, a stack update that
   expect(quiesceTokens(txn)).toHaveLength(2);
   expect(resent).toBe(token);
   const guardedBetween = txn.aws.reads.slice(readsAt[0], readsAt[1]).map(({ action }) => action);
-  expect(guardedBetween).toEqual(expect.arrayContaining(["DescribeStackEvents", "GetStackPolicy", "GetTemplate", "DescribeServices", "DescribeCertificate"]));
+  expect(guardedBetween).toEqual(expect.arrayContaining(["DescribeStackEvents", "GetTemplate", "DescribeServices", "DescribeCertificate"]));
   // The resend's acknowledgement is the recorded response.
   const responses = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-quiesce-response.json")))
     .map((text) => (JSON.parse(text) as { response: unknown }).response);
@@ -961,7 +960,8 @@ test("sends nothing more, and says the first write may still land, when the full
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
   txn.aws.control.drop.add("quiesce");
   txn.aws.control.readback = async (action, _request, original) =>
-    action === "GetStackPolicy" && phases(txn).at(-1) === "quiesce" ? { StackPolicyBody: "{}" } : original();
+    action === "DescribeSecurityGroupReferences" && phases(txn).at(-1) === "quiesce"
+      ? { SecurityGroupReferenceSet: [{ GroupId: txn.aws.resources.TaskSecurityGroup, ReferencingVpcId: "vpc-99999999" }] } : original();
   const failed = await txn.invoke("deploy");
   expect(failed.code).toBe(1);
   expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
@@ -1016,10 +1016,10 @@ test("a stack read that fails after a stack update got no AWS answer still answe
 
 test.each(["arn", "image", "startedBy"] as const)("refuses a lost job when the exact %s cannot be proved", async (mode) => {
   const txn = await transaction();
-  txn.aws.control.lose.add("connectivity");
+  txn.aws.control.lose.add("migration");
   txn.aws.control.readback = async (action, _request, original) => {
     const reply = await original();
-    if (action !== "DescribeTasks" || phases(txn).at(-1) !== "connectivity") return reply;
+    if (action !== "DescribeTasks" || phases(txn).at(-1) !== "migration") return reply;
     return { ...reply, tasks: (reply.tasks as AwsData[]).map((task) => {
       if (mode === "arn") return { ...task, taskArn: String(task.taskArn).replace("/0000", "/ffff") };
       if (mode === "startedBy") return { ...task, startedBy: "another-request" };
@@ -1029,8 +1029,8 @@ test.each(["arn", "image", "startedBy"] as const)("refuses a lost job when the e
   const result = await txn.invoke("deploy");
   expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE", ...(mode === "startedBy" ? {} : {
     message: expect.stringContaining("RunTask got no AWS answer and may still land; the reads did not prove its outcome: EVE_AWS_OWNERSHIP_UNPROVEN:") }) } });
-  expect(phases(txn).at(-1)).toBe("connectivity");
-  expect(phases(txn).filter((write) => write === "connectivity")).toHaveLength(1);
+  expect(phases(txn).at(-1)).toBe("migration");
+  expect(phases(txn).filter((write) => write === "migration")).toHaveLength(1);
   expect(txn.aws.desired).toBe(0);
 });
 
@@ -1042,11 +1042,11 @@ test.each(["stopped-only", "startedBy", "acknowledged", "wrong reason", "expired
     let missingReads = 0;
     let inventories = 0;
     aws.control.afterWrite = (phase, _action, _request, reply) => {
-      if (phase === "connectivity") [acknowledged] = reply.tasks as AwsData[];
+      if (phase === "migration") [acknowledged] = reply.tasks as AwsData[];
     };
     aws.control.readback = async (action, request, original) => {
       const reply = await original();
-      if (acknowledged === undefined || phases(txn).at(-1) !== "connectivity") return reply;
+      if (acknowledged === undefined || phases(txn).at(-1) !== "migration") return reply;
       const taskArn = String(acknowledged.taskArn);
       const missing = mode === "acknowledged" ? taskArn : taskArn.replace(/[^/]+$/u, "f".repeat(32));
       if (action === "ListTasks" && request.startedBy === acknowledged.startedBy) {
@@ -1067,7 +1067,7 @@ test.each(["stopped-only", "startedBy", "acknowledged", "wrong reason", "expired
     };
     const result = await txn.invoke("deploy");
     expect(missingReads).toBe(1);
-    expect(phases(txn).filter((phase) => phase === "connectivity")).toHaveLength(1);
+    expect(phases(txn).filter((phase) => phase === "migration")).toHaveLength(1);
     if (mode === "stopped-only") {
       expect(result.result, result.serialized).toMatchObject({ ok: true, deployment: { status: "deployed" } });
       expect(inventories).toBe(2);
@@ -1076,7 +1076,7 @@ test.each(["stopped-only", "startedBy", "acknowledged", "wrong reason", "expired
         code: mode === "expired" ? "DEPLOY_INDETERMINATE" : "EVE_AWS_OWNERSHIP_UNPROVEN",
       } });
       expect(inventories).toBe(1);
-      expect(phases(txn).at(-1)).toBe("connectivity");
+      expect(phases(txn).at(-1)).toBe("migration");
       await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
     }
   },
@@ -1105,7 +1105,7 @@ test("a task interface that stays attached after its job holds the drain until t
   txn.aws.control.taskEniPhase = () => "attached";
   const result = await txn.invoke("deploy");
   expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "The completed job's task network has not drained." } });
-  expect(phases(txn).at(-1)).toBe("connectivity");
+  expect(phases(txn).at(-1)).toBe("migration");
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
 });
 
@@ -1128,7 +1128,7 @@ test("deploys while Fargate is still reclaiming the finished jobs' interfaces", 
   txn.aws.control.taskEniPhase = () => "leftover";
   const result = await txn.invoke("deploy");
   expect(result.result).toMatchObject({ ok: true, deployment: { taskArn: expect.any(String) } });
-  expect(phases(txn).slice(-4)).toEqual(["candidate", "connectivity", "migration", "activate"]);
+  expect(phases(txn).slice(-3)).toEqual(["candidate", "migration", "activate"]);
 });
 
 test("refuses an attached task interface that no ECS task proves", async () => {
@@ -1147,7 +1147,7 @@ test("refuses an attached task interface that no ECS task proves", async () => {
     code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "An attached task network interface is not proved by an ECS task.",
   } });
   expect(result.result).not.toHaveProperty("deployment");
-  expect(phases(txn).at(-1)).toBe("connectivity");
+  expect(phases(txn).at(-1)).toBe("migration");
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
 });
 
@@ -1157,7 +1157,7 @@ test("does not retry a read once the caller's observation deadline has passed", 
   let drainStart: number | undefined;
   let late = 0;
   txn.aws.control.readback = async (action, _request, original) => {
-    if (action === "DescribeTasks" && txn.aws.writes.some(({ phase }) => phase === "connectivity")) {
+    if (action === "DescribeTasks" && txn.aws.writes.some(({ phase }) => phase === "migration")) {
       drainStart ??= txn.aws.clock.now();
       if (txn.aws.clock.now() >= drainStart + 119_000) {
         late++;
@@ -1190,7 +1190,7 @@ test("a serving task without its native tags never proves the release", async ()
   expect(result.code).toBe(1);
   expect(result.result, result.serialized).toMatchObject({ ok: false });
   expect(result.result).not.toHaveProperty("deployment");
-  expect(phases(txn)).toEqual(expect.arrayContaining(["connectivity", "migration", "activate"]));
+  expect(phases(txn)).toEqual(expect.arrayContaining(["migration", "activate"]));
   expect(await currentPointer(txn.current)).toBeNull();
 });
 

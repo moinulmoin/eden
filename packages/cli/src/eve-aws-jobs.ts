@@ -9,7 +9,7 @@ import type { AwsStackInput } from "./eve-aws-template.js";
 export const AWS_JOB_OBSERVATION_MS = 6 * 60_000;
 
 export async function readAwsJobExit(
-  read: AwsRead, input: AwsStackInput, cluster: string, candidate: AwsKnownRelease, role: "connectivity" | "migration",
+  read: AwsRead, input: AwsStackInput, cluster: string, candidate: AwsKnownRelease, role: "migration",
   definition: string, token: string, reply: AwsData | undefined,
 ) {
   const prefix = awsArn(input.config, "ecs", `task/${awsResourceNames(input.identity).cluster}/`);
