@@ -114,14 +114,21 @@ emulator. The shell holds the emulator's run keys and no other credential.
 The check creates a VPC, two subnets, a routed internet gateway, a public
 hosted zone, and an issued ACM certificate in the emulator. It then runs the
 identity pin, the network and certificate reads, the names-free inspection,
-deploy with the shipped entry, and destroy. Deploy must reach the candidate
+deploy with the shipped entry, and destroy. The publication's push cannot be
+a real `docker push`: the daemon cannot authenticate against the emulator's
+loopback endpoint. The harness performs the exact data-plane steps the
+daemon's push performs — initiate the upload, two layer parts, complete it,
+put the image — through raw SDK calls, and Eden proves the landed tag and
+its manifest from `DescribeImages` and `BatchGetImage` exactly as after a
+real push. Deploy must reach the candidate
 stack update and start the migration job. The emulator does not execute
 the job, so Eden must wait its observation window and report
 `DEPLOY_INDETERMINATE` after observing the task RUNNING.
 
 The emulator answers a few requests with loopback substitutes where AWS
-answers with public names. The check translates three of them before the
-provider sees the reply and logs every translation: the ECR repository URI,
+answers with public names. The check translates them before the
+provider sees the reply and logs every translation: the ECR repository URI
+and authorization endpoint,
 the load balancer DNS name, and the physical ID of the task mount policy.
 To reach the job, it also supplies the emulator's missing EFS network
 interfaces and ALB attachment metadata, separates their reused IPs, and
@@ -137,8 +144,7 @@ or other IAM statement changes.
 
 The script prints one table row per step with the verdict and the failure
 code. One line names the Docker Engine version, its storage driver and
-status, and whether the image ID was the config digest or an index or
-manifest digest. One JSON summary follows with the same facts. It exits 0
+status, and the image ID. One JSON summary follows with the same facts. It exits 0
 when the transaction reaches the non-executing migration job and every
 refusal was an expected absence,
 1 when the emulator refused a request for any other reason, 2 when

@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
 import type { CertificateDetail } from "@aws-sdk/client-acm";
-import type { ListTagsForResourceResponse as EcrTags, InitiateLayerUploadResponse } from "@aws-sdk/client-ecr";
+import type { ListTagsForResourceResponse as EcrTags } from "@aws-sdk/client-ecr";
 import type { DeploymentCircuitBreaker, Service } from "@aws-sdk/client-ecs";
 
 import { AwsRequestFailure, type AwsApi, type AwsClock, type AwsData, type AwsRead } from "../../src/eve-aws-api.js";
 import type { AwsConfig } from "../../src/eve-aws-config.js";
 import { awsFailure, awsProjectId, awsResourceNames, awsTags, type AwsSelector } from "../../src/eve-aws-contract.js";
-import type { AwsArchive } from "../../src/eve-aws-registry.js";
 import { awsArn } from "../../src/eve-aws-stack.js";
 import type { AwsCfnTemplate } from "../../src/eve-aws-template.js";
 import { awsInfrastructureFixture } from "./aws-infrastructure.js";
@@ -20,19 +19,6 @@ export const transactionConfig: AwsConfig = {
 const born = new Date("2026-12-03T12:00:00.000Z");
 const mediaType = "application/vnd.docker.distribution.manifest.v2+json";
 const digest = (bytes: string | Buffer) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
-
-export function transactionArchive(release: string): AwsArchive {
-  const blobs = [Buffer.from('{"architecture":"amd64","os":"linux"}'), Buffer.from(release)].map((blob) => ({
-    digest: digest(blob), size: blob.byteLength, async read(offset: number, length: number) { return blob.subarray(offset, offset + length); },
-  }));
-  const [config, layer] = blobs;
-  const descriptor = ({ digest, size }: (typeof blobs)[number], mediaType: string) => ({ mediaType, digest, size });
-  const manifest = JSON.stringify({ schemaVersion: 2, mediaType,
-    config: descriptor(config!, "application/vnd.docker.container.image.v1+json"),
-    layers: [descriptor(layer!, "application/vnd.docker.image.rootfs.diff.tar.gzip")],
-  });
-  return { manifest, configDigest: config!.digest, digest: digest(manifest), blobs };
-}
 
 const fail = (name: string, message: string): never => { throw new AwsRequestFailure({ name, message }); };
 const as = (value: unknown) => value as AwsData;
@@ -112,9 +98,6 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   let policy: string | undefined;
   let taskId = 0;
   let currentServiceTask: AwsData | undefined;
-  let uploadId = 0;
-  const layers = new Map<string, number>();
-  const parts = new Map<string, number>();
   const images = new Map<string, { imageDigest: string; imageManifest: string }>();
   const versions: string[] = [];
   const events: AwsData[] = [];
@@ -126,9 +109,12 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   const reads: { action: string; request: AwsData }[] = [];
   const fixtureErrors: string[] = [];
   const control = {
-    lose: new Set<string>(), drop: new Set<string>(), wrongScope: false, reusedStack: false, failMigration: 0,
+    lose: new Set<string>(), drop: new Set<string>(), wrongScope: false, reusedStack: false, failMigration: 0, failPush: false,
     drainDelay: 0,
     mutation: undefined as BeforeWrite | undefined, afterWrite: undefined as AfterWrite | undefined,
+    // Runs after the daemon's push landed the immutable tag, before the publication observes it: where an interruption
+    // of the landed push's observation is staged.
+    afterPush: undefined as (() => void) | undefined,
     readback: undefined as ((action: string, request: AwsData, original: () => Promise<AwsData>) => Promise<AwsData>) | undefined,
     // Like real AWS: a load balancer's node interfaces are created and attached after CREATE_COMPLETE. The hook says
     // how the second one appears on each DescribeNetworkInterfaces read; undefined means both attached (the default).
@@ -337,10 +323,19 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         return fail(`${kind}PolicyNotFoundException`, `${kind} policy does not exist for the repository with name '${names.repository}' in the registry with id '${config.account}'`);
       }
       case "ListImages": return { imageIds: [...images].map(([imageTag, image]) => ({ imageTag, imageDigest: image.imageDigest })) };
-      case "BatchCheckLayerAvailability": {
-        const [layerDigest] = request.layerDigests as string[];
-        const layerSize = layers.get(layerDigest!);
-        return { layers: [{ layerDigest, layerAvailability: layerSize === undefined ? "UNAVAILABLE" : "AVAILABLE", layerSize }], failures: [] };
+      case "DescribeImages": {
+        const [id] = array(request.imageIds);
+        const entry = id?.imageTag === undefined ? [...images].find(([, row]) => row.imageDigest === id?.imageDigest)
+          : [...images].find(([tag]) => tag === id.imageTag);
+        // As AWS documents them: DescribeImages throws ImageNotFoundException for a missing selection and answers
+        // successes without a failures array; BatchGetImage keeps its failures entries.
+        // https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_DescribeImages.html
+        if (entry === undefined) {
+          return fail("ImageNotFoundException",
+            `The image with imageId '{imageTag:${id?.imageTag ?? "null"}, imageDigest:${id?.imageDigest ?? "null"}}' does not exist within repository '${names.repository}' in the registry with id '${config.account}'`);
+        }
+        return { imageDetails: [{ ...registry, imageDigest: entry[1].imageDigest, imageTags: [entry[0]],
+          imagePushedAt: new Date(time), imageSizeInBytes: 1, imageManifestMediaType: mediaType }] };
       }
       case "BatchGetImage": {
         const [id] = array(request.imageIds);
@@ -351,6 +346,10 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
             imageManifest: entry[1].imageManifest, imageManifestMediaType: mediaType }], failures: [],
         };
       }
+      case "GetAuthorizationToken": return { authorizationData: [{
+        authorizationToken: "fixture-auth-token", expiresAt: new Date(time + 43_200_000),
+        proxyEndpoint: `https://${config.account}.dkr.ecr.${config.region}.amazonaws.com`,
+      }] };
       case "ListSecrets": {
         const filters = array(request.Filters ?? []);
         const included = filters.every(({ Key, Values }) => Key !== "name" || (Values as string[]).some((prefix) => names.secret.startsWith(prefix)));
@@ -572,8 +571,6 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           for (const id of Object.keys(memberStatus)) delete memberStatus[id];
           versions.length = 0;
           images.clear();
-          layers.clear();
-          parts.clear();
         } else if (!matchesStack(input.StackName)) return noStack(input.StackName);
         if (phase === "candidate" && disableRollback && Object.keys(currentDefs).length > 0) {
           // CloudFormation accepts the request and then refuses every replacement on a disable-rollback stack, as run 10's
@@ -684,30 +681,6 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         enter(phase === "create" ? "CREATE_COMPLETE" : "UPDATE_COMPLETE", input);
         return { StackId: infra.stack.id };
       }
-      case "InitiateLayerUpload": return {
-        uploadId: `00000000-0000-4000-8000-${String(++uploadId).padStart(12, "0")}`, partSize: 5 * 1024 * 1024,
-      } satisfies InitiateLayerUploadResponse;
-      case "UploadLayerPart": {
-        const id = String(input.uploadId);
-        parts.set(id, (parts.get(id) ?? 0) + (input.layerPartBlob as Buffer).byteLength);
-        return { ...registry, uploadId: input.uploadId, lastByteReceived: input.partLastByte };
-      }
-      case "CompleteLayerUpload": {
-        const [layerDigest] = input.layerDigests as string[];
-        layers.set(layerDigest!, parts.get(String(input.uploadId))!);
-        return { ...registry, uploadId: input.uploadId, layerDigest };
-      }
-      case "PutImage": {
-        if (input.registryId !== registry.registryId || input.repositoryName !== registry.repositoryName) {
-          return fail("RepositoryNotFoundException", "The requested fixture registry or repository does not match.");
-        }
-        const tag = String(input.imageTag);
-        if (images.has(tag) && images.get(tag)?.imageDigest !== input.imageDigest) {
-          return fail("ImageTagAlreadyExistsException", "The fixture cannot overwrite an immutable image tag.");
-        }
-        images.set(tag, { imageDigest: String(input.imageDigest), imageManifest: String(input.imageManifest) });
-        return { image: { ...registry, imageId: { imageTag: input.imageTag, imageDigest: input.imageDigest } } };
-      }
       case "PutSecretValue":
         requireSecret(input.SecretId);
         versions.push(String(input.ClientRequestToken));
@@ -756,7 +729,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         : action === "RunTask" && typeof request.taskDefinition === "string"
           ? request.taskDefinition === currentDefs.MigrationDefinition ? "migration" : action
           : action;
-      const recorded = Object.fromEntries(Object.entries(request).filter(([key]) => key !== "SecretString" && key !== "layerPartBlob"));
+      const recorded = Object.fromEntries(Object.entries(request).filter(([key]) => key !== "SecretString"));
       writes.push({ phase, action, request: recorded, time });
       await control.mutation?.(phase, action, request);
       if (control.drop.has(phase)) return fail("TimeoutError", "mock private AWS diagnostic");
@@ -772,6 +745,21 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
     },
   };
   return { api, clock, control, config, writes, reads, fixtureErrors,
+    // The Docker daemon's push of the pinned local image: the immutable tag lands on the manifest digest the fixture
+    // computes for it, as ECR would store it; a configured failure means the daemon reported failure before landing it.
+    pushImage(tag: string, configDigest: string) {
+      if (control.failPush) throw new Error("The fixture Docker daemon could not complete the push.");
+      if (images.has(tag)) throw new Error(`The fixture cannot overwrite the immutable image tag ${tag}.`);
+      // What the daemon's push stores: a schema-2 manifest whose config descriptor is the pinned local image's digest;
+      // the sha256 of its bytes is the manifest digest ECR pins for the tag.
+      const imageManifest = JSON.stringify({
+        schemaVersion: 2, mediaType,
+        config: { mediaType: "application/vnd.docker.container.image.v1+json", digest: configDigest, size: 2 },
+        layers: [{ mediaType: "application/vnd.docker.image.rootfs.diff.tar.gzip", digest: digest(`${repositoryUri}:${tag}:layer`), size: 3 }],
+      });
+      images.set(tag, { imageDigest: digest(imageManifest), imageManifest });
+      control.afterPush?.();
+    },
     replaceServingTask() {
       if (currentServiceTask === undefined || desired !== 1) throw new Error("The fixture has no active service task to replace.");
       currentServiceTask.desiredStatus = "STOPPED";

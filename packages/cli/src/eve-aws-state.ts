@@ -65,7 +65,7 @@ export const AWS_MAX_MUTATIONS = 9999;
 const MUTATIONS = {
   foundation: ["CreateStack"],
   quiesce: ["UpdateStack"],
-  image: ["InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload", "PutImage"],
+  image: ["PutImage"],
   secret: ["PutSecretValue"],
   candidate: ["UpdateStack"],
   migration: ["RunTask"],
@@ -81,11 +81,6 @@ export type AwsReceiptFields = {
   readonly imageTag?: string;
   readonly imageDigest?: string;
   readonly imageConfigDigest?: string;
-  readonly layerDigest?: string;
-  readonly layerSize?: number;
-  readonly uploadId?: string;
-  readonly firstByte?: number;
-  readonly lastByte?: number;
   readonly secretArn?: string;
   readonly secretVersion?: string;
   readonly taskDefinitionArn?: string;
@@ -362,7 +357,7 @@ function receiptFields(intent: AwsIntent, fields: AwsReceiptFields): Record<stri
   const scoped = (service: string, path: string) => `arn:${partition}:${service}:${region}:${account}:${path}`;
   const patterns = {
     templateDigest: AWS_PROJECT_ID, repositoryArn: REPO, imageTag: AWS_GENERATION_ID, imageDigest: AWS_DIGEST,
-    imageConfigDigest: AWS_DIGEST, layerDigest: AWS_DIGEST, uploadId: /^[a-zA-Z0-9_-]{16,128}$/u,
+    imageConfigDigest: AWS_DIGEST,
     secretArn: SECRET, secretVersion: AWS_UUID, taskDefinitionArn: DEFINITION, taskArn: SERVICE_TASK, startedBy: AWS_UUID, eniId: ENI,
   } as const;
   const exact: Record<string, unknown> = {};
@@ -381,12 +376,11 @@ function receiptFields(intent: AwsIntent, fields: AwsReceiptFields): Record<stri
         .some((name) => fields.taskDefinitionArn!.startsWith(scoped("ecs", `task-definition/${name}:`))))) {
     unproven("An AWS phase receipt names a resource outside this target.");
   }
-  for (const key of ["firstByte", "lastByte", "exitCode", "desiredCount", "layerSize"] as const) {
+  for (const key of ["exitCode", "desiredCount"] as const) {
     const value = fields[key];
     if (value === undefined) continue;
-    if (!Number.isSafeInteger(value) || value < 0 || (key === "desiredCount" && value !== 0 && value !== 1) ||
-        (key === "layerSize" && value === 0)) {
-      unproven("An AWS phase receipt has an invalid count, offset or exit code.");
+    if (!Number.isSafeInteger(value) || value < 0 || (key === "desiredCount" && value !== 0 && value !== 1)) {
+      unproven("An AWS phase receipt has an invalid count or exit code.");
     }
     exact[key] = value;
   }
@@ -500,7 +494,7 @@ function followsAwsReceipt(intent: AwsIntent, previous: AwsPhaseReceipt | undefi
     case "quiesce": return next.phase === "image" ||
       (previous.phase === "foundation" && previous.fields.rolledBackCreate === true &&
         next.phase === "delete" && next.fields.rolledBackCreate === true);
-    case "image": return next.phase === (previous.action === "PutImage" ? "secret" : "image");
+    case "image": return next.phase === "secret";
     case "secret": return next.phase === "candidate";
     case "candidate": return next.phase === "migration";
     case "migration": return previous.fields.exitCode === 0 && next.phase === "activate";

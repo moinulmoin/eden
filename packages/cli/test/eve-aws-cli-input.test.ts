@@ -553,7 +553,7 @@ test.each([
   }
 });
 
-test("preflight proves a candidate without preparing an archive or applying it", async () => {
+test("preflight proves a candidate without preparing the runtime or applying it", async () => {
   const { settings } = await fixture();
   const provider = fakeProvider();
   const argv = ["preflight", ...Object.values(settings)];
@@ -591,9 +591,8 @@ test.each(["success", "cleanup-failed", "apply-failed"] as const)("deploy preser
   const { settings } = await fixture();
   const dispose = vi.fn(async () => { if (behavior === "cleanup-failed") throw new Error(canary); });
   vi.mocked(prepareAwsRuntime).mockResolvedValue({
-    ...evidence, imageId, cleanup: { ...evidence.cleanup, imageRetained: true },
-    archive: { configDigest: imageId, digest: deployment.imageDigest, manifest: "{}", blobs: [], dispose: async () => {} },
-    revalidate: async () => {}, dispose,
+    ...evidence, imageId, imageDigest: imageId, imageReference: imageId, cleanup: { ...evidence.cleanup, imageRetained: true },
+    pushImage: async () => {}, revalidate: async () => {}, dispose,
   });
   const provider = fakeProvider({
     async apply(_request, _options, { result, verified, onPromotion }) {
@@ -703,31 +702,4 @@ test.each([
   txn.aws.control.readback = (action, _request, original) => small(action, original)();
   expect((await txn.invoke("preflight")).result).toMatchObject({ ok: true });
   expect((await txn.invoke("deploy")).result).toMatchObject({ ok: true });
-});
-
-const MIB = 1024 * 1024;
-test.each([
-  ["an image whose uncached parts exceed the journal", [1, 20_000, 20_000, 20_000, 1], /60002 MiB of layer data can need 12018 journaled AWS mutations.*at most 9999/u],
-  ["a layer that needs more than 4,200 parts of 5 MiB", [1, 21_001, 1], /21001 MiB can need more than 4200 ECR upload parts/u],
-])("deploy refuses %s before it drains the serving release", async (_case, sizes, message) => {
-  const txn = await transaction();
-  expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  const serving = await readlink(txn.current);
-  const writes = txn.aws.writes.length;
-  const prepared = vi.mocked(prepareAwsRuntime).getMockImplementation()!;
-  vi.mocked(prepareAwsRuntime).mockImplementation(async (...args) => {
-    const runtime = await prepared(...args);
-    const blobs = sizes.map((mib, index) => ({ digest: `sha256:${String(index).repeat(64)}`, size: mib * MIB, read: unexpected }));
-    return { ...runtime, archive: { ...runtime.archive, blobs } };
-  });
-  const outcome = await txn.invoke("deploy");
-  expect(outcome.code).toBe(1);
-  expect(outcome.result).toMatchObject({ ok: false, error: {
-    code: "EVE_AWS_IMAGE_TOO_LARGE", source: "aws", message: expect.stringMatching(message),
-    remediation: expect.stringContaining("Reduce the image's uncached layer data"),
-  } });
-  expect(outcome.result.checks).toContainEqual(expect.objectContaining({ id: "AWS-IMAGE", status: "failed" }));
-  expect(txn.aws.writes).toHaveLength(writes);
-  expect(txn.aws.desired).toBe(1);
-  expect(await readlink(txn.current)).toBe(serving);
 });

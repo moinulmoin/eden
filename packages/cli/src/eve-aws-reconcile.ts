@@ -360,11 +360,6 @@ async function proveAwsLiveRecovery(
   const settled = tip.promotion !== undefined && target.history.current?.generationId === intent.generationId;
   if (tip.promotion !== undefined && !settled) inspectTasks.add(tip.promotion.deployment.taskArn);
   let result = pending;
-  if (pending?.action === "InitiateLayerUpload" || pending?.action === "UploadLayerPart") {
-    checking(`${pending.action} (ECR has no read for an in-progress upload or part)`,
-      pending.fields.repositoryArn, pending.fields.uploadId, pending.fields.layerDigest, pending.requestToken);
-    ownership("An interrupted ECR upload cannot be observed by a read.");
-  }
   if (pending?.phase === "migration") {
     const { fields, phase, requestToken } = pending;
     const cluster = awsArn(config, "ecs", `cluster/${awsResourceNames(identity).cluster}`);
@@ -381,6 +376,17 @@ async function proveAwsLiveRecovery(
     if (job === undefined) ownership("ECS did not prove one stopped task and its exit code.");
     result = { ...pending, fields: { ...fields, taskArn: job.arn, exitCode: job.exitCode, startedBy: requestToken,
       ...(job.interfaceId === undefined ? {} : { eniId: job.interfaceId }) } };
+  }
+  // A publication the push interrupted: fresh reads decide it before the inventory is checked against receipts,
+  // because a publication's digest is only known once the landed tag is read back.
+  if (pending?.action === "PutImage") {
+    const repository = awsResourceNames(identity).repository;
+    checking("DescribeImages", awsArn(config, "ecr", `repository/${repository}`), pending.fields.imageTag,
+      pending.fields.imageDigest, pending.requestToken);
+    const proved = await proveAwsRegistryWrite(read, { name: repository, arn: awsArn(config, "ecr", `repository/${repository}`) },
+      pending.fields);
+    if (proved === false) ownership("ECR did not prove the exact recorded publication.");
+    result = { ...pending, fields: { ...pending.fields, ...proved } };
   }
   const observed = result === undefined ? receipts : [...receipts, result];
   const jobs = settled ? [] : observed.filter(({ action }) => action === "RunTask");
@@ -421,14 +427,7 @@ async function proveAwsLiveRecovery(
   }
   checking("DescribeSecret/ListSecretVersionIds (exact ARN and current version)", native.secret.resource.id, awsLatestVersion(observedChain));
   requireAwsVersions(native, observedChain, awsLatestVersion(observedChain));
-  if (pending?.action === "CompleteLayerUpload" || pending?.action === "PutImage") {
-    checking(pending.action === "CompleteLayerUpload" ? "BatchCheckLayerAvailability" : "BatchGetImage",
-      native.repository.arn, pending.fields.imageTag, pending.fields.layerDigest ?? pending.fields.imageDigest, pending.requestToken);
-    if (!await proveAwsRegistryWrite(read, native.repository, pending.action, pending.fields)) {
-      ownership("ECR did not prove the exact recorded publication, layer or removal.");
-    }
-  }
-  checking("ListImages/BatchGetImage (exact immutable image inventory)", native.repository.arn);
+  checking("ListImages/DescribeImages (exact immutable image inventory)", native.repository.arn);
   const known = awsKnownImages(observedChain);
   await readAwsImages(read, native.repository, known);
   return { active, ...(result === undefined ? {} : { result }) };

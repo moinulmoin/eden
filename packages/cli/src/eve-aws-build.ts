@@ -1,13 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, mkdtemp, realpath, rm, rmdir } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { isIP } from "node:net";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { AWS_DIGEST, AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure, awsWithCleanupFailure } from "./eve-aws-contract.js";
-import { prepareAwsImageArchive } from "./eve-aws-image.js";
 import { awsLayout, verifyAwsLayout } from "./eve-aws-state.js";
 import { validateAwsSecretKeys } from "./eve-aws-template.js";
 import {
@@ -113,7 +111,8 @@ interface VerifiedAwsRuntime extends EvePreflightRuntimeEvidence {
 
 export interface AwsPreparedRuntime extends VerifiedAwsRuntime {
   readonly imageId: string;
-  readonly archive: Awaited<ReturnType<typeof prepareAwsImageArchive>>;
+  /** Tags the pinned local image onto the exact reference and pushes it, with only the given environment overrides. */
+  pushImage(reference: string, environment: Readonly<Record<string, string>>): Promise<void>;
   revalidate(): Promise<void>;
   dispose(): Promise<void>;
 }
@@ -122,24 +121,23 @@ export function requireAwsPreparedRuntime(value: EvePreflightRuntimeEvidence): A
   const runtime = value as Partial<AwsPreparedRuntime>;
   if (runtime.ok !== true || typeof runtime.imageId !== "string" || !AWS_DIGEST.test(runtime.imageId) ||
       runtime.imageDigest !== runtime.imageId || runtime.imageReference !== runtime.imageId ||
-      runtime.archive === undefined || !AWS_DIGEST.test(runtime.archive.configDigest) || !AWS_DIGEST.test(runtime.archive.digest) ||
       value.cleanup.imageIdentity !== "exact" || !value.cleanup.imageRetained || !value.cleanup.verified ||
-      !value.cleanup.bootContainerRemoved || typeof runtime.revalidate !== "function" || typeof runtime.dispose !== "function") {
+      !value.cleanup.bootContainerRemoved || typeof runtime.pushImage !== "function" ||
+      typeof runtime.revalidate !== "function" || typeof runtime.dispose !== "function") {
     throw new EveCliError({
       code: "EVE_IMAGE_IDENTITY_UNAVAILABLE", source: "aws",
-      message: "AWS apply requires a verified local image and matching publication archive.",
+      message: "AWS apply requires a verified and retained local image.",
       remediation: "Rebuild the candidate with eden deploy --target aws using the same selectors.",
     });
   }
   return runtime as AwsPreparedRuntime;
 }
 
-function cleanupFailure(imageId: string | undefined, stagingPath?: string): EveCliError {
+function cleanupFailure(imageId: string | undefined): EveCliError {
   return new EveCliError({
     code: "CLEANUP_UNVERIFIED", source: "aws",
-    message: "Cleanup of the disposable AWS candidate image, probe or local archive could not be proved.",
+    message: "Cleanup of the disposable AWS candidate image or probe could not be proved.",
     remediation: `Keep the AWS generation evidence and inspect only its recorded local artifacts${imageId === undefined ? "" : ` and image ${imageId}`}. ` +
-      (stagingPath === undefined ? "" : `Inspect the staging directory ${JSON.stringify(stagingPath)}. Leave it in place unless ownership is proved. `) +
       "Do not prune Docker or redeploy a promoted target to clean up local files.",
   });
 }
@@ -301,33 +299,10 @@ export async function prepareAwsRuntime(
 ): Promise<AwsPreparedRuntime> {
   const runtime = await bootAwsRuntime(request, candidate, engine, runtimeConfig, generationId, true);
   const { imageId } = runtime;
-  let tempPath: string | undefined;
-  let tempIdentity: { readonly dev: number; readonly ino: number } | undefined;
-  let archive: AwsPreparedRuntime["archive"] | undefined;
   let disposal: Promise<void> | undefined;
-  const verifyTemp = async (path: string) => {
-    const details = await lstat(path).catch(() => undefined);
-    if (tempIdentity === undefined || details?.isDirectory() !== true || (details.mode & 0o077) !== 0 ||
-        details.dev !== tempIdentity.dev || details.ino !== tempIdentity.ino || await realpath(path).catch(() => undefined) !== path) {
-      throw cleanupFailure(imageId, path);
-    }
-  };
-  const dispose = () => disposal ??= (async () => {
-    const [image, staging] = await Promise.allSettled([runtime.discard(), (async () => {
-      const path = tempPath;
-      if (path === undefined) return;
-      await verifyTemp(path);
-      const removed = await Promise.allSettled([archive?.dispose(), rm(join(path, "image.tar"), { force: true })]);
-      await verifyTemp(path);
-      await rmdir(path);
-      if (removed.some((result) => result.status === "rejected")) throw cleanupFailure(imageId, path);
-    })()]);
-    if (staging.status === "rejected") throw cleanupFailure(imageId, tempPath);
-    if (image.status === "rejected") throw cleanupFailure(imageId);
-  })();
+  const dispose = () => disposal ??= runtime.discard();
   const revalidate = async () => {
-    if (disposal !== undefined || tempPath === undefined) throw cleanupFailure(imageId);
-    await verifyTemp(tempPath);
+    if (disposal !== undefined) throw cleanupFailure(imageId);
     await runtime.revalidate();
     const exact = await engine.inspect<readonly [unknown, unknown, unknown, Record<string, unknown> | null]>(
       "image", imageId, ["Id", "Os", "Architecture", "Config.Labels"],
@@ -344,34 +319,17 @@ export async function prepareAwsRuntime(
       throw awsFailure("EVE_AWS_ACCESS_FAILED", "The selected local Docker engine could not be revalidated.");
     });
   };
-  try {
-    const path = tempPath = await mkdtemp(join(await realpath(tmpdir()), "eden-aws-image-"));
-    tempIdentity = await lstat(path).catch(() => undefined);
-    await verifyTemp(path);
-    const savedImage = join(path, "image.tar");
-    await engine.assertPinned();
-    await exec("docker", [
-      ...eveDockerHostArgs(engine.socket), "image", "save", "--output", savedImage, imageId,
-    ], { cwd: request.projectRoot, env: pinnedEveDockerEnvironment(), timeout: 900_000, maxBuffer: 64 * 1024 });
-    await engine.assertPinned();
-    await verifyTemp(path);
-    const saved = await lstat(savedImage);
-    if (!saved.isFile() || saved.nlink !== 1 || await realpath(savedImage) !== savedImage) {
-      throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", "Docker did not save a regular image archive in the owned staging directory.");
-    }
-    archive = await prepareAwsImageArchive(savedImage, imageId);
-    await verifyTemp(path);
-    await rm(savedImage);
-    return { ...runtime.evidence, imageId, archive, revalidate, dispose };
-  } catch (error: unknown) {
-    const primary = error instanceof EveCliError ? error : error instanceof EveRuntimeConfigError
-      ? new EveCliError({ code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws" })
-      : awsFailure("EVE_AWS_ACCESS_FAILED", "The exact Linux/amd64 image could not be saved or staged for AWS publication.");
-    try {
-      await dispose();
-    } catch (cleanup: unknown) {
-      throw awsWithCleanupFailure(primary, cleanup instanceof EveCliError ? cleanup : cleanupFailure(imageId, tempPath));
-    }
-    throw primary;
-  }
+  const pushImage = async (reference: string, environment: Readonly<Record<string, string>>): Promise<void> => {
+    const run = async (args: readonly string[]) => {
+      await engine.assertPinned();
+      await exec("docker", [...eveDockerHostArgs(engine.socket), ...args], {
+        cwd: request.projectRoot, env: { ...pinnedEveDockerEnvironment(), ...environment },
+        timeout: 3_600_000, maxBuffer: 4 * 1024 * 1024,
+      });
+      await engine.assertPinned();
+    };
+    await run(["image", "tag", imageId, reference]);
+    await run(["push", reference]);
+  };
+  return { ...runtime.evidence, imageId, pushImage, revalidate, dispose };
 }

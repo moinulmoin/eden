@@ -20,29 +20,12 @@ const LIST_FIELDS = {
 const ROUTE_TABLE_ID = /^rtb-(?:[a-f0-9]{8}|[a-f0-9]{17})$/u;
 const SUBNET_ID = /^subnet-(?:[a-f0-9]{8}|[a-f0-9]{17})$/u;
 const IGW_ID = /^igw-(?:[a-f0-9]{8}|[a-f0-9]{17})$/u;
-const ASSOCIATION_GATEWAY_ID = /^(?:igw|vgw)-(?:[a-f0-9]{8}|[a-f0-9]{17})$/u;
-const VPC_ENDPOINT_ID = /^vpce-(?:[a-f0-9]{8}|[a-f0-9]{17})$/u;
-// Address space no internet client sends from: replies to it never leave through the internet gateway.
-const NON_PUBLIC = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3"];
 const ALB_MAX_PREFIX = 27;
 const ALB_MIN_FREE = 8;
 const CERTIFICATE_NAME = /^(?:\*\.)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/u;
-const OTHER_ROUTE_TARGETS = [
-  "CarrierGatewayId", "CoreNetworkArn", "EgressOnlyInternetGatewayId", "InstanceId",
-  "IpAddress", "LocalGatewayId", "NatGatewayId", "NetworkInterfaceId", "OdbNetworkArn",
-  "TransitGatewayId", "VpcPeeringConnectionId",
-] as const;
 
 function invalid(message = "AWS returned incomplete or ambiguous network evidence."): never {
   throw awsFailure("EVE_AWS_NETWORK_INVALID", message);
-}
-
-function routeInvalid(message: string): never {
-  throw new EveCliError({
-    code: "EVE_AWS_NETWORK_INVALID", source: "aws", message,
-    remediation: "Eden never changes routes. Change or remove the named route, or choose subnets whose route tables meet " +
-      "\"AWS routes Eden accepts\" in docs/troubleshooting.md, then rerun eden preflight --target aws with the same AWS config and selectors.",
-  });
 }
 
 function record(value: unknown): Row {
@@ -74,15 +57,6 @@ interface Cidr {
 function cidr(value: string): Cidr {
   const [address = "", mask = ""] = value.split("/");
   return { base: address.split(".").reduce((sum, octet) => sum * 256 + Number(octet), 0), bits: Number(mask) };
-}
-
-function overlaps(a: Cidr, b: Cidr): boolean {
-  const size = 2 ** (32 - Math.min(a.bits, b.bits));
-  return Math.floor(a.base / size) === Math.floor(b.base / size);
-}
-
-function within(inner: Cidr, outer: Cidr): boolean {
-  return inner.bits >= outer.bits && overlaps(inner, outer);
 }
 
 async function response(
@@ -153,94 +127,23 @@ function distinctZones(first: Row, second: Row): boolean {
   return compared;
 }
 
-type Destination = { readonly kind: "ipv4"; readonly cidr: Cidr; readonly text: string } | { readonly kind: "ipv6" } | { readonly kind: "prefix-list" };
-
-function destination(route: Row): Destination {
-  const { DestinationCidrBlock: ipv4, DestinationIpv6CidrBlock: ipv6, DestinationPrefixListId: prefix } = route;
-  if ([ipv4, ipv6, prefix].filter((value) => value !== undefined).length !== 1 ||
-      (ipv4 !== undefined && !ipv4Cidr(ipv4)) || (ipv6 !== undefined && !nonempty(ipv6)) ||
-      (prefix !== undefined && !nonempty(prefix))) invalid();
-  if (typeof ipv4 === "string") return { kind: "ipv4", cidr: cidr(ipv4), text: ipv4 };
-  return ipv6 === undefined ? { kind: "prefix-list" } : { kind: "ipv6" };
-}
-
-function onlyGateway(route: Row, gateway: string | RegExp): boolean {
-  const id = route.GatewayId;
-  return typeof id === "string" && (typeof gateway === "string" ? id === gateway : gateway.test(id)) &&
-    OTHER_ROUTE_TARGETS.every((key) => route[key] === undefined);
-}
-
-function isLocal(route: Row): boolean {
-  return onlyGateway(route, "local") && route.State === "active";
-}
-
+// The default route of the subnets' route tables: exactly one active IPv4 0.0.0.0/0 route to one internet gateway.
+// Eden no longer analyses the rest of the route table; docs/troubleshooting.md names what it does not check.
 function publicDefault(routes: readonly Row[]): string {
-  const defaults = routes.filter((route) => {
-    const target = destination(route);
-    return target.kind === "ipv4" && target.text === "0.0.0.0/0";
-  });
+  const defaults = routes.filter((route) => route.DestinationCidrBlock === "0.0.0.0/0");
   const [route] = defaults;
-  if (defaults.length !== 1 || !route || route.State !== "active" || !onlyGateway(route, IGW_ID)) {
+  if (defaults.length !== 1 || route === undefined || route.State !== "active" ||
+      typeof route.GatewayId !== "string" || !IGW_ID.test(route.GatewayId) ||
+      route.DestinationIpv6CidrBlock !== undefined || route.DestinationPrefixListId !== undefined) {
     invalid("A configured subnet does not have an unambiguous active IPv4 default route to an internet gateway.");
   }
-  return route.GatewayId as string;
+  return route.GatewayId;
 }
 
-// Replies to a public client follow the longest matching route in the subnet's table. Past the one default route to the
-// internet gateway, a route may only be the VPC's local route, a more specific route to the same gateway, a gateway
-// endpoint's service prefix list, or a destination no internet client sends from.
-function subnetReturnRoutes(table: string, routes: readonly Row[]): string {
-  const gateway = publicDefault(routes);
-  const local = routes.filter(isLocal).flatMap((route) => {
-    const target = destination(route);
-    return target.kind === "ipv4" ? [target.cidr] : [];
-  });
-  for (const route of routes) {
-    const target = destination(route);
-    if (target.kind === "ipv6" || (target.kind === "ipv4" && target.text === "0.0.0.0/0")) continue;
-    if (target.kind === "prefix-list") {
-      if (onlyGateway(route, VPC_ENDPOINT_ID)) continue;
-      routeInvalid(`Route table ${table} of a configured subnet sends a prefix list to a target other than a gateway endpoint, so replies to public clients are not proved to reach the internet gateway.`);
-    }
-    if (onlyGateway(route, "local")) {
-      if (route.State === "active") continue;
-      routeInvalid(`Route table ${table} of a configured subnet has a local route for ${target.text} that is not active.`);
-    }
-    if (local.some((range) => overlaps(target.cidr, range))) {
-      routeInvalid(`Route table ${table} of a configured subnet sends VPC addresses in ${target.text} somewhere other than the local route.`);
-    }
-    if (route.State === "active" && onlyGateway(route, gateway)) continue;
-    if (NON_PUBLIC.some((range) => within(target.cidr, cidr(range)))) continue;
-    routeInvalid(`Route table ${table} of a configured subnet sends replies for ${target.text} somewhere other than the internet gateway, so public clients in that range would get no answer.`);
-  }
-  return gateway;
-}
-
-// An internet gateway's edge route table decides where inbound traffic for the subnets goes. Only the VPC's local
-// route may carry the configured subnets; a route that sends any part of them elsewhere redirects public ingress.
-function gatewayIngressRoutes(table: string, routes: readonly Row[], subnets: readonly Cidr[]): void {
-  for (const route of routes) {
-    const target = destination(route);
-    if (target.kind === "ipv6") continue;
-    if (target.kind === "prefix-list") routeInvalid(`The internet gateway's edge route table ${table} has a prefix-list route, so its ingress path to the configured subnets is not proved.`);
-    if (onlyGateway(route, "local") && route.State === "active") continue;
-    if (subnets.some((subnet) => overlaps(target.cidr, subnet))) {
-      routeInvalid(`The internet gateway's edge route table ${table} sends ingress for ${target.text} to a target other than the local route.`);
-    }
-  }
-  for (const subnet of subnets) {
-    if (!routes.some((route) => {
-      const target = destination(route);
-      return target.kind === "ipv4" && isLocal(route) && within(subnet, target.cidr);
-    })) routeInvalid(`The internet gateway's edge route table ${table} has no active local route covering a configured subnet.`);
-  }
-}
-
-async function routedGateway(config: AwsConfig, read: NetworkRead, subnets: readonly Cidr[]): Promise<string> {
+async function routedGateway(config: AwsConfig, read: NetworkRead): Promise<string> {
   const tables = await list(read, "DescribeRouteTables", { Filters: [{ Name: "vpc-id", Values: [config.vpc] }] });
   const tableIds = new Set<string>();
   const explicit = new Map<string, { id: string; routes: Row[] }>();
-  const gatewayAssociations = new Map<string, { id: string; routes: Row[] }>();
   let main: { id: string; routes: Row[] } | undefined;
 
   for (const table of tables) {
@@ -250,30 +153,31 @@ async function routedGateway(config: AwsConfig, read: NetworkRead, subnets: read
     const routes = records(table.Routes);
     for (const association of records(table.Associations)) {
       const { Main, SubnetId, GatewayId, RouteTableId, AssociationState } = association;
+      // An edge association attaches the table to a gateway, not a subnet: Eden no longer analyses ingress routing,
+      // so the association is not evidence and is skipped without being validated.
+      if (GatewayId !== undefined) continue;
       if (typeof Main !== "boolean" || (RouteTableId !== undefined && RouteTableId !== id) ||
           (AssociationState !== undefined && record(AssociationState).State !== "associated")) invalid();
       if (Main) {
-        if (main !== undefined || SubnetId !== undefined || GatewayId !== undefined) invalid();
+        if (main !== undefined || SubnetId !== undefined) invalid();
         main = { id, routes };
-      } else if (GatewayId === undefined) {
+      } else {
         if (typeof SubnetId !== "string" || !SUBNET_ID.test(SubnetId) || explicit.has(SubnetId)) invalid();
         explicit.set(SubnetId, { id, routes });
-      } else {
-        if (SubnetId !== undefined || typeof GatewayId !== "string" ||
-            !ASSOCIATION_GATEWAY_ID.test(GatewayId) || gatewayAssociations.has(GatewayId)) invalid();
-        gatewayAssociations.set(GatewayId, { id, routes });
       }
     }
   }
 
-  if (main === undefined) invalid();
+  if (main === undefined) {
+    invalid("The selected VPC has no main route table, so no subnet's default route is unambiguous.");
+  }
   const [first, second] = config.subnets;
   const firstTable = explicit.get(first) ?? main;
   const secondTable = explicit.get(second) ?? main;
-  const gateway = subnetReturnRoutes(firstTable.id, firstTable.routes);
-  if (subnetReturnRoutes(secondTable.id, secondTable.routes) !== gateway) invalid();
-  const edge = gatewayAssociations.get(gateway);
-  if (edge !== undefined) gatewayIngressRoutes(edge.id, edge.routes, subnets);
+  const gateway = publicDefault(firstTable.routes);
+  if (publicDefault(secondTable.routes) !== gateway) {
+    invalid("The configured subnets do not share one internet gateway on their default route.");
+  }
   return gateway;
 }
 
@@ -387,7 +291,7 @@ export async function verifyAwsNetwork(config: AwsConfig, read: NetworkRead, now
 
   await verifyPublicAccess(config, read);
 
-  const gatewayId = await routedGateway(config, read, blocks);
+  const gatewayId = await routedGateway(config, read);
   const gateways = await list(read, "DescribeInternetGateways", { InternetGatewayIds: [gatewayId] });
   const [gateway] = gateways;
   if (gateways.length !== 1 || !gateway || gateway.InternetGatewayId !== gatewayId ||

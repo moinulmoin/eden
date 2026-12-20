@@ -6,8 +6,8 @@
 // Every request the provider sends goes through `call` below, so each one is logged with the SDK's
 // answer. The run fails when the emulator refuses a request for a reason other than an expected
 // absence, when a request tries to leave loopback, or when a harness step does not reach its state.
-import { createHash, randomUUID } from "node:crypto";
-import { realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -37,7 +37,7 @@ const endpoint = process.env.EDEN_AWS_EMULATOR_ENDPOINT;
 const credentials = { accessKeyId: process.env.AWS_ACCESS_KEY_ID, secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY };
 const settings = {
   EDEN_AWS_EMULATOR_ENDPOINT: endpoint, EDEN_AWS_EMULATOR_WORK: process.env.EDEN_AWS_EMULATOR_WORK,
-  EDEN_AWS_EMULATOR_IMAGE: process.env.EDEN_AWS_EMULATOR_IMAGE, EDEN_AWS_EMULATOR_ARCHIVE: process.env.EDEN_AWS_EMULATOR_ARCHIVE,
+  EDEN_AWS_EMULATOR_IMAGE: process.env.EDEN_AWS_EMULATOR_IMAGE,
   EDEN_AWS_EMULATOR_VERSION: process.env.EDEN_AWS_EMULATOR_VERSION, EDEN_AWS_EMULATOR_ENGINE: process.env.EDEN_AWS_EMULATOR_ENGINE,
 };
 const missing = Object.entries(settings).filter(([, value]) => value === undefined).map(([key]) => key);
@@ -95,7 +95,9 @@ const describe = (error) => {
 // Eden pins the AWS forms. The remaining explicit fidelity adaptations live in call below.
 function translate(value, path = "") {
   if (typeof value === "string") {
-    let next = value.replace(/(\d{12}\.dkr\.ecr\.[a-z0-9-]+)\.localhost\//gu, "$1.amazonaws.com/");
+    let next = value
+      .replace(/(\d{12}\.dkr\.ecr\.[a-z0-9-]+)\.localhost\//gu, "$1.amazonaws.com/")
+      .replace(/(https:\/\/\d{12}\.dkr\.ecr\.[a-z0-9-]+)\.localhost\/?$/u, "$1.amazonaws.com");
     if ((/^LoadBalancers\.\d+\.DNSName$/u.test(path) || /\.Outputs\.\d+\.OutputValue$/u.test(path)) && /^127\.0\.0\.1:\d+$/u.test(value)) {
       next = `${names.stack}-${value.split(":")[1]}.${region}.elb.amazonaws.com`;
     }
@@ -275,14 +277,43 @@ async function deploy(config, selector, entrySource) {
   const runtimeConfig = await readEveRuntimeConfig(envFile, { cwd: work });
   const { validateAwsRuntimeConfig } = await dist("eve-aws-build.js");
   const configuration = await validateAwsRuntimeConfig(runtimeConfig);
-  const { prepareAwsImageArchive } = await dist("eve-aws-image.js");
-  const archive = await prepareAwsImageArchive(process.env.EDEN_AWS_EMULATOR_ARCHIVE, process.env.EDEN_AWS_EMULATOR_IMAGE);
-  summary.imageId = archive.configDigest === process.env.EDEN_AWS_EMULATOR_IMAGE ? "config digest" : "image index or manifest digest";
+  // The daemon cannot authenticate against the emulator's loopback endpoint, so the harness performs the exact
+  // data-plane steps a Docker push performs — initiate, two upload parts, complete, put — through raw SDK calls.
+  // Eden's publication reads the landed tag back through DescribeImages exactly as it does after a real push.
+  const pushImage = async (reference, environment) => {
+    if (typeof environment?.DOCKER_CONFIG !== "string" || !environment.DOCKER_CONFIG.includes("eden-aws-ecr-")) {
+      throw new Error("The publication did not hand the push an ephemeral Docker configuration");
+    }
+    const match = /^(\d{12})\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com\/(.+):([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})$/u.exec(reference);
+    if (!match) throw new Error(`Unexpected push reference ${reference}`);
+    const [, registryId, repositoryName, imageTag] = match;
+    const layer = randomBytes(6 * 1024 * 1024 + 1);
+    const layerDigest = `sha256:${createHash("sha256").update(layer).digest("hex")}`;
+    const scope = { registryId, repositoryName };
+    const { uploadId } = await raw("client-ecr", "InitiateLayerUpload", scope);
+    const parts = [];
+    for (let start = 0; start < layer.length; start += 5 * 1024 * 1024) {
+      const part = layer.subarray(start, Math.min(start + 5 * 1024 * 1024, layer.length));
+      await raw("client-ecr", "UploadLayerPart", {
+        ...scope, uploadId, partNumber: parts.length + 1, partFirstByte: start, partLastByte: start + part.length - 1,
+        layerPartBlob: part,
+      });
+      parts.push({ partFirstByte: start, partLastByte: start + part.length - 1, partDigest: layerDigest });
+    }
+    await raw("client-ecr", "CompleteLayerUpload", { ...scope, uploadId, layerDigests: [layerDigest] });
+    const configBytes = Buffer.from("{}");
+    const manifest = JSON.stringify({
+      schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json",
+      config: { mediaType: "application/vnd.oci.image.config.v1+json", digest: process.env.EDEN_AWS_EMULATOR_IMAGE, size: configBytes.length },
+      layers: [{ mediaType: "application/vnd.oci.image.layer.v1.tar", digest: layerDigest, size: layer.length }],
+    });
+    await raw("client-ecr", "PutImage", { ...scope, imageTag, imageManifest: manifest, imageManifestMediaType: "application/vnd.oci.image.manifest.v1+json" });
+  };
   const ready = {
     ok: true, imageDigest: process.env.EDEN_AWS_EMULATOR_IMAGE, imageReference: process.env.EDEN_AWS_EMULATOR_IMAGE,
-    imageId: process.env.EDEN_AWS_EMULATOR_IMAGE, archive, checks: [],
+    imageId: process.env.EDEN_AWS_EMULATOR_IMAGE, pushImage, checks: [],
     cleanup: { imageIdentity: "exact", imageRetained: true, verified: true, bootContainerRemoved: true },
-    revalidate: async () => {}, dispose: () => archive.dispose(),
+    revalidate: async () => {}, dispose: async () => {},
   };
   const candidate = {
     generationId: `aws-${randomUUID()}`, sourceDigest: createHash("sha256").update("source").digest("hex"),
@@ -322,7 +353,7 @@ async function destroy(config, selector) {
 const selectorFor = (name) => ({ projectRoot: work, environment: "preview", name });
 const outcome = (result) => result.outcome === "stopped" ? `${result.error.code}: ${result.error.message}` : JSON.stringify(result.proof ?? "promoted");
 const between = (from, action) => log.slice(from).filter((entry) => entry.kind === action).map((entry) => entry.action.replace(/^client-[^/]+\//u, ""));
-const summary = { emulator: settings.EDEN_AWS_EMULATOR_VERSION, engine: settings.EDEN_AWS_EMULATOR_ENGINE, imageId: "not read", region, egressViolations: violations.length };
+const summary = { emulator: settings.EDEN_AWS_EMULATOR_VERSION, engine: settings.EDEN_AWS_EMULATOR_ENGINE, imageId: settings.EDEN_AWS_EMULATOR_IMAGE, region, egressViolations: violations.length };
 
 process.stdout.write("| Step | Verdict | Detail |\n| --- | --- | --- |\n");
 try {
@@ -375,6 +406,5 @@ try {
       : entry;
   });
   writeFileSync(join(work, "calls.json"), `${JSON.stringify(printable, null, 1)}\n`);
-  rmSync(process.env.EDEN_AWS_EMULATOR_ARCHIVE, { force: true });
   if (violations.length > 0) process.exitCode = 70;
 }

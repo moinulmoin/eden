@@ -12,6 +12,25 @@
   service-role renderers are deleted with it; the documented operator policy
   in `docs/aws-policy/` is unchanged. An exact stack that carries a service
   role answers `EVE_AWS_SCOPE_MISMATCH`, since Eden never sets one.
+- The internal AWS target publishes the image with `docker push` through
+  the daemon it already builds with, instead of saving the image and
+  uploading the archive in journaled 5 MiB parts. The registry credential
+  is ECR's authorization token in a temporary `DOCKER_CONFIG` directory the
+  publication removes however it ends; the user's Docker configuration is
+  never read or written and no `docker login` runs. The documented deploy
+  policy gains `ecr:GetAuthorizationToken` on `*` in the selected region and
+  `ecr:DescribeImages` on the repositories; the push itself uses the upload
+  actions the policy already granted, and the provider reads the pushed
+  manifest back through `ecr:BatchGetImage` to prove its config is the
+  verified local image before it pins the digest. `EVE_AWS_IMAGE_TOO_LARGE` and the
+  `AWS-IMAGE` check are gone: the journal no longer records one mutation
+  per upload part, so no image-size count is needed. An interrupted
+  publication is completed from the read-back manifest digest when the
+  immutable tag landed and otherwise stays `DEPLOY_INDETERMINATE`. Network
+  preflight now checks only that each subnet's table has exactly one active
+  IPv4 `0.0.0.0/0` route to one shared internet gateway; other routes and
+  edge route tables are no longer analyzed, and the troubleshooting guide
+  says what is not checked.
 
 - The internal AWS target shortens its update downtime. The target group
   health check now runs every 10 seconds with a 5-second timeout and two
