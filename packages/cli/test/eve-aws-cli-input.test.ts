@@ -296,6 +296,86 @@ test.each([
   }
 });
 
+test("preflight and deploy refuse a web-identity token reached through a source_profile chain", async () => {
+  const { root, settings } = await fixture();
+  await mkdir(join(root, "ci"), { recursive: true });
+  await writeFile(join(root, "ci/token"), `${canary}\n`);
+  const outside = await mkdtemp(join(tmpdir(), "eden-aws-outside-"));
+  try {
+    await writeFile(join(outside, "credentials"), `[base]\nrole_arn = arn:aws:iam::123456789012:role/base\nweb_identity_token_file = ${join(root, "ci/token")}\n`);
+    await writeFile(join(outside, "config"), "[profile ci]\nrole_arn = arn:aws:iam::123456789012:role/ci\nsource_profile = base\n");
+    vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", join(outside, "credentials"));
+    vi.stubEnv("AWS_CONFIG_FILE", join(outside, "config"));
+    await writeFile(join(root, "aws.json"), JSON.stringify({ ...JSON.parse(await readFile(join(root, "aws.json"), "utf8")), profile: "ci" }));
+    for (const command of ["preflight", "deploy"]) {
+      const provider = fakeProvider();
+      const outcome = await jsonOutcome([command, ...Object.values(settings)], provider);
+      expect(outcome.code).toBe(1);
+      expect(outcome.result).toMatchObject({ ok: false, candidate: null, error: {
+        code: "EVE_AWS_CREDENTIALS_IN_PROJECT",
+        message: `web_identity_token_file of profile base resolves inside the project at ci/token, and the project is copied into the image.`,
+      } });
+      expect(provider).not.toHaveBeenCalled();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("preflight refuses a credential_process file inside the project", async () => {
+  const { root, settings } = await fixture();
+  await mkdir(join(root, "ci"), { recursive: true });
+  await writeFile(join(root, "ci/helper.sh"), "#!/bin/sh\n");
+  const outside = await mkdtemp(join(tmpdir(), "eden-aws-outside-"));
+  try {
+    await writeFile(join(outside, "credentials"), "[ci]\naws_access_key_id = AKIAFIXTURE\naws_secret_access_key = fixture\n");
+    await writeFile(join(outside, "config"), `[profile ci]\ncredential_process = cat ${join(root, "ci/helper.sh")}\n`);
+    vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", join(outside, "credentials"));
+    vi.stubEnv("AWS_CONFIG_FILE", join(outside, "config"));
+    await writeFile(join(root, "aws.json"), JSON.stringify({ ...JSON.parse(await readFile(join(root, "aws.json"), "utf8")), profile: "ci" }));
+    const provider = fakeProvider();
+    const outcome = await jsonOutcome(["preflight", ...Object.values(settings)], provider);
+    expect(outcome.code).toBe(1);
+    expect(outcome.result).toMatchObject({ ok: false, error: {
+      code: "EVE_AWS_CREDENTIALS_IN_PROJECT",
+      message: `credential_process of profile ci resolves inside the project at ci/helper.sh, and the project is copied into the image.`,
+    } });
+    expect(provider).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  ["AWS_WEB_IDENTITY_TOKEN_FILE", undefined],
+  ["AWS_SHARED_CREDENTIALS_FILE", "ci"],
+] as const)("preflight refuses a missing or unreadable credential path: %s", async (variable, profile) => {
+  const { root, settings } = await fixture();
+  const outside = await mkdtemp(join(tmpdir(), "eden-aws-outside-"));
+  try {
+    const missing = join(outside, "missing");
+    vi.stubEnv(variable, missing);
+    if (variable === "AWS_SHARED_CREDENTIALS_FILE") vi.stubEnv("AWS_CONFIG_FILE", join(outside, "config"));
+    if (profile !== undefined) {
+      await writeFile(join(outside, "config"), "[profile ci]\nrole_arn = arn:aws:iam::123456789012:role/ci\nsource_profile = base\n");
+      await writeFile(join(root, "aws.json"), JSON.stringify({ ...JSON.parse(await readFile(join(root, "aws.json"), "utf8")), profile }));
+    }
+    const provider = fakeProvider();
+    const outcome = await jsonOutcome(["preflight", ...Object.values(settings)], provider);
+    expect(outcome.code).toBe(1);
+    expect(outcome.result).toMatchObject({ ok: false, candidate: null, error: {
+      code: "EVE_AWS_CREDENTIALS_UNREADABLE", remediation: expect.any(String),
+    } });
+    expect(outcome.result.error?.message).toContain(variable);
+    expect(provider).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
 test("preflight proves a candidate without preparing an archive or applying it", async () => {
   const { settings } = await fixture();
   const provider = fakeProvider();

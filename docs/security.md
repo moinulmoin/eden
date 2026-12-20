@@ -42,7 +42,8 @@ How Eden handles it on Cloudflare:
   `bunfig.toml`, `.bunfig.toml`, `.dev.vars`, `.dev.vars.*`, `.netrc`,
   `.git-credentials`, `id_rsa`, `id_ecdsa`, `id_ed25519`, `id_dsa`,
   `id_ecdsa_sk`, `id_ed25519_sk`, `id_xmss`, `*.p12`, `*.pfx`,
-  anything under an `.aws` directory, `*.tfvars`, `secrets.json`, `credentials.json`,
+  `.aws/credentials` and `.aws/config` at any depth, `*.tfvars`, `secrets.json`,
+  `credentials.json`,
   `service-account.json`, `*.pem`, `*.key`). These names match in any letter
   case. Public SSH keys (`*.pub`) are not excluded. If the
   install or `eve build` output still contains one of those files, or a
@@ -710,11 +711,16 @@ retried twice within one 20 second deadline.
 Eden selects AWS credentials only on purpose. With a `profile` in the AWS
 config it reads that profile. Without one it reads only the environment and
 workload roles (ECS, EC2 and web identity) and never the shared files, so a
-`[default]` profile there is not used. The files the SDK reads for
-credentials must be outside the project: preflight and deploy stop with
-`EVE_AWS_CREDENTIALS_IN_PROJECT` when the shared credentials file, the
-config file or a web-identity file resolves inside it, and the snapshot
-never includes an `.aws` directory.
+`[default]` profile there is not used. The files the SDK can read for
+credentials in the run must be outside the project: the shared credentials
+file, the config file, every `web_identity_token_file` and
+`credential_process` file the selected profile reaches through
+`source_profile` in either file, and the token files the environment names.
+Preflight and deploy stop with `EVE_AWS_CREDENTIALS_IN_PROJECT` when one
+resolves inside it, or when a project file proves to be the same file as one
+of them at capture time; a file in the set that is missing or unreadable
+stops the run with `EVE_AWS_CREDENTIALS_UNREADABLE`. The snapshot never
+includes a `.aws/credentials` or `.aws/config` file at any depth.
 
 In the default mode the deploy identity is equivalent to an administrator
 of the AWS account. Through CloudFormation it can create the two ECS roles

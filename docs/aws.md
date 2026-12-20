@@ -100,12 +100,18 @@ It holds no secrets.
   `"profile": "default"`. Eden always refuses AWS endpoint and proxy
   overrides in the environment.
 - The AWS credential, config and web-identity files must be outside the
-  project, which Eden copies into the image. Preflight and deploy stop with
-  `EVE_AWS_CREDENTIALS_IN_PROJECT` when `AWS_SHARED_CREDENTIALS_FILE`,
-  `AWS_CONFIG_FILE`, `AWS_WEB_IDENTITY_TOKEN_FILE`,
-  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` or the profile's
-  `web_identity_token_file` points inside it. Destroy still runs. Eden never
-  copies an `.aws` directory into the image.
+  project, which Eden copies into the image. With a `profile` Eden resolves
+  the same chain the AWS SDK resolves: the shared credentials file, the
+  config file, and every `web_identity_token_file` and `credential_process`
+  file the profile reaches through `source_profile` entries, in either file.
+  Preflight and deploy stop with `EVE_AWS_CREDENTIALS_IN_PROJECT` when one of
+  them, `AWS_WEB_IDENTITY_TOKEN_FILE` or
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` resolves inside the project, and
+  again at capture time when a project file is the same file as one of them —
+  a hard link or a link through a symlinked path. A file in the set that is
+  missing or unreadable stops the run with `EVE_AWS_CREDENTIALS_UNREADABLE`.
+  Destroy still runs. Eden never copies a `.aws/credentials` or
+  `.aws/config` file into the image, whatever the target.
 - `dbSecurityGroup` is optional: a security group with no inbound rules that
   your database already allows. Eden attaches it to the tasks.
 - `cfnRoleArn` selects a CloudFormation service role. The deploy policy on

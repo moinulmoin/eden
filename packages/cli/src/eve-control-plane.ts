@@ -6,7 +6,7 @@ import {
   type EveCliEnvironment,
   type EveCliExecutionRequest,
 } from "./eve.js";
-import type { EveNodeImage, EveProjectBuildCandidate, EveProjectBuilder } from "./eve-packaging.js";
+import type { EveCredentialCaptureFile, EveNodeImage, EveProjectBuildCandidate, EveProjectBuilder } from "./eve-packaging.js";
 import type { EveHostRequirements, EveRuntimeCleanup, EveRuntimeImageDiscardRequest } from "./eve-runtime-image.js";
 import {
   EveRuntimeConfigError,
@@ -208,6 +208,12 @@ export interface EvePreflightOptions {
    * records. A random one when omitted.
    */
   readonly generationId?: string;
+  /**
+   * Files the AWS SDK reads for credentials in this run, resolved by the AWS
+   * provider once per command. Capture refuses a project file with the same
+   * device and inode or the same canonical path. Other targets pass none.
+   */
+  readonly credentialFiles?: readonly EveCredentialCaptureFile[];
   readonly hostRequirements?:
     | EveHostRequirements
     | ((

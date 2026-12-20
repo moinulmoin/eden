@@ -853,11 +853,15 @@ export async function buildEveCandidate(
       ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
     } satisfies Parameters<typeof buildEveProjectSnapshot>[0];
     const runtimeExclusion = runtimeConfigExclusion(runtimeConfig);
-    packaging = runtimeExclusion === undefined
+    const credentialFiles = options.credentialFiles ?? [];
+    const exclusion = credentialFiles.length === 0
+      ? runtimeExclusion
+      : { ...runtimeExclusion, credentialFiles };
+    packaging = exclusion === undefined
       ? await buildEveProjectSnapshot(baseSnapshotOptions)
       : await buildEveProjectSnapshot({
         ...baseSnapshotOptions,
-        runtimeConfig: runtimeExclusion,
+        runtimeConfig: exclusion,
       });
   } catch {
     packaging = {

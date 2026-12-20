@@ -28,7 +28,6 @@ import {
   buildEveProjectSnapshot,
   checkEveSandboxProvider,
   createDockerEveProjectBuilder,
-  eveSnapshotSourceEntries,
   jsonBytes,
   revalidateEveProjectCandidateInputs,
   type EveProjectBuilder,
@@ -300,15 +299,23 @@ describe("Eve project snapshot/build boundary", () => {
   });
 
 
-  test("never copies an .aws directory anywhere in the project into the snapshot or the runtime source", async () => {
+  test("excludes .aws credential files at any depth but keeps other files under .aws directories", async () => {
     const root = await createRoot("eden-eve-package-aws-");
     const artifacts = await createRoot("eden-eve-package-artifacts-");
     await writeProject(root);
     const canary = "aws-credential-canary";
-    const planted = [".aws/config", ".aws/credentials", ".aws/sso/cache/session.json", "ci/.aws/config", "src/.AWS/credentials"];
-    for (const file of planted) {
+    const credentialFiles = [".aws/config", ".aws/credentials", "ci/.aws/config", "src/.AWS/credentials"];
+    const applicationFiles: [string, string][] = [
+      [".aws/app-settings.json", "{\n  \"feature\": true\n}\n"],
+      ["config/.aws/features.json", "{\n  \"flags\": []\n}\n"],
+    ];
+    for (const file of credentialFiles) {
       await mkdir(join(root, file, ".."), { recursive: true });
       await writeFile(join(root, file), `[default]\naws_secret_access_key = ${canary}\n`);
+    }
+    for (const [file, contents] of applicationFiles) {
+      await mkdir(join(root, file, ".."), { recursive: true });
+      await writeFile(join(root, file), contents);
     }
     const { builder, requests } = fakeBuilder(writeSuccessfulBuild);
     const result = await buildEveProjectSnapshot({
@@ -316,14 +323,109 @@ describe("Eve project snapshot/build boundary", () => {
     });
     expect(result.status).toBe("ready");
     const snapshotRoot = requests[0]!.snapshotRoot;
+    for (const file of credentialFiles) {
+      await expect(lstat(join(snapshotRoot, file)), file).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    for (const [file, contents] of applicationFiles) {
+      expect(await readFile(join(snapshotRoot, file), "utf8"), file).toBe(contents);
+    }
     const copied = await readdir(snapshotRoot, { recursive: true, withFileTypes: true });
     for (const entry of copied) {
-      expect(entry.parentPath.toLowerCase().includes("/.aws") || entry.name.toLowerCase() === ".aws", entry.name).toBe(false);
       if (entry.isFile()) expect(await readFile(join(entry.parentPath, entry.name), "utf8"), entry.name).not.toContain(canary);
     }
     expect(await readFile(join(snapshotRoot, "src/index.ts"), "utf8")).toBe("export const value = 1;\n");
     expect(result.snapshot?.excludedCategories).toContain("credentials");
-    expect(await eveSnapshotSourceEntries(snapshotRoot)).not.toContain(".aws");
+  });
+
+  test.each(["identity", "canonical path"] as const)("refuses a project hard link to an AWS credential file by %s at capture time", async (match) => {
+    const root = await createRoot("eden-eve-package-aws-alias-");
+    const artifacts = await createRoot("eden-eve-package-artifacts-");
+    const outside = await createRoot("eden-eve-aws-outside-");
+    await writeProject(root);
+    const credentials = join(outside, "credentials");
+    await writeFile(credentials, "[default]\naws_secret_access_key = aws-credential-canary\n");
+    await mkdir(join(root, "ci"), { recursive: true });
+    await link(credentials, join(root, "ci/alias.ini"));
+    const stats = await lstat(credentials, { bigint: true });
+    const canonicalPath = await realpath(credentials);
+    if (match === "canonical path") {
+      inodeUnavailable.add(credentials);
+      inodeUnavailable.add(join(root, "ci/alias.ini"));
+    }
+    try {
+      const { builder, requests } = fakeBuilder(writeSuccessfulBuild);
+      const result = await buildEveProjectSnapshot({
+        projectRoot: root,
+        artifactRoot: join(artifacts, "generation-one"),
+        runtimeConfig: {
+          inputIdentity: "runtime-input-v1",
+          redactionRegistered: true,
+          credentialFiles: [{
+            source: "AWS_SHARED_CREDENTIALS_FILE",
+            dev: stats.dev,
+            ino: stats.ino,
+            canonicalPath,
+          }],
+        },
+        builder,
+      });
+      expect(result).toMatchObject({ status: "blocked", returnCode: "EVE_AWS_CREDENTIALS_IN_PROJECT", snapshot: null, writtenPaths: [] });
+      expect(result.error?.reason).toContain("AWS_SHARED_CREDENTIALS_FILE");
+      expect(result.checks[0]?.remediation).toContain("out of the project");
+      expect(requests).toHaveLength(0);
+    } finally {
+      inodeUnavailable.clear();
+    }
+  });
+
+  test("passes capture when the AWS credential file has no project alias", async () => {
+    const root = await createRoot("eden-eve-package-aws-clean-");
+    const artifacts = await createRoot("eden-eve-package-artifacts-");
+    const outside = await createRoot("eden-eve-aws-outside-");
+    await writeProject(root);
+    const credentials = join(outside, "credentials");
+    await writeFile(credentials, "[default]\naws_secret_access_key = aws-credential-canary\n");
+    const stats = await lstat(credentials, { bigint: true });
+    const { builder, requests } = fakeBuilder(writeSuccessfulBuild);
+    const result = await buildEveProjectSnapshot({
+      projectRoot: root,
+      artifactRoot: join(artifacts, "generation-one"),
+      runtimeConfig: {
+        inputIdentity: "runtime-input-v1",
+        redactionRegistered: true,
+        credentialFiles: [{ source: "AWS_SHARED_CREDENTIALS_FILE", dev: stats.dev, ino: stats.ino, canonicalPath: await realpath(credentials) }],
+      },
+      builder,
+    });
+    expect(result.status).toBe("ready");
+    expect(requests).toHaveLength(1);
+  });
+
+  test("refuses a hard link to an AWS credential file created after the first capture", async () => {
+    const root = await createRoot("eden-eve-package-aws-late-");
+    const artifacts = await createRoot("eden-eve-package-artifacts-");
+    const outside = await createRoot("eden-eve-aws-outside-");
+    await writeProject(root);
+    const credentials = join(outside, "credentials");
+    await writeFile(credentials, "[default]\naws_secret_access_key = aws-credential-canary\n");
+    const stats = await lstat(credentials, { bigint: true });
+    const { builder } = fakeBuilder(async (request) => {
+      await writeSuccessfulBuild(request);
+      await mkdir(join(root, "ci"), { recursive: true });
+      await link(credentials, join(root, "ci/late-alias.ini"));
+    });
+    const result = await buildEveProjectSnapshot({
+      projectRoot: root,
+      artifactRoot: join(artifacts, "generation-one"),
+      runtimeConfig: {
+        inputIdentity: "runtime-input-v1",
+        redactionRegistered: true,
+        credentialFiles: [{ source: "AWS_SHARED_CREDENTIALS_FILE", dev: stats.dev, ino: stats.ino, canonicalPath: await realpath(credentials) }],
+      },
+      builder,
+    });
+    expect(result).toMatchObject({ status: "blocked", returnCode: "EVE_AWS_CREDENTIALS_IN_PROJECT" });
+    expect(result.deployable).toBe(false);
   });
 
   test.each([undefined, "npm@11.13.0"])("packages npm locks without converting source (%s)", async (packageManager) => {
