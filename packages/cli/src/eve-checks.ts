@@ -7,7 +7,7 @@ import type {
 
 export function safeText(value: string): string {
   return redactEveRuntimeOutput(value)
-    .replace(/(^|[\s"'=])(?:Bearer|Token)\s+\S+/giu, "$1[redacted]")
+    .replace(/(^|[\s"'=:])(?:Bearer|Token)\s+\S+/giu, "$1[redacted]")
     .slice(0, 2_000);
 }
 

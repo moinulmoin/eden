@@ -626,12 +626,20 @@ build: the compiled manifest up to Eve `1.10.0`, and since `1.11.0` the JSON
 data in `agent-entry.mjs` plus Eve's build summary with every schedule's
 cron. It reads them as data and never imports them. It stops with this code
 when it finds none of those files, a `bundleFormatVersion` other than `1`, a
-literal that is not JSON, or a build summary without the cron of a compiled
-schedule. It never reads an unknown build as a local World or as no
-schedules.
+literal that is not JSON, a build summary without the cron of a compiled
+schedule, or a field with a shape it does not know, such as a numeric
+`timezone` or a compiled World that is not a string. It never reads an
+unknown build as a local World or as no schedules.
 
 Pin Eve to `1.21.0`, or update Eden to a release that tests the installed
 Eve. The same failure ends `eden preflight --target docker` with this code.
+
+Eden also refuses a compiled manifest, compiled agent entry or build summary
+larger than 8 MiB, the most it reads. No build of a tested Eve comes near
+this size; the limit stops a corrupt or hostile build from making Eden parse
+without end. Its message is `<file> is larger than the 8 MiB Eden reads.`
+Update Eden first; if the file is genuinely this large, open an issue at
+https://github.com/moinulmoin/eden/issues.
 
 ### `EVE_VERSION_UNTESTED`
 
@@ -1427,10 +1435,11 @@ Two separate causes.
 
 **The cron expression or time zone cannot be evaluated ahead of time.**
 Standard 5-field cron expressions (`minute hour day-of-month month
-day-of-week`) in UTC are supported. Anything else — a seconds field, an
-`@daily` shortcut, or a `timezone` — cannot be evaluated ahead of time, so
-Eden warns and that schedule only fires while the Container is already
-awake:
+day-of-week`) in UTC are supported; the `timezone` may be omitted or be UTC
+itself (`UTC` or a name for it, such as `Etc/UTC`). Anything else — a seconds
+field, an `@daily` shortcut, or another time zone — cannot be evaluated ahead
+of time, so Eden warns and that schedule only fires while the Container is
+already awake:
 
 > `EVE_SCHEDULE_UNSUPPORTED` — Schedule <names> uses a cron expression or a
 > time zone Cloudflare wake triggers cannot evaluate, so it only fires while
@@ -1544,10 +1553,12 @@ bundle `@workflow/core` `5.9.0` and `@workflow/world` `5.4.2`, use
 `@workflow/world` `5.0.5`, it is `@workflow/world-postgres@5.0.5`.
 
 The check also refuses a pair that Eve's own start rejects. Postgres World
-`5.7.0` and later declare Workflow spec 11, which Eve `1.14.0` to `1.16.0`
-support only up to 10, so every start fails with Eve's error, "this Workflow
-runtime supports Worlds with spec version 6 through 10". With that pair the
-check fails:
+`5.7.0` and later declare Workflow spec 11. Eve `1.14.0` to `1.16.0` support
+only spec 6 through 10, so every start fails with Eve's error, "this Workflow
+runtime supports Worlds with spec version 6 through 10", and the check
+refuses the pair on every Eve older than `1.17.0`, including the older
+versions the compatibility table accepts with an earlier World. With that
+pair the check fails:
 
 > The installed @workflow/world-postgres 5.7.0 needs Eve 1.17.0 or later; Eve
 > 1.15.0 does not run the Workflow spec this World declares, so every start

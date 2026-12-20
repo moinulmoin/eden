@@ -414,9 +414,12 @@ version's schedules.
 
 Standard 5-field cron expressions (`minute hour day-of-month month
 day-of-week`) are supported — the same subset Eve documents and Vercel Cron
-evaluates. A schedule using anything else (for example a seconds field or an
-`@daily` shortcut) cannot be evaluated ahead of time, so `eden deploy` warns
-and that schedule only fires while the Container is already awake.
+evaluates. The wake trigger evaluates UTC, so the schedule's `timezone` must
+be omitted or be UTC itself (`UTC` or a name for it, such as `Etc/UTC`).
+A schedule using anything else (for example a seconds field, an `@daily`
+shortcut, or another time zone like `America/New_York`) cannot be evaluated
+ahead of time, so `eden deploy` warns and that schedule only fires while the
+Container is already awake.
 
 Because the every-minute trigger exists to wake the Container, a project
 with schedules pays one scheduled invocation per minute (~43k/month), which

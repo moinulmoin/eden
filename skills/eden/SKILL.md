@@ -364,8 +364,8 @@ the agent sleeps takes about 10–15 seconds.
 - One container per kept version, `workers.dev` URL only, no custom domains yet.
 - The container sleeps after 1 hour idle and wakes on the next request.
   Standard 5-field cron schedules in UTC still fire while it sleeps; other
-  cron forms and schedules with a time zone only fire while it is awake
-  (`EVE_SCHEDULE_UNSUPPORTED`).
+  cron forms and schedules with a time zone other than UTC (or a name for it,
+  such as `Etc/UTC`) only fire while it is awake (`EVE_SCHEDULE_UNSUPPORTED`).
 
 ## When something fails
 

@@ -1581,13 +1581,23 @@ async function inspectCloudflareTarget(
   }
   warnings.push(...collectEveWorldWarnings(workflowWorld));
   warnings.push(...collectEveGatewayWarnings(compiled, runtimeConfig));
-  // The wake triggers evaluate UTC, so a schedule with a time zone only fires
-  // while the Container is awake.
+  // The wake triggers evaluate UTC, so a literal UTC zone — UTC itself or a
+  // zone the platform canonicalizes to it, such as Etc/UTC or Zulu — reads
+  // like an omitted zone. Any other time zone only fires while the Container
+  // is awake.
+  const utcZone = (timezone: string | undefined): boolean => {
+    if (timezone === undefined) return true;
+    try {
+      return new Intl.DateTimeFormat("en", { timeZone: timezone }).resolvedOptions().timeZone === "UTC";
+    } catch {
+      return false;
+    }
+  };
   const expressible = schedules.filter(
-    (schedule) => schedule.timezone === undefined && parseEveScheduleCron(schedule.cron) !== undefined,
+    (schedule) => utcZone(schedule.timezone) && parseEveScheduleCron(schedule.cron) !== undefined,
   );
   const unexpressible = schedules.filter(
-    (schedule) => schedule.timezone !== undefined || parseEveScheduleCron(schedule.cron) === undefined,
+    (schedule) => !utcZone(schedule.timezone) || parseEveScheduleCron(schedule.cron) === undefined,
   );
   if (unexpressible.length > 0) {
     warnings.push({
@@ -1595,7 +1605,7 @@ async function inspectCloudflareTarget(
       message:
         `Schedule ${unexpressible.map((schedule) => schedule.name).join(", ")} uses a cron expression or a time zone Cloudflare wake triggers cannot evaluate, so it only fires while the Container is already awake.`,
       remediation:
-        "Use a standard 5-field cron expression (minute hour day-of-month month day-of-week) in UTC for schedules that must fire while the Container sleeps.",
+        "Use a standard 5-field cron expression (minute hour day-of-month month day-of-week) for schedules that must fire while the Container sleeps; omit the timezone property or set it to UTC.",
     });
   }
   if (expressible.length > 0) {

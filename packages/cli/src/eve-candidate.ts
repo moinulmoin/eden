@@ -129,12 +129,12 @@ export class EveCompiledAgentError extends Error {
   readonly code = "EVE_COMPILED_AGENT_UNREADABLE";
   readonly remediation: string;
 
-  constructor(reason: string, readonly eveVersion: string) {
+  constructor(reason: string, readonly eveVersion: string, remediation?: string) {
     super(
       `${reason} Eve ${eveVersion} built it; the newest Eve Eden has tested is ${EVE_LATEST_TESTED_VERSION}.`,
     );
     this.name = "EveCompiledAgentError";
-    this.remediation =
+    this.remediation = remediation ??
       `Pin Eve to ${EVE_LATEST_TESTED_VERSION} to stay on a tested version (see docs/eve-compatibility.md), or update Eden to a release that tests Eve ${eveVersion}; see docs/troubleshooting.md.`;
   }
 }
@@ -146,6 +146,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function compiledSchedule(value: unknown): EveCompiledSchedule | undefined {
   if (!isRecord(value) || typeof value.name !== "string" || value.name.trim() === "" ||
     typeof value.cron !== "string" || value.cron.trim() === "") {
+    return undefined;
+  }
+  // A present timezone Eve copies verbatim; anything but a string is a shape
+  // Eden does not know and must not read as an omitted zone.
+  if (value.timezone !== undefined && typeof value.timezone !== "string") {
     return undefined;
   }
   return {
@@ -224,7 +229,17 @@ export async function readCompiledAgent(
     isRecord(value) ? value : refuse(reason);
   const entryShape = "Eden does not know the shape of the compiled agent entry.";
   const summaryShape = "Eden does not know the shape of Eve's build summary.";
-  const generated = async (path: string, reason: string): Promise<unknown> => {
+  // Eden reads compiled output only as data, bounded so a corrupt or hostile
+  // build cannot make it parse without end. No build of a tested Eve comes
+  // near this size.
+  const refuseTooLarge = (what: string): never => {
+    throw new EveCompiledAgentError(
+      `${what} is larger than the 8 MiB Eden reads.`,
+      eveVersion,
+      `No build of a tested Eve produces compiled output this large; update Eden first, and if the file is genuinely this large open an issue at https://github.com/moinulmoin/eden/issues. See docs/troubleshooting.md.`,
+    );
+  };
+  const generated = async (path: string, reason: string, what: string): Promise<unknown> => {
     let size: number;
     try {
       size = (await stat(path)).size;
@@ -232,7 +247,7 @@ export async function readCompiledAgent(
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw new EveCompiledAgentError(reason, eveVersion);
     }
-    if (size > MAX_COMPILED_BYTES) throw new EveCompiledAgentError(reason, eveVersion);
+    if (size > MAX_COMPILED_BYTES) refuseTooLarge(what);
     try {
       return JSON.parse(await readFile(path, "utf8")) as unknown;
     } catch {
@@ -243,6 +258,7 @@ export async function readCompiledAgent(
   const manifest = await generated(
     join(candidate.snapshotRoot, EVE_COMPILED_MANIFEST_PATH),
     "Eden cannot read the compiled manifest.",
+    "The compiled manifest",
   ) as Record<string, unknown> | undefined;
   const optional = (value: unknown): Record<string, unknown> => isRecord(value) ? value : {};
   if (manifest !== undefined) {
@@ -252,7 +268,17 @@ export async function readCompiledAgent(
       refuse("Eden found both a compiled manifest and an agent entry.");
     }
     const config = record(record(manifest, unreadable).config, unreadable);
-    const world = optional(optional(config.experimental).workflow).world;
+    // A present but malformed experimental.workflow.world is a shape Eden
+    // does not know; it must not read as the local World. Keys Eve omits stay
+    // absent; a present value of the wrong type is malformed.
+    const experimental = config.experimental === undefined
+      ? undefined
+      : record(config.experimental, unreadable);
+    const workflow = experimental?.workflow === undefined
+      ? undefined
+      : record(experimental?.workflow, unreadable);
+    const world = workflow?.world;
+    if (world !== undefined && typeof world !== "string") refuse(unreadable);
     return {
       world: typeof world === "string" ? world : undefined,
       gatewaySource: gatewaySource(optional(config.model).routing, sourcePath(config.source, "agent/agent.ts")),
@@ -263,15 +289,21 @@ export async function readCompiledAgent(
 
   let entry: string;
   const entryPath = join(candidate.snapshotRoot, EVE_COMPILED_ENTRY_PATH);
+  let entrySize: number;
   try {
-    if ((await stat(entryPath)).size > MAX_COMPILED_BYTES) {
-      refuse("Eden cannot read a compiled agent entry this large.");
-    }
-    entry = await readFile(entryPath, "utf8");
+    entrySize = (await stat(entryPath)).size;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       refuse("Eden found neither a compiled manifest nor a compiled agent entry.");
     }
+    throw new EveCompiledAgentError("Eden cannot read the compiled agent entry.", eveVersion);
+  }
+  if (entrySize > MAX_COMPILED_BYTES) {
+    refuseTooLarge("The compiled agent entry");
+  }
+  try {
+    entry = await readFile(entryPath, "utf8");
+  } catch {
     throw new EveCompiledAgentError("Eden cannot read the compiled agent entry.", eveVersion);
   }
   const data = compiledEntryData(entry);
@@ -286,6 +318,7 @@ export async function readCompiledAgent(
   const summary = await generated(
     join(candidate.snapshotRoot, EVE_BUILD_SUMMARY_PATH),
     "Eden cannot read the build summary with the schedules.",
+    "Eve's build summary",
   );
   if (summary === undefined) refuse("Eden found no build summary with the schedules.");
   const rows = record(summary, summaryShape);
@@ -303,7 +336,7 @@ export async function readCompiledAgent(
   return {
     world: typeof world === "string" ? world : undefined,
     gatewaySource: gatewaySource(config.modelRouting, sourcePath(config.source, "agent.ts")),
-    schedules: schedules.flatMap((row) => compiledSchedule(row) ?? refuse("Eden found a schedule without a cron in Eve's build summary.")),
+    schedules: schedules.flatMap((row) => compiledSchedule(row) ?? refuse("Eden cannot read a schedule's cron or time zone in Eve's build summary.")),
   };
 }
 
