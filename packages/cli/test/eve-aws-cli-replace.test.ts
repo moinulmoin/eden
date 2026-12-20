@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 
 import type { AwsData } from "../src/eve-aws-api.js";
 import type { AwsDeployment } from "../src/eve-aws-contract.js";
-import { phases, transaction, transactionWithLostReplies } from "./fixtures/aws-cli.js";
+import { currentPointer, phases, transaction, transactionWithLostReplies } from "./fixtures/aws-cli.js";
 
 test("replaces an exact AWS deployment twice without replaying lost writes", async () => {
   const txn = await transactionWithLostReplies();
@@ -247,7 +247,7 @@ test.each(["current-changed", "promotion-exists"] as const)("refuses to publish 
   expect(replacement.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
   expect(replacement.result).not.toHaveProperty("deployment");
   expect(phases(txn).filter((phase) => phase === "activate")).toHaveLength(2);
-  expect(await readlink(txn.current).catch(() => null)).toBe(mode === "current-changed" ? null : previous);
+  expect(await currentPointer(txn.current)).toBe(mode === "current-changed" ? null : previous);
   if (mode === "promotion-exists") expect(await txn.evidenceFiles("terminal")).toContain('{"owner":"existing"}\n');
 });
 

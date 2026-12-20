@@ -714,7 +714,11 @@ permissions the caller can assign to them. The documented deploy policy for
 this mode is in [`docs/aws-policy/`](./aws-policy/), described in
 [Deploy to AWS](./aws.md#permissions). It allows the calls CloudFormation
 makes for the stack only through CloudFormation (`aws:CalledVia`), and has no
-delete of the retained file system or log group. It has not run on AWS yet.
+delete of the retained file system or log group. One live run on 2026-12-19
+and 2026-12-20 used only this policy in the default mode, and every step
+passed. 43 of its actions never appeared as their own event, so a live run
+has not proved them; [Deploy to AWS](./aws.md#what-was-not-checked-on-aws)
+lists them.
 A fresh account also needs four service-linked roles, and a fifth for an RDS
 database, which an administrator creates once; the deploy policy cannot create
 them.
@@ -726,6 +730,20 @@ those boundaries.
 
 In both modes, the rendered load balancer creation grant requires subnet IDs
 in the request. Every ID must match a subnet in the AWS config.
+
+Four reads cannot be scoped to one resource, so the caller documents and the
+documented deploy policy allow them more widely. None returns a secret value:
+
+- `ecs:ListTaskDefinitions` and `ec2:DescribeSecurityGroupReferences` on `*`
+  in the selected region. AWS exposes no resource type for them. Eden lists
+  the three exact task-definition families and describes references only on
+  the exact security groups it owns.
+- `secretsmanager:ListSecrets` in the selected region. Eden filters by the
+  exact secret name, includes secrets scheduled for deletion, reads every
+  page and compares each returned name, then confirms with a read of that one
+  secret. The list returns names and metadata, never values.
+- `cloudformation:GetStackPolicy` on the target stack ARN pattern, read by
+  the stack's UUID.
 
 The caller documents and the documented deploy policy's `NetworkRead`
 statement also allow `ec2:DescribeVpcBlockPublicAccessOptions` and

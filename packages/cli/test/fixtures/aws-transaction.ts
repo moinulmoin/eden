@@ -437,7 +437,11 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
       }
       case "DescribeTasks": return describeEcs(request.tasks, "tasks", (id) => {
         const task = tasks.get(id);
-        return task !== undefined && inCluster(request.cluster, String(task.clusterArn)) ? task : undefined;
+        if (task === undefined || !inCluster(request.cluster, String(task.clusterArn))) return undefined;
+        if (Array.isArray(request.include) && request.include.includes("TAGS")) return task;
+        const untagged = { ...task };
+        delete untagged.tags;
+        return untagged;
       });
       case "DescribeLogGroups": return { logGroups: withLogGroups().flatMap((item) => item.responses.DescribeLogGroups.logGroups)
         .filter((log) => log.logGroupName.startsWith(String(request.logGroupNamePrefix ?? "")) &&
@@ -710,6 +714,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         return { image: { ...registry, imageId: { imageTag: input.imageTag, imageDigest: input.imageDigest } } };
       }
       case "PutSecretValue":
+        requireSecret(input.SecretId);
         versions.push(String(input.ClientRequestToken));
         return { ARN: secretArn, VersionId: newest(versions) };
       case "connectivity":

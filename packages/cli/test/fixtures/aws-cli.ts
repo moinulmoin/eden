@@ -1,5 +1,5 @@
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, expect, vi } from "vitest";
@@ -209,6 +209,18 @@ export async function transaction(selected = transactionConfig, entry: "stub" | 
 export type Transaction = Awaited<ReturnType<typeof transaction>>;
 
 export const phases = (txn: Transaction) => txn.aws.writes.map(({ phase }) => phase);
+
+// The CURRENT pointer's target, or null only when lstat proves the path absent (exact ENOENT). A regular file or an
+// unreadable path fails the assertion; a dangling link returns its target.
+export async function currentPointer(path: string): Promise<string | null> {
+  const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (info === null) return null;
+  if (!info.isSymbolicLink()) throw new Error("CURRENT is not a symbolic link");
+  return await readlink(path);
+}
 
 export async function transactionWithLostReplies() {
   const txn = await transaction();

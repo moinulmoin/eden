@@ -164,6 +164,40 @@ test("preserves a pinned role mismatch after DeleteStack without clearing CURREN
   expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
 });
 
+test.each([
+  ["another owner", "EVE_DESTROY_ABSENCE_UNPROVEN"],
+  ["another nonce", "EVE_DEPLOY_BUSY"],
+] as const)("refuses a deleted stack record with %s and keeps CURRENT", async (mode, code) => {
+  const txn = await transaction();
+  const { aws } = txn;
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const current = await readlink(txn.current);
+  let stack: AwsData | undefined;
+  aws.control.readback = async (action, request, original) => {
+    if (action !== "DescribeStacks" || request.StackName !== aws.stackId) return original();
+    if (aws.status !== "DELETE_COMPLETE") {
+      const reply = await original();
+      [stack] = reply.Stacks as AwsData[];
+      return reply;
+    }
+    if (stack === undefined) throw new Error("The fixture must have captured the exact stack.");
+    const tags = (stack.Tags as AwsData[]).map((tag) => mode === "another owner" && tag.Key === "dev.eden.instance"
+      ? { ...tag, Value: "00000000-0000-4000-8000-000000000000" } : tag);
+    const parameters = (stack.Parameters as AwsData[]).map((parameter) => mode === "another nonce" && parameter.ParameterKey === "OperationNonce"
+      ? { ...parameter, ParameterValue: "00000000-0000-4000-8000-000000000000" } : parameter);
+    return { Stacks: [{ ...stack, StackStatus: aws.status, Tags: tags, Parameters: parameters }] };
+  };
+  const outcome = await txn.invoke("destroy");
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, error: { code } });
+  expect(outcome.result).not.toMatchObject({ status: "destroyed" });
+  expect(await readlink(txn.current)).toBe(current);
+  aws.control.readback = undefined;
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "absent" });
+  await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
+});
+
 test.each(["unknown-delete", "unreadable-absence"] as const)("preserves CURRENT for destroy with %s", async (mode) => {
   const txn = await transaction();
   const first = await txn.invoke("deploy");

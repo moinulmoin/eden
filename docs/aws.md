@@ -257,22 +257,104 @@ read the runtime secret indirectly by deploying code that prints it.
 The policy covers the default mode only. With `cfnRoleArn` set, Eden passes a
 CloudFormation service role, and these policies refuse it.
 
+### What a live run checked
+
+One live run on 2026-12-19 and 2026-12-20, on Eden's test account in
+us-east-1, ran Eden with an identity that had only `eden-deploy-1` to
+`eden-deploy-3` (as of commit 08ab7a0) and a region lock, in the default
+mode. It deployed, updated, restarted the task, destroyed, and ran destroy
+again; every step passed. Its CloudTrail showed:
+
+- CloudFormation's three checks were allowed through `aws:CalledVia`.
+- The load balancer's calls to EC2 for CloudFormation were allowed under the
+  same `aws:CalledVia` condition.
+- The writes that need Eden's tags on the resource were allowed: stack
+  updates and deletion, the image upload, the secret value, and the security
+  group and file system changes.
+- The KMS calls made through ACM, EFS and Secrets Manager used AWS-managed
+  keys and needed no grant.
+
+Two requests in the run were denied. Neither failed a step:
+
+- ECS asked for `iam:CreateServiceLinkedRole` on `AWSServiceRoleForECS`
+  while CloudFormation created the cluster. The policy leaves it out. The
+  role already existed from the account setup, and ECS created the cluster.
+- CloudFormation asked for `servicequotas:GetServiceQuota` while it created
+  the test harness's own fixture stack. That was the harness's identity,
+  not Eden's, and the fixture stack was created.
+
 ### What was not checked on AWS
 
-Every live run so far used an identity with `AdministratorAccess` and a region
-lock. This policy has not run on AWS. Offline, each action, resource ARN and
-condition key was checked against AWS's Service Authorization Reference, and
-the handler permissions against the CloudFormation registry schemas
-(downloaded 2026-12-19). Not checked:
+The run used 124 distinct actions. 43 of the policy's 161 actions never
+appeared as their own CloudTrail event, in that run or in an earlier run
+with administrator access. A live run has not proved them:
 
-- that CloudFormation's handlers carry `aws:CalledVia` for every call;
-- that CloudFormation's tag calls carry Eden's tags, and that a security
-  group, file system or access point is tagged before CloudFormation changes
-  or deletes it, which the tag conditions need;
-- that a handler calls nothing outside its schema's list, and that the
-  left-out permissions above are never called for this template;
-- that EFS creates and deletes the mount-target network interfaces with the
-  caller's credentials.
+- Authorization-only checks, which AWS makes as part of another request and
+  does not log on their own: `iam:PassRole`, `cloudformation:TagResource`,
+  and the tag-on-create checks such as `ec2:CreateTags` and
+  `ecs:TagResource`.
+- Calls on paths these runs did not take: changes to an existing load
+  balancer, listener or target group (`elasticloadbalancing:Modify*` and
+  `Set*`), `elasticfilesystem:ModifyMountTargetSecurityGroups`,
+  `ecs:StopServiceDeployment`, and reads a handler makes only in other cases.
+
+The 43: `cloudformation:SetStackPolicy`, `cloudformation:TagResource`,
+`ec2:CreateNetworkInterface`, `ec2:CreateTags`, `ec2:DeleteNetworkInterface`,
+`ec2:DeleteTags`, `ec2:DescribeAvailabilityZones`, `ec2:DescribeInstances`,
+`ec2:DescribeIpamPools`, `ec2:DescribeNetworkInterfaceAttribute`,
+`ec2:DescribeVpcAttribute`, `ec2:DescribeVpcBlockPublicAccessExclusions`,
+`ec2:ModifyNetworkInterfaceAttribute`, `ecr:TagResource`,
+`ecr:UntagResource`, `ecs:ListTagsForResource`, `ecs:StopServiceDeployment`,
+`ecs:TagResource`, `ecs:UntagResource`,
+`elasticfilesystem:ListTagsForResource`,
+`elasticfilesystem:ModifyMountTargetSecurityGroups`,
+`elasticfilesystem:TagResource`, `elasticfilesystem:UntagResource`,
+`elasticloadbalancing:ModifyListener`,
+`elasticloadbalancing:ModifyListenerAttributes`,
+`elasticloadbalancing:ModifyRule`, `elasticloadbalancing:ModifyTargetGroup`,
+`elasticloadbalancing:ModifyTargetGroupAttributes`,
+`elasticloadbalancing:RemoveTags`, `elasticloadbalancing:SetIpAddressType`,
+`elasticloadbalancing:SetSecurityGroups`, `elasticloadbalancing:SetSubnets`,
+`iam:PassRole`, `iam:TagRole`, `iam:UntagRole`,
+`logs:GetDataProtectionPolicy`, `logs:ListTagsLogGroup`, `logs:TagLogGroup`,
+`logs:TagResource`, `logs:UntagResource`, `secretsmanager:GetSecretValue`,
+`secretsmanager:TagResource` and `secretsmanager:UntagResource`.
+
+If one of them is missing when AWS needs it, AWS denies the request: Eden's
+own read is refused, Eden's own write stays `DEPLOY_INDETERMINATE` until
+reads prove its outcome, and a call CloudFormation makes fails the stack
+change, which Eden reports as rolled back or, for a delete, as not proved. Offline, each action, resource ARN and
+condition key was checked against AWS's Service Authorization Reference,
+and the handler permissions against the CloudFormation registry schemas
+(downloaded 2026-12-19).
+
+No live run covered these cases either. In each one Eden refuses or stays
+`DEPLOY_INDETERMINATE`:
+
+- **A job that fails to start.** Every connectivity and migration job the
+  live runs recorded started and exited 0. Eden counts a job only with the exact
+  task's image digest and container exit code; a stopped task without them
+  is refused or left indeterminate, never promoted.
+- **ECS forgetting a stopped task.** No run saw ECS answer `MISSING` for a
+  task it had listed. Eden accepts that answer only for a stopped job task
+  it does not need, and in destroy for a recorded stopped task once it has
+  proved the cluster gone; anywhere else it refuses.
+- **How long a stopped task stays readable.** AWS documents at least one
+  hour; no run measured it. Once a task Eden recorded can no longer be read,
+  the command that needs it stays `DEPLOY_INDETERMINATE`.
+- **How long stack events stay readable.** Eden needs the events of its own
+  request to prove an update or a delete. Without them it stays
+  indeterminate; it never decides from missing events that a request did not
+  land.
+- **AWS refusing Eden's own request.** None did in a live run. Eden treats a
+  refused write as not landed only after its reads show nothing changed.
+- **How IAM, EC2 and the load balancer return a refusal.** These services
+  use the AWS query protocol, which can omit the request ID header. Eden
+  reads such a refusal as unknown until its reads prove no effect.
+- **A second writer in the image repository.** Destroy removes each of
+  Eden's image tags after checking its digest. Another writer that recreates
+  the tag between those two calls can lose it. Keep one writer per
+  repository.
 
 An `AccessDenied` names the missing action. Report it with the command that
 failed.
@@ -315,9 +397,20 @@ warning `EVE_AWS_DATA_RETAINED`:
   certificate, DNS record and database.
 
 The list covers the birth the warning names and every rolled-back first
-create a fresh read still finds. Storage an earlier destroy listed for an
-earlier birth of the same environment and name is not listed again, so keep
-that earlier output until you remove it.
+create a fresh read still finds. Storage that an earlier destroy of the same
+environment and name listed is not listed again. It stays, and the file
+system keeps billing, until you delete it. To list every file system and log
+group in a region that carries Eden's tags:
+
+```sh
+aws resourcegroupstaggingapi get-resources --region us-east-1 --tag-filters Key=dev.eden.manager,Values=eden Key=dev.eden.provider,Values=aws --resource-type-filters elasticfilesystem:file-system logs:log-group --query 'ResourceTagMappingList[].ResourceARN' --output text
+```
+
+Run it with an identity that may call `tag:GetResources`, such as an
+administrator; the deploy policy does not grant it. Tags do not prove
+ownership, so check the `dev.eden.environment` and
+`dev.eden.name` tags before you delete anything. A resource deleted recently
+can still be listed for a while.
 
 Remove the file system and the log group when you no longer need them:
 

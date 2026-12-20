@@ -12,7 +12,7 @@ import { type AwsDeployment, awsResourceNames } from "../src/eve-aws-contract.js
 import { renderAwsTargetGrants } from "../src/eve-aws-iam.js";
 import { createAwsApi } from "../src/eve-aws-sdk.js";
 import { EveCliError } from "../src/eve.js";
-import { canary, dbUrl, fakeProvider, fixture, jsonOutcome, phases, selfSigned, transaction, transactionConfig, type Transaction, unexpected } from "./fixtures/aws-cli.js";
+import { canary, currentPointer, dbUrl, fakeProvider, fixture, jsonOutcome, phases, selfSigned, transaction, type Transaction, transactionConfig, unexpected } from "./fixtures/aws-cli.js";
 
 async function cloudFormationFailure(action: string, code: string, statusCode: number, header = true): Promise<never> {
   const requestId = "44663311-abcd-4d3a-90a9-aaaaaaaaaaaa";
@@ -430,7 +430,7 @@ test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretVal
   async (phase) => {
     const txn = await transaction();
     const previous = phase === "quiesce" ? await deployed(txn) : undefined;
-    const oldPointer = await readlink(txn.current).catch(() => null);
+    const oldPointer = await currentPointer(txn.current);
     const revive = dieAfter(txn, phase);
     const stopped = await txn.invoke("deploy");
     expect(stopped.result.ok, stopped.serialized).toBe(false);
@@ -438,7 +438,7 @@ test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretVal
     const { stackId, nonce } = txn.aws;
     const interrupted = txn.aws.writes.at(-1)!;
     expect(txn.aws.desired).toBe(0);
-    expect(await readlink(txn.current).catch(() => null)).toBe(oldPointer);
+    expect(await currentPointer(txn.current)).toBe(oldPointer);
     revive();
     await txn.aws.clock.sleep(34_000);
     const start = txn.aws.writes.length;
@@ -710,7 +710,7 @@ test.each(["create", "quiesce", "candidate", "activate", "DeleteStack"].flatMap(
     const txn = await transaction();
     const { aws } = txn;
     const prior = phase === "create" ? undefined : await deployed(txn);
-    const current = await readlink(txn.current).catch(() => undefined);
+    const current = await currentPointer(txn.current);
     const priorNonce = aws.nonce;
     aws.control.mutation = async (sent, action) => {
       if (sent === phase) await cloudFormationFailure(action, "AccessDenied", 403);
@@ -733,7 +733,7 @@ test.each(["create", "quiesce", "candidate", "activate", "DeleteStack"].flatMap(
     aws.control.mutation = async () => {
       const [terminal] = await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"));
       expect(JSON.parse(terminal!)).toMatchObject({ requestToken: token, operationNonce: refusedNonce });
-      expect(await readlink(txn.current).catch(() => undefined)).toBe(current);
+      expect(await currentPointer(txn.current)).toBe(current);
       aws.control.mutation = undefined;
     };
     if (follow === "deploy") {
@@ -792,7 +792,7 @@ test.each(["create", "quiesce", "candidate", "activate", "DeleteStack"] as const
     const txn = await transaction();
     const { aws } = txn;
     if (phase !== "create") await deployed(txn);
-    const current = await readlink(txn.current).catch(() => undefined);
+    const current = await currentPointer(txn.current);
     let refusedAt = 0;
     aws.control.mutation = async (sent, action) => {
       if (sent !== phase) return;
@@ -806,7 +806,7 @@ test.each(["create", "quiesce", "candidate", "activate", "DeleteStack"] as const
     expect(denied.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
       message: expect.stringContaining(`AWS refused ${action} (AccessDenied)`) } });
     expect(aws.clock.now()).toBe(refusedAt);
-    expect(await readlink(txn.current).catch(() => undefined)).toBe(current);
+    expect(await currentPointer(txn.current)).toBe(current);
     const receipts = (await txn.evidenceFiles("receipts")).map((text) => JSON.parse(text) as AwsData);
     expect(receipts.find((item) => item.requestToken === token && item.response !== undefined))
       .toMatchObject({ action, response: { kind: "service-error", code: "AccessDenied", httpStatus: 403, fault: "client" } });
@@ -815,7 +815,7 @@ test.each(["create", "quiesce", "candidate", "activate", "DeleteStack"] as const
     aws.control.readback = async () => { throw new AwsRequestFailure({ name: "TimeoutError", message: canary }); };
     expect((await txn.invoke("destroy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
     expect(aws.writes).toHaveLength(before);
-    expect(await readlink(txn.current).catch(() => undefined)).toBe(current);
+    expect(await currentPointer(txn.current)).toBe(current);
     expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"))).toEqual([]);
     aws.control.readback = undefined;
     await destroyed(txn, phase === "create" ? "absent" : "destroyed");
@@ -886,7 +886,7 @@ test.each(["retained EFS", "unreadable template", "contradictory event", "contra
     const txn = await transaction();
     const first = problem === "retained EFS";
     if (!first) await deployed(txn);
-    const current = await readlink(txn.current).catch(() => undefined);
+    const current = await currentPointer(txn.current);
     const phase = first ? "create" : "activate";
     txn.aws.control.mutation = async (sent, action) => {
       if (sent === phase) await cloudFormationFailure(action, "AccessDenied", 403);
@@ -922,7 +922,7 @@ test.each(["retained EFS", "unreadable template", "contradictory event", "contra
       expect((await txn.invoke(next)).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
         message: expect.stringContaining(read) } });
     }
-    expect(await readlink(txn.current).catch(() => undefined)).toBe(current);
+    expect(await currentPointer(txn.current)).toBe(current);
     expect(txn.aws.writes).toHaveLength(before);
     expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/not-landed.json"))).toEqual([]);
     await expectNoReplay(txn);
