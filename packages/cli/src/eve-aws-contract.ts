@@ -210,6 +210,8 @@ export interface AwsDeployment {
 export interface AwsRetainedItem {
   readonly id: string;
   readonly reason: string;
+  /** For a retained file system or log group: its creation time as AWS reported it, in ISO 8601 UTC. */
+  readonly createdAt?: string;
 }
 
 interface AwsResultBase {

@@ -442,7 +442,9 @@ the agent sleeps takes about 10–15 seconds.
   `ContinueUpdateRollback`. `EVE_AWS_CREATE_ROLLED_BACK` means a rolled-back
   first create was deleted under its ownership proof; remove the resources
   the `AWS-RETAINED` diagnostics name when they hold the next deploy's
-  names (deploy answers `EVE_AWS_OWNERSHIP_UNPROVEN` until then; once
+  names, only as docs/aws.md "Delete retained storage" shows (destroy lists
+  each with its `createdAt`; a fresh read must match the account, the ID and
+  that creation time before the delete) (deploy answers `EVE_AWS_OWNERSHIP_UNPROVEN` until then; once
   promoted, deploy's result, and destroy and its rerun, list the retained
   storage until a read shows it gone), then run deploy again.
   `EVE_AWS_FOREIGN_OCCUPANT` names a resource that holds the target's name

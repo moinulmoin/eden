@@ -180,8 +180,16 @@ unproved, the runner keeps the run's scratch directory and reports it as
 were written in (`cleanup.recovery.project`), because Eden's project id is a
 hash of that path, and a copy elsewhere is a different target. The runner
 removes everything else in scratch, secret files first, and keeps only
-`project`, the nonsecret `aws.json` and `recovery.json`. It then checks what
-it kept for every canary. `recovery.json` holds the exact destroy arguments
+`project`, the nonsecret `aws.json` and `recovery.json`. It keeps the
+journal before it checks anything, and never deletes it while Eden has not
+proved the target gone. It then checks the journal under `project/.eden`
+and `aws.json` for every canary (`provider-receipts`), and on its own the
+disposable build material: the `container`, `node_modules` and `.output`
+trees and the project sources (`provider-build-scratch`). A canary in either
+fails that cleanup and names it in `step-causes.log`; the journal stays, and
+`--recover` still replays from it. If the summary itself carries a canary,
+the runner prints only `AWS_LIVE_SECRETS`, plus `cleanup.recovery.directory`
+when it kept one. `recovery.json` holds the exact destroy arguments
 and the run's harness tags (`args`, `options`); the public `eden destroy`
 cannot pass those tags, and Eden refuses to operate a harness stack without
 them. Replay destroy from that directory with the internal provider built:

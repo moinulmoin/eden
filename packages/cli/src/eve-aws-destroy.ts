@@ -25,12 +25,16 @@ export function awsRetained(
   config: AwsConfig, resources: readonly AwsNativeIdentity[], databaseFingerprint: string | undefined, command: "deploy" | "destroy",
 ): readonly AwsRetainedItem[] {
   return [
-    ...resources.map((item) => ({
-      id: item.id,
-      reason: item.kind === "AWS::EFS::FileSystem" ? "Encrypted session storage was retained and can still incur charges."
-        : item.kind === "AWS::Logs::LogGroup" ? "The log group was retained."
-          : "ECS task or inactive revision metadata was not purged.",
-    })),
+    ...resources.map((item) => {
+      const storage = item.kind === "AWS::EFS::FileSystem" || item.kind === "AWS::Logs::LogGroup";
+      return {
+        id: item.id,
+        reason: item.kind === "AWS::EFS::FileSystem" ? "Encrypted session storage was retained and can still incur charges."
+          : item.kind === "AWS::Logs::LogGroup" ? "The log group was retained."
+            : "ECS task or inactive revision metadata was not purged.",
+        ...(storage && item.birth !== undefined && "createdAt" in item.birth ? { createdAt: item.birth.createdAt } : {}),
+      };
+    }),
     { id: config.vpc, reason: "External VPC was not modified." },
     ...config.subnets.map((id) => ({ id, reason: "External subnet was not modified." })),
     ...(config.dbSecurityGroup === undefined ? [] : [{ id: config.dbSecurityGroup, reason: "External database client security group was not modified." }]),

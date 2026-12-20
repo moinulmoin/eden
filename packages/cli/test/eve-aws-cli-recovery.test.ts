@@ -668,8 +668,8 @@ test("destroy lists a rolled-back retry's retained storage after a refused creat
   const [{ fileSystemId, logGroupName }] = txn.aws.births;
   const destroyed = await txn.invoke("destroy");
   expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "absent", retained: expect.arrayContaining([
-    { id: fileSystemId, reason: "Encrypted session storage was retained and can still incur charges." },
-    { id: logGroupName, reason: "The log group was retained." },
+    { id: fileSystemId, reason: "Encrypted session storage was retained and can still incur charges.", createdAt: expect.any(String) },
+    { id: logGroupName, reason: "The log group was retained.", createdAt: expect.any(String) },
   ]) });
 });
 

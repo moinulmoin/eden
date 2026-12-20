@@ -975,6 +975,10 @@ instance tag without proof it is the target's is named in an
 `EVE_AWS_FOREIGN_OCCUPANT` warning; it is never listed as retained and never
 deleted.
 
+Each `retained` item has an `id` and a `reason`. A retained file system or
+log group also has `createdAt`: its creation time as AWS reported it, in
+ISO 8601 UTC. It is absent when Eden read no creation time.
+
 Docker output contains no raw Docker inspection or Cloudflare fields.
 
 Return to the [documentation index](./README.md).

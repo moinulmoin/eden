@@ -417,7 +417,7 @@ One CloudFormation stack named `eden-` and a digest, with:
 - an encrypted EFS file system, one access point and two mount targets, for
   the conversation files in
   `/workspace/.eve/sandbox-cache/just-bash/sessions`;
-- a CloudWatch log group with seven-day retention;
+- a CloudWatch log group, created with seven-day retention;
 - three security groups, an internet-facing load balancer, an HTTPS
   listener, one routing rule for the hostname and `/eve/v1/*`, and one target
   group.
@@ -432,24 +432,41 @@ Destroy deletes the stack and lists what is left in `retained`, with the
 warning `EVE_AWS_DATA_RETAINED`:
 
 - **The EFS file system** holds the conversation files. AWS bills it by the
-  GiB stored, about $0.30 per GiB-month in us-east-1. In Eden's last live
-  run it held 67 KB after destroy.
-- **The log group** keeps its seven-day retention, so its events expire.
-  Stored log data is billed by the GB.
+  GiB stored, about $0.30 per GiB-month in us-east-1. In Eden's live run 11
+  on 2026-12-19 it held 67 KB after destroy. That is one measurement, not a
+  typical size: it grows with the files your agent writes.
+- **The log group** holds the task logs. Stored log data is billed by the
+  GB. The template gives it seven-day retention when it creates it. Destroy
+  does not check the current setting, so if someone changed or removed it,
+  the events can stay longer and keep billing. Read it with the name destroy
+  listed; `None` means the events never expire:
+
+  ```sh
+  aws logs describe-log-groups --log-group-name-prefix /eden/aws/eden-0123456789abcdef01234567/11111111-2222-4333-8444-555555555555 --query 'logGroups[].[logGroupName,retentionInDays]' --output text
+  ```
+
 - Inactive task definitions and stopped task records. AWS does not bill
   them.
+- The database. Eden does not provision or delete it; each deploy ran the
+  World schema setup on it.
 - Everything Eden never changed: the VPC, subnets, client security group,
-  certificate, DNS record and database.
+  certificate and DNS record.
+
+Destroy lists the file system and the log group with `createdAt`, the
+creation time AWS reported for them, in UTC.
 
 The list covers the birth the warning names and every rolled-back first
 create a fresh read still finds. Storage that an earlier destroy of the same
 environment and name listed is not listed again. It stays, and the file
 system keeps billing, until you delete it.
 
+### Delete retained storage
+
 Run these commands with an identity that may call `tag:GetResources` and
 delete the resources, such as an administrator; the deploy policy grants
-neither. Name the profile and region on every command, and check the
-account first. Set them to the account and region in your AWS config:
+neither. They need the AWS CLI v2 and Node.js. Name the profile and region
+on every command, and check the account first. Set them to the account and
+region in your AWS config:
 
 ```sh
 profile=eden-admin
@@ -465,19 +482,45 @@ group in the region that carries Eden's tags:
 aws resourcegroupstaggingapi get-resources --profile "$profile" --region "$region" --tag-filters Key=dev.eden.manager,Values=eden Key=dev.eden.provider,Values=aws --resource-type-filters elasticfilesystem:file-system logs:log-group --query 'ResourceTagMappingList[].ResourceARN' --output text
 ```
 
-Tags do not prove ownership: anyone can set them. Delete only a file system
-or log group whose ID a destroy listed in `retained`, and use that exact ID.
-A resource deleted recently can still be listed for a while.
+Tags do not prove ownership: anyone can set them. A name does not either:
+a log group deleted and created again keeps its name. Delete only a file
+system or log group that a destroy listed in `retained`, and only when a
+fresh read shows the same ID and the same `createdAt`. Keep that destroy
+output until you are done. A resource deleted recently can still be listed
+for a while.
 
-Remove the file system and the log group when you no longer need them. Each
-command checks the account again, then deletes the exact ID destroy listed:
+Each command below checks the account, reads the resource again, compares
+its creation time with the `createdAt` destroy printed, and deletes only if
+both match. Set `id` or `name` and `created` from the destroy output:
 
 ```sh
+id=fs-0123456789abcdef0
+created=2026-12-19T10:00:00.000Z
 test "$(aws sts get-caller-identity --profile "$profile" --region "$region" --query Account --output text)" = "$account" &&
-  aws efs delete-file-system --profile "$profile" --region "$region" --file-system-id fs-0123456789abcdef0
-test "$(aws sts get-caller-identity --profile "$profile" --region "$region" --query Account --output text)" = "$account" &&
-  aws logs delete-log-group --profile "$profile" --region "$region" --log-group-name /eden/aws/eden-0123456789abcdef01234567/11111111-2222-4333-8444-555555555555
+  seen=$(aws efs describe-file-systems --profile "$profile" --region "$region" --file-system-id "$id" --query 'FileSystems[0].CreationTime' --output text) &&
+  test "$(node -e 'console.log(new Date(process.argv[1]).toISOString())' "$seen")" = "$created" &&
+  aws efs delete-file-system --profile "$profile" --region "$region" --file-system-id "$id"
 ```
+
+```sh
+name=/eden/aws/eden-0123456789abcdef01234567/11111111-2222-4333-8444-555555555555
+created=2026-12-19T10:00:00.000Z
+test "$(aws sts get-caller-identity --profile "$profile" --region "$region" --query Account --output text)" = "$account" &&
+  seen=$(aws logs describe-log-groups --profile "$profile" --region "$region" --log-group-name-prefix "$name" --query "logGroups[?logGroupName=='$name'].creationTime" --output text) &&
+  test "$(node -e 'console.log(new Date(Number(process.argv[1])).toISOString())' "$seen")" = "$created" &&
+  aws logs delete-log-group --profile "$profile" --region "$region" --log-group-name "$name"
+```
+
+Stop if a command deletes nothing. Then the account, the ID or the creation
+time did not match, or AWS could not be read; that resource is not proved
+to be the one destroy listed. If destroy printed no `createdAt` for it,
+identity cannot be proved this way; do not delete it.
+
+The check and the delete are two requests. AWS deletes a log group by name
+only, so a writer that deletes the log group and creates it again between
+them loses the new one. Run this only while you are the only writer of
+Eden's resources in the account, the same rule as for the
+[image repository](#what-was-not-checked-on-aws).
 
 A later deploy with the same `--env` and `--name` creates a new file system
 and log group; it does not reuse these.
@@ -544,7 +587,7 @@ details.
 | `EVE_AWS_OWNERSHIP_UNPROVEN` | Keep the AWS journal and follow the exact-resource checks in the troubleshooting guide before retrying. |
 | `EVE_AWS_DRIFT` | Restore the recorded resource configuration or reconcile the listed IDs before retrying. |
 | `EVE_AWS_UPDATE_ROLLED_BACK` | CloudFormation rolled the update back. Deploy again, or destroy. |
-| `EVE_AWS_CREATE_ROLLED_BACK` | CloudFormation rolled the first create back and kept the file system and log group. Delete a retained resource only when it holds a name the next deploy needs. The log group does: delete it unless you want its logs; until then deploy answers `EVE_AWS_OWNERSHIP_UNPROVEN`. The file system holds the agent's sandbox data and has no name; do not delete it as a step to deploy again. Then deploy again. |
+| `EVE_AWS_CREATE_ROLLED_BACK` | CloudFormation rolled the first create back and kept the file system and log group. Delete a retained resource only when it holds a name the next deploy needs. The log group does: unless you want its logs, run destroy to list it with its `createdAt`, then delete it as [Delete retained storage](#delete-retained-storage) shows; until then deploy answers `EVE_AWS_OWNERSHIP_UNPROVEN`. The file system holds the agent's sandbox data and has no name; do not delete it as a step to deploy again. Then deploy again. |
 | `EVE_AWS_FENCE_FAILED`, `EVE_AWS_FENCE_REFUSED`, `EVE_AWS_FENCE_LOST` | The task could not hold its database lock. For a serving task, Eden quiesced the candidate to desired 0 before answering (diagnostic `AWS-QUIESCED`). Keep the service down, check the named task and the direct Postgres endpoint, then deploy or destroy. |
 | `EVE_AWS_DATABASE_SHARED` | Give this target its own database. |
 | `EVE_HEALTH_FAILED` | The new task did not become the healthy backend in time, or ECS no longer meant to keep it running. Eden stopped it (desired 0) before answering, so it is not serving; `CURRENT` keeps the previous release. The load balancer and storage remain and can still cost money. Check the ECS task, target health and the HTTPS endpoint, then deploy again or destroy. |

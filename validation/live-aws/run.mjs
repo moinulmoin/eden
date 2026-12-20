@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, statfs, writeFile } from "node:fs/promises";
+import { appendFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, statfs, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, extname, join, resolve } from "node:path";
 import process from "node:process";
@@ -113,8 +113,9 @@ async function localCli(scratch, needles) {
 }
 
 // Keeps the provider records where Eden wrote them. The project id hashes the project path, and destroy needs the run's
-// harness tags, so a copy elsewhere could not replay destroy. Everything else in scratch goes, secret files first; what is
-// kept is checked for every canary. recovery.json holds the exact destroy arguments and options `--recover` replays.
+// harness tags, so a copy elsewhere could not replay destroy. recovery.json holds the exact destroy arguments and options
+// `--recover` replays. The rest of scratch goes, secret files first. Nothing in the project is ever deleted here: the
+// journal is kept before any check, so a canary found later (`checkRecovery`) is reported, never a reason to drop it.
 async function keepRecovery(scratch, project, config, args, options, needles) {
   const records = join(project, awsRecords);
   if (!existsSync(records)) return;
@@ -125,9 +126,45 @@ async function keepRecovery(scratch, project, config, args, options, needles) {
     if (!kept.has(entry)) await rm(join(scratch, entry), { recursive: true, force: true });
   }
   const recovery = { project, args, options };
-  await writeFile(join(scratch, "recovery.json"), JSON.stringify(recovery, null, 2) + "\n", { mode: 0o600, flag: "wx" });
-  await assertCleanRecords(scratch, needles);
+  const text = JSON.stringify(recovery, null, 2) + "\n";
+  assertNoSecrets(text, needles, "AWS recovery arguments");
+  await writeFile(join(scratch, "recovery.json"), text, { mode: 0o600, flag: "wx" });
   return { directory: scratch, ...recovery };
+}
+
+// Scans what recovery kept: the journal under .eden and the config first, on their own, then the disposable build material
+// (the build trees inside .eden and the project sources). Each is its own cleanup, and neither deletes anything.
+async function checkRecovery({ directory, project }, needles, cleanup) {
+  const eden = await recoveryFiles(join(project, ".eden"));
+  await cleanup("provider-receipts", async () => {
+    await scanFiles(eden.filter(({ disposable }) => !disposable), needles);
+    assertNoSecrets(await readFile(join(directory, "aws.json"), "utf8"), needles, "AWS recovery config");
+  });
+  await cleanup("provider-build-scratch", async () => {
+    const sources = [];
+    for (const entry of await readdir(project)) {
+      if (entry !== ".eden") sources.push(...await recoveryFiles(join(project, entry), true));
+    }
+    await scanFiles([...eden.filter(({ disposable }) => disposable), ...sources], needles);
+  });
+}
+
+async function recoveryFiles(path, disposable = false) {
+  const stat = await lstat(path);
+  if (!stat.isDirectory()) return [{ path, stat, disposable }];
+  const found = [];
+  for (const entry of await readdir(path)) {
+    found.push(...await recoveryFiles(join(path, entry), disposable || skipDirectories.has(entry)));
+  }
+  return found;
+}
+
+async function scanFiles(files, needles) {
+  for (const { path, stat } of files) {
+    assertNoSecrets(path, needles, "AWS recovery paths");
+    if (stat.isSymbolicLink()) assertNoSecrets(await readlink(path), needles, "AWS recovery links");
+    else if (stat.isFile()) assertNoSecrets(await readFile(path), needles, "AWS recovery records");
+  }
 }
 
 const recoveryEnv = () => ({
@@ -653,9 +690,10 @@ export async function runHarness(scope, {
         remaining.push({ kind: "provider", selector: environment + "/" + name, ...(contexts.length && { id: contexts.at(-1).stack.id }) });
       }
       remaining.push(...nativeSurvivors.filter(({ id }) => !remaining.some((item) => item.id === id)));
-      await cleanup("provider-receipts", async () => {
+      await cleanup("provider-recovery", async () => {
         recovery = await keepRecovery(scratch, project, cfg, edenArgs("destroy", cfg), edenOptions(), needles);
       });
+      if (recovery) await checkRecovery(recovery, needles, cleanup);
     }
     if (safeRetentions) {
       for (const receipt of [safeRetentions.efs, safeRetentions.log]) {
@@ -690,7 +728,9 @@ export async function runHarness(scope, {
         remaining.push({ kind: "logs", id: receipt.id });
       }
     }
-    if (scratch && !recovery) await cleanup("scratch", () => rm(scratch, { recursive: true, force: true }));
+    // The only replayable journal is never deleted while Eden has not proved the target gone.
+    const journal = providerTouched && !safeRetentions && project && existsSync(join(project, awsRecords));
+    if (scratch && !recovery && !journal) await cleanup("scratch", () => rm(scratch, { recursive: true, force: true }));
     summary.exits = [...observed.values()].filter((task) => task.lastStatus === "STOPPED").map((task) => ({
       taskArn: task.taskArn, code: task.stopCode, exits: task.containers?.map(({ exitCode }) => exitCode),
     }));
@@ -699,7 +739,10 @@ export async function runHarness(scope, {
     if (!summary.cleanup.ok) summary.error ??= problem("CLEANUP");
   }
   try { assertNoSecrets(JSON.stringify(summary), needles, "harness summary"); } catch {
-    return { ok: false, error: problem("SECRETS"), ...(summary.cleanup.ok ? { cleanup: { ok: true } } : {}) };
+    const directory = summary.cleanup.recovery?.directory;
+    const kept = typeof directory === "string" && (() => { try { assertNoSecrets(directory, needles, "recovery path"); return true; } catch { return false; } })();
+    return { ok: false, error: problem("SECRETS"),
+      ...(summary.cleanup.ok ? { cleanup: { ok: true } } : kept ? { cleanup: { ok: false, recovery: { directory } } } : {}) };
   }
   return summary;
 

@@ -1120,6 +1120,60 @@ test("an indeterminate provider result keeps checked receipts at their path, rep
   assert.equal(await readFile(join(evidence, "eden-deploy.stderr.log"), "utf8"), "");
 });
 
+test("a canary in disposable build scratch never costs the replay journal: the records stay and recovery still replays", async (t) => {
+  let repository = () => skip;
+  const sim = simulation({ intercept: (call) => repository(call) });
+  let deployCall;
+  const result = await runHarness(scope, {
+    aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), setupCli: () => ({ env: {} }),
+    async launch(call) {
+      const name = call.args[call.args.indexOf("--name") + 1];
+      const preflight = call.command === "preflight";
+      const scopeCheck = call.args[call.args.indexOf("--aws-config") + 1].endsWith("wrong-account.json");
+      if (!preflight) {
+        const { runId, expiresAt } = call.options.harnessTags;
+        repository = edenRepository(harnessTags(runId, expiresAt));
+        addEdenStack(sim, harnessTags(runId, expiresAt), "eden-preview-" + runId.slice(0, 8));
+        const records = join(call.project, ".eden", "eve-deploy", "providers", "aws");
+        await mkdir(join(records, "generations", "g1", "container"), { recursive: true });
+        await writeFile(join(records, "intent.json"), JSON.stringify({ name }));
+        // The build tree is disposable; a canary in it must not decide whether the journal survives.
+        await writeFile(join(records, "generations", "g1", "container", "leak"), fixturePassword);
+        deployCall = call;
+      }
+      return {
+        exit: 1, stderr: "", stdout: JSON.stringify({
+          command: "eden " + call.command, ok: false, target: "aws", environment: "preview", name,
+          checks: preflight ? [{ id: scopeCheck ? "AWS-ACCESS" : "AWS-NETWORK", status: "failed" }] : [],
+          warnings: [], candidate: null, error: {
+            code: preflight ? (scopeCheck ? "EVE_AWS_SCOPE_MISMATCH" : "EVE_AWS_POSTGRES_UNAVAILABLE") : "DEPLOY_INDETERMINATE",
+            remediation: "Check the fixture setup.",
+          },
+        }),
+      };
+    },
+  });
+  for (const path of [result.cleanup.recovery?.directory, ...(result.evidence ?? []).map(({ path }) => path)]) {
+    if (path) t.after(() => rm(path, { recursive: true, force: true }));
+  }
+  assert.equal(result.cleanup.ok, false);
+  assert.deepEqual(result.cleanup.failures, ["provider-reconciliation", "provider-build-scratch"]);
+  const { recovery } = result.cleanup;
+  assert.equal(recovery?.project, deployCall.project);
+  assert.deepEqual(JSON.parse(await readFile(join(deployCall.project, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")), {
+    name: deployCall.args[deployCall.args.indexOf("--name") + 1],
+  });
+  assert(!JSON.stringify(result).includes(fixturePassword));
+  const stub = await mkdtemp(join(tmpdir(), "eden-live-aws-stub-"));
+  t.after(() => rm(stub, { recursive: true, force: true }));
+  const entry = join(stub, "eve-aws-cli.js");
+  await writeFile(entry, "export async function runEveAwsCli(argv, options) {\n" +
+    "  process.stdout.write(JSON.stringify({ argv, options, cwd: process.cwd() }));\n  return 0;\n}\n");
+  const replay = JSON.parse((await recoverDestroy(recovery.directory, entry)).stdout);
+  assert.deepEqual(replay, { argv: recovery.args, options: deployCall.options, cwd: await realpath(deployCall.project) });
+  assert.equal(replay.argv[0], "destroy");
+});
+
 test("a refused Eden-stack cleanup after an indeterminate provider result keeps the fixture stack and lists both", async (t) => {
   let repository = () => skip;
   const sim = simulation({ intercept: (call) => repository(call) });
@@ -1291,7 +1345,7 @@ test("without the provider the harness reaches deploy, fails with its stable cod
 
 for (const scenario of [
   "definition", "override", "image", "failed admission", "unproved absence", "disk", "removal", "pull failure", "listing failure",
-  "shared reference", "survivor", "retention mismatch",
+  "shared reference", "survivor", "retention mismatch", "secret stop code",
 ]) {
   test(`teardown after a simulated deploy: ${scenario}`, async (t) => {
     const repository = "disposable";
@@ -1321,9 +1375,11 @@ for (const scenario of [
     const imageManifest = JSON.stringify({ schemaVersion: 2, config: { digest: imageId }, layers: [{ digest: "sha256:" + "1".repeat(64) }] });
     const imageDigest = "sha256:" + createHash("sha256").update(imageManifest).digest("hex");
     const reference = `${registry}/${repository}@${imageDigest}`;
-    const unproved = scenario === "unproved absence";
+    const secretStop = scenario === "secret stop code";
+    const unproved = scenario === "unproved absence" || secretStop;
     const mismatch = scenario === "retention mismatch";
-    const safeEnvironment = ["failed admission", "unproved absence", "shared reference", "survivor", "retention mismatch"].includes(scenario);
+    const safeEnvironment = ["failed admission", "unproved absence", "shared reference", "survivor", "retention mismatch", "secret stop code"]
+      .includes(scenario);
     const refusal = ["disk", "removal", "pull failure", "listing failure", "survivor"].includes(scenario) ? scenario : undefined;
     const commands = [], inspected = [], scanned = [], pulled = [], removed = [], capacity = [], configs = [];
     const engine = new Set(), references = new Set();
@@ -1372,7 +1428,7 @@ for (const scenario of [
           const status = stopped ? "STOPPED" : "RUNNING";
           return { failures: [], tasks: [{
             taskArn, clusterArn: cluster, group: "service:eve", taskDefinitionArn: definition, tags: taskTags,
-            lastStatus: status, desiredStatus: status, ...(stopped && { stopCode: "ServiceSchedulerInitiated" }),
+            lastStatus: status, desiredStatus: status, ...(stopped && { stopCode: secretStop ? "ServiceSchedulerInitiated " + fixturePassword : "ServiceSchedulerInitiated" }),
             containers: [{ name: "eve", imageDigest, ...(stopped && { exitCode: 0 }) }],
             attachments: [{ type: "ElasticNetworkInterface", details: [{ name: "privateIPv4Address", value: address }] }],
             overrides: scenario === "override" ? { containerOverrides: [{ name: "eve", environment: [
@@ -1620,6 +1676,13 @@ for (const scenario of [
     });
     if (result.cleanup.recovery) t.after(() => rm(result.cleanup.recovery.directory, { recursive: true, force: true }));
     assert.equal(result.ok, false);
+    if (secretStop) {
+      // A canary in the summary replaces it, but the kept recovery directory is still named.
+      assert.deepEqual(result, { ok: false, error: result.error, cleanup: { ok: false, recovery: { directory: scratch } } });
+      assert.equal(result.error.code, "AWS_LIVE_SECRETS");
+      assert.deepEqual((await readdir(scratch)).sort(), ["aws.json", "project", "recovery.json"]);
+      return;
+    }
     assert.equal(result.error.code, safeEnvironment ? "AWS_LIVE_SESSION" : "AWS_LIVE_SECRETS");
     assert.deepEqual(result.deployments.map((deployment) => deployment.stackId), [stackId]);
     assert.deepEqual(commands, ["preflight", "preflight", "deploy", "destroy", "destroy"]);
