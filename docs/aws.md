@@ -472,7 +472,10 @@ warning `EVE_AWS_DATA_RETAINED`:
   certificate and DNS record.
 
 Destroy lists the file system and the log group with `createdAt`, the
-creation time AWS reported for them, in UTC.
+creation time AWS reported for them, in UTC. When the log group's name
+resolves to a group whose creation time is not the one destroy recorded, a
+same-name replacement, the entry still names it but says Eden cannot verify
+it is the one Eden created, and prints no `createdAt`.
 
 The list covers the birth the warning names and every rolled-back first
 create a fresh read still finds. Storage that an earlier destroy of the same

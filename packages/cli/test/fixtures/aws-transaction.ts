@@ -67,7 +67,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   // Destroyed or rolled-back stacks: still readable by exact ARN as DELETE_COMPLETE with their last member inventory,
   // their Retain members still listed until the operator removes them.
   const deleted: (typeof infra & {
-    nonce: string; members: AwsData[]; retainedRemoved: "none" | "log group" | "all"; createdAt: Date;
+    nonce: string; members: AwsData[]; retainedRemoved: "none" | "log group" | "all"; createdAt: Date; logCreatedAt?: Date;
   })[] = [];
   let time = +born;
   let desired = 0;
@@ -342,7 +342,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         const prefix = String(request.logGroupNamePrefix ?? "");
         return { logGroups: withLogGroups().filter((item) => item.ids.LogGroup.startsWith(prefix))
           .map((item) => ({ logGroupName: item.ids.LogGroup,
-            creationTime: +((item as { createdAt?: Date }).createdAt ?? created) })) };
+            creationTime: +((item as { logCreatedAt?: Date; createdAt?: Date }).logCreatedAt ?? (item as { createdAt?: Date }).createdAt ?? created) })) };
       }
       case "DescribeFileSystems": {
         const rows = withFileSystems().map((item) => ({
@@ -640,6 +640,14 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
     // deploy's name); before that, a create under the same names is refused as occupied.
     forgetRetained(what: "log group" | "all" = "log group") {
       for (const item of deleted) item.retainedRemoved = what === "all" ? "all" : item.retainedRemoved === "all" ? "all" : "log group";
+    },
+    // Like real AWS: the operator deleted the retained log group and a different group with the same name exists now,
+    // created later — what a recreated group or a foreign occupant reads as.
+    recreateLogGroup() {
+      for (const item of deleted) {
+        if (item.retainedRemoved !== "none") continue;
+        item.logCreatedAt = new Date(+item.createdAt + 60_000);
+      }
     },
     expireStoppedTasks() {
       for (const [arn, task] of tasks) if (task.lastStatus === "STOPPED") { tasks.delete(arn); taskEnis.delete(arn); }

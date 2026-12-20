@@ -89,6 +89,33 @@ test("re-proves native absence on repeated destroy without writing", async () =>
   expect(aws.writes).toHaveLength(before);
 });
 
+test("a same-name log group that is not the retained one is listed as unverified, never with its creation time", async () => {
+  const txn = await transaction();
+  const { aws, invoke } = txn;
+  expect((await invoke("deploy")).result.ok).toBe(true);
+  const destroy = await invoke("destroy");
+  expect(destroy.result.ok, destroy.serialized).toBe(true);
+  type Item = { id: string; reason: string; createdAt?: string };
+  const retained = (result: unknown) => (result as { retained: Item[] }).retained;
+  const own = retained(destroy.result).find(({ id }) => id === aws.resources.LogGroup)!;
+  expect(own.reason).toBe("The log group was retained.");
+  expect(own.createdAt).toEqual(expect.any(String));
+
+  // The operator deletes the retained group and a different group with the same name appears: the repeat destroy
+  // still lists the name, but cannot claim it is the group Eden created.
+  aws.recreateLogGroup();
+  const repeat = await invoke("destroy");
+  expect(repeat.result.ok, repeat.serialized).toBe(true);
+  const replacement = retained(repeat.result).find(({ id }) => id === aws.resources.LogGroup)!;
+  expect(replacement.reason).toBe("A log group with this name exists, but Eden cannot verify it is the one Eden created.");
+  expect(replacement.createdAt).toBeUndefined();
+  expect(replacement.createdAt).not.toBe(own.createdAt);
+  // The id-keyed file system is unaffected by the name collision.
+  expect(retained(repeat.result).find(({ id }) => id.startsWith("fs-"))).toMatchObject({
+    reason: "Encrypted session storage was retained and can still incur charges.", createdAt: expect.any(String),
+  });
+});
+
 test("names the birth its retained list covers; a later birth's destroy does not list an earlier destroyed birth again", async () => {
   const txn = await transaction();
   const retainedOf = (result: unknown) => (result as { retained: { id: string }[] }).retained.map(({ id }) => id);

@@ -222,9 +222,12 @@ export async function inspectAwsNative(
 export type AwsNative = Awaited<ReturnType<typeof inspectAwsNative>>;
 
 // Whether a recorded retained storage member is still there billing, by one exact read: the journal says what to look
-// for and the read says whether it is still there, so an operator-removed member is no longer listed. A member whose
-// recorded creation time does not match what the name now resolves to was removed and re-created: it is not the member
-// the inventory recorded. A read failure stands as the command's error rather than claiming absence.
+// for and the read says whether it is still there, so an operator-removed member is no longer listed. A log group is a
+// name: a group the name now resolves to is Eden's own only when its creation time matches the time the inventory
+// recorded before the stack deleted, and a group whose creation time the inventory never recorded cannot be told from
+// a same-name replacement at all — both are still listed, marked unverified, since something with the exact name is
+// there either way. The file system is read by its physical id, which a replacement never repeats, so it needs no
+// such comparison. A read failure stands as the command's error rather than claiming absence.
 export async function verifyAwsRetained(read: AwsRead, retained: readonly AwsNativeIdentity[]): Promise<readonly AwsNativeIdentity[]> {
   const present: AwsNativeIdentity[] = [];
   for (const item of retained) {
@@ -239,9 +242,9 @@ export async function verifyAwsRetained(read: AwsRead, retained: readonly AwsNat
       if (systems.length === 0) continue;
       const creationTime = systems.length === 1 && systems[0]?.FileSystemId === item.id ? systems[0].CreationTime : undefined;
       if (!(creationTime instanceof Date)) ownership("EFS did not return the exact retained file system.");
-      if (birth !== undefined && creationTime.toISOString() !== birth) continue;
-      // A record that carries no birth lists the creation time of what the read found there now.
-      present.push(birth === undefined ? { ...item, birth: { createdAt: creationTime.toISOString() } } : item);
+      // The read is by the physical id a replacement never repeats: what it returns is the member, listed with the
+      // creation time AWS reports for it.
+      present.push({ ...item, birth: { createdAt: creationTime.toISOString() } });
     } else if (item.kind === "AWS::Logs::LogGroup") {
       const reply = await read("DescribeLogGroups", { logGroupNamePrefix: item.id });
       const groups = rows(reply.logGroups);
@@ -251,8 +254,11 @@ export async function verifyAwsRetained(read: AwsRead, retained: readonly AwsNat
         ownership("CloudWatch Logs did not return the exact retained log group.");
       }
       const createdAt = new Date(matches[0].creationTime as number).toISOString();
-      if (birth !== undefined && createdAt !== birth) continue;
-      present.push(birth === undefined ? { ...item, birth: { createdAt } } : item);
+      if (birth !== undefined && createdAt === birth) { present.push(item); continue; }
+      // The name resolves to a group whose creation time is not the one the inventory recorded — a same-name
+      // replacement, or one the inventory never stamped. It is listed as unverified, never with the foreign
+      // creation time adopted as its own.
+      present.push({ ...item, unverifiedName: true });
     } else {
       present.push(item);
     }

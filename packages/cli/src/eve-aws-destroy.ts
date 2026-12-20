@@ -12,7 +12,7 @@ import {
   awsDeletionInventory, awsRecordedDeletion, proveAwsDeleted, proveAwsRefusedFoundation, reconcileAwsTarget,
 } from "./eve-aws-reconcile.js";
 import { readAwsImages } from "./eve-aws-registry.js";
-import { readAwsStack } from "./eve-aws-stack.js";
+import { readAwsStack, readAwsStorageBirth } from "./eve-aws-stack.js";
 import {
   type AwsIntent, type AwsNativeIdentity, awsLayout, openAwsJournal,
 } from "./eve-aws-state.js";
@@ -28,10 +28,11 @@ export function awsRetained(
       const storage = item.kind === "AWS::EFS::FileSystem" || item.kind === "AWS::Logs::LogGroup";
       return {
         id: item.id,
-        reason: item.kind === "AWS::EFS::FileSystem" ? "Encrypted session storage was retained and can still incur charges."
+        reason: item.unverifiedName === true ? "A log group with this name exists, but Eden cannot verify it is the one Eden created."
+          : item.kind === "AWS::EFS::FileSystem" ? "Encrypted session storage was retained and can still incur charges."
           : item.kind === "AWS::Logs::LogGroup" ? "The log group was retained."
             : "ECS task or inactive revision metadata was not purged.",
-        ...(storage && item.birth !== undefined && "createdAt" in item.birth ? { createdAt: item.birth.createdAt } : {}),
+        ...(storage && item.unverifiedName !== true && item.birth !== undefined && "createdAt" in item.birth ? { createdAt: item.birth.createdAt } : {}),
       };
     }),
     { id: config.vpc, reason: "External VPC was not modified." },
@@ -143,7 +144,14 @@ export async function destroyAwsTransaction(
     };
     // EmptyOnDelete makes CloudFormation empty the repository when the stack deletes it; nothing is untagged first.
     await readAwsImages(api.read, drained.repository, known);
-    const resources = [...drained.resources, ...stopped];
+    // Retained storage is stamped with its creation time while it is still the exact stack member: a same-name
+    // replacement the operator creates after the delete then reads as a different group, never as Eden's own.
+    const storage = await Promise.all(drained.resources.map(async (resource) => {
+      if (resource.kind !== "AWS::EFS::FileSystem" && resource.kind !== "AWS::Logs::LogGroup") return resource;
+      const birth = resource.birth ?? await readAwsStorageBirth(api.read, resource);
+      return birth === undefined ? resource : { ...resource, birth };
+    }));
+    const resources = [...storage, ...stopped];
     const tombstone = awsDeletionInventory(resources, chain);
     await operation.mutate({
       phase: "delete", action: "DeleteStack", timeout: 15 * 60_000,
