@@ -586,6 +586,43 @@ test("a truncated activation result answers EVE_AWS_RECEIPT_CORRUPT with a recov
   expect(regenerated).not.toContain(canary);
 });
 
+test("a truncated delete result after a settled destroy answers EVE_AWS_RECEIPT_CORRUPT, and quarantining it lets the rerun answer absent", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "destroyed" });
+  // The destroy generation is the one whose intent names the destroy operation.
+  const generations = join(txn.state, "generations");
+  let destroyReceipts: string | undefined;
+  for (const generation of await readdir(generations)) {
+    const intent = JSON.parse(await readFile(join(generations, generation, "intent.json"), "utf8").catch(() => "null")) as { operation?: string } | null;
+    if (intent?.operation === "destroy") destroyReceipts = join(generations, generation, "receipts");
+  }
+  expect(destroyReceipts).toBeDefined();
+  const files = await readdir(destroyReceipts!);
+  const finalResult = files.filter((file) => file.endsWith("-delete-result.json"));
+  expect(finalResult).toHaveLength(1);
+  const corrupt = join(destroyReceipts!, finalResult[0]!);
+  await writeFile(corrupt, (await readFile(corrupt, "utf8")).slice(0, 64));
+  const failed = await txn.invoke("destroy");
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: {
+    code: "EVE_AWS_RECEIPT_CORRUPT", remediation: expect.stringContaining("eden destroy --target aws"),
+  } });
+  expect(failed.serialized).toContain(finalResult[0]);
+  // Quarantine the corrupt file and remove the retained log group, as the first destroy's output told the operator to.
+  // The rerun regenerates the delete receipt from a survey of what still exists and answers absent, listing the file system.
+  await writeFile(join(txn.root, "preserved-delete-result.json"), await readFile(corrupt, "utf8"));
+  await unlink(corrupt);
+  txn.aws.forgetRetained("log group");
+  const before = txn.aws.writes.length;
+  const repeat = await txn.invoke("destroy");
+  expect(repeat.result, repeat.serialized).toMatchObject({ ok: true, status: "absent",
+    retained: expect.arrayContaining([{ id: txn.aws.resources.FileSystem,
+      reason: "Encrypted session storage was retained and can still incur charges." }]) });
+  expect((repeat.result as { retained: { id: string }[] }).retained.map(({ id }) => id)).not.toContain(txn.aws.resources.LogGroup);
+  expect(txn.aws.writes).toHaveLength(before);
+  expect(JSON.parse(await readFile(corrupt, "utf8"))).toMatchObject({ phase: "delete", action: "DeleteStack" });
+});
+
 test("destroy under the same-instance shortcut still reads every other name and refuses an occupied repository", async () => {
   const txn = await transaction();
   txn.aws.control.mutation = async (phase, action) => {

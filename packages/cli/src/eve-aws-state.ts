@@ -683,14 +683,14 @@ export async function readAwsHistory(layout: AwsStateLayout): Promise<{
       // A pending newest request beside the terminal record is what quarantining the newest mutation's corrupt result
       // receipt leaves: reconciliation re-proves the mutation from AWS reads and rewrites the result, after which the
       // strict shape holds again. Every other pending shape means the terminal record does not match the journal.
-      const pendingIsNewest = (phase: "activate" | "delete", templateDigest: string) =>
-        evidence.pending === undefined || (evidence.pending.phase === phase && evidence.pending.fields.stackId !== undefined &&
+      const pendingIsNewest = (phase: "activate" | "delete", stackId: string, templateDigest: string) =>
+        evidence.pending === undefined || (evidence.pending.phase === phase && evidence.pending.fields.stackId === stackId &&
           (phase === "delete" || evidence.pending.fields.templateDigest === templateDigest));
-      if ((promotion !== undefined && (!pendingIsNewest("activate", promotion.templateDigest) ||
+      if ((promotion !== undefined && (!pendingIsNewest("activate", promotion.deployment.stackId, promotion.templateDigest) ||
               (evidence.pending === undefined &&
                 (last?.phase !== "activate" || last.fields.stackId !== promotion.deployment.stackId ||
                   last.fields.templateDigest !== promotion.templateDigest)))) ||
-          (tombstone !== undefined && (!pendingIsNewest("delete", "") ||
+          (tombstone !== undefined && (!pendingIsNewest("delete", intent.stackId!, "") ||
               (evidence.pending === undefined && (last?.phase !== "delete" || last.fields.stackId !== intent.stackId))))) throw new Error();
       if (abortText !== undefined) {
         if (promotion !== undefined || tombstone !== undefined || notLandedText !== undefined || rolledBackText !== undefined ||

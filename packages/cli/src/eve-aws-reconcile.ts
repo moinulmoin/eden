@@ -357,7 +357,9 @@ async function proveAwsRecovery(
   if (deletion !== undefined) {
     checking("DescribeStacks and the recorded DeleteStack inventory", intent.stackId ?? intent.stackName, deletion.requestToken);
     const tombstone = awsRecordedDeletion(tip, chain, deletion);
-    if (!await proveAwsDeleted(read, input, intent, deletion.requestToken, tombstone, checking)) {
+    // The deletion of a generation whose tombstone already exists is settled proof, so the re-proof is a survey:
+    // a retained member a fresh read proves absent no longer blocks the receipt's regeneration.
+    if (!await proveAwsDeleted(read, input, intent, deletion.requestToken, tombstone, checking, tip.tombstone !== undefined)) {
       ownership("AWS did not confirm the committed delete and exact absence.");
     }
     return { tombstone, ...(pending === deletion ? { result: pending } : {}) };
