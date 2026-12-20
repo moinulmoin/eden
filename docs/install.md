@@ -63,17 +63,19 @@ The help output must list `preflight`, `deploy`, and `destroy`.
 ### Project-local installs with pnpm
 
 A global install is the supported setup. When Eden is instead added to a
-project with `pnpm add @moinulmoin/eden`, pnpm refuses dependency build
-scripts it has not approved, and the add exits 1 with
-`ERR_PNPM_IGNORED_BUILDS` for `workerd`. Approve it once for the project:
+project with `pnpm add @moinulmoin/eden`, pnpm does not run the `workerd`
+build script it has not approved. On pnpm 11 and 12 the add then exits 1
+with `ERR_PNPM_IGNORED_BUILDS`. Approve it once for the project:
 
 ```sh
 pnpm approve-builds workerd
 ```
 
 This writes `workerd` into `allowBuilds` in `pnpm-workspace.yaml` and runs the
-script. npm and Bun add the package without it; npm prints an install-script
-warning and still exits 0.
+script. On pnpm 10 the add prints a warning and exits 0 without running the
+script; there, add `workerd` to `pnpm.onlyBuiltDependencies` in
+`package.json` and run `pnpm rebuild workerd` instead. npm prints an
+install-script warning and still exits 0; Bun adds without any of this.
 
 ## Authenticate with Cloudflare
 

@@ -1190,6 +1190,18 @@ describe("eden deploy sends every cf write to the account it checked (MOI-254)",
     expect(log).toContain("Authorization:[redacted]");
   });
 
+  test("a scheme at the end of a line does not swallow the next line's scheme instead of masking its value", async () => {
+    const root = await deployableProject();
+    cloud.deployFailure = "after-upload";
+    cloud.createFails = true;
+    cloud.deployOutput = "\n│ Authorization:Bearer\nBearer multiline-secret-value";
+    const { exitCode } = await deploy(root, "generation-one", {});
+    expect(exitCode).toBe(1);
+    const log = await readFile(join(root, ".eden", "eve-deploy", "generations", "generation-one", "worker", "cf-deploy.log"), "utf8");
+    expect(log).not.toContain("multiline-secret-value");
+    expect(log).toContain("\n[redacted]");
+  });
+
   test("a login that changes after the check cannot move a secret upload or the publish", async () => {
     const { exitCode, result } = await deployWhileTheLoginChanges(false);
     expect({ exitCode, ok: result.ok }).toEqual({ exitCode: 0, ok: true });
