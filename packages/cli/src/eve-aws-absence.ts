@@ -200,15 +200,16 @@ function requireIdentity(condition: boolean): asserts condition {
   if (!condition) ownership("The AWS tombstone has an unexpected native identity or parent.");
 }
 
-// The strict proof fails any retained member it cannot confirm exactly. In survey mode — the repeat destroy of a settled
-// tombstone — a retained file system or log group that is proved absent (an empty exact read, or the service's not-found
-// answer) is dropped instead: the user is told to remove them, so the repeat read proves they are gone rather than failing
-// on them. A member that still exists with its exact birth is returned as a survivor; a replaced or unreadable one still
-// fails, because neither its absence nor its identity is proved. Deleted-member absence is strict in both modes.
+// The strict proof fails any retained member it cannot confirm exactly and returns nothing, as it always has. In survey
+// mode — the repeat destroy of a settled tombstone — a retained file system or log group that is proved absent (an empty
+// exact read, or the service's not-found answer) is dropped instead: the user is told to remove them, so the repeat read
+// proves they are gone rather than failing on them. A member that still exists with its exact birth is returned as a
+// survivor; a replaced or unreadable one still fails, because neither its absence nor its identity is proved.
+// Deleted-member absence is strict in both modes.
 export async function proveAwsNativeAbsence(
   config: AwsConfig, selector: Selector, read: AwsRead, tombstone: AwsTombstone, secretAbsent: SecretAbsent, checking?: AwsEvidenceCheck,
   survey = false,
-): Promise<readonly AwsNativeIdentity[]> {
+): Promise<undefined | readonly AwsNativeIdentity[]> {
   const scope = target(config, selector);
   const { names } = scope;
   const describe = readable(read);
@@ -444,5 +445,5 @@ export async function proveAwsNativeAbsence(
         ownership("The AWS tombstone contains an unsupported deleted resource kind.");
     }
   }
-  return survivors;
+  return survey ? survivors : undefined;
 }

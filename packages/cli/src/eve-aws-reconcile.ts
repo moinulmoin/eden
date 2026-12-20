@@ -52,13 +52,13 @@ export function awsRecordedDeletion(
   return tombstone;
 }
 
-// The deletion proof is false until reads confirm it, then the surviving retained members: a strict proof lists every
-// recorded member; the survey proof of a settled tombstone drops the file system or log group a fresh read proves absent,
-// so a repeat destroy after the operator removed them answers what still exists instead of failing.
+// The deletion proof is false until reads confirm it, then true: the strict proof lists every recorded member. The
+// survey proof of a settled tombstone instead drops the file system or log group a fresh read proves absent and answers
+// the survivors, so a repeat destroy after the operator removed them lists what still exists instead of failing.
 export async function proveAwsDeleted(
   read: AwsRead, input: AwsStackInput, intent: AwsIntent, token: string, tombstone: AwsTombstone, checking?: AwsEvidenceCheck,
   survey = false,
-): Promise<false | readonly AwsNativeIdentity[]> {
+): Promise<false | true | readonly AwsNativeIdentity[]> {
   const { stackId, stackName, operationNonce } = intent;
   if (stackId === null) ownership("The AWS destroy record has no exact stack UUID.");
   const { config } = input;
@@ -76,7 +76,8 @@ export async function proveAwsDeleted(
     ownership("The AWS stack name has been reused. It cannot be treated as the recorded deleted stack.");
   }
   checking?.("recorded native absence and retention inventory", stackId, token);
-  return await proveAwsNativeAbsence(config, intent, read, tombstone, (name, arn) => proveAwsSecretAbsent(read, config, name, arn), checking, survey);
+  const survivors = await proveAwsNativeAbsence(config, intent, read, tombstone, (name, arn) => proveAwsSecretAbsent(read, config, name, arn), checking, survey);
+  return survivors ?? true;
 }
 
 type AwsLiveRecovery = { readonly active: NonNullable<AwsTargetInspection["active"]>; readonly result?: AwsPhaseReceipt };

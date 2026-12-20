@@ -109,10 +109,11 @@ export async function destroyAwsTransaction(
       const tombstone = awsRecordedDeletion(tip, chain, request);
       // The tombstone is settled proof, so this is a survey: a retained member a fresh read proves absent is dropped,
       // and the answer lists what still exists — never the journal's recording as if it were a fresh read.
-      const survivors = await proveAwsDeleted(api.read, input, intent, request.requestToken, tombstone, undefined, true);
-      if (survivors === false) {
+      const proved = await proveAwsDeleted(api.read, input, intent, request.requestToken, tombstone, undefined, true);
+      if (typeof proved !== "object") {
         ownership("The AWS tombstone does not have fresh exact deletion and native absence evidence.");
       }
+      const survivors = proved;
       emit({ status: "absent", birth: intent.instance, retained: awsRetained(config, [...survivors, ...reads.retained],
         deployed?.operation === "deploy" ? deployed.databaseFingerprint : undefined, "destroy", reads.unverified),
         foreign: reads.foreign, unverified: reads.unverified });
