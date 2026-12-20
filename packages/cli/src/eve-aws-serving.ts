@@ -10,16 +10,16 @@ import type { AwsStackInput } from "./eve-aws-template.js";
 import { EveRuntimeConfigError } from "./eve-runtime-config.js";
 import { EveCliError } from "./eve.js";
 
+// Says only what failed: whether the candidate was quiesced is added once that is proved.
 export function awsServingFailed(): EveCliError {
   return new EveCliError({
     code: "EVE_HEALTH_FAILED", source: "aws",
-    message: "The exact AWS service did not prove its sole healthy task through the load balancer. Eden quiesced the candidate to desired 0; it is not serving.",
+    message: "The exact AWS service did not prove its sole healthy task through the load balancer.",
     remediation: "Inspect the recorded ECS task, target health and configured HTTPS endpoint, then run eden deploy --target aws to deploy again " +
       "or eden destroy --target aws to remove the stack. Until then the load balancer and storage remain and can still incur charges.",
   });
 }
 
-// A failure after activation, once the exact candidate is quiesced and drained: the original answer, with what Eden did.
 function stated(error: unknown): EveCliError | undefined {
   if (error instanceof EveRuntimeConfigError) {
     return new EveCliError({ code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws" });
@@ -27,29 +27,44 @@ function stated(error: unknown): EveCliError | undefined {
   return error instanceof EveCliError ? error : undefined;
 }
 
-export function awsCandidateQuiesced(failure: unknown): unknown {
-  const error = stated(failure);
-  if (error === undefined) return failure;
+function unlisted(): EveCliError {
   return new EveCliError({
-    code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws",
+    code: "EVE_EXECUTION_FAILED", source: "aws", message: "The AWS command stopped without a verified outcome.",
+    remediation: "Preserve the AWS generation receipts and inspect the failed checks before retrying the same selectors.",
+  });
+}
+
+// A failure after activation once the exact candidate is proved quiesced and drained: the original answer, with what Eden did.
+export function awsCandidateQuiesced(failure: unknown): EveCliError {
+  const error = stated(failure) ?? unlisted();
+  return new EveCliError({
+    code: error.code, message: `${error.message} Eden quiesced the candidate to desired 0; it is not serving.`,
+    remediation: error.remediation, source: error.source ?? "aws",
     diagnostics: [...error.diagnostics, { code: "AWS-QUIESCED", source: "aws",
-      message: "Eden quiesced the unpromoted candidate to desired 0 and proved its tasks stopped and its network drained; it is not serving. " +
+      message: "Eden quiesced the unpromoted candidate to desired 0 and proved its tasks stopped and its network drained. " +
         "The load balancer and storage remain and can still incur charges until eden destroy --target aws." }],
   });
 }
 
-// A failure after activation when the exact candidate could not be proved and quiesced: nothing more is changed blindly.
-export function awsCandidateNotQuiesced(error: unknown, cleanup?: unknown): EveCliError {
+const NOT_QUIESCED = {
+  "activation-unproved": (what: string) => `The deploy stopped after the activation was sent (${what}). ` +
+    "Eden did not prove the activation's outcome, so the service may be at desired 1.",
+  activated: (what: string) => `The deploy failed after activation (${what}) and Eden could not prove and quiesce the unpromoted candidate. ` +
+    "The last state Eden proved is the activation at desired 1.",
+  "promotion-uncertain": (what: string) => `The deploy failed while recording its promotion (${what}). The promotion may already name ` +
+    "the candidate, so Eden did not quiesce it. The last state Eden proved is the activation at desired 1.",
+} as const;
+
+// A failure after the activation was sent when Eden cannot prove the candidate stopped: nothing more is changed blindly.
+export function awsCandidateNotQuiesced(error: unknown, state: keyof typeof NOT_QUIESCED, cleanup?: unknown): EveCliError {
   const named = (value: unknown, fallback: string) => {
     const known = stated(value);
     return known === undefined ? [{ code: fallback, source: "aws" as const, message: "An unlisted error." }]
       : [...known.diagnostics, { code: known.code, source: "aws" as const, message: known.message }];
   };
-  const what = stated(error)?.code ?? "an unlisted error";
   return new EveCliError({
     code: "DEPLOY_INDETERMINATE", source: "aws",
-    message: `The deploy failed after activation (${what}) and Eden could not prove and quiesce the unpromoted candidate. ` +
-      "It may still serve and bill.",
+    message: `${NOT_QUIESCED[state](stated(error)?.code ?? "an unlisted error")} It may still serve and bill.`,
     remediation: "Keep AWS CURRENT and the journal. Run eden destroy --target aws, or eden deploy --target aws, with the same AWS config " +
       "and selectors: either reconciles the recorded activation and quiesces the exact candidate before any other change. " +
       "If it refuses, follow the AWS reconciliation steps in docs/troubleshooting.md. Until then the service may serve and bill.",

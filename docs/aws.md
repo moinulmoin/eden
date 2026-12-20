@@ -339,14 +339,15 @@ No live run covered these cases either. In each one Eden refuses or stays
   task it had listed. Eden accepts that answer only for a stopped job task
   it does not need, in destroy for a recorded stopped task once it has
   proved the cluster gone, and for a job whose recorded result already
-  proved it stopped with its exit code once fresh reads prove the stack at
-  desired 0 and drained. Anywhere else it refuses.
+  proved it stopped with its exit code. A stack at desired 0 must still read
+  drained; a stack left at desired 1 is quiesced and drained from fresh reads
+  before any other write. Anywhere else it refuses.
 - **How long a stopped task stays readable.** AWS documents at least one
   hour; no run measured it. Once a task Eden recorded can no longer be read,
   the command that needs it stays `DEPLOY_INDETERMINATE`, except for a
-  finished job as above. After `EVE_HEALTH_FAILED` quiesced a candidate,
-  deploy and destroy still proceed once its stopped tasks expire (offline
-  tests). A job still pending when ECS forgets it stays indeterminate; Eden
+  finished job as above. After `EVE_HEALTH_FAILED`, whether its quiesce
+  succeeded or was refused, deploy and destroy still proceed once the
+  stopped tasks expire (offline tests). A job still pending when ECS forgets it stays indeterminate; Eden
   never infers that it succeeded.
 - **How long stack events stay readable.** Eden needs the events of its own
   request to prove an update or a delete. Without them it stays
@@ -494,7 +495,7 @@ details.
 | `EVE_AWS_FENCE_FAILED`, `EVE_AWS_FENCE_REFUSED`, `EVE_AWS_FENCE_LOST` | The task could not hold its database lock. For a serving task, Eden quiesced the candidate to desired 0 before answering (diagnostic `AWS-QUIESCED`). Keep the service down, check the named task and the direct Postgres endpoint, then deploy or destroy. |
 | `EVE_AWS_DATABASE_SHARED` | Give this target its own database. |
 | `EVE_HEALTH_FAILED` | The new task did not become the healthy backend in time, or ECS no longer meant to keep it running. Eden stopped it (desired 0) before answering, so it is not serving; `CURRENT` keeps the previous release. The load balancer and storage remain and can still cost money. Check the ECS task, target health and the HTTPS endpoint, then deploy again or destroy. |
-| `DEPLOY_INDETERMINATE` | AWS did not prove the outcome. Keep the journal and run the same command again; it reconciles from reads. When the message says the service may still serve and bill, a deploy failed after activation and Eden could not prove and stop the new task. Run destroy, or deploy, with the same config and selectors soon; either stops the exact candidate first. |
+| `DEPLOY_INDETERMINATE` | AWS did not prove the outcome. Keep the journal and run the same command again; it reconciles from reads. When the message says the service may still serve and bill, a deploy stopped after its activation was sent and Eden could not prove the new task stopped: the activation's outcome was not proved, the quiesce failed, or the promotion may already name the task. Run destroy, or deploy, with the same config and selectors soon; either stops the exact candidate first. |
 | `EVE_DEPLOY_BUSY` | Another command holds the target. Wait for it; never remove its lock while it runs. |
 | `EVE_AWS_DNS_PENDING` (warning) | Add the returned DNS-only CNAME and check the hostname. |
 | `EVE_AWS_DATA_RETAINED` (warning) | Review the listed file system, logs and external resources; remove them separately when no longer needed. |

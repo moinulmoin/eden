@@ -9,7 +9,7 @@ import {
   type AwsKnownRelease, type AwsTargetInspection, awsKnownImages, awsLatestVersion, awsTaskResolver,
   inspectAwsTarget, readAwsTarget, requireAwsVersions,
 } from "./eve-aws-inspect.js";
-import { type AwsJournal, awsBusy, awsCleanup, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
+import { type AwsJournal, awsBusy, awsCleanup, awsIndeterminate, awsMutations, isAwsRefusedWrite } from "./eve-aws-mutation.js";
 import {
   type AwsNative, type AwsTaskResolver, awsTaskReceipt, compareAwsMembers, inspectAwsNative, isAwsDrained, proveAwsRolledBackUpdate,
   readAwsOwnedRepository,
@@ -26,7 +26,7 @@ import {
   isStableAwsStack, proveStackOwner, readAwsCommitEvents, readAwsRequestEvents, readAwsStack,
 } from "./eve-aws-stack.js";
 import {
-  type AwsIntent, type AwsNativeIdentity, type AwsPromotion, type AwsReceiptFields, acquireAwsTargetLock, openAwsJournal, releaseAwsTargetLock,
+  type AwsIntent, type AwsNativeIdentity, type AwsPromotion, type AwsReceiptFields, acquireAwsTargetLock, openAwsJournal, readAwsCurrent, releaseAwsTargetLock,
 } from "./eve-aws-state.js";
 import { type AwsStackChange, type AwsStackInput, awsTemplateDigest, renderAwsStackPhase } from "./eve-aws-template.js";
 import type { EveRuntimeConfig } from "./eve-runtime-config.js";
@@ -383,24 +383,20 @@ export async function deployAwsTransaction(
       if (drained === undefined) ownership("The completed job's task network has not drained.");
       native = drained;
     }
-    // Once the guard passed, the activation is sent. A definite failure of its observation (not a proved rollback) leaves an
-    // unproved service that may be at desired 1; nothing more is changed blindly.
-    let activationSent = false;
-    native = await operation.change(renderAwsStackPhase(input, { phase: "activate" }), native, candidateResolver, async () => {
-      await ready.revalidate();
-      await runtimeConfig.revalidate();
-      await guardedZero(candidateResolver);
-      activationSent = true;
-    }).catch((error: unknown) => {
-      if (!activationSent || (error instanceof EveCliError && (error.code === "EVE_AWS_UPDATE_ROLLED_BACK" || error.code === "DEPLOY_INDETERMINATE"))) {
-        throw error;
-      }
-      throw awsCandidateNotQuiesced(error);
-    });
-    // From the activation's commit until the promotion, any failure first re-proves the exact candidate and quiesces and
-    // drains it: an unpromoted service is never left at desired 1, where ECS replaces a stopped task and keeps serving.
-    const activated = native;
-    const serve = async () => {
+    // From the activation's send until its promotion is recorded, every exit answers for the candidate. Once the activation
+    // is proved and nothing can name the candidate, it is re-proved, quiesced and drained before the original error
+    // returns; when the activation is unproved, the cleanup fails, or the promotion may already name it, nothing more is
+    // changed and the answer says it may still serve and bill.
+    let stage: "unsent" | "sent" | "activated" | "promoting" = "unsent";
+    let recording: AwsPromotion | undefined;
+    const promote = async () => {
+      native = await operation.change(renderAwsStackPhase(input, { phase: "activate" }), native, candidateResolver, async () => {
+        await ready.revalidate();
+        await runtimeConfig.revalidate();
+        await guardedZero(candidateResolver);
+        stage = "sent";
+      });
+      stage = "activated";
       const serviceDefinition = native.ecs.definitions.ServiceDefinition;
       const securityGroup = native.members.TaskSecurityGroup?.id;
       if (serviceDefinition === undefined || securityGroup === undefined) ownership("The activated stack has no exact service definition or task network.");
@@ -451,20 +447,33 @@ export async function deployAwsTransaction(
         deployment, templateDigest: native.digest, secretArn: verified.current.secret.resource.id,
         imageTag: generationId, eniId: proved.eniId, resources: verified.current.resources,
       };
+      stage = "promoting";
+      recording = promotion;
+      await journal.promote(promotion, inspected.history.current?.pointer);
       return { promotion, retainedReads };
     };
-    const { promotion, retainedReads } = await serve().catch(async (error: unknown) => {
+    const activated = () => native;
+    const promotionState = async (): Promise<"unpromoted" | "uncertain"> => {
+      const evidence = await journal.promotionRecorded(recording!).catch(() => undefined);
+      const current = await readAwsCurrent(layout).then((pointer) => pointer?.generationId ?? null, () => undefined);
+      return evidence === false && current !== undefined && current !== generationId ? "unpromoted" : "uncertain";
+    };
+    const { promotion, retainedReads } = await promote().catch(async (error: unknown) => {
+      if (stage === "unsent" || (stage === "sent" && (isAwsRefusedWrite(error) ||
+          (error instanceof EveCliError && error.code === "EVE_AWS_UPDATE_ROLLED_BACK")))) throw error;
+      if (stage === "sent") throw awsCandidateNotQuiesced(error, "activation-unproved");
+      if (stage === "promoting" && await promotionState() === "uncertain") throw awsCandidateNotQuiesced(error, "promotion-uncertain");
+      const candidateNative = activated();
       try {
-        await operation.change(renderAwsStackPhase(input, { phase: "quiesce", nonce }), activated, candidateResolver, async () => {
-          const current = await operation.refresh(activated, candidateResolver);
+        await operation.change(renderAwsStackPhase(input, { phase: "quiesce", nonce }), candidateNative, candidateResolver, async () => {
+          const current = await operation.refresh(candidateNative, candidateResolver);
           return current.tasks.filter((task) => task.status !== "STOPPED").map((task) => task.arn);
         }, true);
       } catch (cleanup: unknown) {
-        throw awsCandidateNotQuiesced(error, cleanup);
+        throw awsCandidateNotQuiesced(error, "activated", cleanup);
       }
       throw awsCandidateQuiesced(error);
     });
-    await journal.promote(promotion, inspected.history.current?.pointer);
     const proof: AwsDeployProof = { promotion, ...retainedReads };
     onPromotion(proof);
     return proof;
