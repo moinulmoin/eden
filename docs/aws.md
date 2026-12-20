@@ -460,11 +460,19 @@ warning `EVE_AWS_DATA_RETAINED`:
   GB. The template gives it seven-day retention when it creates it. Destroy
   does not check the current setting, so if someone changed or removed it,
   the events can stay longer and keep billing. Read it with the name destroy
-  listed; `None` means the events never expire:
+  listed, under the profile and region of your AWS config, after the account
+  check of [Delete retained storage](#delete-retained-storage); `None` means
+  the events never expire:
 
   ```sh
-  aws logs describe-log-groups --log-group-name-prefix /eden/aws/eden-0123456789abcdef01234567/11111111-2222-4333-8444-555555555555 --query 'logGroups[].[logGroupName,retentionInDays]' --output text
+  profile=eden-admin
+  region=us-east-1
+  account=123456789012
+  test "$(aws sts get-caller-identity --profile "$profile" --region "$region" --query Account --output text)" = "$account" && echo "account ok"
+  aws logs describe-log-groups --profile "$profile" --region "$region" --log-group-name-prefix /eden/aws/eden-0123456789abcdef01234567/11111111-2222-4333-8444-555555555555 --query 'logGroups[].[logGroupName,retentionInDays]' --output text
   ```
+
+  Stop if the first command does not print `account ok`.
 
 - Inactive task definitions and stopped task records. AWS does not bill
   them.

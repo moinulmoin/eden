@@ -203,7 +203,23 @@ unless it is `ok`. Run it again until destroy answers `destroyed` or
 `absent`, then run sweep with `--apply`, then remove the directory. A
 missing or unreadable `recovery.json` answers `AWS_LIVE_RECOVER`. Without a
 recovery directory, the runner removes the secret files and build scratch on
-exit. When an
+exit.
+
+One case `--recover` cannot converge is a pending first create whose stack
+the run's own `provider-stack` cleanup already deleted: the journal then
+holds the create request and no delete, so Eden can neither prove the create
+landed nor read the deletion it never sent — the stack is gone, its rollback
+inventory with it, and any member the rollback skipped is invisible to every
+later read. Eden answers `EVE_AWS_OWNERSHIP_UNPROVEN` no matter how often
+the replay runs. Reconcile that case by hand: under the deploy profile in
+the approved account and region, read the exact ECR, ECS, IAM, log group,
+secret, security group, load balancer and EFS names and tags the journal's
+intent records (docs/troubleshooting.md's "Reconcile an interrupted AWS
+operation" names them). Delete only what those reads prove to be this run's —
+a `DELETE_SKIPPED` member still exists and bills — then run sweep with
+`--apply` until it is empty. Only when sweep finds nothing does removing the
+recovery directory lose no proof; a directory removed earlier strands both
+the journal and the operator's only list of exact names. When an
 `eden` invocation fails, the runner also keeps an evidence directory per
 failure, listed in `evidence` (`command`, `path`) and printed to stderr:
 Eden's parsed JSON result, its stdout and stderr, and the project folder

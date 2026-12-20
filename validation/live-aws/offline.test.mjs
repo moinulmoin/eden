@@ -1266,6 +1266,10 @@ test("the harness's own secret files go first even when scratch preservation fai
     await assert.rejects(stat(join(scratch, file)), { code: "ENOENT" }, file);
   }
   assert(JSON.parse(await readFile(join(deployCall.project, ".eden", "eve-deploy", "providers", "aws", "intent.json"), "utf8")));
+  // The replay record is written before the scratch cleanup: the entry that could not be removed did not cost it.
+  const replay = JSON.parse(await readFile(join(scratch, "recovery.json"), "utf8"));
+  assert.equal(replay.project, deployCall.project);
+  assert.deepEqual(replay.options, deployCall.options);
 });
 
 test("a refused Eden-stack cleanup after an indeterminate provider result keeps the fixture stack and lists both", async (t) => {

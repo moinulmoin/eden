@@ -121,16 +121,18 @@ async function keepRecovery(scratch, project, config, args, options, needles) {
   if (!existsSync(records)) return;
   assert((await lstat(records)).isDirectory() && await realpath(records) === join(await realpath(project), awsRecords));
   assert(resolve(project, "..") === scratch && resolve(config, "..") === scratch);
-  const kept = new Set([basename(project), basename(config)]);
+  const kept = new Set([basename(project), basename(config), "recovery.json"]);
+  // The replay record is written before, and independently of, the scratch cleanup: a scratch entry that cannot be
+  // removed must never cost the operator the exact destroy arguments.
+  const recovery = { project, args, options };
+  const text = JSON.stringify(recovery, null, 2) + "\n";
+  assertNoSecrets(text, needles, "AWS recovery arguments");
+  await writeFile(join(scratch, "recovery.json"), text, { mode: 0o600, flag: "wx" });
   const left = [];
   for (const entry of await readdir(scratch)) {
     if (!kept.has(entry)) await rm(join(scratch, entry), { recursive: true, force: true }).catch(() => left.push(entry));
   }
   assert(left.length === 0, `scratch entries could not be removed: ${left.join(", ")}`);
-  const recovery = { project, args, options };
-  const text = JSON.stringify(recovery, null, 2) + "\n";
-  assertNoSecrets(text, needles, "AWS recovery arguments");
-  await writeFile(join(scratch, "recovery.json"), text, { mode: 0o600, flag: "wx" });
   return { directory: scratch, ...recovery };
 }
 
