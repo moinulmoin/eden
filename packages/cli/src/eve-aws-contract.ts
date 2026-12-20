@@ -45,7 +45,6 @@ const REMEDIATIONS = {
     "A transaction pooler can end a holder with EDEN_AWS_FENCE_LOST and leave a direct retry BUSY until it closes the old session. " +
     "Wait for its configured server lifetime or arrange a safe pooler restart. " +
     "Correct the indicated problem. Do not steal the lock. Run deploy to reconcile or destroy with the same AWS config and selectors.",
-  EVE_AWS_IMAGE_TOO_LARGE: "Reduce the image's uncached layer data, for example by removing large files from the project or its dependencies, then rerun eden deploy --target aws with the same AWS config and selectors.",
   EVE_AWS_NETWORK_INVALID: "Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight.",
   EVE_AWS_OWNERSHIP_UNPROVEN: "Keep the AWS journal. Use the exact-resource checks in docs/troubleshooting.md to reconcile before retrying.",
   EVE_AWS_PUBLIC_ACCESS_BLOCKED: "Eden never changes VPC Block Public Access or its exclusions. The account owner decides: turn the region's block off, " +
@@ -65,7 +64,6 @@ export const AWS_CHECK = {
   ownership: "AWS-OWNERSHIP",
   fence: "AWS-FENCE",
   serving: "AWS-SERVING",
-  image: "AWS-IMAGE",
 } as const;
 
 export function awsFailure(code: AwsCode, message: string, diagnostics?: readonly EveCliDiagnostic[]): EveCliError {

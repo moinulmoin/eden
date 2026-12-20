@@ -791,6 +791,23 @@ repository's `EmptyOnDelete` behavior: CloudFormation empties the
 repository when the stack goes, so a foreign image another writer pushed
 into it is deleted with Eden's own.
 
+The image is published by the Docker daemon Eden already trusts to build:
+`docker image tag` onto the release reference, then `docker push`, with the
+engine pinned the same way as for the build. The registry credential is
+ECR's own authorization token. It goes only into a `config.json` (mode
+`0600`) inside a fresh temporary directory used as the push's `DOCKER_CONFIG`,
+created mode `0700` under the system temporary directory — or the user cache
+when that directory resolves inside the project, since the project tree is
+copied into the next image — and removed when the publication ends, however it
+ends: a failure, an unproved outcome, or a `SIGINT`/`SIGTERM` that interrupts
+the push all remove it, and a removal that fails is reported as a cleanup
+failure rather than ignored. Eden never runs `docker login`, never
+reads or writes the user's own Docker configuration, and never prints the
+token or the push's output: a failed push is recorded as an unlisted error
+kind and answered `DEPLOY_INDETERMINATE`, with the read-back described in
+[How it works](./how-it-works.md). Because the token is ECR's, it grants the
+push only what the deploy policy already grants on `eden-*` repositories.
+
 Each target needs a dedicated Postgres database. The session lock used by
 participating processes is not a hard distributed fence. Eden validates the
 database URL without printing it. Fence exit diagnostics name the task and

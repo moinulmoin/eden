@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { proveAwsNamesFree } from "./eve-aws-absence.js";
 import { AwsNotSettled, type AwsApi, type AwsClock, type AwsData, beforeDeadline, ownership } from "./eve-aws-api.js";
 import { type AwsPreparedRuntime } from "./eve-aws-build.js";
-import { AWS_DIGEST, AWS_GENERATION_ID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags, awsWithCleanupFailure } from "./eve-aws-contract.js";
+import { AWS_GENERATION_ID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags, awsWithCleanupFailure } from "./eve-aws-contract.js";
 import {
   type AwsKnownRelease, type AwsTargetInspection, awsKnownImages, awsLatestVersion, awsTaskResolver,
   inspectAwsTarget, readAwsTarget, requireAwsVersions,
@@ -211,9 +211,9 @@ export function awsStackOperation(
     return awsFailure("EVE_AWS_UPDATE_ROLLED_BACK", message, diagnostics);
   };
   const registryMutation = (phase: "image", guard: (action: string) => Promise<void>): AwsMutation =>
-    (action, request, fields, evidence) => mutate({
-      phase, action: action as "InitiateLayerUpload", fields, timeout: 25_000, guard: () => guard(action),
-      send: () => api.write(action, request),
+    (action, request, fields, evidence, send) => mutate({
+      phase, action: action as "PutImage", fields, timeout: 25_000, guard: () => guard(action),
+      send: send ?? (() => api.write(action, request)),
       observe: async (reply) => {
         const result = await evidence(reply);
         return result === undefined ? undefined : { result, fields: result };
@@ -239,11 +239,9 @@ export async function deployAwsTransaction(
   const { generationId } = summary;
   const nonce = randomUUID();
   const secretVersion = randomUUID();
-  if (!AWS_GENERATION_ID.test(generationId) || !AWS_DIGEST.test(ready.archive.configDigest) ||
-      (summary.imageDigest !== undefined && summary.imageDigest !== ready.imageId && summary.imageDigest !== ready.archive.digest)) {
+  if (!AWS_GENERATION_ID.test(generationId) || (summary.imageDigest !== undefined && summary.imageDigest !== ready.imageId)) {
     ownership("The deploy does not have the exact verified local image and release identity.");
   }
-  const candidate: AwsKnownRelease = { generationId, imageDigest: ready.archive.digest };
   await ready.revalidate();
   await runtimeConfig.revalidate();
   return withAwsLock(layout, "deploy", nonce, async () => {
@@ -259,18 +257,13 @@ export async function deployAwsTransaction(
     if (previous?.operation === "deploy" && previous.databaseFingerprint !== configuration.databaseFingerprint) {
       throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The direct database fingerprint does not match the recorded AWS target.");
     }
-    const build = renderAwsStackPhase(input, { phase: "candidate", candidate: {
-      release: generationId, imageDigest: candidate.imageDigest, secretVersion,
-      secretKeys: configuration.secretKeys, entrySource,
-    } });
-    if (build.phase !== "candidate") ownership("The exact candidate stack template could not be rendered.");
     const first = active === undefined
       ? renderAwsStackPhase(input, { phase: "foundation", nonce })
       : renderAwsStackPhase(input, { phase: "quiesce", nonce });
     const digest = first.phase === "foundation" ? awsTemplateDigest(first.template) : active!.native.digest;
     const intent: AwsIntent = {
       ...awsIntentBase(inspected, generationId, nonce, digest), operation: "deploy",
-      candidate: { sourceDigest: summary.sourceDigest, outputDigest: summary.outputDigest, imageId: ready.archive.configDigest },
+      candidate: { sourceDigest: summary.sourceDigest, outputDigest: summary.outputDigest, imageId: ready.imageId },
       databaseFingerprint: configuration.databaseFingerprint, secretVersion, secretKeys: configuration.secretKeys,
     };
     // Every path to a first CreateStack passes here, a reconciled-empty target and a refused create proved not landed too,
@@ -284,7 +277,6 @@ export async function deployAwsTransaction(
     const known = awsKnownImages(chain);
     const oldSecret = awsLatestVersion(chain);
     const oldResolver = awsTaskResolver(chain);
-    const candidateResolver = awsTaskResolver(chain, candidate, jobs);
     let native = await operation.change(first, active?.native, oldResolver, async () => {
       await ready.revalidate();
       await runtimeConfig.revalidate();
@@ -304,13 +296,20 @@ export async function deployAwsTransaction(
     }, true);
     requireAwsVersions(native, chain, oldSecret);
     await readAwsImages(api.read, native.repository, known);
-    await publishAwsImage(api.read, operation.registryMutation("image", async (action) => {
+    const imageDigest = await publishAwsImage(api.read, operation.registryMutation("image", async () => {
       await operation.requireLive(native);
       const repository = await readAwsOwnedRepository(input, api.read, native.repository.resource);
       compareAwsMembers([native.repository.resource], [repository.resource]);
-      if (action === "PutImage") await readAwsImages(api.read, repository, known);
-    }), native.repository, generationId, ready.archive);
-    known.set(generationId, { digest: ready.archive.digest, configDigest: ready.archive.configDigest });
+      await readAwsImages(api.read, repository, known);
+    }), native.repository, generationId, ready.imageId, ready.pushImage, layout.selector.projectRoot);
+    const candidate: AwsKnownRelease = { generationId, imageDigest };
+    known.set(generationId, { digest: imageDigest, configDigest: ready.imageId });
+    const candidateResolver = awsTaskResolver(chain, candidate, jobs);
+    const build = renderAwsStackPhase(input, { phase: "candidate", candidate: {
+      release: generationId, imageDigest, secretVersion,
+      secretKeys: configuration.secretKeys, entrySource,
+    } });
+    if (build.phase !== "candidate") ownership("The exact candidate stack template could not be rendered.");
     await operation.mutate({
       phase: "secret", action: "PutSecretValue", timeout: 45_000, token: secretVersion,
       fields: { stackId: native.stack.id, secretArn: native.secret.resource.id, secretVersion },

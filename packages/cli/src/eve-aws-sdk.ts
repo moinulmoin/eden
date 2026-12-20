@@ -25,7 +25,7 @@ import { EveCliError } from "./eve.js";
 const services = [
   [cfn, "CloudFormationClient", "DescribeStacks DescribeStackEvents ListStackResources GetTemplate", "CreateStack UpdateStack DeleteStack", "cloudformation"],
   [ecs, "ECSClient", "DescribeClusters DescribeServices DescribeTasks DescribeTaskDefinition DescribeServiceDeployments ListTagsForResource ListServices ListServiceDeployments ListTasks ListTaskDefinitions", "RunTask", "ecs"],
-  [ecr, "ECRClient", "DescribeRepositories ListTagsForResource ListImages BatchCheckLayerAvailability BatchGetImage GetRepositoryPolicy GetLifecyclePolicy", "InitiateLayerUpload UploadLayerPart CompleteLayerUpload PutImage", "ecr"],
+  [ecr, "ECRClient", "DescribeRepositories ListTagsForResource ListImages DescribeImages BatchGetImage GetRepositoryPolicy GetLifecyclePolicy GetAuthorizationToken", "", "ecr"],
   [secrets, "SecretsManagerClient", "DescribeSecret ListSecretVersionIds GetResourcePolicy ListSecrets", "PutSecretValue", "secretsmanager"],
   [logs, "CloudWatchLogsClient", "DescribeLogGroups ListTagsForResource", "", "logs"],
   [ec2, "EC2Client", "DescribeVpcs DescribeVpcAttribute DescribeSubnets DescribeAvailabilityZones DescribeRouteTables DescribeInternetGateways DescribeSecurityGroups DescribeSecurityGroupRules DescribeSecurityGroupReferences DescribeNetworkInterfaces DescribeVpcBlockPublicAccessOptions DescribeVpcBlockPublicAccessExclusions", "", "ec2"],

@@ -19,7 +19,7 @@ cleanup() {
   docker image rm "$candidate" >/dev/null 2>&1 || true
   if [ "$keep" = 1 ]; then
     [ ! -f "$work/state/calls.json" ] || cp "$work/state/calls.json" "$work/calls.json"
-    rm -rf "$work/home" "$work/image.tar" "$work/payload.bin" "$work/Dockerfile" "$work/state"
+    rm -rf "$work/home" "$work/payload.bin" "$work/Dockerfile" "$work/state"
     echo "Per-call log kept at $work/calls.json" >&2
   else
     rm -rf "$work"
@@ -37,7 +37,6 @@ head -c 12582912 /dev/urandom >"$work/payload.bin"
 docker build --platform linux/amd64 -q -t "$candidate" "$work" >/dev/null
 image_id=$(docker image inspect --format '{{.Id}}' "$candidate")
 engine=$(docker info --format 'Docker Engine {{.ServerVersion}}, storage driver {{.Driver}}{{range .DriverStatus}}, {{index . 0}} {{index . 1}}{{end}}')
-docker image save --output "$work/image.tar" "$image_id"
 
 docker run -d --rm --name "$name" --user "$(id -u):$(id -g)" --memory=2g --memory-swap=2g \
   -p 127.0.0.1:9297:9297 -e EMULATOR_TELEMETRY=off -v "$work/home:/home/emulator" \
@@ -55,7 +54,7 @@ cd "$root"
 status=0
 env -i PATH="$PATH" HOME="$work/home" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 \
   EDEN_AWS_EMULATOR_ENDPOINT=https://127.0.0.1:9297 EDEN_AWS_EMULATOR_WORK="$work/state" EDEN_AWS_EMULATOR_VERSION="$version" EDEN_AWS_EMULATOR_ENGINE="$engine" \
-  EDEN_AWS_EMULATOR_IMAGE="$image_id" EDEN_AWS_EMULATOR_ARCHIVE="$work/image.tar" \
+  EDEN_AWS_EMULATOR_IMAGE="$image_id" \
   NODE_EXTRA_CA_CERTS="$emu/ca.pem" AWS_ACCESS_KEY_ID="$(key aws_access_key_id)" AWS_SECRET_ACCESS_KEY="$(key aws_secret_access_key)" \
   AWS_EC2_METADATA_DISABLED=true \
   node --import "$here/guard.mjs" --import "$here/endpoint.mjs" "$here/run.mjs" || status=$?

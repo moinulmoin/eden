@@ -10,7 +10,6 @@ import {
   type AwsDeployment, type AwsHarnessOptions, type AwsRetainedItem,
 } from "./eve-aws-contract.js";
 import type { createAwsProvider } from "./eve-aws-provider.js";
-import { requireAwsImageBudget } from "./eve-aws-registry.js";
 import { awsLayout, verifyAwsLayout } from "./eve-aws-state.js";
 import {
   buildEveCandidate, candidateMetadata, checkEveCandidateInputs, checkEveWorldPairing,
@@ -54,7 +53,6 @@ const FAILURE_CHECK: Readonly<Record<string, string>> = {
   EVE_AWS_CERTIFICATE_UNSUPPORTED: AWS_CHECK.network,
   EVE_AWS_POSTGRES_UNAVAILABLE: AWS_CHECK.network,
   EVE_AWS_PUBLIC_ACCESS_BLOCKED: AWS_CHECK.network,
-  EVE_AWS_IMAGE_TOO_LARGE: AWS_CHECK.image,
   EVE_AWS_OWNERSHIP_UNPROVEN: AWS_CHECK.ownership,
   EVE_AWS_DRIFT: AWS_CHECK.ownership,
   EVE_AWS_CREATE_ROLLED_BACK: AWS_CHECK.ownership,
@@ -365,7 +363,6 @@ export async function runEveAwsCli(
       const runtime = command === "deploy"
         ? (prepared = await prepareAwsRuntime(request, built, engine, runtimeConfig, generationId))
         : await verifyAwsRuntime(request, built, engine, runtimeConfig, generationId);
-      if (prepared !== undefined) requireAwsImageBudget(prepared.archive);
       checks.push(...runtime.checks);
       candidate = candidateMetadata(built, runtime.imageDigest);
       requireClearChecks(checks);
@@ -404,8 +401,8 @@ export async function runEveAwsCli(
     } catch (failure: unknown) {
       const cleanup = failure instanceof EveCliError && failure.code === "CLEANUP_UNVERIFIED" ? failure : new EveCliError({
         code: "CLEANUP_UNVERIFIED", source: "aws",
-        message: "The disposable local AWS image or archive could not be verified removed.",
-        remediation: "Inspect only the recorded local image and staging artifacts. Do not redeploy a promoted target to clean up local files.",
+        message: "The disposable local AWS image could not be verified removed.",
+        remediation: "Inspect only the recorded local image. Do not redeploy a promoted target to clean up local files.",
       });
       error = awsWithCleanupFailure(error, cleanup);
     }

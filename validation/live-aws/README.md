@@ -59,9 +59,7 @@ run's explicit allowlist, not auto-detected values. Replace every example ID:
   the provider proof; `ecs:StopTask` for the one confirmed serving task; and
   the image pull's ECR reads on `eden-*` repositories. Two of them a deploy
   does not need: `ecr:GetAuthorizationToken` for the registry login and
-  `ecr:GetDownloadUrlForLayer` for the layers. The third, `ecr:BatchGetImage`,
-  the deploy policy also grants, because the provider reads the pushed image
-  with it. Only the fixture profile
+  `ecr:GetDownloadUrlForLayer` for the layers. Only the fixture profile
   reads the RDS-managed password. Neither profile needs a Cloudflare token.
 - Use a local Docker context and Python 3 for image-layer scanning. Run from a
   clean provider build with no ambient Docker endpoint overrides. Use a private

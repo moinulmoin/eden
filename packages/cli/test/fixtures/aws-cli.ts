@@ -12,7 +12,7 @@ import { createAwsProvider } from "../../src/eve-aws-provider.js";
 import { buildEveCandidate, DEFAULT_EVE_NODE_IMAGE, EVE_COMPILED_MANIFEST_PATH } from "../../src/eve-candidate.js";
 import type { DockerEngine } from "../../src/eve-docker-engine.js";
 import type { EveProjectBuildCandidate } from "../../src/eve-packaging.js";
-import { awsTransactionFixture, transactionArchive, transactionConfig as defaultTransactionConfig } from "./aws-transaction.js";
+import { awsTransactionFixture, transactionConfig as defaultTransactionConfig } from "./aws-transaction.js";
 
 vi.mock("../../src/eve-aws-build.js", async (original) => ({
   ...(await original<typeof import("../../src/eve-aws-build.js")>()),
@@ -181,14 +181,12 @@ export async function transaction(selected = transactionConfig, entry: "stub" | 
   const provider: NonNullable<AwsCliDependencies["provider"]> = (config, options) =>
     createAwsProvider(config, options, { api: aws.api, clock: aws.clock, engine: async () => engine,
       entry: entry === "shipped" ? shippedEntry : async () => "process.exit(0)", serving: { healthy, cname } });
-  vi.mocked(prepareAwsRuntime).mockImplementation(async (_request, _built, _engine, _runtime, release) => {
-    const archive = transactionArchive(release);
-    return {
-      ...evidence, imageId: archive.configDigest, imageDigest: archive.configDigest, imageReference: archive.configDigest,
-      cleanup: { ...evidence.cleanup, imageRetained: true }, archive: { ...archive, dispose: async () => {} },
-      revalidate: async () => {}, dispose,
-    };
-  });
+  vi.mocked(prepareAwsRuntime).mockImplementation(async () => ({
+    ...evidence, imageId, imageDigest: imageId, imageReference: imageId,
+    cleanup: { ...evidence.cleanup, imageRetained: true },
+    pushImage: async (reference) => aws.pushImage(reference.split(":").at(-1)!, imageId),
+    revalidate: async () => {}, dispose,
+  }));
   const invoke = (command: "preflight" | "deploy" | "destroy") => jsonOutcome(
     [command, ...Object.entries(settings).filter(([key]) => command !== "destroy" || key !== "envFile").map(([, flag]) => flag)], provider,
   );
@@ -226,7 +224,7 @@ export async function currentPointer(path: string): Promise<string | null> {
 export async function transactionWithLostReplies() {
   const txn = await transaction();
   const { aws } = txn;
-  for (const action of ["create", "candidate", "activate", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretValue",
+  for (const action of ["create", "candidate", "activate", "quiesce", "PutSecretValue",
     "migration", "DeleteStack"]) aws.control.lose.add(action);
   aws.control.drainDelay = 1_000;
   const seenRequests = new Set<string>();

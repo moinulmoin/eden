@@ -190,6 +190,7 @@
         "ecr:DescribeRepositories",
         "ecr:ListTagsForResource",
         "ecr:ListImages",
+        "ecr:DescribeImages",
         "ecr:BatchCheckLayerAvailability",
         "ecr:BatchGetImage",
         "ecr:GetRepositoryPolicy",
@@ -211,6 +212,19 @@
         "StringEquals": {
           "aws:ResourceTag/dev.eden.manager": "eden",
           "aws:ResourceTag/dev.eden.provider": "aws"
+        }
+      }
+    },
+    {
+      "Sid": "RepositoryAuth",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:GetAuthorizationToken"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "AWS_REGION"
         }
       }
     },

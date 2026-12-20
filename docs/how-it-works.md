@@ -848,26 +848,20 @@ AWS preflight reads the network before any AWS write; deploy runs the same
 checks before it quiesces anything. It reads the region's VPC Block Public
 Access options and, when a block is on, its exclusions. It refuses with
 `EVE_AWS_PUBLIC_ACCESS_BLOCKED` unless the block is off or a completed
-`allow-bidirectional` exclusion covers the VPC or both subnets. It reads the
-route table of each subnet, including a main table they share, and the
-internet gateway's edge route table if one is associated. A route that could
-send replies to public clients anywhere but the internet gateway, or that
-redirects the subnets' inbound traffic to an appliance, is refused as
-`EVE_AWS_NETWORK_INVALID`; [the troubleshooting guide](./troubleshooting.md#aws-routes-eden-accepts)
-lists the rule. When the exact AWS names are proved free, so the deploy
+`allow-bidirectional` exclusion covers the VPC or both subnets. For the
+route tables, it checks only one thing: the table in effect for each subnet
+must have exactly one active IPv4 `0.0.0.0/0` route, to the same internet
+gateway for both subnets. Every other route is outside what preflight proves
+— Eden never changes routes — and edge route tables are not analyzed at all;
+[the troubleshooting guide](./troubleshooting.md#aws-routes-eden-accepts)
+lists exactly what is and is not checked. When the exact AWS names are
+proved free, so the deploy
 would create the load balancer, each subnet must be a `/27` or larger with at
 least 8 free IPv4 addresses, as AWS recommends for a load balancer to scale and
 replace its nodes. An existing stack skips that check. A
 structured ACM `ResourceNotFoundException` for the configured certificate
 asks for a corrected `certificateArn`; other certificate read failures keep
 the retry guidance.
-
-After deploy saves the image archive and before its first AWS write, it
-counts the journaled mutations the transaction could need: every image blob
-as uncached at ECR's smallest 5 MiB upload part, plus the 6 stack, secret and
-job mutations. Over the journal's 9,999, it stops with
-`EVE_AWS_IMAGE_TOO_LARGE` before the old release is drained. `eden preflight`
-does not save the archive and does not run this count.
 
 AWS v1 accepts only classic public ACM server certificates issued by Amazon
 on the Amazon Trust Services chain. This is an accepted v1 limit. Imported
@@ -899,17 +893,27 @@ Before promotion the candidate's image digest identifies the local image.
 After promotion the candidate and deployment both report the ECR manifest
 digest.
 
-Eden publishes the config and layers from `docker image save` of the exact
-image ID. With Docker's classic image store, the image ID is the config
-digest. With the containerd image store, it is an image index or manifest
-digest, and the archive must contain that blob. An index must name exactly
-one linux/amd64 image manifest, not counting attestations, and that
-manifest must name the saved config. The journal and ECR reads then use the
-config digest.
+Eden publishes the exact pinned local image by asking the Docker daemon it
+already trusts for the build to push it: `docker image tag` onto the release
+reference, then `docker push`. The only credential is ECR's own authorization
+token, written into a `config.json` inside a fresh temporary `DOCKER_CONFIG`
+directory that deploy removes whether the push lands, fails, or stays
+unproved. The user's own Docker configuration is never read or written, no
+`docker login` runs, and the token never reaches the output. The journal
+records the publication as its `image` mutation with the repository, release
+tag and the local image ID; the manifest digest the push produced is only
+known afterwards, from ECR's `DescribeImages` read-back, and completes the
+receipt. Before the digest is pinned, the manifest itself is read back
+through `BatchGetImage` and its config must be the verified local image; a
+manifest whose config is anything else is not the image preflight proved,
+and the publication is refused. The temporary `DOCKER_CONFIG` never sits
+inside the project — when the system temporary directory resolves inside
+it, the directory goes to the user cache instead — and it is removed even
+when a signal interrupts the push; a removal that fails is a cleanup
+failure, never silent. The repository's tags are immutable: a tag that
+already exists is never reused, and an interrupted publication is completed
+from the read-back digest or stays `DEPLOY_INDETERMINATE`, never repushed.
 
-If Eden cannot prove ownership of a local image staging directory, it
-names the path and leaves it in place. If staging and its cleanup both
-fail, Eden reports the staging failure and includes a cleanup diagnostic.
 If probe cleanup and image cleanup both fail, it keeps the probe recovery
 instructions and adds the image cleanup diagnostic.
 If boot failed first, its error and remediation stay primary. Probe and

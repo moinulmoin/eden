@@ -223,11 +223,13 @@ async function expectNoReplay(txn: Transaction) {
     return token === undefined ? [] : [token];
   });
   expect(new Set(tokens).size).toBe(tokens.length);
-  const publish = txn.aws.writes.filter(({ phase }) => phase === "PutImage").map(({ request }) => request.imageTag);
-  expect(new Set(publish).size).toBe(publish.length);
-  const requests = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-request.json")))
-    .map((text) => String((JSON.parse(text) as { requestToken: string }).requestToken));
-  expect(requests).toHaveLength(txn.aws.writes.length);
+  const journal = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-request.json")))
+    .map((text) => JSON.parse(text) as { requestToken: string; phase: string; fields: { imageTag?: string } });
+  // The image publication is journaled as the image phase but is no AWS write; its immutable tag is never republished.
+  const publications = journal.filter(({ phase }) => phase === "image").map(({ fields }) => fields.imageTag);
+  expect(new Set(publications).size).toBe(publications.length);
+  const requests = journal.map(({ requestToken }) => String(requestToken));
+  expect(requests).toHaveLength(txn.aws.writes.length + publications.length);
   expect(new Set(requests).size).toBe(requests.length);
   const responses = await txn.evidenceFiles("receipts", (path) => path.endsWith("-response.json"));
   expect(responses).toHaveLength(requests.length);
@@ -419,7 +421,7 @@ test("a first-create capacity refusal leaves no intent: choosing other subnets, 
   expect(phases(txn)[0]).toBe("create");
 });
 
-test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretValue", "migration"] as const)(
+test.each(["create", "quiesce", "PutSecretValue", "migration"] as const)(
   "proves a landed %s from reads before sending a fresh quiesce",
   async (phase) => {
     const txn = await transaction();
@@ -430,7 +432,6 @@ test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretVal
     expect(stopped.result.ok, stopped.serialized).toBe(false);
     expect(phases(txn).at(-1)).toBe(phase);
     const { stackId, nonce } = txn.aws;
-    const interrupted = txn.aws.writes.at(-1)!;
     expect(txn.aws.desired).toBe(0);
     expect(await currentPointer(txn.current)).toBe(oldPointer);
     revive();
@@ -439,9 +440,7 @@ test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretVal
     const pending = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-request.json")))
       .map((text) => JSON.parse(text) as { requestToken: string; phase: string; fields: { predecessorTaskArns?: string[] } })
       .find((receipt) => receipt.requestToken === txn.aws.writes.at(-1)?.request.ClientRequestToken ||
-        receipt.requestToken === txn.aws.writes.at(-1)?.request.clientToken ||
-        (["CompleteLayerUpload", "PutImage"].includes(phase) && receipt.phase === "image" &&
-          (receipt as { action?: string }).action === phase))!;
+        receipt.requestToken === txn.aws.writes.at(-1)?.request.clientToken)!;
     if (previous !== undefined) expect(pending.fields.predecessorTaskArns).toContain(previous.taskArn);
     txn.aws.control.mutation = async () => {
       const proved = await txn.evidenceFiles("receipts", (path) => path.endsWith("-result.json"));
@@ -454,15 +453,39 @@ test.each(["create", "quiesce", "CompleteLayerUpload", "PutImage", "PutSecretVal
     expect(phases(txn).slice(start)[0]).toBe("quiesce");
     expect(phases(txn).slice(start, -4)).not.toContain("create");
     expect(phases(txn).slice(start).slice(-3)).toEqual(["candidate", "migration", "activate"]);
-    if (phase === "CompleteLayerUpload") {
-      const { registryId, repositoryName, uploadId, layerDigests } = interrupted.request;
-      expect(txn.aws.writes.slice(start).filter(({ action }) => action === phase).map(({ request }) => request))
-        .not.toContainEqual(expect.objectContaining({ registryId, repositoryName, uploadId, layerDigests }));
-    }
     expect(await readlink(txn.current)).not.toBe(oldPointer);
     await expectNoReplay(txn);
   },
 );
+
+test("completes a landed push publication from reads before sending anything new", async () => {
+  const txn = await transaction();
+  // The push landed its immutable tag, then every read dies before the publication is observed.
+  txn.aws.control.afterPush = () => {
+    txn.aws.control.afterPush = undefined;
+    txn.aws.control.readback = async () => { throw new AwsRequestFailure({ name: "TimeoutError", message: "private interrupted reply" }); };
+  };
+  const stopped = await txn.invoke("deploy");
+  expect(stopped.result.ok, stopped.serialized).toBe(false);
+  expect(phases(txn)).toEqual(["create"]);
+  expect(await currentPointer(txn.current)).toBeNull();
+  const pending = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-image-request.json")))
+    .map((text) => JSON.parse(text) as { requestToken: string; action: string; fields: { imageTag?: string } });
+  expect(pending).toHaveLength(1);
+  expect(pending[0]!.action).toBe("PutImage");
+  expect(pending[0]!.fields.imageTag).toMatch(/^aws-/u);
+  // The reads are back: recovery proves the landed tag and completes the receipt without republishing it.
+  txn.aws.control.readback = undefined;
+  const next = await txn.invoke("deploy");
+  expect(next.result.ok, next.serialized).toBe(true);
+  const proved = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-image-result.json")))
+    .map((text) => JSON.parse(text) as { requestToken: string; fields: { imageTag?: string; imageDigest?: string } });
+  expect(proved.some((receipt) => receipt.requestToken === pending[0]!.requestToken &&
+    receipt.fields.imageTag === pending[0]!.fields.imageTag && typeof receipt.fields.imageDigest === "string")).toBe(true);
+  expect(pending).toHaveLength(1);
+  expect(proved.filter(({ requestToken }) => requestToken === pending[0]!.requestToken)).toHaveLength(1);
+  await expectNoReplay(txn);
+});
 
 test.each([
   ["migration", "EVE_AWS_FENCE_REFUSED", "deploy"],

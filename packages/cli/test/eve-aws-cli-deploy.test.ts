@@ -54,13 +54,17 @@ test("creates an exact AWS deployment without replaying lost writes", async () =
     .toEqual([{ id: "postgres:external", reason: "Deploy ran the World schema setup on the external PostgreSQL database. Eden does not delete it." }]);
   expect(healthy.mock.calls).toEqual([[aws.alb, transactionConfig.hostname], [aws.alb, transactionConfig.hostname]]);
   expect(cname).toHaveBeenCalledWith(transactionConfig.hostname);
-  expect(phases(txn)).toEqual(["create", "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload",
-    "InitiateLayerUpload", "UploadLayerPart", "CompleteLayerUpload", "PutImage", "PutSecretValue", "candidate", "migration", "activate"]);
+  expect(phases(txn)).toEqual(["create", "PutSecretValue", "candidate", "migration", "activate"]);
   expect(aws.writes.filter(({ action }) => action === "RunTask").map(({ request }) => request.taskDefinition))
     .toEqual([aws.resources.MigrationDefinition]);
+  // The image publication is the journaled PutImage mutation whose send is the daemon's push: it has a response receipt
+  // like every mutation, but no AWS write.
   const responses = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-response.json")))
     .map((text) => JSON.parse(text) as { response: { kind: string }; action: string });
-  expect(responses.map(({ response, action }) => [action, response.kind])).toEqual(aws.writes.map(({ phase, action }) =>
+  const [pushed, written] = [[], []] as [typeof responses, typeof responses];
+  for (const item of responses) (item.action === "PutImage" ? pushed : written).push(item);
+  expect(pushed.map(({ response }) => response.kind)).toEqual(["acknowledged"]);
+  expect(written.map(({ response, action }) => [action, response.kind])).toEqual(aws.writes.map(({ phase, action }) =>
     [action, aws.control.lose.has(phase) ? "unknown" : "acknowledged"]));
 });
 
@@ -843,14 +847,22 @@ test.each(["wrong-token", "foreign-nonce"] as const)("does not accept %s as the 
   expect(await currentPointer(txn.current)).toBeNull();
 });
 
-test.each(["InitiateLayerUpload", "UploadLayerPart"] as const)("does not replay an unobservable lost %s", async (phase) => {
+test("a failed Docker push ends DEPLOY_INDETERMINATE without leaking the daemon's output, and recovery never lands it silently", async () => {
   const txn = await transaction();
-  txn.aws.control.lose.add(phase);
+  txn.aws.control.failPush = true;
   const result = await txn.invoke("deploy");
   expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
-  expect(phases(txn).filter((write) => write === phase)).toHaveLength(1);
-  expect(phases(txn).at(-1)).toBe(phase);
+  // The journaled PutImage has no AWS answer; its response receipt records the unlisted failure, never the daemon's text.
+  expect(result.serialized).not.toContain("could not complete the push");
+  expect(phases(txn)).toEqual(["create"]);
   expect(await currentPointer(txn.current)).toBeNull();
+  const responses = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-image-response.json")))
+    .map((text) => (JSON.parse(text) as { response: unknown }).response);
+  expect(responses).toEqual([{ kind: "unknown", failure: "unlisted error" }]);
+  // Nothing landed in ECR: the next command cannot complete the receipt and stays indeterminate.
+  const retry = await txn.invoke("deploy");
+  expect(retry.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(phases(txn)).toEqual(["create"]);
 });
 
 test.each(["PutSecretValue", "migration"] as const)("does not replay %s when its result never appears", async (phase) => {

@@ -216,50 +216,46 @@ const appliance = { NetworkInterfaceId: "eni-11223344", State: "active" };
 
 test.each<[string, Overrides]>([
   ["a peering route for private address space", withMainRoutes({ DestinationCidrBlock: "172.31.0.0/16", VpcPeeringConnectionId: "pcx-11223344", State: "active" })],
-  ["a blackhole for private address space", withMainRoutes({ DestinationCidrBlock: "192.168.0.0/16", TransitGatewayId: "tgw-11223344", State: "blackhole" })],
+  ["a more specific public route sent to a transit gateway", withMainRoutes({ DestinationCidrBlock: "52.0.0.0/8", TransitGatewayId: "tgw-11223344", State: "active" })],
   ["a more specific public route to the same internet gateway", withMainRoutes({ DestinationCidrBlock: "52.0.0.0/8", GatewayId: gatewayId, State: "active" })],
-  ["a gateway endpoint's service prefix list", withMainRoutes({ DestinationPrefixListId: "pl-63a5400a", GatewayId: "vpce-11223344", State: "active" })],
-  ["an IPv6 route to an appliance", withMainRoutes({ DestinationIpv6CidrBlock: "2600::/16", ...appliance })],
-  ["an edge table with only the local route", edge(local)],
-  ["an edge route that redirects another subnet", edge(local, { DestinationCidrBlock: "10.0.9.0/24", ...appliance })],
+  ["VPC addresses redirected to an appliance", withMainRoutes({ DestinationCidrBlock: "10.0.1.0/24", ...appliance })],
+  ["a prefix list sent to a transit gateway", withMainRoutes({ DestinationPrefixListId: "pl-11223344", TransitGatewayId: "tgw-11223344", State: "active" })],
+  ["a blackholed public prefix", withMainRoutes({ DestinationCidrBlock: "203.0.113.0/24", NatGatewayId: "nat-11223344", State: "blackhole" })],
+  ["an inactive local route", withMainRoutes({ DestinationCidrBlock: "10.1.0.0/16", GatewayId: "local", State: "blackhole" })],
+  ["an edge table whose routes redirect a subnet", edge(local, { DestinationCidrBlock: "10.0.0.0/24", ...appliance })],
+  ["an edge table without a local route", edge()],
+  ["an edge table with a prefix-list route", edge(local, { DestinationPrefixListId: "pl-11223344", ...appliance })],
   ["an edge association for another gateway", { DescribeRouteTables: { RouteTables: [main, {
-    RouteTableId: "rtb-99887766", VpcId: config.vpc, Routes: [{ DestinationCidrBlock: "10.0.0.0/24", ...appliance }],
+    RouteTableId: "rtb-99887766", VpcId: config.vpc, Routes: [local],
     Associations: [{ Main: false, GatewayId: "vgw-11223344", AssociationState: { State: "associated" } }],
   }] } }],
-])("accepts %s", async (_label, overrides) => {
-  await expect(verifyAwsNetwork(config, fakeRead(overrides), () => now)).resolves.toHaveLength(2);
-});
-
-test.each<[string, Overrides, RegExp]>([
-  ["a public prefix sent to a transit gateway", withMainRoutes({ DestinationCidrBlock: "52.0.0.0/8", TransitGatewayId: "tgw-11223344", State: "active" }), /replies for 52\.0\.0\.0\/8/u],
-  ["a public prefix blackholed", withMainRoutes({ DestinationCidrBlock: "203.0.113.0/24", NatGatewayId: "nat-11223344", State: "blackhole" }), /replies for 203\.0\.113\.0\/24/u],
-  ["a blackholed route to the same internet gateway", withMainRoutes({ DestinationCidrBlock: "52.0.0.0/8", GatewayId: gatewayId, State: "blackhole" }), /replies for 52\.0\.0\.0\/8/u],
-  ["a public prefix sent to a gateway load balancer endpoint", withMainRoutes({ DestinationCidrBlock: "198.51.100.0/24", GatewayId: "vpce-11223344", State: "active" }), /replies for 198\.51\.100\.0\/24/u],
-  ["VPC addresses redirected to an appliance", withMainRoutes({ DestinationCidrBlock: "10.0.1.0/24", ...appliance }), /VPC addresses in 10\.0\.1\.0\/24/u],
-  ["a prefix list sent to a transit gateway", withMainRoutes({ DestinationPrefixListId: "pl-11223344", TransitGatewayId: "tgw-11223344", State: "active" }), /prefix list/u],
-  ["an inactive local route", withMainRoutes({ DestinationCidrBlock: "10.1.0.0/16", GatewayId: "local", State: "blackhole" }), /local route for 10\.1\.0\.0\/16/u],
-  ["a route with two targets", withMainRoutes({ DestinationCidrBlock: "52.0.0.0/8", GatewayId: gatewayId, NatGatewayId: "nat-11223344", State: "active" }), /replies for 52\.0\.0\.0\/8/u],
-  ["one subnet's explicit table with a public redirect while the shared main table is clean", { DescribeRouteTables: { RouteTables: [main, {
-    ...explicit, Associations: explicit.Associations.slice(1),
-    Routes: [publicRoute, { DestinationCidrBlock: "0.0.0.0/1", TransitGatewayId: "tgw-11223344", State: "active" }],
-  }] } }, /rtb-55667788.*replies for 0\.0\.0\.0\/1/u],
-  ["an edge route that redirects a subnet to an appliance", edge(local, { DestinationCidrBlock: "10.0.0.0/24", ...appliance }), /edge route table rtb-99887766 sends ingress for 10\.0\.0\.0\/24/u],
-  ["an edge route to a covering prefix", edge(local, { DestinationCidrBlock: "10.0.0.0/23", GatewayId: "vpce-11223344", State: "active" }), /ingress for 10\.0\.0\.0\/23/u],
-  ["an edge route to part of a subnet", edge(local, { DestinationCidrBlock: "10.0.1.128/25", ...appliance }), /ingress for 10\.0\.1\.128\/25/u],
-  ["a blackholed edge route for a subnet", edge(local, { DestinationCidrBlock: "10.0.1.0/24", NetworkInterfaceId: "eni-11223344", State: "blackhole" }), /ingress for 10\.0\.1\.0\/24/u],
-  ["an edge table without a local route", edge(), /no active local route/u],
-  ["an edge table with a prefix-list route", edge(local, { DestinationPrefixListId: "pl-11223344", ...appliance }), /prefix-list route/u],
   ["an edge association still associating", { DescribeRouteTables: { RouteTables: [main, {
     RouteTableId: "rtb-99887766", VpcId: config.vpc, Routes: [local],
     Associations: [{ Main: false, GatewayId: gatewayId, AssociationState: { State: "associating" } }],
-  }] } }, /incomplete or ambiguous/u],
-])("refuses %s", async (label, overrides, message) => {
+  }] } }],
+])("is outside the default-route check: %s", async (_label, overrides) => {
+  await expect(verifyAwsNetwork(config, fakeRead(overrides), () => now)).resolves.toHaveLength(2);
+});
+
+test.each<[string, Overrides]>([
+  ["a NAT default route in the shared table", { DescribeRouteTables: { RouteTables: [{ ...main, Routes: [local, privateRoute] }] } }],
+  ["two IPv4 default routes", { DescribeRouteTables: { RouteTables: [{ ...main, Routes: [local, publicRoute, { ...publicRoute, GatewayId: "igw-55667788" }] }] } }],
+  ["an IPv4 default route to a virtual private gateway", withMainRoutes({ ...publicRoute, GatewayId: "vgw-11223344" })],
+  ["no IPv4 default route", { DescribeRouteTables: { RouteTables: [{ ...main, Routes: [local] }] } }],
+  ["different internet gateways for the two explicit tables", { DescribeRouteTables: { RouteTables: [main,
+    { ...explicit, Associations: explicit.Associations.slice(0, 1) },
+    { ...explicit, RouteTableId: "rtb-99887766", Associations: [{ ...explicit.Associations[1]!, RouteTableId: "rtb-99887766" }],
+      Routes: [{ ...publicRoute, GatewayId: "igw-55667788" }] },
+  ] } }],
+  ["no main route table", { DescribeRouteTables: { RouteTables: [{ ...main, Associations: [] }] } }],
+])("refuses %s", async (_label, overrides) => {
   const read = fakeRead(overrides);
-  const remediation = label === "an edge association still associating" ? refusal.remediation
-    : expect.stringMatching(/^Eden never changes routes\..*"AWS routes Eden accepts" in docs\/troubleshooting\.md.*same AWS config and selectors\.$/u);
-  await expect(verifyAwsNetwork(config, read, () => now)).rejects.toMatchObject({ ...refusal, remediation, message: expect.stringMatching(message) });
+  await expect(verifyAwsNetwork(config, read, () => now)).rejects.toMatchObject({
+    ...refusal, message: expect.stringContaining("default route"),
+  });
   expect(read.mock.calls.map(([action]) => action)).not.toContain("DescribeCertificate");
 });
+
 
 const bpa = (options: Row, exclusions: Row[] = []): Overrides => ({
   DescribeVpcBlockPublicAccessOptions: { VpcBlockPublicAccessOptions: { AwsAccountId: config.account, AwsRegion: config.region, State: "update-complete", ...options } },

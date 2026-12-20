@@ -505,10 +505,8 @@ the agent sleeps takes about 10–15 seconds.
 - For internal AWS `EVE_AWS_PUBLIC_ACCESS_BLOCKED`, VPC Block Public Access
   blocks or cannot prove internet ingress to the configured VPC or subnets.
   Do not change the block or add an exclusion yourself: the account owner
-  decides. Report the message to them, then rerun preflight. For
-  `EVE_AWS_IMAGE_TOO_LARGE`, the image's uncached layers would need more
-  journaled upload parts than one deploy allows; make the image smaller and
-  rerun deploy. Nothing was written to AWS in either case.
+  decides. Report the message to them, then rerun preflight. Nothing was
+  written to AWS.
 - For AWS `EVE_AWS_FENCE_REFUSED` (exit 75) or `EVE_AWS_FENCE_LOST` (exit 76),
   keep the service down. For exit 75, check the named task's wrapper log for
   the env, config, init, connect, keepalive, pooled or busy marker in the
