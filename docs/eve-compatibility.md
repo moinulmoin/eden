@@ -55,8 +55,9 @@ Postgres World `5.7.0`, `5.8.0` and `5.8.1` declare Workflow spec 11. Eve
 `1.14.0` to `1.16.0` support spec 6 through 10 and stop at start with Eve's
 own error, "this Workflow runtime supports Worlds with spec version 6 through
 10". Eve `1.17.0` and later support spec 11. `EVE_WORLD_PAIRING` refuses that
-pair in preflight and deploy: install `@workflow/world-postgres@5.6.3`, or
-upgrade Eve to `1.17.0` or later.
+pair in preflight and deploy on every Eve older than `1.17.0`, including the
+versions the rows above accept with `5.5.3` or `5.6.3`: install
+`@workflow/world-postgres@5.6.3`, or upgrade Eve to `1.17.0` or later.
 
 Eve `1.13.0` changes the Workflow step IDs of runs Eve starts from compiled
 package files without a versioned module specifier: they become
@@ -80,9 +81,13 @@ build output.
   schedule's cron exists only there.
 
 A build with none of these, a `bundleFormatVersion` other than `1`, a literal
-that is not JSON, or a summary without the cron of a compiled schedule stops
-`eden preflight` and `eden deploy` with `EVE_COMPILED_AGENT_UNREADABLE`. Eden
-never falls back to a local World or to no schedules.
+that is not JSON, a summary without the cron of a compiled schedule, or a
+field with a shape Eden does not know stops `eden preflight` and `eden deploy`
+with `EVE_COMPILED_AGENT_UNREADABLE`. Eden never falls back to a local World
+or to no schedules. A compiled manifest, compiled agent entry or build
+summary larger than 8 MiB, the most Eden reads, also stops with this code;
+[troubleshooting](./troubleshooting.md#eve_compiled_agent_unreadable--eden-cannot-read-what-eve-built)
+says what to do then.
 
 Eve `1.10.0` limits channel sessions to their members by default. If an
 authenticated teammate or service needs to use another caller's session,

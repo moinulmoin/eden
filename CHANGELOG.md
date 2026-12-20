@@ -28,8 +28,12 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   install the `just-bash` version the latest fixture pins instead of the
   newest release on npm. Eve `1.11.0` to `1.20.0` are accepted; the
   compatibility table names the Postgres World each needs. `EVE_WORLD_PAIRING`
-  refuses Postgres World `5.7.0` and later on Eve `1.14.0` to `1.16.0`, which
-  do not start them.
+  refuses Postgres World `5.7.0` and later on every Eve older than `1.17.0`;
+  those Eve versions do not start them.
+- The install guide says that a project-local `pnpm add @moinulmoin/eden`
+  needs pnpm's build approval for `workerd`, and how to give it. The
+  troubleshooting guide documents that Eden reads at most 8 MiB of each
+  compiled Eve build file.
 - Name Eve `1.21.0`'s default model. A project that names no model now uses
   `google/gemini-helium` with medium reasoning, and `eve init` writes it into
   `agent/agent.ts`. Eden reads the AI Gateway routing the same way whichever
@@ -68,6 +72,20 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- A schedule with `timezone` set to UTC itself (`UTC`, `Etc/UTC` or another
+  name the platform canonicalizes to UTC) gets its Cloudflare wake trigger
+  again, as an omitted zone does. Eden `0.17.3` woke such schedules because
+  it never read the property; the new compiled reader kept it, and every
+  zoned schedule was then dropped with `EVE_SCHEDULE_UNSUPPORTED` — whose
+  remediation named the exact spellings already in use. Only a time zone that
+  is not UTC still warns and fires only while the Container is awake.
+- A compiled Eve build with a malformed field — a present `timezone` that is
+  not a string, or a legacy compiled `experimental.workflow.world` that is
+  not a string — fails with `EVE_COMPILED_AGENT_UNREADABLE` instead of
+  reading as an omitted time zone or the local World. No build of a tested
+  Eve emits these shapes.
+- Output text keeps masking `Bearer` and `Token` values when the word follows
+  a colon without a space, as in `Authorization:Bearer <value>`.
 - Docker and Cloudflare output no longer prints a literal `$1` where a
   redacted `Bearer` or `Token` value began. The character before the word
   is kept: text that read `The security$1[redacted]` now reads
@@ -86,9 +104,9 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   no schedules, also when a build leaves both a manifest and an entry or a
   manifest without its schedules array. An Eve newer than the newest tested
   is accepted with one `EVE_VERSION_UNTESTED` warning.
-- A schedule with a `timezone` now warns `EVE_SCHEDULE_UNSUPPORTED`. Eden's
-  wake check evaluates UTC, so it woke the Container at the wrong minute
-  without saying so.
+- A schedule with a `timezone` other than UTC now warns
+  `EVE_SCHEDULE_UNSUPPORTED`. Eden's wake check evaluates UTC, so it woke the
+  Container at the wrong minute without saying so.
 - `eden preflight`, `eden deploy` and `eden destroy` print their warnings in
   human output on the Docker and AWS targets too, as the Cloudflare target
   already did. Before, only `--json` listed them there.

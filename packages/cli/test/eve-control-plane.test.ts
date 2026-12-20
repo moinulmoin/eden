@@ -3710,11 +3710,12 @@ export default eveChannel({
     );
   });
 
-  test("reports expressible schedules and warns for unsupported crons", async () => {
+  test("reports expressible schedules and warns for unsupported crons and zones other than UTC", async () => {
     const root = await createRoot();
     await writeFixtureProject(root);
     const output: string[] = [];
     let publishedTriggers: unknown;
+    let publishedSchedules: unknown;
 
     await expect(
       runEdenCli(
@@ -3741,6 +3742,11 @@ export default eveChannel({
                     schedules: [
                       { name: "digest", cron: "0 9 * * 1-5" },
                       { name: "sweep", cron: "*/15 * * * *" },
+                      // A literal UTC zone reads like an omitted one: it
+                      // evaluates the same minutes the wake trigger does.
+                      { name: "utc", cron: "0 9 * * 1", timezone: "UTC" },
+                      { name: "utc-link", cron: "0 7 * * *", timezone: "Etc/UTC" },
+                      { name: "zoned", cron: "0 13 * * *", timezone: "America/New_York" },
                       { name: "bad", cron: "@daily" },
                     ],
                   }),
@@ -3759,6 +3765,7 @@ export default eveChannel({
             }),
             publish: async (request) => {
               publishedTriggers = request.hostConfig.worker.triggers;
+              publishedSchedules = request.hostConfig.container.schedules;
               return {
                 status: "published" as const,
                 identity: request.identity,
@@ -3778,17 +3785,22 @@ export default eveChannel({
 
     const result = JSON.parse(output[0] as string) as {
       readonly checks: readonly { readonly id: string; readonly message: string }[];
-      readonly warnings: readonly { readonly id: string }[];
+      readonly warnings: readonly { readonly id: string; readonly remediation: string }[];
       readonly ok: boolean;
     };
     expect(result.ok).toBe(true);
     expect(
       result.checks.find((value) => value.id === "EVE-SCHEDULES")?.message,
-    ).toBe("schedules: 2 (wake via Cloudflare Cron)");
-    expect(result.warnings.map((value) => value.id)).toContain(
-      "EVE_SCHEDULE_UNSUPPORTED",
-    );
+    ).toBe("schedules: 4 (wake via Cloudflare Cron)");
+    const unsupported = result.warnings.filter((value) => value.id === "EVE_SCHEDULE_UNSUPPORTED");
+    expect(unsupported).toHaveLength(1);
+    expect(unsupported[0]?.remediation).toContain("omit the timezone property or set it to UTC");
+    expect(unsupported[0]?.remediation).not.toContain("in UTC for schedules");
+    // The generated wake trigger covers the explicit UTC zones and not the
+    // New York one.
     expect(publishedTriggers).toEqual({ crons: ["* * * * *"] });
+    expect((publishedSchedules as readonly { readonly name: string }[]).map((schedule) => schedule.name).sort())
+      .toEqual(["digest", "sweep", "utc", "utc-link"]);
   });
 
   test("warns on a pooled Postgres URL without leaking it", async () => {
@@ -4013,8 +4025,10 @@ export default eveChannel({
   });
 
   // Eve 1.14.0 to 1.16.0 run Workflow spec 6 through 10; @workflow/world-postgres
-  // 5.7.0 declares spec 11, and Eve stops at start with its own error.
+  // 5.7.0 declares spec 11, and Eve stops at start with its own error. The check
+  // refuses the pair on every Eve before 1.17.0, older ones included.
   test.each([
+    { eveVersion: "1.13.0", worldVersion: "5.7.0", worldRange: "5.5.0", exitCode: 1, status: "failed" },
     { eveVersion: "1.15.0", worldVersion: "5.7.0", worldRange: "5.5.0", exitCode: 1, status: "failed" },
     { eveVersion: "1.16.0", worldVersion: "5.8.0", worldRange: "5.5.1", exitCode: 1, status: "failed" },
     { eveVersion: "1.16.0", worldVersion: "5.6.3", worldRange: "5.4.5", exitCode: 0, status: "passed" },
@@ -4213,9 +4227,14 @@ export default eveChannel({
     { label: "bundle format 2", options: { format: 2 }, reason: "Eden does not know compiled bundle format 2." },
     { label: "no build summary", options: { summary: null }, reason: "Eden found no build summary with the schedules." },
     { label: "a build summary that omits a schedule", options: { summary: JSON.stringify({ kind: "vercel-eve-agent-summary", schemaVersion: 5, schedules: [] }) }, reason: "Eden cannot read the cron of a schedule in Eve's build summary." },
-    { label: "a build summary row with an empty cron", options: { summary: JSON.stringify({ kind: "vercel-eve-agent-summary", schemaVersion: 5, schedules: [{ name: "probe", cron: " ", logicalPath: "schedules/probe.ts" }] }) }, reason: "Eden found a schedule without a cron in Eve's build summary." },
+    { label: "a build summary row with an empty cron", options: { summary: JSON.stringify({ kind: "vercel-eve-agent-summary", schemaVersion: 5, schedules: [{ name: "probe", cron: " ", logicalPath: "schedules/probe.ts" }] }) }, reason: "Eden cannot read a schedule's cron or time zone in Eve's build summary." },
+    { label: "a build summary row with a numeric timezone", options: { summary: JSON.stringify({ kind: "vercel-eve-agent-summary", schemaVersion: 5, schedules: [{ name: "probe", cron: "0 9 * * 1", timezone: 9, logicalPath: "schedules/probe.ts" }] }) }, reason: "Eden cannot read a schedule's cron or time zone in Eve's build summary." },
+    { label: "a manifest whose workflow world is an object", options: { manifest: JSON.stringify({ config: { experimental: { workflow: { world: { name: "@workflow/world-postgres" } } } }, schedules: [] }), entry: null }, reason: "Eden cannot read the compiled manifest." },
+    { label: "a manifest whose workflow is a string", options: { manifest: JSON.stringify({ config: { experimental: { workflow: "@workflow/world-postgres" } }, schedules: [] }), entry: null }, reason: "Eden cannot read the compiled manifest." },
+    { label: "a manifest schedule with a numeric timezone", options: { manifest: JSON.stringify({ config: {}, schedules: [{ name: "probe", cron: "0 9 * * 1", timezone: 9 }] }), entry: null }, reason: "Eden cannot read the compiled manifest." },
+    { label: "a build summary larger than Eden reads", options: { summary: JSON.stringify({ kind: "vercel-eve-agent-summary", schemaVersion: 5, schedules: [], padding: "x".repeat(9 * 1024 * 1024) }) }, reason: "Eve's build summary is larger than the 8 MiB Eden reads.", remediation: "docs/troubleshooting.md" },
     { label: "a manifest Eden cannot parse", options: { manifest: "{\"config\":" }, reason: "Eden cannot read the compiled manifest." },
-  ])("fails closed with EVE_COMPILED_AGENT_UNREADABLE for $label", async ({ options, reason }) => {
+  ])("fails closed with EVE_COMPILED_AGENT_UNREADABLE for $label", async ({ options, reason, remediation = "docs/eve-compatibility.md" }) => {
     const root = await createRoot();
     await writeFixtureProject(root);
     const output: string[] = [];
@@ -4245,7 +4264,7 @@ export default eveChannel({
     expect(result.checks.find((value) => value.id === "EVE_COMPILED_AGENT_UNREADABLE")).toMatchObject({
       status: "failed",
       message: expect.stringContaining(reason),
-      remediation: expect.stringContaining("docs/eve-compatibility.md"),
+      remediation: expect.stringContaining(remediation),
     });
     expect(result.checks.find((value) => value.id === "EVE_COMPILED_AGENT_UNREADABLE")?.message).toContain(
       `Eve 1.22.0 built it; the newest Eve Eden has tested is ${EVE_LATEST_TESTED_VERSION}.`,
@@ -4298,7 +4317,7 @@ export default eveChannel({
     expect(publishedTriggers).toEqual({ crons: ["* * * * *"] });
   });
 
-  test("wakes for a TypeScript and a Markdown schedule, and says a zoned one only fires while awake", async () => {
+  test("wakes for schedules in UTC, named or not, and says a zoned one only fires while awake", async () => {
     const root = await createRoot();
     await writeFixtureProject(root);
     const output: string[] = [];
@@ -4313,6 +4332,8 @@ export default eveChannel({
           schedules: [
             { name: "probe", cron: "0 0 1 3 *", logicalPath: "schedules/probe.ts" },
             { name: "digest", cron: "0 9 * * 1", logicalPath: "schedules/digest.md" },
+            { name: "utc", cron: "0 9 * * 1", logicalPath: "schedules/utc.ts", timezone: "UTC" },
+            { name: "etc-utc", cron: "0 7 * * *", logicalPath: "schedules/etc-utc.ts", timezone: "Etc/UTC" },
             { name: "zoned", cron: "0 13 * * *", logicalPath: "schedules/zoned.ts", timezone: "America/New_York" },
           ],
         })),
@@ -4324,7 +4345,7 @@ export default eveChannel({
       readonly checks: readonly { readonly id: string; readonly message: string }[];
       readonly warnings: readonly { readonly id: string; readonly message: string }[];
     };
-    expect(result.checks.find((value) => value.id === "EVE-SCHEDULES")?.message).toBe("schedules: 2 (wake via Cloudflare Cron)");
+    expect(result.checks.find((value) => value.id === "EVE-SCHEDULES")?.message).toBe("schedules: 4 (wake via Cloudflare Cron)");
     expect(result.warnings).toEqual([expect.objectContaining({
       id: "EVE_SCHEDULE_UNSUPPORTED",
       message: expect.stringContaining("Schedule zoned uses a cron expression or a time zone"),

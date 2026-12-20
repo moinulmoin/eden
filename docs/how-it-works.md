@@ -212,9 +212,11 @@ Eden reads the schedule list and each cron from Eve's build: the compiled
 manifest up to Eve 1.10.0, and since 1.11.0 the build summary `eve build`
 writes next to the server, which names every schedule with its cron.
 
-Only standard 5-field cron expressions in UTC can be checked ahead of time.
-Anything else (a seconds field, `@daily`, a `timezone`) only runs while the
-container happens to be awake, and deploy warns about it. Cloudflare can take up to about 17 minutes
+Only standard 5-field cron expressions in UTC can be checked ahead of time;
+the `timezone` may be omitted or be UTC itself (`UTC` or a name for it, such
+as `Etc/UTC`). Anything else (a seconds field, `@daily`, another time zone)
+only runs while the container happens to be awake, and deploy warns about it.
+Cloudflare can take up to about 17 minutes
 to start delivering a new Cron Trigger; the default 1-hour sleep keeps the
 container awake through that window.
 
