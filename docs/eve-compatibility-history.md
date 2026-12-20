@@ -1,5 +1,60 @@
 # Eve compatibility history
 
+## Eden 0.17.4 release checks (2026-12-20)
+
+One run of `pnpm run check:live -- --env-file ~/.config/eden/eve-compat.env`
+passed **18 of 18 steps**, exit 0, on commit
+`51b5a52843fb0788765ae86089cd23e2919a721b`. The 0.17.4 release commit has the
+same tree as that commit except for versions, the lockfile, the changelog,
+and this entry. The run started at `2026-12-20T16:44:09.732Z` and finished
+at `2026-12-20T17:03:26.078Z` (19 minutes 16.346 seconds). The target was
+`eden-live-20261220-49e5415a`.
+
+The run used macOS on the maintainer's machine with Node `24.22.3`, pnpm
+`11.21.0`, Docker `29.8.2`, and `cf` `1.1.0`. `cf auth whoami` confirmed the
+maintainer's OAuth login; `CLOUDFLARE_API_TOKEN` was unset and Eden
+telemetry was off. No other live check was running. The internal disk had
+12 GiB free at launch and 9.7 GiB at exit. The run started on Eve `0.91.0`,
+upgraded to `1.21.0`, and used Cloudflare World `0.17.3` packed from this
+workspace — the same World tree that release 0.17.4 carries, before its
+version bump — with `just-bash` `3.6.5`, the version the latest fixture
+pins.
+
+| Step | Seconds | Result |
+| --- | ---: | --- |
+| Build the local CLI | 1.3 | Passed |
+| Create a fresh Eve 0.91.0 project | 32.3 | Passed |
+| Preflight | 98.3 | 14 checks passed, no warnings |
+| Fresh deploy, with cf interrupted after upload | 277.7 | cf exited 1 after 6 refused reads of the uploaded version; Eden finished with `containers applications create` and `workers triggers deploy`, both exit 0 |
+| Unauthenticated session | 0.2 | HTTP 401 |
+| Public workflow queue routes | 0.4 | Both POST routes returned HTTP 404 with the bearer token |
+| Session runs bash and writes a file | 5.0 | Passed |
+| Same-Eve update | 204.7 | Passed; `EVE_UPDATE_IN_FLIGHT`; superseded image deleted by tag (`VAL-LIFE-007`) |
+| Same session after update | 4.4 | Earlier turn and file intact |
+| New session after update | 2.6 | Bash ran on Eve 0.91.0 |
+| Upgrade project to Eve 1.21.0 | 2.8 | Passed |
+| Eve-upgrade deploy | 242.6 | Passed; `EVE_UPDATE_IN_FLIGHT` |
+| Same session after upgrade | 9.8 | Earlier turns and file intact |
+| New session on Eve 1.21.0 | 3.1 | Bash ran |
+| No queueAuthMode warning | 3.8 | Passed; server output watched from 14.1 s after start had no `queueAuthMode` line |
+| Sleep and wake | 176.3 | 165 s idle with a 90 s window; health after wake in 2.9 s; server restarted; session and file intact |
+| Destroy | 79.3 | Passed |
+| Verify cleanup | 6.0 | Public URL returned 404 after 0.2 s; no Worker, secrets, or Container application; nothing in the registry listing |
+
+After the run, the account readback showed no `eden-live` Worker among 25
+workers, no containers, and no registry images. Nothing created by the check
+was left behind, and nothing was manually deleted. The harness removed its
+temporary project, and no local Docker object matched the target name. The
+run was not repeated.
+
+[Docker live validation 50651983513](https://github.com/moinulmoin/eden/actions/runs/50651983513)
+passed on the same commit. It was dispatched once from `main` with
+`ref=51b5a52843fb0788765ae86089cd23e2919a721b`; `pnpm install
+--frozen-lockfile` passed there. The latest fixture passed all 17 steps and
+cleanup, and the separate real-engine suite passed all seven cases. The
+`docker-live-latest` job ran from `16:43:18Z` to `17:16:23Z`. It was not
+rerun.
+
 ## Eve 1.21.0 in the latest fixture (2026-12-19)
 
 Eve `1.21.0` changes nothing Eden reads. It upgrades the bundled rolldown from

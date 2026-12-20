@@ -2,235 +2,105 @@
 
 ## Unreleased
 
-### Added
+## 0.17.4 — 2026-12-20
 
-The Docker Linux sandbox is in development and is not available in a released Eden yet.
-
-- Add a socket-free Eve provider and check its prepared workspace and
-  skill seeds in the internal Docker packaging path. CLI targets and
-  JustBash behavior are unchanged.
-- Add an internal HTTPS egress proxy and loopback relay. A Docker fixture
-  builds the packed assets and checks isolation and socket replacement.
-  The proxy retries a timed-out DNS lookup once. The CLI and existing
-  targets are unchanged.
-- Use the packed relay for broker-created workers in HTTPS modes. Workers
-  retry relay startup refusals and keep their workspace if the proxy stays
-  unavailable. The `none` mode still has no relay or network route.
-- Add a dispatch-only AWS Emulator check for the internal AWS provider. It
-  runs the identity pin, network reads, names-free inspection, deploy up to
-  the connectivity job, and destroy against a pinned AWS Emulator in Docker,
-  without an AWS account.
+Eve `1.21.0` compatibility and stricter secret handling in builds.
 
 ### Changed
 
-- Test Eve `1.21.0` with Postgres World `5.8.1`, `ai` `7.1.4` and
-  `just-bash` `3.6.5`. The `eden skill` setup and the Cloudflare live check
-  install the `just-bash` version the latest fixture pins instead of the
-  newest release on npm. Eve `1.11.0` to `1.20.0` are accepted; the
-  compatibility table names the Postgres World each needs. `EVE_WORLD_PAIRING`
-  refuses Postgres World `5.7.0` and later on every Eve older than `1.17.0`;
-  those Eve versions do not start them.
-- The install guide says that a project-local `pnpm add @moinulmoin/eden`
-  needs pnpm's build approval for `workerd`, and how to give it. Eden reads
-  at most 8 MiB of each compiled Eve build file; a build whose generated
-  metadata, such as long tool descriptions, takes a compiled file past that
-  bound now fails with `EVE_COMPILED_AGENT_UNREADABLE` instead of deploying.
-  The troubleshooting guide says how to reduce generated metadata and rebuild.
-- Name Eve `1.21.0`'s default model. A project that names no model now uses
-  `google/gemini-helium` with medium reasoning, and `eve init` writes it into
-  `agent/agent.ts`. Eden reads the AI Gateway routing the same way whichever
-  model a project names.
-- The internal AWS provider can reconcile proved interrupted deployments
-  and destroys without replaying writes, and can deploy a new instance of
-  a destroyed target without reusing retained resources.
-- The internal AWS provider pins the instance before rendering grants and
-  keeps it across no-send attempts. It records synchronous AWS outcomes so
-  a proved CloudFormation refusal can close without replaying the request.
-  Ambient proxy settings are refused.
-- The internal AWS provider uses the current tasks of a settled service
-  when preparing to drain it, preserves distinct Postgres database names,
-  and reports the registry image digest after promotion.
-- The internal AWS provider limits stack event reads to the operation it
-  must prove, refreshes stale stopped-job inventory without resending
-  tasks, and names unproved local staging directories without removing them.
-- The internal AWS preflight rejects Postgres URLs and Postgres, Node.js,
-  trust store and loader environment overrides the fencing wrapper refuses.
-  Deploy distinguishes refused-fence and lost-fence exits for the exact
-  migration or serving task and names all seven refusal markers.
-- AWS v1 accepts only classic public Amazon-issued ACM server certificates
-  on the Amazon Trust Services chain. Preflight and the pre-quiesce recheck
-  refuse imported, private, Amazon N2 and unproved certificate types.
-- The documented AWS deploy policy in `docs/aws-policy/` allows the three
-  reads CloudFormation made before it created the stack in a live run:
-  `iam:GetAccountSummary`, `servicequotas:GetServiceQuota` and
-  `ec2:DescribeNetworkAcls`, only through CloudFormation.
-- The documented AWS deploy policy passed one live run in the default mode
-  (2026-12-19 to 2026-12-20). `docs/aws.md` states what that run checked,
-  the two requests AWS denied without failing a step, the 43 policy actions
-  no run observed as their own CloudTrail event, and the cases no live run
-  covered. It also shows how to
-  list file systems and log groups an earlier destroy kept, which destroy
-  does not list again.
-- `docs/aws.md` and `docs/security.md` say up front that the AWS deploy
-  identity is equivalent to an account administrator: it can create the
-  task roles with any inline policy and run tasks with them. AWS v1 is for
-  trusted administrators in a dedicated account. The guide no longer says
-  retained data cannot be deleted, and it lists what the policy does limit.
-  Both pages say the policy run used the internal provider entry, not the
-  public CLI.
-- The internal AWS deploy and destroy list each retained file system and log
-  group with `createdAt`, the creation time AWS reported. The new "Delete
-  retained storage" steps in `docs/aws.md` name `--profile` and `--region`,
-  check the account with `aws sts get-caller-identity`, and delete only when
-  a fresh read shows the same ID and creation time, so a same-name
-  replacement is not deleted. The `EVE_AWS_CREATE_ROLLED_BACK` steps use
+- Eve `1.21.0` is the latest tested version, with Postgres World `5.8.1`,
+  `ai` `7.1.4` and `just-bash` `3.6.5`. Eve `1.11.0` to `1.20.0` are
+  accepted, and the compatibility table names the Postgres World each
+  needs: `EVE_WORLD_PAIRING` refuses Postgres World `5.7.0` and later on
+  every Eve older than `1.17.0`, because those Eve versions do not start
   them.
-- `docs/aws.md` no longer counts the database among what Eden never
-  changed, attributes the 67 KB file system figure to one live run, and no
-  longer promises that log events expire: destroy does not check the log
-  group's retention, and the guide shows how to read it.
-- The internal AWS deploy no longer says the database was not modified. Its
-  `retained` entry for the database says deploy ran the World schema setup;
-  destroy's says Eden does not delete the database. `docs/aws.md` asks for
-  a backup before deploy.
-- The live AWS harness keeps the provider records of an unproved cleanup in
-  the project they were written in, with the exact destroy arguments and
-  run tags in `recovery.json`. `run.mjs --live --recover <directory>`
-  replays that destroy. It used to copy them to a new directory, where
-  destroy could not reconcile them. The journal is kept before any canary
-  check, so a canary in disposable build material fails only that check, and
-  a summary replaced by `AWS_LIVE_SECRETS` still names the kept directory. The destroy rerun must list the same
-  retained ids as the first destroy, none missing and none added.
+- Eve `1.21.0`'s default model is named. A project that names no model now
+  uses `google/gemini-helium` with medium reasoning, and `eve init` writes
+  it into `agent/agent.ts`. Eden reads the AI Gateway routing the same way
+  whichever model a project names.
+- The `eden skill` setup and the Cloudflare live check install the
+  `just-bash` version the tested fixture pins instead of the newest release
+  on npm.
+- Eden reads at most 8 MiB of each compiled Eve build file. A build whose
+  generated metadata, such as long tool descriptions, takes a compiled
+  file past that bound fails with `EVE_COMPILED_AGENT_UNREADABLE` instead
+  of deploying. The troubleshooting guide says how to reduce generated
+  metadata and rebuild.
+- The install guide says that a project-local `pnpm add @moinulmoin/eden`
+  needs pnpm's build approval for `workerd`, and how to give it.
 
 ### Fixed
 
-- Internal AWS deploy no longer leaves an unpromoted service at desired 1.
-  Any failure after activation, such as a serving fence exit 75 or 76 or an
-  env file that changed, now quiesces and drains the exact candidate before
-  the original code returns, with the diagnostic `AWS-QUIESCED`. If Eden
-  cannot prove the candidate, it answers `DEPLOY_INDETERMINATE` and says the
-  service may still serve and bill. This also covers an activation whose
-  outcome is not proved and a failure while recording the promotion. When
-  the promotion may already name the candidate, Eden does not quiesce it.
-- An AWS `EVE_HEALTH_FAILED` says the candidate was quiesced only after the
-  quiesce is proved. A failed quiesce no longer reports desired 0; it
-  answers `DEPLOY_INDETERMINATE` with the last proved state.
-- Internal AWS deploy no longer promotes a task ECS intends to stop. A task
-  counts as serving only when its desired and last status are both
-  `RUNNING`.
-- Internal AWS deploy and destroy no longer end `DEPLOY_INDETERMINATE` after
-  an `EVE_HEALTH_FAILED` quiesce once ECS expires the stopped tasks. They
-  proceed from the recorded job results and fresh drain reads, also after a
-  refused quiesce left the stack at desired 1. A pending job
-  is still never taken as finished. The `EVE_HEALTH_FAILED` remediation now
-  says the load balancer and storage can still incur charges.
-- A schedule with `timezone` set to UTC itself (`UTC`, `Etc/UTC` or another
-  name the platform canonicalizes to UTC) gets its Cloudflare wake trigger
-  again, as an omitted zone does. Eden `0.17.3` woke such schedules because
-  it never read the property; the new compiled reader kept it, and every
-  zoned schedule was then dropped with `EVE_SCHEDULE_UNSUPPORTED` — whose
-  remediation named the exact spellings already in use. Only a time zone that
-  is not UTC still warns and fires only while the Container is awake.
-- A compiled Eve build with a malformed field — a present `timezone` that is
-  not a string, or a legacy compiled `experimental.workflow.world` that is
-  not a string — fails with `EVE_COMPILED_AGENT_UNREADABLE` instead of
-  reading as an omitted time zone or the local World. No build of a tested
-  Eve emits these shapes.
-- Output text keeps masking `Bearer` and `Token` values when the word follows
-  a colon without a space, as in `Authorization:Bearer <value>`.
-- Eden no longer copies a `.aws/config` file anywhere in the project into
-  the build snapshot or image, for every target, joining the `.aws/credentials`
-  file that was already left out. The exclusion covers only a regular file:
-  a directory named `.aws/config` is application data and ships with its
-  contents, as it did in Eden `0.17.3`, and other files under an `.aws`
-  directory still ship as before. A regular `.aws/config` file in the
-  generated dependency or output closure fails the build with
-  `SECRET_EXCLUSION_FAILED`, as a generated `.aws/credentials` file does.
-  If an application shipped its own `.aws/config`, move the
-  settings it needs to a path that is not credential-shaped, or read them
-  from the runtime environment, before upgrading.
-- The internal AWS provider no longer picks the `[default]` profile of the
-  AWS files when the AWS config names no `profile`; it uses only the
-  environment and workload roles. Its preflight and deploy refuse an AWS
-  credential, config or web-identity file inside the project with
-  `EVE_AWS_CREDENTIALS_IN_PROJECT`, following the chain the AWS SDK resolves
-  for the run: the shared credentials file, the config file, and every
-  `web_identity_token_file` and `credential_process` file the profile reaches
-  through `source_profile` in either file. When the chain uses SSO or
-  `login_session`, the SDK's token cache directory (`~/.aws/sso/cache`, or
-  `AWS_LOGIN_CACHE_DIRECTORY` if set, otherwise `~/.aws/login/cache`) is
-  refused inside the project and every file in it joins the set. The refusal
-  also fires when a
-  project file is the same file as one of them — a hard link or a path through
-  a symlinked directory — and a file in the set that is missing or unreadable
-  stops the run with `EVE_AWS_CREDENTIALS_UNREADABLE`.
-- Docker and Cloudflare output no longer prints a literal `$1` where a
-  redacted `Bearer` or `Token` value began. The character before the word
-  is kept: text that read `The security$1[redacted]` now reads
-  `The security [redacted]`.
 - Eden works with Eve `1.11.0` and later. Eve `1.11.0` stopped writing
-  `compiled-agent-manifest.json`, which Eden read for the Workflow World, the
-  schedules and the AI Gateway routing. Released Eden took every World as
-  local (Docker refused with `EVE_DOCKER_WORLD_REQUIRED`), dropped cron
-  schedules silently and lost the AI Gateway key warning. Eden now reads the
-  World and the routing from the JSON data in `agent-entry.mjs` and the
-  schedules, with their cron, from Eve's build summary, in both shapes Eve
-  has written since (`createAgentEntry` in `1.11.0`, `agentEntryData` with
-  bundle format `1` from `1.12.0`). It reads them as data and never imports
-  them. A build whose shape Eden does not know fails with
-  `EVE_COMPILED_AGENT_UNREADABLE` instead of reading as a local World or as
-  no schedules, also when a build leaves both a manifest and an entry or a
-  manifest without its schedules array. An Eve newer than the newest tested
-  is accepted with one `EVE_VERSION_UNTESTED` warning.
-- A schedule with a `timezone` other than UTC now warns
-  `EVE_SCHEDULE_UNSUPPORTED`. Eden's wake check evaluates UTC, so it woke the
-  Container at the wrong minute without saying so.
-- `eden preflight`, `eden deploy` and `eden destroy` print their warnings in
-  human output on the Docker and AWS targets too, as the Cloudflare target
+  `compiled-agent-manifest.json`, which Eden read for the Workflow World,
+  the schedules and the AI Gateway routing. Released Eden took every World
+  as local (Docker refused with `EVE_DOCKER_WORLD_REQUIRED`), dropped cron
+  schedules silently and lost the AI Gateway key warning. Eden now reads
+  the World and the routing from the JSON data in `agent-entry.mjs` and
+  the schedules, with their cron, from Eve's build summary, in both shapes
+  Eve has written since. A build whose shape Eden does not know fails with
+  `EVE_COMPILED_AGENT_UNREADABLE` instead of reading as a local World or
+  as no schedules. An Eve newer than the newest tested is accepted with
+  one `EVE_VERSION_UNTESTED` warning.
+- A schedule with `timezone` set to UTC itself gets its Cloudflare wake
+  trigger again, as an omitted zone does. Eden `0.17.3` dropped every
+  zoned schedule with `EVE_SCHEDULE_UNSUPPORTED`. Only a time zone that is
+  not UTC still warns, and fires only while the Container is awake.
+- A compiled Eve build with a malformed field — a present `timezone` that
+  is not a string, or a legacy compiled `experimental.workflow.world` that
+  is not a string — fails with `EVE_COMPILED_AGENT_UNREADABLE` instead of
+  reading as an omitted time zone or the local World.
+- Eden no longer copies a `.aws/config` file anywhere in the project into
+  the build snapshot or image, for every target, joining the
+  `.aws/credentials` file that was already left out. The exclusion covers
+  only a regular file: a directory named `.aws/config` is application data
+  and ships with its contents, as in Eden `0.17.3`. A regular `.aws/config`
+  file in the generated dependency or output closure fails the build with
+  `SECRET_EXCLUSION_FAILED`. If an application shipped its own
+  `.aws/config`, move the settings it needs to a path that is not
+  credential-shaped, or read them from the runtime environment, before
+  upgrading.
+- Output text keeps masking `Bearer` and `Token` values when the word
+  follows a colon without a space, as in `Authorization:Bearer <value>`,
+  and no longer prints a literal `$1` where a redacted value began.
+- `eden preflight`, `eden deploy` and `eden destroy` print their warnings
+  in human output on the Docker target too, as the Cloudflare target
   already did. Before, only `--json` listed them there.
-- AWS no longer stays unable to quiesce, deploy or destroy after an ECS
-  deployment fails. The drain check needs zero tasks and no deployment in
-  progress; activation still needs a successful deployment.
-- AWS preflight refuses an empty or relative `sslrootcert` in
-  `WORKFLOW_POSTGRES_URL`. Before, deploy stopped the serving release and the
-  task wrapper refused the path only afterwards.
-- AWS proves image ownership on Docker's containerd image store, the default
-  since Docker Engine 29. There the image ID is an index or manifest digest,
-  so Eden checks that it names the saved config instead of refusing with
-  `EVE_AWS_OWNERSHIP_UNPROVEN`. The AWS Emulator summary names the Docker
-  Engine version and storage driver.
-- AWS records structured Query-protocol refusals even when the SDK omits
-  a request-ID header. A proved refusal no longer waits out the stack
-  window; native reads still must prove it had no effect before recovery.
-- AWS accepts ECS's documented customer-management and circuit-breaker
-  defaults while still refusing other values as configuration drift.
-- AWS reads ECR's capitalized resource tags, so the first ownership check
-  after stack creation no longer refuses a correctly tagged repository.
-- AWS deploy carries the task entry once in the stack template. The shipped
-  fencing entry no longer exceeds CloudFormation's inline template limit, so
-  a deploy no longer refuses with `EVE_RUNTIME_INJECTION_INVALID`.
-- AWS can reconcile a corroborated quiesce refusal after ECS replaces its
-  predecessor. Possibly landed quiesces still require exact predecessor proof.
-- AWS reports transient network read failures with the action and retry
-  guidance instead of calling the network configuration invalid.
-- AWS destroy keeps a proved terminal status when local lock cleanup fails,
-  while still returning the cleanup error and a nonzero exit.
-- AWS keeps probe recovery instructions when candidate image cleanup also fails.
-- AWS keeps the boot failure first when probe cleanup also fails, and appends
-  probe and image cleanup instructions.
-- AWS preflight refuses keepalive URL options before provider access rather
-  than waiting for the migration fence to reject them after quiescing.
-- Keep other sessions and broker admin calls responsive while an HTTPS
-  worker waits for its relay. Drain, reconcile, and session cleanup cancel
-  the wait before it can hand out a stale worker.
-- Keep quiet commands connected in the internal Docker Linux sandbox until
-  they exit or reach the deadline.
-- AWS recovery polls for an exact stopped job and exit code without sending
-  it again. An update rechecks the ACM certificate before stopping the service.
-- AWS keeps the primary staging error and reports cleanup failures in text and
-  JSON. It distinguishes AWS scope and read permission failures from invalid
-  network or deletion evidence and reports retained log groups without
-  claiming their current retention setting.
+
+### Internal
+
+The AWS target remains internal and is not available in this release, as
+is the Docker Linux sandbox. Their notes stay accurate for what the code
+does.
+
+- The internal AWS target recovers interrupted deployments and destroys
+  without replaying writes, pins the instance locally across no-send
+  attempts, and can deploy a new instance of a destroyed target without
+  reusing retained resources. A failure after activation now quiesces and
+  drains the exact candidate instead of leaving an unpromoted service
+  running; when it cannot prove the outcome, deploy answers
+  `DEPLOY_INDETERMINATE` with the last proved state and says the service
+  may still serve and bill.
+- The internal AWS target refuses ambient proxy settings, an empty or
+  relative `sslrootcert`, keepalive URL options, imported or private ACM
+  certificates, and any AWS credential, config or web-identity file inside
+  the project, following the chain the AWS SDK resolves.
+- The internal AWS target records synchronous AWS outcomes, accepts ECS's
+  documented defaults, reads ECR's capitalized tags, carries the fencing
+  entry within CloudFormation's inline template limit, proves image
+  ownership on Docker's containerd image store, and reports transient
+  network read failures with retry guidance instead of calling the network
+  invalid.
+- `docs/aws.md` and `docs/security.md` say up front that the AWS deploy
+  identity is equivalent to an account administrator, and AWS v1 is for
+  trusted administrators in a dedicated account. The deploy policy passed
+  one live run in the default mode (2026-12-19 to 2026-12-20); `docs/aws.md`
+  names what it checked and what no run covered, and shows how to list and
+  delete retained file systems and log groups.
+- The internal Docker Linux sandbox gained a socket-free Eve provider, an
+  HTTPS egress proxy with a loopback relay, and relay retries, none of
+  which the CLI exposes. The internal AWS Emulator check runs against a
+  pinned emulator in Docker without an AWS account.
 
 ## 0.17.3 — 2026-12-11
 
