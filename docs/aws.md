@@ -104,7 +104,12 @@ It holds no secrets.
   the same chain the AWS SDK resolves: the shared credentials file, the
   config file, and every `web_identity_token_file` and `credential_process`
   file the profile reaches through `source_profile` entries, in either file.
-  Preflight and deploy stop with `EVE_AWS_CREDENTIALS_IN_PROJECT` when one of
+  When the chain uses SSO or `login_session`, the SDK's token cache
+  directory joins the set (`~/.aws/sso/cache`, or
+  `AWS_LOGIN_CACHE_DIRECTORY` if set, otherwise `~/.aws/login/cache`):
+  the directory itself must resolve outside the project and every file in
+  it is protected. Preflight and deploy stop with
+  `EVE_AWS_CREDENTIALS_IN_PROJECT` when one of
   them, `AWS_WEB_IDENTITY_TOKEN_FILE` or
   `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` resolves inside the project, and
   again at capture time when a project file is the same file as one of them —

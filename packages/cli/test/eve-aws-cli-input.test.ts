@@ -7,7 +7,7 @@ import { EveCliError } from "../src/eve.js";
 import { AwsRequestFailure } from "../src/eve-aws-api.js";
 import { AWS_FENCE_REFUSED_ENV_KEYS, AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure, type AwsDeployment } from "../src/eve-aws-contract.js";
 import {
-  canary, dbUrl, evidence, fakeProvider, fixture, imageId, invoke, jsonOutcome, password, prepareAwsRuntime, transaction, type Provider, unexpected,
+  buildEveCandidateMock, canary, dbUrl, evidence, fakeProvider, fixture, imageId, invoke, jsonOutcome, password, prepareAwsRuntime, transaction, type Provider, unexpected,
 } from "./fixtures/aws-cli.js";
 
 const retained = [{ id: "fs-11223344", reason: "The owned file system is retained." }];
@@ -280,7 +280,7 @@ test.each([
       expect(outcome.result).toMatchObject({ ok: false, candidate: null, error: {
         code: "EVE_AWS_CREDENTIALS_IN_PROJECT",
         message: `${source} resolves inside the project at ${file}, and the project is copied into the image.`,
-        remediation: "Move the named AWS credential, config or web-identity file out of the project, point the named variable or profile setting at its new path, then rerun the same command.",
+        remediation: "Move the named AWS credential, config, web-identity or token-cache file out of the project, point the named variable or profile setting at its new path, then rerun the same command.",
       } });
       expect(provider).not.toHaveBeenCalled();
     }
@@ -319,6 +319,89 @@ test("preflight and deploy refuse a web-identity token reached through a source_
       } });
       expect(provider).not.toHaveBeenCalled();
     }
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("preflight and deploy refuse a login_session cache directory inside the project before the build; destroy still runs", async () => {
+  const { root, settings } = await fixture();
+  const home = join(root, "ci");
+  await mkdir(join(home, ".aws", "login", "cache"), { recursive: true });
+  const outside = await mkdtemp(join(tmpdir(), "eden-aws-outside-"));
+  try {
+    await writeFile(join(outside, "credentials"), "");
+    await writeFile(join(outside, "config"), "[profile ci]\nlogin_session = us-east-1:fixture\n");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", join(outside, "credentials"));
+    vi.stubEnv("AWS_CONFIG_FILE", join(outside, "config"));
+    await writeFile(join(root, "aws.json"), JSON.stringify({ ...JSON.parse(await readFile(join(root, "aws.json"), "utf8")), profile: "ci" }));
+    for (const command of ["preflight", "deploy"]) {
+      const provider = fakeProvider();
+      const outcome = await jsonOutcome([command, ...Object.values(settings)], provider);
+      expect(outcome.code).toBe(1);
+      expect(outcome.result).toMatchObject({ ok: false, candidate: null, error: {
+        code: "EVE_AWS_CREDENTIALS_IN_PROJECT",
+        message: `login_session credential cache of the profile chain resolves inside the project at ${join("ci", ".aws", "login", "cache")}, and the project is copied into the image.`,
+      } });
+      expect(provider).not.toHaveBeenCalled();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("preflight refuses AWS_LOGIN_CACHE_DIRECTORY inside the project even without a profile", async () => {
+  const { root, settings } = await fixture();
+  await mkdir(join(root, "ci"), { recursive: true });
+  vi.stubEnv("AWS_LOGIN_CACHE_DIRECTORY", join(root, "ci"));
+  const provider = fakeProvider();
+  const outcome = await jsonOutcome(["preflight", ...Object.values(settings)], provider);
+  expect(outcome.code).toBe(1);
+  expect(outcome.result).toMatchObject({ ok: false, candidate: null, error: {
+    code: "EVE_AWS_CREDENTIALS_IN_PROJECT",
+    message: "AWS_LOGIN_CACHE_DIRECTORY resolves inside the project at ci, and the project is copied into the image.",
+  } });
+  expect(provider).not.toHaveBeenCalled();
+});
+
+test("capture refuses a project file that is the same file as a login_session cache token outside the project", async () => {
+  const { root, settings } = await fixture();
+  const outside = await mkdtemp(join(tmpdir(), "eden-aws-outside-"));
+  try {
+    const cache = join(outside, "cache");
+    await mkdir(cache, { recursive: true });
+    await writeFile(join(cache, "token.json"), `${canary}\n`);
+    await writeFile(join(outside, "credentials"), "");
+    await writeFile(join(outside, "config"), "[profile ci]\nlogin_session = us-east-1:fixture\n");
+    await writeFile(join(root, "package.json"), JSON.stringify({ name: "eve-fixture", private: true, packageManager: "pnpm@11.21.0" }));
+    await writeFile(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\nsettings:\n  autoInstallPeers: true\n");
+    await mkdir(join(root, "src"), { recursive: true });
+    await writeFile(join(root, "src/index.ts"), "export const value = 1;\n");
+    await mkdir(join(root, "ci"), { recursive: true });
+    await link(join(cache, "token.json"), join(root, "ci", "config.json"));
+    vi.stubEnv("AWS_LOGIN_CACHE_DIRECTORY", cache);
+    vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", join(outside, "credentials"));
+    vi.stubEnv("AWS_CONFIG_FILE", join(outside, "config"));
+    await writeFile(join(root, "aws.json"), JSON.stringify({ ...JSON.parse(await readFile(join(root, "aws.json"), "utf8")), profile: "ci" }));
+    // The real candidate build exercises capture: the failure lands before any builder or
+    // provider call, and its check row must carry the credential code without a prefix.
+    const actual = await vi.importActual("../src/eve-candidate.js");
+    vi.mocked(buildEveCandidateMock).mockImplementation(actual.buildEveCandidate);
+    const provider = fakeProvider();
+    const outcome = await jsonOutcome(["preflight", ...Object.values(settings)], provider);
+    expect(outcome.code).toBe(1);
+    expect(outcome.result.error?.code).toBe("EVE_AWS_CREDENTIALS_IN_PROJECT");
+    expect(outcome.result.checks).toContainEqual(expect.objectContaining({
+      id: "EVE_AWS_CREDENTIALS_IN_PROJECT", status: "failed",
+    }));
+    expect(outcome.serialized).not.toContain("EVE-EVE_AWS_CREDENTIALS_IN_PROJECT");
+    expect(outcome.serialized).not.toContain(canary);
+    // The candidate build failed at capture, before its builder could run: no Docker or
+    // image evidence exists in the result.
+    expect(outcome.result.candidate).toBeNull();
   } finally {
     vi.unstubAllEnvs();
     await rm(outside, { recursive: true, force: true });

@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { open, readFile, realpath, stat } from "node:fs/promises";
+import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, relative, resolve } from "node:path";
 
@@ -236,9 +236,17 @@ function credentialProcessFiles(command: string): string[] {
   return files;
 }
 
-function awsCredentialChainReferences(profiles: AwsIniFile, start: string): AwsCredentialReference[] {
+interface AwsCredentialChain {
+  readonly references: AwsCredentialReference[];
+  readonly sso: boolean;
+  readonly loginSession: boolean;
+}
+
+function awsCredentialChain(profiles: AwsIniFile, start: string): AwsCredentialChain {
   const references: AwsCredentialReference[] = [];
   const visited = new Set<string>();
+  let sso = false;
+  let loginSession = false;
   let current: string | undefined = start;
   while (current !== undefined && !visited.has(current)) {
     visited.add(current);
@@ -252,11 +260,17 @@ function awsCredentialChainReferences(profiles: AwsIniFile, start: string): AwsC
         references.push({ source: `credential_process of profile ${current}`, path: sdkPath(file) });
       }
     }
+    if (typeof data.sso_start_url === "string" || typeof data.sso_account_id === "string" ||
+        typeof data.sso_session === "string" || typeof data.sso_region === "string" ||
+        typeof data.sso_role_name === "string") {
+      sso = true;
+    }
+    if (data.login_session !== undefined) loginSession = true;
     current = typeof data.role_arn === "string" && typeof data.source_profile === "string" && data.credential_source === undefined
       ? data.source_profile
       : undefined;
   }
-  return references;
+  return { references, sso, loginSession };
 }
 
 async function readIni(path: string): Promise<AwsIniFile> {
@@ -269,13 +283,36 @@ async function readIni(path: string): Promise<AwsIniFile> {
   }
 }
 
-async function awsCredentialReferences(profile: string | undefined): Promise<AwsCredentialReference[]> {
+interface AwsCredentialScan {
+  readonly references: AwsCredentialReference[];
+  readonly cacheDirectories: AwsCredentialReference[];
+}
+
+// Cache directories the SDK reads token files from, resolved as the pinned SDK resolves
+// them: SSO tokens under the home directory's .aws/sso/cache with no override, login
+// tokens under AWS_LOGIN_CACHE_DIRECTORY or the home directory's .aws/login/cache.
+function awsCredentialCacheDirectories(chain: AwsCredentialChain): AwsCredentialReference[] {
+  const directories: AwsCredentialReference[] = [];
+  if (chain.sso) {
+    directories.push({ source: "SSO credential cache of the profile chain", path: join(homedir(), ".aws", "sso", "cache") });
+  }
+  if (chain.loginSession) {
+    const configured = process.env.AWS_LOGIN_CACHE_DIRECTORY;
+    directories.push({
+      source: "login_session credential cache of the profile chain",
+      path: configured === undefined ? join(homedir(), ".aws", "login", "cache") : resolve(configured),
+    });
+  }
+  return directories;
+}
+
+async function scanAwsCredentials(profile: string | undefined): Promise<AwsCredentialScan> {
   const references: AwsCredentialReference[] = [];
   for (const key of ["AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"]) {
     const value = process.env[key];
     if (value !== undefined && value !== "") references.push({ source: key, path: sdkPath(value) });
   }
-  if (profile === undefined) return references;
+  if (profile === undefined) return { references, cacheDirectories: [] };
   const credentialsPath = sdkPath(process.env.AWS_SHARED_CREDENTIALS_FILE || join(homedir(), ".aws", "credentials"));
   const configPath = sdkPath(process.env.AWS_CONFIG_FILE || join(homedir(), ".aws", "config"));
   references.push(
@@ -284,8 +321,9 @@ async function awsCredentialReferences(profile: string | undefined): Promise<Aws
   );
   const [credentials, config] = await Promise.all([readIni(credentialsPath), readIni(configPath)]);
   const profiles = mergeAwsIni(awsIniConfigData(config), credentials);
-  references.push(...awsCredentialChainReferences(profiles, profile));
-  return references;
+  const chain = awsCredentialChain(profiles, profile);
+  references.push(...chain.references);
+  return { references, cacheDirectories: awsCredentialCacheDirectories(chain) };
 }
 
 export interface AwsCredentialFile extends EveCredentialCaptureFile {
@@ -300,7 +338,33 @@ export interface AwsCredentialFile extends EveCredentialCaptureFile {
 export async function resolveAwsCredentialFiles(profile: string | undefined): Promise<AwsCredentialFile[]> {
   const files: AwsCredentialFile[] = [];
   const seen = new Set<string>();
-  for (const reference of await awsCredentialReferences(profile)) {
+  const scan = await scanAwsCredentials(profile);
+  // A cache directory holds one token file per session; every file currently in it is one
+  // the SDK can read. The files join the capture set as they are, unreadable ones included:
+  // their identity is what the capture refuses, and a cache file the SDK cannot read fails
+  // the SDK's own load, not this guard.
+  for (const directory of scan.cacheDirectories) {
+    const entries = await readdir(directory.path).catch(() => undefined);
+    if (entries === undefined) {
+      const stats = await stat(directory.path).catch(() => undefined);
+      if (stats !== undefined) {
+        throw awsFailure("EVE_AWS_CREDENTIALS_UNREADABLE",
+          `${directory.source} at ${directory.path} cannot be read as a directory, so Eden cannot prove which files the AWS SDK reads for credentials.`);
+      }
+      continue;
+    }
+    for (const entry of entries) {
+      const stats = await stat(join(directory.path, entry), { bigint: true }).catch(() => undefined);
+      if (stats === undefined || !stats.isFile()) continue;
+      const canonicalPath = await realpath(join(directory.path, entry)).catch(() => undefined);
+      if (canonicalPath === undefined) continue;
+      const key = `${stats.dev}:${stats.ino}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      files.push({ source: `${directory.source}`, lexicalPath: join(directory.path, entry), dev: stats.dev, ino: stats.ino, canonicalPath });
+    }
+  }
+  for (const reference of scan.references) {
     if (seen.has(reference.path)) continue;
     seen.add(reference.path);
     const stats = await stat(reference.path, { bigint: true }).catch(() => undefined);
@@ -323,6 +387,17 @@ export async function resolveAwsCredentialFiles(profile: string | undefined): Pr
 }
 
 export async function refuseAwsCredentialsInProject(projectRoot: string, profile: string | undefined): Promise<AwsCredentialFile[]> {
+  const scan = await scanAwsCredentials(profile);
+  // A token-cache directory inside the project is refused even when it does not exist yet:
+  // the SDK writes refreshed tokens into it, and the project is copied into the image.
+  for (const directory of scan.cacheDirectories) {
+    const canonicalPath = await realpath(directory.path).catch(() => "");
+    const inside = [directory.path, canonicalPath].find((candidate) => candidate !== "" && isWithin(projectRoot, candidate));
+    if (inside !== undefined) {
+      throw awsFailure("EVE_AWS_CREDENTIALS_IN_PROJECT",
+        `${directory.source} resolves inside the project at ${relative(projectRoot, inside) || "."}, and the project is copied into the image.`);
+    }
+  }
   const files = await resolveAwsCredentialFiles(profile);
   // The shared files' paths are checked even when no profile is named: the SDK cannot read them in this
   // run, but an ambient variable that points inside the project is never a safe input. They are not in
@@ -332,6 +407,9 @@ export async function refuseAwsCredentialsInProject(projectRoot: string, profile
     for (const [source, path] of [
       ["AWS_SHARED_CREDENTIALS_FILE", sdkPath(process.env.AWS_SHARED_CREDENTIALS_FILE || join(homedir(), ".aws", "credentials"))],
       ["AWS_CONFIG_FILE", sdkPath(process.env.AWS_CONFIG_FILE || join(homedir(), ".aws", "config"))],
+      ...(process.env.AWS_LOGIN_CACHE_DIRECTORY !== undefined
+        ? [["AWS_LOGIN_CACHE_DIRECTORY", resolve(process.env.AWS_LOGIN_CACHE_DIRECTORY)] as [string, string]]
+        : []),
     ] as const) {
       if (checked.some(([, lexical]) => lexical === path)) continue;
       checked.push([source, path, await realpath(path).catch(() => "")]);

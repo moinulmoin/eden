@@ -78,6 +78,7 @@ function mapPackagingCheck(value: EvePackagingCheck): EvePreflightCheck {
       case "DOCKER_PLATFORM_BLOCKED":
         return "VAL-BUILD-005";
       case "EVE_ENV_FILE_SOURCE_ALIAS":
+      case "EVE_AWS_CREDENTIALS_IN_PROJECT":
       case "EVE_SANDBOX_PROVIDER":
       case DOCKER_SANDBOX_POLICY_CODE:
         return value.id;

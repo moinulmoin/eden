@@ -149,7 +149,11 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   `EVE_AWS_CREDENTIALS_IN_PROJECT`, following the chain the AWS SDK resolves
   for the run: the shared credentials file, the config file, and every
   `web_identity_token_file` and `credential_process` file the profile reaches
-  through `source_profile` in either file. The refusal also fires when a
+  through `source_profile` in either file. When the chain uses SSO or
+  `login_session`, the SDK's token cache directory (`~/.aws/sso/cache`, or
+  `AWS_LOGIN_CACHE_DIRECTORY` if set, otherwise `~/.aws/login/cache`) is
+  refused inside the project and every file in it joins the set. The refusal
+  also fires when a
   project file is the same file as one of them — a hard link or a path through
   a symlinked directory — and a file in the set that is missing or unreadable
   stops the run with `EVE_AWS_CREDENTIALS_UNREADABLE`.

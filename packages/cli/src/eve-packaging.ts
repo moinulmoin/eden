@@ -860,7 +860,7 @@ async function readStableFile(
             code: "EVE_AWS_CREDENTIALS_IN_PROJECT",
             subject: safeRelativePath(containmentRoot ?? dirname(path), path),
             reason: `A project source file is the same file as ${file.source}, which the AWS SDK reads for credentials, and the project is copied into the image.`,
-            remediation: "Move the named AWS credential, config or web-identity file out of the project, point the named variable or profile setting at its new path, then rerun the same command.",
+            remediation: "Move the named AWS credential, config, web-identity or token-cache file out of the project, point the named variable or profile setting at its new path, then rerun the same command.",
           });
         }
       }

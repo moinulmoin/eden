@@ -716,11 +716,22 @@ credentials in the run must be outside the project: the shared credentials
 file, the config file, every `web_identity_token_file` and
 `credential_process` file the selected profile reaches through
 `source_profile` in either file, and the token files the environment names.
+When the profile chain uses SSO or `login_session`, the SDK's token cache
+directory (`~/.aws/sso/cache`, or `AWS_LOGIN_CACHE_DIRECTORY` if set,
+otherwise `~/.aws/login/cache`) must resolve outside the project, and every
+file in it joins the set.
 Preflight and deploy stop with `EVE_AWS_CREDENTIALS_IN_PROJECT` when one
 resolves inside it, or when a project file proves to be the same file as one
 of them at capture time; a file in the set that is missing or unreadable
 stops the run with `EVE_AWS_CREDENTIALS_UNREADABLE`. The snapshot never
 includes a `.aws/credentials` or `.aws/config` file at any depth.
+
+The capture-time identity check is taken once, when the run resolves the
+set. A known limit: if a credential file is replaced by a new inode after
+that resolution and a link to the new inode is added inside the project,
+all within the same command, the capture does not refuse it. A link to the
+replaced inode is still refused, and a link added before or after the
+command is caught.
 
 In the default mode the deploy identity is equivalent to an administrator
 of the AWS account. Through CloudFormation it can create the two ECS roles
