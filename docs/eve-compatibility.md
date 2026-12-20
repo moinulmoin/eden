@@ -82,10 +82,12 @@ build output.
 
 A build with none of these, a `bundleFormatVersion` other than `1`, a literal
 that is not JSON, a summary without the cron of a compiled schedule, or a
-field with a shape Eden does not know stops `eden preflight` and `eden deploy`
-with `EVE_COMPILED_AGENT_UNREADABLE`. Eden never falls back to a local World
-or to no schedules. A compiled manifest, compiled agent entry or build
-summary larger than 8 MiB, the most Eden reads, also stops with this code;
+shape Eden does not know in a field it validates — the compiled World and
+each schedule's name, cron and time zone — stops `eden preflight` and
+`eden deploy` with `EVE_COMPILED_AGENT_UNREADABLE`. Eden never falls back to
+a local World or to no schedules. A compiled manifest, compiled agent entry
+or build summary larger than 8 MiB, the most Eden reads of each compiled
+file, also stops with this code;
 [troubleshooting](./troubleshooting.md#eve_compiled_agent_unreadable--eden-cannot-read-what-eve-built)
 says what to do then.
 

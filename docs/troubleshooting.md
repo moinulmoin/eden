@@ -635,19 +635,20 @@ Pin Eve to `1.21.0`, or update Eden to a release that tests the installed
 Eve. The same failure ends `eden preflight --target docker` with this code.
 
 Eden also refuses a compiled manifest, compiled agent entry or build summary
-larger than 8 MiB, the most it reads. No build of a tested Eve comes near
-this size; the limit stops a corrupt or hostile build from making Eden parse
-without end. Its message is `<file> is larger than the 8 MiB Eden reads.`
-Update Eden first; if the file is genuinely this large, open an issue at
-https://github.com/moinulmoin/eden/issues.
+larger than 8 MiB, the most it reads of each compiled file. The limit stops
+a corrupt or hostile build from making Eden parse without end, but generated
+metadata such as long tool descriptions can take a real build past it. Its
+message is `<file> is larger than the 8 MiB Eden reads.` Oversized builds
+now fail instead of deploying. Reduce generated metadata such as tool
+descriptions, rebuild with the same Eve version, and rerun the same command.
 
 ### `EVE_VERSION_UNTESTED`
 
 > Eve <version> is newer than Eve `1.21.0`, the newest version Eden has
 > tested.
 
-This is a warning. Eden read what this Eve compiled and every check ran
-against it, but no compatibility fixture builds it. Pin Eve to `1.21.0` to
+This is a warning. Eden could read the build, but it has no compatibility
+fixture for this Eve. Pin Eve to `1.21.0` to
 stay on a tested version, or keep it and report anything that differs from
 [the compatibility table](./eve-compatibility.md#supported-versions).
 

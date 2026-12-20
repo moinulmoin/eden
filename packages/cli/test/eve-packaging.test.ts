@@ -337,6 +337,97 @@ describe("Eve project snapshot/build boundary", () => {
     expect(result.snapshot?.excludedCategories).toContain("credentials");
   });
 
+  test("ships the contents of a directory named .aws/config, in any letter case", async () => {
+    const root = await createRoot("eden-eve-package-aws-config-dir-");
+    const artifacts = await createRoot("eden-eve-package-artifacts-");
+    await writeProject(root);
+    await mkdir(join(root, ".aws/config"), { recursive: true });
+    await writeFile(join(root, ".aws/config/regions.json"), "{\n  \"regions\": []\n}\n");
+    await mkdir(join(root, "src/.AWS/Config"), { recursive: true });
+    await writeFile(join(root, "src/.AWS/Config/endpoints.json"), "[]\n");
+    const { builder, requests } = fakeBuilder(writeSuccessfulBuild);
+    const result = await buildEveProjectSnapshot({
+      projectRoot: root, artifactRoot: join(artifacts, "generation-one"), builder,
+    });
+    expect(result.status).toBe("ready");
+    const snapshotRoot = requests[0]!.snapshotRoot;
+    expect(await readFile(join(snapshotRoot, ".aws/config/regions.json"), "utf8")).toBe("{\n  \"regions\": []\n}\n");
+    expect(await readFile(join(snapshotRoot, "src/.AWS/Config/endpoints.json"), "utf8")).toBe("[]\n");
+  });
+
+  test("keeps excluding a directory named .aws/credentials, as Eden 0.17.3 did", async () => {
+    const root = await createRoot("eden-eve-package-aws-credentials-dir-");
+    const artifacts = await createRoot("eden-eve-package-artifacts-");
+    await writeProject(root);
+    await mkdir(join(root, ".aws/credentials"), { recursive: true });
+    await writeFile(join(root, ".aws/credentials/regions.json"), "{}\n");
+    const { builder, requests } = fakeBuilder(writeSuccessfulBuild);
+    const result = await buildEveProjectSnapshot({
+      projectRoot: root, artifactRoot: join(artifacts, "generation-one"), builder,
+    });
+    expect(result.status).toBe("ready");
+    await expect(lstat(join(requests[0]!.snapshotRoot, ".aws/credentials"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("refuses a symbolic link named .aws/config instead of following it", async () => {
+    const root = await createRoot("eden-eve-package-aws-config-link-");
+    const artifacts = await createRoot("eden-eve-package-artifacts-");
+    await writeProject(root);
+    await mkdir(join(root, ".aws"), { recursive: true });
+    await writeFile(join(root, ".aws/settings.ini"), "x = 1\n");
+    await symlink("settings.ini", join(root, ".aws/config"));
+    const { builder } = fakeBuilder(writeSuccessfulBuild);
+    const result = await buildEveProjectSnapshot({
+      projectRoot: root, artifactRoot: join(artifacts, "generation-one"), builder,
+    });
+    expect(result).toMatchObject({
+      status: "blocked",
+      returnCode: "ROOT_INVALID",
+      deployable: false,
+    });
+  });
+
+  test.each([".output/sub/.aws/config", "node_modules/fixture/.aws/config"])(
+    "passes a generated directory at %s through secret validation",
+    async (generatedDirectory) => {
+      const root = await createRoot("eden-eve-package-generated-config-dir-");
+      const artifacts = await createRoot("eden-eve-package-artifacts-");
+      await writeProject(root);
+      const { builder } = fakeBuilder(async (request) => {
+        await writeSuccessfulBuild(request);
+        await mkdir(join(request.snapshotRoot, generatedDirectory), { recursive: true });
+        await writeFile(join(request.snapshotRoot, generatedDirectory, "regions.json"), "{}\n");
+      });
+      const result = await buildEveProjectSnapshot({
+        projectRoot: root, artifactRoot: join(artifacts, "generation-one"), builder,
+      });
+      expect(result).toMatchObject({ status: "ready", deployable: true });
+    },
+  );
+
+  test.each([".output/sub/.aws/config", "node_modules/fixture/.aws/config"])(
+    "fails the build on a generated regular file at %s, as it does for generated .aws/credentials",
+    async (generatedFile) => {
+      const root = await createRoot("eden-eve-package-generated-config-file-");
+      const artifacts = await createRoot("eden-eve-package-artifacts-");
+      await writeProject(root);
+      const { builder } = fakeBuilder(async (request) => {
+        await writeSuccessfulBuild(request);
+        await mkdir(join(request.snapshotRoot, generatedFile, ".."), { recursive: true });
+        await writeFile(join(request.snapshotRoot, generatedFile), "[default]\nregion = aa-test-1\n");
+      });
+      const result = await buildEveProjectSnapshot({
+        projectRoot: root, artifactRoot: join(artifacts, "generation-one"), builder,
+      });
+      expect(result).toMatchObject({
+        status: "blocked",
+        returnCode: "SECRET_EXCLUSION_FAILED",
+        deployable: false,
+        candidateImageId: null,
+      });
+    },
+  );
+
   test("refuses a project hard link to an AWS credential file by identity at capture time", async () => {
     const root = await createRoot("eden-eve-package-aws-alias-");
     const artifacts = await createRoot("eden-eve-package-artifacts-");

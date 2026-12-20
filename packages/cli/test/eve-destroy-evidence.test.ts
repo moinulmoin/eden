@@ -1202,6 +1202,30 @@ describe("eden deploy sends every cf write to the account it checked (MOI-254)",
     expect(log).toContain("\n[redacted]");
   });
 
+  test("the log of a failed publish masks a Bearer value wrapped onto the next line", async () => {
+    const root = await deployableProject();
+    cloud.deployFailure = "after-upload";
+    cloud.createFails = true;
+    cloud.deployOutput = "\n│ Authorization: Bearer\n  wrapped-bearer-canary";
+    const { exitCode } = await deploy(root, "generation-one", {});
+    expect(exitCode).toBe(1);
+    const log = await readFile(join(root, ".eden", "eve-deploy", "generations", "generation-one", "worker", "cf-deploy.log"), "utf8");
+    expect(log).not.toContain("wrapped-bearer-canary");
+    expect(log).toContain("Authorization: [redacted]");
+  });
+
+  test("the log of a failed publish masks a Token value after a non-breaking space", async () => {
+    const root = await deployableProject();
+    cloud.deployFailure = "after-upload";
+    cloud.createFails = true;
+    cloud.deployOutput = "\n│ Authorization: Token nbsp-token-canary";
+    const { exitCode } = await deploy(root, "generation-one", {});
+    expect(exitCode).toBe(1);
+    const log = await readFile(join(root, ".eden", "eve-deploy", "generations", "generation-one", "worker", "cf-deploy.log"), "utf8");
+    expect(log).not.toContain("nbsp-token-canary");
+    expect(log).toContain("[redacted]");
+  });
+
   test("a login that changes after the check cannot move a secret upload or the publish", async () => {
     const { exitCode, result } = await deployWhileTheLoginChanges(false);
     expect({ exitCode, ok: result.ok }).toEqual({ exitCode: 0, ok: true });

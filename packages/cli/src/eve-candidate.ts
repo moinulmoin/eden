@@ -231,13 +231,14 @@ export async function readCompiledAgent(
   const entryShape = "Eden does not know the shape of the compiled agent entry.";
   const summaryShape = "Eden does not know the shape of Eve's build summary.";
   // Eden reads compiled output only as data, bounded so a corrupt or hostile
-  // build cannot make it parse without end. No build of a tested Eve comes
-  // near this size.
+  // build cannot make it parse without end. Generated metadata such as tool
+  // descriptions can take a real build past the bound; it then fails instead
+  // of deploying.
   const refuseTooLarge = (what: string): never => {
     throw new EveCompiledAgentError(
       `${what} is larger than the 8 MiB Eden reads.`,
       eveVersion,
-      `No build of a tested Eve produces compiled output this large; update Eden first, and if the file is genuinely this large open an issue at https://github.com/moinulmoin/eden/issues. See docs/troubleshooting.md.`,
+      `Eden reads at most 8 MiB of each compiled file and oversized builds now fail. Reduce generated metadata such as tool descriptions and rebuild, then rerun the same command; see docs/troubleshooting.md.`,
     );
   };
   const generated = async (path: string, reason: string, what: string): Promise<unknown> => {
@@ -352,8 +353,10 @@ function eveAbove(
 }
 
 /**
- * One warning for an Eve newer than the newest one the gate tests: Eden read
- * what it compiled and every check ran, but no fixture builds it.
+ * One warning for an Eve newer than the newest one the gate tests: Eden
+ * could read the build, but no compatibility fixture builds that Eve. It
+ * is pushed before the pairing, target and runtime checks, so it must not
+ * claim they ran.
  */
 export function untestedEveVersionWarning(version: string): EvePreflightWarning | undefined {
   const found = parseEveRelease(version);
@@ -362,7 +365,7 @@ export function untestedEveVersionWarning(version: string): EvePreflightWarning 
   return {
     id: "EVE_VERSION_UNTESTED",
     message:
-      `Eve ${version} is newer than Eve ${EVE_LATEST_TESTED_VERSION}, the newest version Eden has tested. Eden read what it compiled and ran every check against it, but no compatibility fixture builds it.`,
+      `Eve ${version} is newer than Eve ${EVE_LATEST_TESTED_VERSION}, the newest version Eden has tested. Eden could read the build, but it has no compatibility fixture for this Eve.`,
     remediation:
       `Pin Eve to ${EVE_LATEST_TESTED_VERSION} to stay on a tested version; see docs/eve-compatibility.md.`,
   };

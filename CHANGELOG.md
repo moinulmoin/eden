@@ -31,9 +31,11 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   refuses Postgres World `5.7.0` and later on every Eve older than `1.17.0`;
   those Eve versions do not start them.
 - The install guide says that a project-local `pnpm add @moinulmoin/eden`
-  needs pnpm's build approval for `workerd`, and how to give it. The
-  troubleshooting guide documents that Eden reads at most 8 MiB of each
-  compiled Eve build file.
+  needs pnpm's build approval for `workerd`, and how to give it. Eden reads
+  at most 8 MiB of each compiled Eve build file; a build whose generated
+  metadata, such as long tool descriptions, takes a compiled file past that
+  bound now fails with `EVE_COMPILED_AGENT_UNREADABLE` instead of deploying.
+  The troubleshooting guide says how to reduce generated metadata and rebuild.
 - Name Eve `1.21.0`'s default model. A project that names no model now uses
   `google/gemini-helium` with medium reasoning, and `eve init` writes it into
   `agent/agent.ts`. Eden reads the AI Gateway routing the same way whichever
@@ -138,8 +140,13 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   a colon without a space, as in `Authorization:Bearer <value>`.
 - Eden no longer copies a `.aws/config` file anywhere in the project into
   the build snapshot or image, for every target, joining the `.aws/credentials`
-  file that was already left out. Other files under an `.aws` directory still
-  ship as before. If an application shipped its own `.aws/config`, move the
+  file that was already left out. The exclusion covers only a regular file:
+  a directory named `.aws/config` is application data and ships with its
+  contents, as it did in Eden `0.17.3`, and other files under an `.aws`
+  directory still ship as before. A regular `.aws/config` file in the
+  generated dependency or output closure fails the build with
+  `SECRET_EXCLUSION_FAILED`, as a generated `.aws/credentials` file does.
+  If an application shipped its own `.aws/config`, move the
   settings it needs to a path that is not credential-shaped, or read them
   from the runtime environment, before upgrading.
 - The internal AWS provider no longer picks the `[default]` profile of the

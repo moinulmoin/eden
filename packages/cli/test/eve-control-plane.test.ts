@@ -4232,7 +4232,7 @@ export default eveChannel({
     { label: "a manifest whose workflow world is an object", options: { manifest: JSON.stringify({ config: { experimental: { workflow: { world: { name: "@workflow/world-postgres" } } } }, schedules: [] }), entry: null }, reason: "Eden cannot read the compiled manifest." },
     { label: "a manifest whose workflow is a string", options: { manifest: JSON.stringify({ config: { experimental: { workflow: "@workflow/world-postgres" } }, schedules: [] }), entry: null }, reason: "Eden cannot read the compiled manifest." },
     { label: "a manifest schedule with a numeric timezone", options: { manifest: JSON.stringify({ config: {}, schedules: [{ name: "probe", cron: "0 9 * * 1", timezone: 9 }] }), entry: null }, reason: "Eden cannot read the compiled manifest." },
-    { label: "a build summary larger than Eden reads", options: { summary: JSON.stringify({ kind: "vercel-eve-agent-summary", schemaVersion: 5, schedules: [], padding: "x".repeat(9 * 1024 * 1024) }) }, reason: "Eve's build summary is larger than the 8 MiB Eden reads.", remediation: "docs/troubleshooting.md" },
+    { label: "a build summary larger than Eden reads", options: { summary: JSON.stringify({ kind: "vercel-eve-agent-summary", schemaVersion: 5, schedules: [], padding: "x".repeat(9 * 1024 * 1024) }) }, reason: "Eve's build summary is larger than the 8 MiB Eden reads.", remediation: "Reduce generated metadata such as tool descriptions and rebuild" },
     { label: "a manifest Eden cannot parse", options: { manifest: "{\"config\":" }, reason: "Eden cannot read the compiled manifest." },
   ])("fails closed with EVE_COMPILED_AGENT_UNREADABLE for $label", async ({ options, reason, remediation = "docs/eve-compatibility.md" }) => {
     const root = await createRoot();
@@ -4313,6 +4313,9 @@ export default eveChannel({
       id: "EVE_VERSION_UNTESTED",
       message: expect.stringContaining(`Eve 1.22.0 is newer than Eve ${EVE_LATEST_TESTED_VERSION}`),
     })]);
+    expect(result.warnings[0]?.message).toContain("could read the build");
+    expect(result.warnings[0]?.message).toContain("no compatibility fixture");
+    expect(result.warnings[0]?.message).not.toContain("every check");
     expect(result.checks.find((value) => value.id === "EVE-SCHEDULES")?.message).toBe("schedules: 1 (wake via Cloudflare Cron)");
     expect(publishedTriggers).toEqual({ crons: ["* * * * *"] });
   });
