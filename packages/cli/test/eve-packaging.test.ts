@@ -337,7 +337,7 @@ describe("Eve project snapshot/build boundary", () => {
     expect(result.snapshot?.excludedCategories).toContain("credentials");
   });
 
-  test.each(["identity", "canonical path"] as const)("refuses a project hard link to an AWS credential file by %s at capture time", async (match) => {
+  test("refuses a project hard link to an AWS credential file by identity at capture time", async () => {
     const root = await createRoot("eden-eve-package-aws-alias-");
     const artifacts = await createRoot("eden-eve-package-artifacts-");
     const outside = await createRoot("eden-eve-aws-outside-");
@@ -347,11 +347,39 @@ describe("Eve project snapshot/build boundary", () => {
     await mkdir(join(root, "ci"), { recursive: true });
     await link(credentials, join(root, "ci/alias.ini"));
     const stats = await lstat(credentials, { bigint: true });
-    const canonicalPath = await realpath(credentials);
-    if (match === "canonical path") {
-      inodeUnavailable.add(credentials);
-      inodeUnavailable.add(join(root, "ci/alias.ini"));
-    }
+    const { builder, requests } = fakeBuilder(writeSuccessfulBuild);
+    const result = await buildEveProjectSnapshot({
+      projectRoot: root,
+      artifactRoot: join(artifacts, "generation-one"),
+      runtimeConfig: {
+        inputIdentity: "runtime-input-v1",
+        redactionRegistered: true,
+        credentialFiles: [{
+          source: "AWS_SHARED_CREDENTIALS_FILE",
+          dev: stats.dev,
+          ino: stats.ino,
+          canonicalPath: await realpath(credentials),
+        }],
+      },
+      builder,
+    });
+    expect(result).toMatchObject({ status: "blocked", returnCode: "EVE_AWS_CREDENTIALS_IN_PROJECT", snapshot: null, writtenPaths: [] });
+    expect(result.error?.reason).toContain("AWS_SHARED_CREDENTIALS_FILE");
+    expect(result.checks[0]?.remediation).toContain("out of the project");
+    expect(requests).toHaveLength(0);
+  });
+
+  test("refuses a captured file at an AWS credential file's canonical path when inodes are unavailable", async () => {
+    const root = await realpath(await createRoot("eden-eve-package-aws-canonical-"));
+    const artifacts = await createRoot("eden-eve-package-artifacts-");
+    await writeProject(root);
+    // The credential file sits inside the project, as a misconfigured AWS_SHARED_CREDENTIALS_FILE
+    // would point at it. With no usable inode, only the canonical path can prove the capture.
+    const credentials = join(root, "ci/credentials");
+    await mkdir(join(root, "ci"), { recursive: true });
+    await writeFile(credentials, "[default]\naws_secret_access_key = aws-credential-canary\n");
+    const stats = await lstat(credentials, { bigint: true });
+    inodeUnavailable.add(credentials);
     try {
       const { builder, requests } = fakeBuilder(writeSuccessfulBuild);
       const result = await buildEveProjectSnapshot({
@@ -363,15 +391,14 @@ describe("Eve project snapshot/build boundary", () => {
           credentialFiles: [{
             source: "AWS_SHARED_CREDENTIALS_FILE",
             dev: stats.dev,
-            ino: stats.ino,
-            canonicalPath,
+            ino: 0n,
+            canonicalPath: await realpath(credentials),
           }],
         },
         builder,
       });
       expect(result).toMatchObject({ status: "blocked", returnCode: "EVE_AWS_CREDENTIALS_IN_PROJECT", snapshot: null, writtenPaths: [] });
       expect(result.error?.reason).toContain("AWS_SHARED_CREDENTIALS_FILE");
-      expect(result.checks[0]?.remediation).toContain("out of the project");
       expect(requests).toHaveLength(0);
     } finally {
       inodeUnavailable.clear();

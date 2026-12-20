@@ -268,7 +268,9 @@ test.each([
     if (source.startsWith("AWS_")) vi.stubEnv(source, join(root, file));
     else {
       await writeFile(join(outside, "config"), `[profile ci]\nrole_arn = arn:aws:iam::123456789012:role/ci\nweb_identity_token_file = ${join(root, file)}\n`);
+      await writeFile(join(outside, "credentials"), "");
       vi.stubEnv("AWS_CONFIG_FILE", join(outside, "config"));
+      vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", join(outside, "credentials"));
       await writeFile(join(root, "aws.json"), JSON.stringify({ ...JSON.parse(await readFile(join(root, "aws.json"), "utf8")), profile: "ci" }));
     }
     for (const command of ["preflight", "deploy"]) {
