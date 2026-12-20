@@ -6,9 +6,7 @@ import { expect, test } from "vitest";
 import { EVE_AWS_ENTRY_SOURCE } from "../dist/eve-aws-entry.js";
 import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
 import { type AwsDeployment, awsFailure } from "../src/eve-aws-contract.js";
-import {
-  canary, imageId, phases, prepareAwsRuntime, transaction, transactionConfig, transactionWithLostReplies,
-} from "./fixtures/aws-cli.js";
+import { canary, currentPointer, imageId, phases, prepareAwsRuntime, transaction, transactionConfig, transactionWithLostReplies } from "./fixtures/aws-cli.js";
 
 test("creates an exact AWS deployment without replaying lost writes", async () => {
   const txn = await transactionWithLostReplies();
@@ -695,7 +693,7 @@ test.each(["wrong-token", "foreign-nonce"] as const)("does not accept %s as the 
   expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE", ...(mode === "wrong-token" ? {} : {
     message: expect.stringContaining("CreateStack got no AWS answer and may still land; the reads did not prove its outcome: EVE_DEPLOY_BUSY:") }) } });
   expect(phases(txn)).toEqual(["create"]);
-  expect(await readlink(txn.current).catch(() => null)).toBeNull();
+  expect(await currentPointer(txn.current)).toBeNull();
 });
 
 test.each(["InitiateLayerUpload", "UploadLayerPart"] as const)("does not replay an unobservable lost %s", async (phase) => {
@@ -705,7 +703,7 @@ test.each(["InitiateLayerUpload", "UploadLayerPart"] as const)("does not replay 
   expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
   expect(phases(txn).filter((write) => write === phase)).toHaveLength(1);
   expect(phases(txn).at(-1)).toBe(phase);
-  expect(await readlink(txn.current).catch(() => null)).toBeNull();
+  expect(await currentPointer(txn.current)).toBeNull();
 });
 
 test.each(["PutSecretValue", "migration"] as const)("does not replay %s when its result never appears", async (phase) => {
@@ -1026,4 +1024,41 @@ test("does not retry a read once the caller's observation deadline has passed", 
     code: "EVE_AWS_OWNERSHIP_UNPROVEN", diagnostics: [{ code: "AWS-READ-FAILED", source: "aws", message: "DescribeTasks: TimeoutError" }],
   } });
   expect(late).toBe(1);
+});
+
+test("a serving task without its native tags never proves the release", async () => {
+  const txn = await transaction();
+  txn.aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (action !== "DescribeTasks") return reply;
+    return { ...reply, tasks: (reply.tasks as AwsData[]).map((task) => {
+      const untagged = { ...task };
+      delete untagged.tags;
+      return untagged;
+    }) };
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.code).toBe(1);
+  expect(result.result).toMatchObject({ ok: false });
+  expect(result.result).not.toHaveProperty("deployment");
+  expect(await currentPointer(txn.current)).toBeNull();
+});
+
+test("a secret write to another SecretId changes no version and never promotes", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  const previous = await currentPointer(txn.current);
+  const versions = async () => (await txn.aws.api.read("ListSecretVersionIds", { SecretId: txn.aws.secretArn })).Versions;
+  const before = await versions();
+  const start = txn.aws.writes.length;
+  txn.aws.control.mutation = async (_phase, action, request) => {
+    if (action === "PutSecretValue") request.SecretId = `${txn.aws.names.secret}-other`;
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.code).toBe(1);
+  expect(result.result).toMatchObject({ ok: false });
+  expect(result.result).not.toHaveProperty("deployment");
+  expect(await versions()).toEqual(before);
+  expect(phases(txn).slice(start)).not.toContain("activate");
+  expect(await currentPointer(txn.current)).toBe(previous);
 });
