@@ -617,7 +617,7 @@ test("a truncated delete result after a settled destroy answers EVE_AWS_RECEIPT_
   const repeat = await txn.invoke("destroy");
   expect(repeat.result, repeat.serialized).toMatchObject({ ok: true, status: "absent",
     retained: expect.arrayContaining([{ id: txn.aws.resources.FileSystem,
-      reason: "Encrypted session storage was retained and can still incur charges." }]) });
+      reason: "Encrypted session storage was retained and can still incur charges.", createdAt: expect.any(String) }]) });
   expect((repeat.result as { retained: { id: string }[] }).retained.map(({ id }) => id)).not.toContain(txn.aws.resources.LogGroup);
   expect(txn.aws.writes).toHaveLength(before);
   expect(JSON.parse(await readFile(corrupt, "utf8"))).toMatchObject({ phase: "delete", action: "DeleteStack" });

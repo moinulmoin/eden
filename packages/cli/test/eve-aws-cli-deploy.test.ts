@@ -303,7 +303,7 @@ test.each(["stack read", "inventory scan"] as const)(
     }
     const destroyed = await txn.invoke("destroy");
     expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "destroyed",
-      retained: expect.arrayContaining([{ id: liveFileSystem, reason: storage }]) });
+      retained: expect.arrayContaining([{ id: liveFileSystem, reason: storage, createdAt: expect.any(String) }]) });
   },
 );
 

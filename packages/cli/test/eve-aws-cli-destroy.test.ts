@@ -308,7 +308,7 @@ test.each(["log group deleted", "log group replaced"] as const)("repeat destroy 
   const repeat = await txn.invoke("destroy");
   if (mode === "log group deleted") {
     expect(repeat.result, repeat.serialized).toMatchObject({ ok: true, status: "absent",
-      retained: expect.arrayContaining([{ id: fileSystem, reason: "Encrypted session storage was retained and can still incur charges." }]) });
+      retained: expect.arrayContaining([{ id: fileSystem, reason: "Encrypted session storage was retained and can still incur charges.", createdAt: expect.any(String) }]) });
     const ids = (repeat.result as { retained: { id: string }[] }).retained.map(({ id }) => id);
     expect(ids).not.toContain(logGroup);
   } else {
