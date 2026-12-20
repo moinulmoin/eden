@@ -18,6 +18,13 @@ export function awsIndeterminate(
   });
 }
 
+// AWS answered the write with a refusal: the answer stays indeterminate until reads prove it, but AWS did say no.
+const refusals = new WeakSet<EveCliError>();
+
+export function isAwsRefusedWrite(error: unknown): boolean {
+  return error instanceof EveCliError && refusals.has(error);
+}
+
 export function awsBusy(): EveCliError {
   return new EveCliError({
     code: "EVE_DEPLOY_BUSY", message: "The exact AWS stack no longer has the expected operation nonce.", source: "aws",
@@ -116,7 +123,9 @@ export function awsMutations(api: AwsApi, clock: AwsClock, journal: AwsJournal, 
         if (!resend) {
           await journal.writeResponse(receipt, response);
           if (response.kind === "service-error" && isAwsStackRefusal(request.action, response)) {
-            throw awsIndeterminate(`AWS refused ${request.action} (${response.code}) for ${intent.stackId ?? intent.stackName} (request ${requestToken}).`);
+            const refused = awsIndeterminate(`AWS refused ${request.action} (${response.code}) for ${intent.stackId ?? intent.stackName} (request ${requestToken}).`);
+            refusals.add(refused);
+            throw refused;
           }
           if (error instanceof EveCliError) throw error;
           if (!(error instanceof AwsRequestFailure)) throw awsIndeterminate(undefined, failures);

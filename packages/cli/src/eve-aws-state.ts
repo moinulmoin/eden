@@ -832,6 +832,14 @@ export async function openAwsJournal(layout: AwsStateLayout, input: AwsIntent, m
       }
       await write(journal, `${stem}-${stage}.json`, content);
     },
+    // Whether this command's own promotion record is present: false when none or another is, undefined when unreadable.
+    async promotionRecorded(promotion: AwsPromotion): Promise<boolean | undefined> {
+      const path = join(root, "promotion.json");
+      const info = await lstat(path).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? null : undefined);
+      if (info === null) return false;
+      const text = info?.isFile() === true ? await readEvidenceFile(path) : undefined;
+      return text === undefined ? undefined : text === json(promotionEvidence(intent, promotion));
+    },
     async promote(promotion: AwsPromotion, expectedPointer: string | undefined): Promise<string> {
       await requirePointer(expectedPointer);
       await writeTerminal("promotion.json", promotionEvidence(intent, promotion));

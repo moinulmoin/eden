@@ -9,7 +9,7 @@ import {
   type AwsKnownRelease, type AwsTargetInspection, awsKnownImages, awsLatestVersion, awsTaskResolver,
   inspectAwsTarget, readAwsTarget, requireAwsVersions,
 } from "./eve-aws-inspect.js";
-import { type AwsJournal, awsBusy, awsCleanup, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
+import { type AwsJournal, awsBusy, awsCleanup, awsIndeterminate, awsMutations, isAwsRefusedWrite } from "./eve-aws-mutation.js";
 import {
   type AwsNative, type AwsTaskResolver, awsTaskReceipt, compareAwsMembers, inspectAwsNative, isAwsDrained, proveAwsRolledBackUpdate,
   readAwsOwnedRepository,
@@ -18,13 +18,15 @@ import { readAwsSubnetCapacity, requireAwsAlbCapacity, verifyAwsCertificate } fr
 import { awsKnownStackIds, deleteAwsRolledBackCreate, readAwsRolledBackRetained, reconcileAwsTarget } from "./eve-aws-reconcile.js";
 import { publishAwsImage, readAwsImages, type AwsMutation } from "./eve-aws-registry.js";
 import { proveAwsSecretAbsent, readAwsSecret } from "./eve-aws-secret.js";
-import { type AwsServingTransport, awsPublicDns, awsServingFailed, proveAwsServingEni, rejectAwsFenceExit } from "./eve-aws-serving.js";
+import {
+  type AwsServingTransport, awsCandidateNotQuiesced, awsCandidateQuiesced, awsPublicDns, awsServingFailed, proveAwsServingEni, rejectAwsFenceExit,
+} from "./eve-aws-serving.js";
 import {
   type AwsRequestEvents, type AwsStack, awsRolledBackDiagnostics, awsRollbackProof, awsStackOutcome, awsUnprovedDiagnostics,
   isStableAwsStack, proveStackOwner, readAwsCommitEvents, readAwsRequestEvents, readAwsStack,
 } from "./eve-aws-stack.js";
 import {
-  type AwsIntent, type AwsNativeIdentity, type AwsPromotion, type AwsReceiptFields, acquireAwsTargetLock, openAwsJournal, releaseAwsTargetLock,
+  type AwsIntent, type AwsNativeIdentity, type AwsPromotion, type AwsReceiptFields, acquireAwsTargetLock, openAwsJournal, readAwsCurrent, releaseAwsTargetLock,
 } from "./eve-aws-state.js";
 import { type AwsStackChange, type AwsStackInput, awsTemplateDigest, renderAwsStackPhase } from "./eve-aws-template.js";
 import type { EveRuntimeConfig } from "./eve-runtime-config.js";
@@ -381,70 +383,97 @@ export async function deployAwsTransaction(
       if (drained === undefined) ownership("The completed job's task network has not drained.");
       native = drained;
     }
-    native = await operation.change(renderAwsStackPhase(input, { phase: "activate" }), native, candidateResolver, async () => {
+    // From the activation's send until its promotion is recorded, every exit answers for the candidate. Once the activation
+    // is proved and nothing can name the candidate, it is re-proved, quiesced and drained before the original error
+    // returns; when the activation is unproved, the cleanup fails, or the promotion may already name it, nothing more is
+    // changed and the answer says it may still serve and bill.
+    let stage: "unsent" | "sent" | "activated" | "promoting" = "unsent";
+    let recording: AwsPromotion | undefined;
+    const promote = async () => {
+      native = await operation.change(renderAwsStackPhase(input, { phase: "activate" }), native, candidateResolver, async () => {
+        await ready.revalidate();
+        await runtimeConfig.revalidate();
+        await guardedZero(candidateResolver);
+        stage = "sent";
+      });
+      stage = "activated";
+      const serviceDefinition = native.ecs.definitions.ServiceDefinition;
+      const securityGroup = native.members.TaskSecurityGroup?.id;
+      if (serviceDefinition === undefined || securityGroup === undefined) ownership("The activated stack has no exact service definition or task network.");
+      const checkServingFence = (tasks: AwsNative["tasks"]) => {
+        for (const task of tasks) {
+          if (task.service && task.definition === serviceDefinition) rejectAwsFenceExit(task, "serving");
+        }
+      };
+      checkServingFence(native.tasks);
+      const servingProof = async (exactTasks: readonly string[] = []) => {
+        const current = await operation.refresh(native, candidateResolver, exactTasks);
+        requireAwsVersions(current, chain, secretVersion);
+        checkServingFence(current.tasks);
+        const service = current.ecs.service;
+        const [primary] = Array.isArray(service?.deployments) ? service.deployments as AwsData[] : [];
+        const tasks = current.tasks.filter((task) => task.status !== "STOPPED");
+        const [task] = tasks;
+        if (current.stack.desired !== 1 || service?.stable !== true || service.desiredCount !== 1 || service.runningCount !== 1 || service.pendingCount !== 0 ||
+            !Array.isArray(service.deployments) || service.deployments.length !== 1 || primary?.status !== "PRIMARY" ||
+            primary.rolloutState !== "COMPLETED" || primary.taskDefinition !== serviceDefinition ||
+            tasks.length !== 1 || task?.definition !== serviceDefinition || task.status !== "RUNNING" || task.desired !== "RUNNING") return undefined;
+        const eni = await proveAwsServingEni(input, api.read, task, securityGroup, current.targets);
+        return eni === undefined ? undefined : { current, task, eniId: eni.eniId };
+      };
+      const proved = await beforeDeadline(clock, SERVING_DEADLINE, async () => {
+        const found = await servingProof();
+        return found !== undefined && await serving.healthy(found.current.albDnsName, input.config.hostname) ? found : undefined;
+      });
+      if (proved === undefined) throw awsServingFailed();
+      const dns = await awsPublicDns(serving, input.config, proved.current.albDnsName);
       await ready.revalidate();
       await runtimeConfig.revalidate();
-      await guardedZero(candidateResolver);
-    });
-    const serviceDefinition = native.ecs.definitions.ServiceDefinition;
-    const securityGroup = native.members.TaskSecurityGroup?.id;
-    if (serviceDefinition === undefined || securityGroup === undefined) ownership("The activated stack has no exact service definition or task network.");
-    const checkServingFence = (tasks: AwsNative["tasks"]) => {
-      for (const task of tasks) {
-        if (task.service && task.definition === serviceDefinition) rejectAwsFenceExit(task, "serving");
+      await api.assertScope();
+      const verified = await servingProof([proved.task.arn]);
+      if (verified === undefined || verified.task.arn !== proved.task.arn || verified.eniId !== proved.eniId ||
+          verified.current.albDnsName !== proved.current.albDnsName ||
+          !await serving.healthy(proved.current.albDnsName, input.config.hostname)) throw awsServingFailed();
+      await readAwsImages(api.read, verified.current.repository, known, removed);
+      // Earlier rolled-back first creates keep their storage until a read shows it gone; the result lists what is still there.
+      // The history predates this command's own generation, so the serving stack's id is added by hand.
+      const retainedReads = await readAwsRolledBackRetained(api.read, input, inspected.history.rolledBackCreates,
+        new Set([...awsKnownStackIds(inspected.history), verified.current.stack.id]));
+      const deployment: AwsDeployment = {
+        status: "deployed", origin: `https://${input.config.hostname}`, dns, stackId: verified.current.stack.id,
+        taskDefinitionArn: serviceDefinition, taskArn: proved.task.arn, imageDigest: candidate.imageDigest,
+      };
+      const promotion: AwsPromotion = {
+        deployment, templateDigest: native.digest, secretArn: verified.current.secret.resource.id,
+        imageTag: generationId, eniId: proved.eniId, resources: verified.current.resources,
+      };
+      stage = "promoting";
+      recording = promotion;
+      await journal.promote(promotion, inspected.history.current?.pointer);
+      return { promotion, retainedReads };
+    };
+    const activated = () => native;
+    const promotionState = async (): Promise<"unpromoted" | "uncertain"> => {
+      const evidence = await journal.promotionRecorded(recording!).catch(() => undefined);
+      const current = await readAwsCurrent(layout).then((pointer) => pointer?.generationId ?? null, () => undefined);
+      return evidence === false && current !== undefined && current !== generationId ? "unpromoted" : "uncertain";
+    };
+    const { promotion, retainedReads } = await promote().catch(async (error: unknown) => {
+      if (stage === "unsent" || (stage === "sent" && (isAwsRefusedWrite(error) ||
+          (error instanceof EveCliError && error.code === "EVE_AWS_UPDATE_ROLLED_BACK")))) throw error;
+      if (stage === "sent") throw awsCandidateNotQuiesced(error, "activation-unproved");
+      if (stage === "promoting" && await promotionState() === "uncertain") throw awsCandidateNotQuiesced(error, "promotion-uncertain");
+      const candidateNative = activated();
+      try {
+        await operation.change(renderAwsStackPhase(input, { phase: "quiesce", nonce }), candidateNative, candidateResolver, async () => {
+          const current = await operation.refresh(candidateNative, candidateResolver);
+          return current.tasks.filter((task) => task.status !== "STOPPED").map((task) => task.arn);
+        }, true);
+      } catch (cleanup: unknown) {
+        throw awsCandidateNotQuiesced(error, "activated", cleanup);
       }
-    };
-    checkServingFence(native.tasks);
-    const servingProof = async (exactTasks: readonly string[] = []) => {
-      const current = await operation.refresh(native, candidateResolver, exactTasks);
-      requireAwsVersions(current, chain, secretVersion);
-      checkServingFence(current.tasks);
-      const service = current.ecs.service;
-      const [primary] = Array.isArray(service?.deployments) ? service.deployments as AwsData[] : [];
-      const tasks = current.tasks.filter((task) => task.status !== "STOPPED");
-      const [task] = tasks;
-      if (current.stack.desired !== 1 || service?.stable !== true || service.desiredCount !== 1 || service.runningCount !== 1 || service.pendingCount !== 0 ||
-          !Array.isArray(service.deployments) || service.deployments.length !== 1 || primary?.status !== "PRIMARY" ||
-          primary.rolloutState !== "COMPLETED" || primary.taskDefinition !== serviceDefinition ||
-          tasks.length !== 1 || task?.definition !== serviceDefinition || task.status !== "RUNNING") return undefined;
-      const eni = await proveAwsServingEni(input, api.read, task, securityGroup, current.targets);
-      return eni === undefined ? undefined : { current, task, eniId: eni.eniId };
-    };
-    // A candidate that never proved healthy is never left serving un-promoted: it is quiesced before the command answers.
-    const servingFailed = async (): Promise<never> => {
-      await operation.change(renderAwsStackPhase(input, { phase: "quiesce", nonce }), native, candidateResolver, async () => {
-        const current = await operation.refresh(native, candidateResolver);
-        return current.tasks.filter((task) => task.status !== "STOPPED").map((task) => task.arn);
-      }, true);
-      throw awsServingFailed();
-    };
-    const proved = await beforeDeadline(clock, SERVING_DEADLINE, async () => {
-      const found = await servingProof();
-      return found !== undefined && await serving.healthy(found.current.albDnsName, input.config.hostname) ? found : undefined;
+      throw awsCandidateQuiesced(error);
     });
-    if (proved === undefined) return servingFailed();
-    const dns = await awsPublicDns(serving, input.config, proved.current.albDnsName);
-    await ready.revalidate();
-    await runtimeConfig.revalidate();
-    await api.assertScope();
-    const verified = await servingProof([proved.task.arn]);
-    if (verified === undefined || verified.task.arn !== proved.task.arn || verified.eniId !== proved.eniId ||
-        verified.current.albDnsName !== proved.current.albDnsName ||
-        !await serving.healthy(proved.current.albDnsName, input.config.hostname)) return servingFailed();
-    await readAwsImages(api.read, verified.current.repository, known, removed);
-    // Earlier rolled-back first creates keep their storage until a read shows it gone; the result lists what is still there.
-    // The history predates this command's own generation, so the serving stack's id is added by hand.
-    const retainedReads = await readAwsRolledBackRetained(api.read, input, inspected.history.rolledBackCreates,
-      new Set([...awsKnownStackIds(inspected.history), verified.current.stack.id]));
-    const deployment: AwsDeployment = {
-      status: "deployed", origin: `https://${input.config.hostname}`, dns, stackId: verified.current.stack.id,
-      taskDefinitionArn: serviceDefinition, taskArn: proved.task.arn, imageDigest: candidate.imageDigest,
-    };
-    const promotion: AwsPromotion = {
-      deployment, templateDigest: native.digest, secretArn: verified.current.secret.resource.id,
-      imageTag: generationId, eniId: proved.eniId, resources: verified.current.resources,
-    };
-    await journal.promote(promotion, inspected.history.current?.pointer);
     const proof: AwsDeployProof = { promotion, ...retainedReads };
     onPromotion(proof);
     return proof;

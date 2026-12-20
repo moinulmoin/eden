@@ -1481,6 +1481,88 @@ test("a failed ECS deployment is never promoted, is quiesced before EVE_HEALTH_F
   expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
 }, 60_000);
 
+test.each(["destroy", "deploy"] as const)("after a health-failure quiesce whose stopped tasks expire, %s proceeds from the receipts and a fresh drain proof", async (next) => {
+  const txn = await transaction();
+  const { aws } = txn;
+  txn.healthy.mockResolvedValue(false);
+  const failed = await txn.invoke("deploy");
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "EVE_HEALTH_FAILED",
+    remediation: expect.stringContaining("load balancer and storage remain and can still incur charges") } });
+  expect(phases(txn).slice(-2)).toEqual(["activate", "quiesce"]);
+  expect(aws.desired).toBe(0);
+  txn.healthy.mockResolvedValue(true);
+  aws.expireStoppedTasks();
+  const start = aws.writes.length;
+  if (next === "destroy") {
+    await destroyed(txn);
+    expect(phases(txn).slice(start)).toEqual(["quiesce", "BatchDeleteImage", "DeleteStack"]);
+  } else {
+    await deployed(txn);
+    expect(phases(txn).slice(start)[0]).toBe("quiesce");
+    expect(phases(txn).at(-1)).toBe("activate");
+  }
+  expect(aws.writes.filter(({ action }) => action === "RunTask")).toHaveLength(next === "deploy" ? 4 : 2);
+}, 60_000);
+
+async function refusedHealthQuiesce(txn: Transaction) {
+  txn.healthy.mockResolvedValue(false);
+  txn.aws.control.mutation = async (phase, action) => {
+    if (phase === "quiesce") await cloudFormationFailure(action, "AccessDenied", 403);
+  };
+  const failed = await txn.invoke("deploy");
+  txn.aws.control.mutation = undefined;
+  txn.healthy.mockResolvedValue(true);
+  return failed;
+}
+
+test("a health failure whose quiesce is refused does not claim the candidate is at desired 0", async () => {
+  const txn = await transaction();
+  const failed = await refusedHealthQuiesce(txn);
+  expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringContaining("It may still serve and bill."),
+    diagnostics: expect.arrayContaining([
+      expect.objectContaining({ code: "EVE_HEALTH_FAILED" }),
+      expect.objectContaining({ code: "DEPLOY_INDETERMINATE", message: expect.stringContaining("AWS refused UpdateStack (AccessDenied)") }),
+    ]) } });
+  expect(failed.serialized).not.toMatch(/quiesced the candidate to desired 0|it is not serving/u);
+  expect(failed.result.error!.message).toContain("The last state Eden proved is the activation at desired 1.");
+  expect(phases(txn).slice(-2)).toEqual(["activate", "quiesce"]);
+  expect(txn.aws.desired).toBe(1);
+}, 60_000);
+
+test.each(["destroy", "deploy"] as const)("after a refused health-failure quiesce, %s still drains once the finished jobs expire", async (next) => {
+  const txn = await transaction();
+  const { aws } = txn;
+  expect((await refusedHealthQuiesce(txn)).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(aws.desired).toBe(1);
+  aws.expireStoppedTasks();
+  const start = aws.writes.length;
+  if (next === "destroy") {
+    await destroyed(txn);
+    expect(phases(txn).slice(start)).toEqual(["quiesce", "BatchDeleteImage", "DeleteStack"]);
+  } else {
+    await deployed(txn);
+    expect(phases(txn).slice(start)[0]).toBe("quiesce");
+  }
+}, 60_000);
+
+test("never infers that a pending job whose task expired succeeded", async () => {
+  const txn = await transaction();
+  const { aws } = txn;
+  aws.control.lose.add("migration");
+  const restore = dieAfter(txn, "migration");
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  restore();
+  aws.expireStoppedTasks();
+  const start = aws.writes.length;
+  for (const command of ["destroy", "deploy"] as const) {
+    const refused = await txn.invoke(command);
+    expect(refused.result, refused.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+      message: expect.stringContaining("ListTasks/DescribeTasks (startedBy, exact task and exit code)") } });
+  }
+  expect(aws.writes).toHaveLength(start);
+}, 60_000);
+
 test("names the CloudFormation read when the preflight inventory stays unreadable", async () => {
   const txn = await transaction();
   txn.aws.control.readback = async (action, _request, original) => {

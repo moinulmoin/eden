@@ -72,6 +72,26 @@ The Docker Linux sandbox is in development and is not available in a released Ed
 
 ### Fixed
 
+- Internal AWS deploy no longer leaves an unpromoted service at desired 1.
+  Any failure after activation, such as a serving fence exit 75 or 76 or an
+  env file that changed, now quiesces and drains the exact candidate before
+  the original code returns, with the diagnostic `AWS-QUIESCED`. If Eden
+  cannot prove the candidate, it answers `DEPLOY_INDETERMINATE` and says the
+  service may still serve and bill. This also covers an activation whose
+  outcome is not proved and a failure while recording the promotion. When
+  the promotion may already name the candidate, Eden does not quiesce it.
+- An AWS `EVE_HEALTH_FAILED` says the candidate was quiesced only after the
+  quiesce is proved. A failed quiesce no longer reports desired 0; it
+  answers `DEPLOY_INDETERMINATE` with the last proved state.
+- Internal AWS deploy no longer promotes a task ECS intends to stop. A task
+  counts as serving only when its desired and last status are both
+  `RUNNING`.
+- Internal AWS deploy and destroy no longer end `DEPLOY_INDETERMINATE` after
+  an `EVE_HEALTH_FAILED` quiesce once ECS expires the stopped tasks. They
+  proceed from the recorded job results and fresh drain reads, also after a
+  refused quiesce left the stack at desired 1. A pending job
+  is still never taken as finished. The `EVE_HEALTH_FAILED` remediation now
+  says the load balancer and storage can still incur charges.
 - A schedule with `timezone` set to UTC itself (`UTC`, `Etc/UTC` or another
   name the platform canonicalizes to UTC) gets its Cloudflare wake trigger
   again, as an omitted zone does. Eden `0.17.3` woke such schedules because

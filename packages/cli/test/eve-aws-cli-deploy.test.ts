@@ -1,12 +1,38 @@
-import { readFile, readlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readdir, readFile, readlink, unlink, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { DescribeSubnetsCommand, EC2Client } from "@aws-sdk/client-ec2";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
 import { EVE_AWS_ENTRY_SOURCE } from "../dist/eve-aws-entry.js";
 import { type AwsData, AwsRequestFailure } from "../src/eve-aws-api.js";
 import { type AwsDeployment, awsFailure } from "../src/eve-aws-contract.js";
 import { canary, currentPointer, imageId, phases, prepareAwsRuntime, transaction, transactionConfig, transactionWithLostReplies } from "./fixtures/aws-cli.js";
+
+// A local file-system failure while CURRENT is re-pointed at a promotion: the rename itself, or the check after it.
+let pointerFault: "rename" | "realpath" | undefined;
+let pointerArmed = false;
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  const denied = () => Object.assign(new Error("permission denied"), { code: "EACCES" });
+  return {
+    ...fs,
+    async rename(...args: Parameters<typeof fs.rename>) {
+      const promoting = String(args[1]).endsWith("/targets/preview-fixture/CURRENT");
+      if (promoting && pointerFault === "rename") { pointerFault = undefined; throw denied(); }
+      await fs.rename(...args);
+      if (promoting && pointerFault === "realpath") { pointerFault = undefined; pointerArmed = true; }
+    },
+    async realpath(...args: Parameters<typeof fs.realpath>) {
+      if (pointerArmed && basename(String(args[0])) === "CURRENT") { pointerArmed = false; throw denied(); }
+      return fs.realpath(...args);
+    },
+  };
+});
+
+afterEach(() => {
+  pointerFault = undefined;
+  pointerArmed = false;
+});
 
 test("creates an exact AWS deployment without replaying lost writes", async () => {
   const txn = await transactionWithLostReplies();
@@ -603,11 +629,138 @@ test.each([
   } });
   expect(aws.reads.filter(({ action }) => /^(?:GetLogEvents|FilterLogEvents|StartQuery)$/u.test(action))).toEqual([]);
   expect(result.result).not.toHaveProperty("deployment");
-  expect(phases(txn).at(-1)).toBe(role === "migration" ? "migration" : "activate");
+  // A serving failure after activation quiesces and drains the exact candidate before the fence code returns.
+  expect(phases(txn).slice(-2)).toEqual(role === "migration" ? ["connectivity", "migration"] : ["activate", "quiesce"]);
+  expect(aws.desired).toBe(0);
+  if (role === "serving") {
+    expect(result.result.error!.message).toContain("Eden quiesced the candidate to desired 0; it is not serving.");
+    expect(result.result.error!.diagnostics).toContainEqual(expect.objectContaining({ code: "AWS-QUIESCED",
+      message: expect.stringContaining("proved its tasks stopped and its network drained") }));
+  }
   expect(phases(txn).filter((phase) => phase === "migration")).toHaveLength(1);
   expect(txn.healthy).not.toHaveBeenCalled();
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
 });
+
+test.each(["quiesced", "unproved"] as const)("an env-file race after the first HTTPS check returns EVE_ENV_FILE_RACE only once the candidate is %s", async (mode) => {
+  const txn = await transaction();
+  const { aws } = txn;
+  let raced = false;
+  txn.healthy.mockImplementation(async () => {
+    if (!raced) await writeFile(join(txn.root, "runtime.input"), "CHANGED=1\n");
+    raced = true;
+    return true;
+  });
+  if (mode === "unproved") {
+    aws.control.readback = async (action, _request, original) => {
+      const answer = await original();
+      return raced && action === "DescribeTargetHealth" && aws.desired === 1
+        ? { TargetHealthDescriptions: [{ Target: { Id: "10.0.0.200", Port: 8080 }, TargetHealth: { State: "healthy" } }] } : answer;
+    };
+  }
+  const result = await txn.invoke("deploy");
+  expect(result.code).toBe(1);
+  expect(result.result).not.toHaveProperty("deployment");
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  if (mode === "quiesced") {
+    expect(result.result, result.serialized).toMatchObject({ ok: false, error: { code: "EVE_ENV_FILE_RACE",
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "AWS-QUIESCED" })]) } });
+    expect(phases(txn).slice(-2)).toEqual(["activate", "quiesce"]);
+    expect(aws.desired).toBe(0);
+  } else {
+    // The candidate cannot be re-proved, so nothing is changed blindly and the answer says it may still serve.
+    expect(result.result, result.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+      message: expect.stringContaining("EVE_ENV_FILE_RACE"),
+      remediation: expect.stringMatching(/eden destroy --target aws.*may serve and bill/u),
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "EVE_ENV_FILE_RACE" })]) } });
+    expect(result.result.error!.message).toContain("It may still serve and bill.");
+    expect(phases(txn).at(-1)).toBe("activate");
+    expect(aws.desired).toBe(1);
+  }
+});
+
+test.each(["CURRENT removed", "another promotion.json present", "rename denied", "pointer unverified"] as const)(
+  "a promotion that fails with %s still answers for the activated candidate", async (fault) => {
+    const txn = await transaction();
+    const { aws } = txn;
+    if (fault === "CURRENT removed") expect((await txn.invoke("deploy")).result.ok).toBe(true);
+    const generations = join(txn.state, "generations");
+    const before = new Set(await readdir(generations).catch(() => []));
+    let checks = 0;
+    txn.healthy.mockImplementation(async () => {
+      // The second HTTPS check is the last read before the promotion is written.
+      if (++checks !== 2) return true;
+      if (fault === "CURRENT removed") await unlink(txn.current);
+      if (fault === "another promotion.json present") {
+        const [own] = (await readdir(generations)).filter((name) => !before.has(name));
+        await writeFile(join(generations, own!, "promotion.json"), "{}\n");
+      }
+      if (fault === "rename denied") pointerFault = "rename";
+      if (fault === "pointer unverified") pointerFault = "realpath";
+      return true;
+    });
+    const result = await txn.invoke("deploy");
+    expect(result.code).toBe(1);
+    if (fault === "CURRENT removed" || fault === "another promotion.json present") {
+      // Neither CURRENT nor a promotion record of this deploy names the candidate: it is quiesced like any other failure.
+      expect(result.result, result.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN",
+        message: expect.stringContaining(fault === "CURRENT removed" ? "AWS CURRENT no longer names the expected prior generation"
+          : "The AWS evidence file could not be written exclusively"),
+        diagnostics: expect.arrayContaining([expect.objectContaining({ code: "AWS-QUIESCED" })]) } });
+      expect(phases(txn).slice(-2)).toEqual(["activate", "quiesce"]);
+      expect(aws.desired).toBe(0);
+      return;
+    }
+    // This deploy's promotion record, or the pointer, may already name the candidate: it is not quiesced blindly.
+    expect(result.result, result.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+      message: expect.stringContaining("It may still serve and bill."),
+      remediation: expect.stringContaining("eden destroy --target aws") } });
+    expect(result.serialized).not.toContain("AWS-QUIESCED");
+    expect(phases(txn).at(-1)).toBe("activate");
+    expect(aws.desired).toBe(1);
+    // The recovery steps the answer names work: destroy reconciles the promotion and removes the stack.
+    const destroyed = await txn.invoke("destroy");
+    expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "destroyed" });
+  },
+);
+
+test("an activation whose commit is not proved says the service may serve and bill", async () => {
+  const txn = await transaction();
+  const { aws } = txn;
+  aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    return action === "DescribeStackEvents" && aws.desired === 1 ? { StackEvents: [] } : reply;
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.result, result.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringContaining("It may still serve and bill."),
+    remediation: expect.stringMatching(/eden destroy --target aws.*eden deploy --target aws/u),
+    diagnostics: expect.arrayContaining([expect.objectContaining({ code: "DEPLOY_INDETERMINATE",
+      message: "AWS did not prove the outcome of the recorded request." })]) } });
+  expect(phases(txn).at(-1)).toBe("activate");
+  expect(aws.desired).toBe(1);
+  expect(txn.healthy).not.toHaveBeenCalled();
+});
+
+test.each(["first", "second"] as const)("does not promote a running task ECS intends to stop in the %s serving proof", async (proof) => {
+  const txn = await transaction();
+  const { aws } = txn;
+  let stopping = proof === "first";
+  txn.healthy.mockImplementation(async () => { stopping = true; return true; });
+  aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (!stopping || aws.desired !== 1 || action !== "DescribeTasks") return reply;
+    return { ...reply, tasks: (reply.tasks as AwsData[]).map((task) =>
+      task.group === `service:${aws.names.service}` ? { ...task, desiredStatus: "STOPPED" } : task) };
+  };
+  const result = await txn.invoke("deploy");
+  expect(result.result, result.serialized).toMatchObject({ ok: false, error: { code: "EVE_HEALTH_FAILED" } });
+  expect(result.result).not.toHaveProperty("deployment");
+  expect(txn.healthy).toHaveBeenCalledTimes(proof === "first" ? 0 : 1);
+  expect(phases(txn).slice(-2)).toEqual(["activate", "quiesce"]);
+  expect(aws.desired).toBe(0);
+  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+}, 60_000);
 
 test.each(["target-ip", "eni-ip"] as const)("does not promote HTTPS without an exact serving %s", async (mode) => {
   const txn = await transaction();
@@ -623,9 +776,20 @@ test.each(["target-ip", "eni-ip"] as const)("does not promote HTTPS without an e
     return answer;
   };
   const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: false, error: { code: mode === "target-ip" ? "EVE_AWS_DRIFT" : "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  if (mode === "target-ip") {
+    // The activation's own reads find a foreign backend: the candidate is not proved, so it is not quiesced blindly.
+    expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+      message: expect.stringContaining("It may still serve and bill."),
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "EVE_AWS_DRIFT" })]) } });
+    expect(phases(txn).at(-1)).toBe("activate");
+    expect(txn.aws.desired).toBe(1);
+  } else {
+    expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN",
+      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "AWS-QUIESCED" })]) } });
+    expect(phases(txn).slice(-2)).toEqual(["activate", "quiesce"]);
+    expect(txn.aws.desired).toBe(0);
+  }
   expect(result.result).not.toHaveProperty("deployment");
-  expect(phases(txn).at(-1)).toBe("activate");
   expect(txn.healthy).not.toHaveBeenCalled();
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
 });

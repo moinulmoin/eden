@@ -461,7 +461,11 @@ the agent sleeps takes about 10–15 seconds.
   For other actions, follow that action's row in docs/troubleshooting.md.
 - An AWS `EVE_HEALTH_FAILED` quiesces the candidate to desired 0 before it
   answers; `CURRENT` keeps the previous release. Inspect the named task and
-  target health, then deploy again or destroy.
+  target health, then deploy again or destroy. Any other failure after
+  activation also quiesces first and adds `AWS-QUIESCED`. A
+  `DEPLOY_INDETERMINATE` that says the service may still serve and bill
+  means Eden could not stop it; run destroy or deploy with the same config
+  and selectors soon.
 - Internal AWS destroy keeps proved `destroyed` or `absent` status when
   local cleanup fails. It still reports `ok: false`, exit 1 and
   `CLEANUP_UNVERIFIED`. Recover the exact local artifact or operation lock;

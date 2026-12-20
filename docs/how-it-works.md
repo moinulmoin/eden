@@ -741,10 +741,25 @@ still needs a successful deployment, so a failed one is never promoted. Once
 the activation's stack update returns, Eden gives the new task up to 300
 seconds to be the sole healthy backend behind the load balancer and to pass
 TLS health through it; a slower start fails as `EVE_HEALTH_FAILED`, whose
-remediation names the task, target health and endpoint to inspect. Before
-that answer Eden quiesces the candidate to desired 0 and proves its task
-network drained, so a revision that was never promoted does not keep
-serving or billing. Live runs
+remediation names the task, target health and endpoint to inspect. A task
+counts as serving only when ECS reports both its desired and last status
+`RUNNING`; a task ECS means to stop is not promoted. Any failure after the
+activation returns and before promotion, `EVE_HEALTH_FAILED`, a serving
+fence exit, a changed env file or any other, first re-proves the exact
+candidate, quiesces it to desired 0 and proves its task network drained.
+Then Eden returns the original code with the diagnostic `AWS-QUIESCED`, so a
+revision that was never promoted does not keep serving. The load balancer
+and storage remain until the next deploy or destroy. If Eden cannot
+re-prove the candidate, or its quiesce fails, it changes nothing more and
+answers `DEPLOY_INDETERMINATE`: the message says the service may still serve
+and bill, names the last state it proved (the activation at desired 1), and
+the diagnostics name the original failure. Eden says the candidate was
+quiesced only after the quiesce is proved. An activation whose outcome is
+not proved answers the same way; an activation AWS refused keeps its
+`AWS refused` answer, since the service stays at desired 0. A failure while recording the promotion
+is quiesced only when this deploy wrote no promotion record and `CURRENT`
+does not name the candidate; once the promotion may name it, Eden does not quiesce a
+possibly current service and answers `DEPLOY_INDETERMINATE`. Live runs
 measured 150 to 227 seconds from the image pull's end to the first admitted
 request at 512 MiB and 1 GiB alike. The serving task runs on 0.25 vCPU with
 1 GiB of memory; at 512 MiB a live run measured 82% and 85% of the limit
@@ -866,6 +881,13 @@ does not waive proof of the exact predecessors in a pending quiesce.
 A corroborated eligible quiesce refusal uses the unchanged committed
 phase's current service tasks. Its recorded predecessor may have expired;
 Eden still requires the refused-token event check before closing it.
+A connectivity or migration job whose recorded result proved it stopped
+with its exit code may also expire. A stopped task never runs again, so Eden
+accepts its absence. A stack at desired 0 must still read drained. A stack
+left at desired 1, as after a refused quiesce, is quiesced and drained from
+fresh reads before deploy or destroy writes anything else. A job without a recorded result is
+read again by its request token; if ECS has forgotten it, the command stays
+`DEPLOY_INDETERMINATE`.
 Before promotion the candidate's image digest identifies the local image.
 After promotion the candidate and deployment both report the ECR manifest
 digest.
