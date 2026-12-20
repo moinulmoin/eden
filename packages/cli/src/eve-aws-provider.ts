@@ -99,7 +99,7 @@ async function loadAwsSdk() {
   const warnings: EvePreflightWarning[] = untested.length === 0 ? [] : [{
     id: "EVE_AWS_SDK_UNTESTED",
     message: `${untested.length} of ${pins.length} AWS SDK packages are newer than the versions Eden was tested with: ${untested.join(", ")}.`,
-    remediation: `Eden was tested with the versions this command installs: ${install}. Run it to use them, or keep the newer SDK; a field it adds can report EVE_AWS_DRIFT.`,
+    remediation: `Eden was tested with the versions this command installs: ${install}. Run it to use them, or keep the newer SDK; a field it adds can report EVE_AWS_OWNERSHIP_UNPROVEN.`,
   }];
   return { sdk: await import("./eve-aws-sdk.js"), warnings };
 }
@@ -107,15 +107,8 @@ async function loadAwsSdk() {
 // A resource holding a rolled-back attempt's name or instance tag without the proof of birth is named, never claimed.
 const RETAINED_STORAGE = new Set(["Encrypted session storage was retained and can still incur charges.", "The log group was retained."]);
 
-function foreignOccupant({ logicalId, kind, id }: AwsNativeIdentity): EvePreflightWarning {
-  return awsWarning("EVE_AWS_FOREIGN_OCCUPANT", `${logicalId} (${kind}) ${id} holds this target's name or instance tag but is not proved to be its own.`);
-}
-
-function retainedWarnings(retained: readonly AwsNativeIdentity[], foreign: readonly AwsNativeIdentity[]): EvePreflightWarning[] {
-  return [
-    ...(retained.length === 0 ? [] : [awsWarning("EVE_AWS_DATA_RETAINED", "Storage that earlier rolled-back first creates retained is still there and listed.")]),
-    ...foreign.map(foreignOccupant),
-  ];
+function retainedWarnings(retained: readonly AwsNativeIdentity[]): EvePreflightWarning[] {
+  return retained.length === 0 ? [] : [awsWarning("EVE_AWS_DATA_RETAINED", "Storage that earlier rolled-back first creates retained is still there and listed.")];
 }
 
 export function createAwsProvider(
@@ -213,8 +206,8 @@ export function createAwsProvider(
       const entry = await (deps.entry ?? installedEntry)();
       let outcome: AwsCommandResult | undefined;
       try {
-        await deployAwsTransaction(remote(target.api), target, runtime, runtimeConfig, result.candidate, configuration, entry, ({ promotion, retained, foreign }) => {
-          const warnings = [...result.warnings, ...retainedWarnings(retained, foreign)];
+        await deployAwsTransaction(remote(target.api), target, runtime, runtimeConfig, result.candidate, configuration, entry, ({ promotion, retained }) => {
+          const warnings = [...result.warnings, ...retainedWarnings(retained)];
           if (promotion.deployment.dns.status === "pending") {
             warnings.push(awsWarning("EVE_AWS_DNS_PENDING", "ALB serving is proved. The public hostname's CNAME or health is not yet verified."));
           }
@@ -238,7 +231,7 @@ export function createAwsProvider(
       const api = await credentials();
       checks.push(check(AWS_CHECK.access, "passed", "The selected AWS scope is pinned."));
       try {
-        await destroyAwsTransaction(remote(api), config, request, options, ({ status, birth, retained, foreign }) => {
+        await destroyAwsTransaction(remote(api), config, request, options, ({ status, birth, retained }) => {
           // The check claims what was read: the stack is absent; retained storage is listed, not claimed gone.
           const kept = retained.filter(({ reason }) => RETAINED_STORAGE.has(reason)).length;
           checks.push(check(AWS_CHECK.ownership, "passed", kept === 0 ? "CloudFormation and native reads proved the exact target absent."
@@ -250,7 +243,6 @@ export function createAwsProvider(
             awsWarning("EVE_AWS_DATA_RETAINED", "Eden retained storage, logs, metadata and external resources. " +
               `The retained list covers birth ${birth} and every rolled-back first create a fresh read still finds; ` +
               "storage an earlier destroy listed for an earlier birth is not listed again."),
-            ...foreign.map(foreignOccupant),
           ]});
         });
       } catch (error: unknown) {

@@ -596,7 +596,7 @@ details.
 | --- | --- |
 | `EVE_TARGET_INVALID` | The released CLI does not offer `--target aws` yet. |
 | `EVE_AWS_SDK_MISSING` | Run the printed install command, then rerun the same command. |
-| `EVE_AWS_SDK_UNTESTED` | A warning: an SDK package is newer than tested. The command runs; a newer SDK can lead to `EVE_AWS_DRIFT`. To use the tested versions, run the printed install command. |
+| `EVE_AWS_SDK_UNTESTED` | A warning: an SDK package is newer than tested. The command runs; a newer SDK can lead to `EVE_AWS_OWNERSHIP_UNPROVEN`. To use the tested versions, run the printed install command. |
 | `EVE_AWS_CONFIG_INVALID` | Correct the named field in the AWS config and retry. |
 | `EVE_AWS_ACCESS_FAILED` | Restore the selected AWS credentials and local Docker access, then rerun preflight. Unset any proxy variables Eden names. |
 | `EVE_AWS_SCOPE_MISMATCH` | Select the recorded AWS account, region and role before retrying. |
@@ -606,9 +606,8 @@ details.
 | `EVE_AWS_WORLD_REQUIRED` | Configure the compiled `@workflow/world-postgres` paired with Eve and rerun preflight. |
 | `EVE_AWS_POSTGRES_UNAVAILABLE` | Supply a direct TLS Postgres URL reachable from both subnets, then deploy again. |
 | `EVE_AWS_OWNERSHIP_UNPROVEN` | Keep the AWS journal and follow the exact-resource checks in the troubleshooting guide before retrying. |
-| `EVE_AWS_DRIFT` | Restore the recorded resource configuration or reconcile the listed IDs before retrying. |
 | `EVE_AWS_UPDATE_ROLLED_BACK` | CloudFormation rolled the update back. Deploy again, or destroy. |
-| `EVE_AWS_CREATE_ROLLED_BACK` | CloudFormation rolled the first create back and kept the file system and log group. Delete a retained resource only when it holds a name the next deploy needs. The log group does: unless you want its logs, run destroy to list it with its `createdAt`, then delete it as [Delete retained storage](#delete-retained-storage) shows; until then deploy answers `EVE_AWS_OWNERSHIP_UNPROVEN`. The file system holds the agent's sandbox data and has no name; do not delete it as a step to deploy again. Then deploy again. |
+| `EVE_AWS_CREATE_ROLLED_BACK` | CloudFormation rolled the first create back and kept the file system and log group. Delete a retained resource only when it holds a name the next deploy needs. The log group does: unless you want its logs, run destroy to list it with its `createdAt`, then delete it as [Delete retained storage](#delete-retained-storage) shows; until then deploy answers `EVE_AWS_CREATE_ROLLED_BACK` for the occupied name. The file system holds the agent's sandbox data and has no name; do not delete it as a step to deploy again. Then deploy again. |
 | `EVE_AWS_FENCE_FAILED`, `EVE_AWS_FENCE_REFUSED`, `EVE_AWS_FENCE_LOST` | The task could not hold its database lock. For a serving task, Eden quiesced the candidate to desired 0 before answering (diagnostic `AWS-QUIESCED`). Keep the service down, check the named task and the direct Postgres endpoint, then deploy or destroy. |
 | `EVE_AWS_DATABASE_SHARED` | Give this target its own database. |
 | `EVE_HEALTH_FAILED` | The new task did not become the healthy backend in time, or ECS no longer meant to keep it running. Eden stopped it (desired 0) before answering, so it is not serving; `CURRENT` keeps the previous release. The load balancer and storage remain and can still cost money. Check the ECS task, target health and the HTTPS endpoint, then deploy again or destroy. |
@@ -616,4 +615,3 @@ details.
 | `EVE_DEPLOY_BUSY` | Another command holds the target. Wait for it; never remove its lock while it runs. |
 | `EVE_AWS_DNS_PENDING` (warning) | Add the returned DNS-only CNAME and check the hostname. |
 | `EVE_AWS_DATA_RETAINED` (warning) | Review the listed file system, logs and external resources; remove them separately when no longer needed. |
-| `EVE_AWS_FOREIGN_OCCUPANT` (warning) | A resource holds the target's name or tag without proof it is Eden's. Check its owner before deploying again. |

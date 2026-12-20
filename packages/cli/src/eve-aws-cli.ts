@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-import { AwsNotSettled } from "./eve-aws-api.js";
 import { prepareAwsRuntime, validateAwsRuntimeConfig, verifyAwsRuntime, type AwsPreparedRuntime } from "./eve-aws-build.js";
 import { readAwsConfig, refuseAwsCredentialsInProject } from "./eve-aws-config.js";
 import {
@@ -54,7 +53,6 @@ const FAILURE_CHECK: Readonly<Record<string, string>> = {
   EVE_AWS_POSTGRES_UNAVAILABLE: AWS_CHECK.network,
   EVE_AWS_PUBLIC_ACCESS_BLOCKED: AWS_CHECK.network,
   EVE_AWS_OWNERSHIP_UNPROVEN: AWS_CHECK.ownership,
-  EVE_AWS_DRIFT: AWS_CHECK.ownership,
   EVE_AWS_CREATE_ROLLED_BACK: AWS_CHECK.ownership,
   EVE_AWS_UPDATE_ROLLED_BACK: AWS_CHECK.ownership,
   EVE_AWS_FENCE_FAILED: AWS_CHECK.fence,
@@ -179,8 +177,6 @@ function awsRunFailure(error: unknown): EveCliError {
     if (error.code !== "EVE_DOCKER_DAEMON_UNAVAILABLE" && error.code !== "EVE_DOCKER_ENGINE_MISMATCH") return error;
     return awsFailure("EVE_AWS_ACCESS_FAILED", "The selected local Docker engine could not be proved.", error.diagnostics);
   }
-  // An inspection that found a committed resource no longer fully provisioned, outside a mutation that can wait.
-  if (error instanceof AwsNotSettled) return awsFailure("EVE_AWS_DRIFT", error.message);
   return new EveCliError({
     code: "EVE_EXECUTION_FAILED", source: "aws", message: "The AWS command stopped without a verified outcome.",
     remediation: "Preserve the AWS generation receipts and inspect the failed checks before retrying the same selectors.",

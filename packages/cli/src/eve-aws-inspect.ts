@@ -1,11 +1,9 @@
-import { proveAwsNamesFree } from "./eve-aws-absence.js";
 import { awsCanonical, type AwsData, type AwsEvidenceCheck, type AwsRead, ownership } from "./eve-aws-api.js";
 import type { AwsConfig } from "./eve-aws-config.js";
 import { awsFailure, awsStackName, awsTags, type AwsHarnessOptions, type AwsSelector } from "./eve-aws-contract.js";
 import { awsBusy } from "./eve-aws-mutation.js";
-import { type AwsNative, type AwsTaskResolver, compareAwsMembers, inspectAwsNative } from "./eve-aws-native.js";
+import { type AwsNative, type AwsTaskResolver, inspectAwsNative } from "./eve-aws-live.js";
 import { readAwsImages } from "./eve-aws-registry.js";
-import { proveAwsSecretAbsent } from "./eve-aws-secret.js";
 import { proveStackOwner, readAwsCommitEvents, readAwsStack, sameTags } from "./eve-aws-stack.js";
 import { awsLayout, type AwsGenerationEvidence, type AwsIntent, type AwsPhaseReceipt, pinAwsBirth, readAwsHistory } from "./eve-aws-state.js";
 import type { AwsStackInput } from "./eve-aws-template.js";
@@ -31,7 +29,7 @@ export function requireAwsConfig({ scope, network }: Pick<AwsIntent, "scope" | "
     throw awsFailure("EVE_AWS_SCOPE_MISMATCH", "AWS account and region must match the recorded stack scope.");
   }
   if (awsCanonical(network) !== awsCanonical(intent.network)) {
-    throw awsFailure("EVE_AWS_DRIFT", "The AWS config does not match the recorded network, certificate and hostname.");
+    throw awsFailure("EVE_AWS_CONFIG_INVALID", "The AWS config does not match the network, certificate and hostname the recorded deployment pins.");
   }
 }
 
@@ -81,9 +79,11 @@ export function requireAwsVersions(native: AwsNative, history: readonly AwsGener
     }
   }
   if (latest !== undefined) known.add(latest);
-  if (native.secret.current !== latest || [...native.secret.versions.keys()].some((id) => !known.has(id))) {
-    throw awsFailure("EVE_AWS_DRIFT", "The exact runtime secret has a foreign or unconfirmed current or previous version.");
-  }
+  // The live version inventory only corroborates the receipts: every current and previous version must be one the
+  // journal wrote. A foreign version means the secret was written outside Eden.
+  const unexpected = [...native.secret.versions.entries()].filter(([id, labels]) => labels.length !== 0 && !known.has(id));
+  if (native.secret.current !== latest && native.secret.current !== undefined && !known.has(native.secret.current)) unexpected.push([native.secret.current, ["AWSCURRENT"]]);
+  if (unexpected.length !== 0) ownership("The exact runtime secret has a foreign or unconfirmed current or previous version.");
 }
 
 export function awsTaskResolver(
@@ -125,8 +125,15 @@ export function awsTaskResolver(
         }
       }
     }
-    return ownership("ECS returned a foreign or unrecorded task in the exact cluster.");
+    return undefined;
   };
+}
+
+// CloudFormation's own live inventory compared against what the journal recorded, field for field.
+export function sameMembers(before: readonly { logicalId: string; kind: string; id: string; parentId?: string }[], after: readonly { logicalId: string; kind: string; id: string; parentId?: string }[]): boolean {
+  const strip = (list: readonly { logicalId: string; kind: string; id: string; parentId?: string }[]) =>
+    list.map(({ logicalId, kind, id, parentId }) => ({ logicalId, kind, id, ...(parentId === undefined ? {} : { parentId }) }));
+  return awsCanonical(strip(before)) === awsCanonical(strip(after));
 }
 
 export interface AwsTargetInspection {
@@ -197,18 +204,20 @@ export async function inspectAwsLive(
   if (!await readAwsCommitEvents(read, id, change.requestToken, status, refusedToken)) {
     ownership("The exact stack lacks the recorded lifecycle events and request token.");
   }
-  const native = await inspectAwsNative(input, stack, templateDigest, read, awsTaskResolver(chain), taskArns, checking, expectedMembers, agedOut);
+  const native = await inspectAwsNative(input, stack, templateDigest, read, awsTaskResolver(chain), taskArns, agedOut);
   checking?.("ListStackResources (exact member inventory)", id);
   if (expectedMembers !== undefined) {
     const members = expectedMembers.filter(({ kind }) => kind !== "AWS::ECS::Task");
-    if (tip.pending === change && change.phase === "candidate") compareAwsMembers(members, native.resources, true, checking);
-    else {
-      if (members.length !== native.resources.length) ownership("The live stack has a different native resource inventory.");
-      compareAwsMembers(members, native.resources, false, checking);
-    }
+    if (tip.pending === change && change.phase === "candidate") {
+      // The candidate's own update may have landed without its result receipt: the members that update replaces are
+      // still unproven, so only the members it cannot replace tie the live inventory to the journal.
+      const mutable = new Set(["Service", "ServiceDefinition", "MigrationDefinition"]);
+      const fixed = <T extends { logicalId: string }>(list: readonly T[]): T[] => list.filter(({ logicalId }) => !mutable.has(logicalId));
+      if (!sameMembers(fixed(members), fixed(native.resources))) ownership("The live stack has a different native resource inventory than the journal recorded.");
+    } else if (!sameMembers(members, native.resources)) ownership("The live stack has a different native resource inventory than the journal recorded.");
   }
   if (promotion !== undefined) {
-    compareAwsMembers(promotion.resources, native.resources, false, checking);
+    if (!sameMembers(promotion.resources, native.resources)) ownership("The live AWS members do not agree with the contained promotion.");
     if (change.phase !== "activate" || promotion.deployment.stackId !== id || promotion.templateDigest !== templateDigest ||
         promotion.secretArn !== native.secret.resource.id || promotion.deployment.taskDefinitionArn !== native.ecs.definitions.ServiceDefinition) {
       ownership("The live AWS members do not agree with the contained promotion.");
@@ -237,7 +246,6 @@ export async function inspectAwsTarget(read: AwsRead, target: AwsTargetInspectio
         if (exact.status !== "DELETE_COMPLETE" || exact.nonce !== tip.intent.operationNonce) ownership("The exact previous AWS stack is not proved deleted.");
       }
     }
-    await proveAwsNamesFree(config, identity, read, (name, arn) => proveAwsSecretAbsent(read, config, name, arn));
     return target;
   }
   const change = lastAwsStackReceipt(tip.receipts);

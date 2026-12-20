@@ -1,0 +1,276 @@
+import { AwsRequestFailure, ownership, pages, rows, stringPages, type AwsData, type AwsRead } from "./eve-aws-api.js";
+import { awsResourceNames } from "./eve-aws-contract.js";
+import { awsArn, type AwsStack, proveStackOwner } from "./eve-aws-stack.js";
+import type { AwsNativeIdentity } from "./eve-aws-state.js";
+import { type AwsTaskExpectation, proveAwsTask, type AwsTaskProof } from "./eve-aws-serving.js";
+import type { AwsStackInput } from "./eve-aws-template.js";
+
+// What a deploy or destroy needs to know about the live AWS state, read directly: the CloudFormation stack's own
+// inventory of its members (logical id, type, physical id), the ECS service and task posture, the target group's
+// registered endpoints and the runtime secret's version labels. CloudFormation owns every member's configuration;
+// these reads observe outcomes, they do not verify one.
+
+export type AwsTaskResolver = (task: AwsData, definitions: Readonly<Record<string, string>>) => AwsTaskExpectation | undefined;
+
+const taskStatuses = new Set(["PROVISIONING", "PENDING", "ACTIVATING", "RUNNING", "DEACTIVATING", "STOPPING", "DEPROVISIONING", "STOPPED"]);
+
+function count(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    ownership("AWS returned an invalid ECS task or service count.");
+  }
+  return value;
+}
+
+async function readAwsMembers(read: AwsRead, stackId: string): Promise<Readonly<Record<string, AwsNativeIdentity>>> {
+  const members = await pages(read, "ListStackResources", { StackName: stackId }, "StackResourceSummaries");
+  const result: Record<string, AwsNativeIdentity> = Object.create(null) as Record<string, AwsNativeIdentity>;
+  for (const row of members) {
+    const { LogicalResourceId: logicalId, ResourceType: kind, PhysicalResourceId: id, ResourceStatus: status } = row;
+    if (typeof logicalId !== "string" || !/^[A-Za-z][A-Za-z0-9]{0,254}$/u.test(logicalId) ||
+        typeof kind !== "string" || !/^(?:AWS|Custom)::[A-Za-z0-9:]{1,128}$/u.test(kind) ||
+        typeof id !== "string" || id.length === 0 || id.length > 1024 ||
+        Object.hasOwn(result, logicalId) ||
+        (status !== "CREATE_COMPLETE" && status !== "UPDATE_COMPLETE" && status !== "UPDATE_ROLLBACK_COMPLETE")) {
+      ownership("The stack member inventory has an unknown, duplicate or uncommitted identity.");
+    }
+    result[logicalId] = { logicalId, kind: kind as AwsNativeIdentity["kind"], id };
+  }
+  return result;
+}
+
+async function listTaskArns(read: AwsRead, clusterArn: string, desiredStatus: "RUNNING" | "STOPPED"): Promise<readonly string[]> {
+  const stem = `${clusterArn.replace(":cluster/", ":task/")}/`;
+  const arns = await stringPages(read, "ListTasks", { cluster: clusterArn, desiredStatus }, "taskArns", "nextToken");
+  for (const arn of arns) {
+    if (!arn.startsWith(stem) || !/^[a-f0-9]{32}$/u.test(arn.slice(stem.length))) {
+      ownership("ECS returned an out-of-cluster or malformed task ARN.");
+    }
+  }
+  return arns;
+}
+
+// `agedOut` names tasks a durable receipt already proved STOPPED: ECS expires stopped tasks after about an hour,
+// and only those may be missing from DescribeTasks.
+export async function readAwsTasksExact(
+  read: AwsRead, clusterArn: string, arns: readonly string[], agedOut: ReadonlySet<string> = new Set(),
+): Promise<{ readonly tasks: readonly AwsData[]; readonly expired: readonly string[] }> {
+  const tasks: AwsData[] = [];
+  const expired: string[] = [];
+  for (let offset = 0; offset < arns.length; offset += 100) {
+    const batch = arns.slice(offset, offset + 100);
+    if (batch.length === 0) continue;
+    const reply = await read("DescribeTasks", { cluster: clusterArn, tasks: batch, include: ["TAGS"] });
+    const described = rows(reply.tasks);
+    const found = new Map(described.map((task) => [task.taskArn, task]));
+    const missing = rows(reply.failures, true);
+    for (const arn of batch) {
+      const task = found.get(arn);
+      if (task !== undefined) { tasks.push(task); continue; }
+      const failure = missing.find((entry) => entry.arn === arn);
+      // ECS expires a stopped task from DescribeTasks with reason MISSING after about an hour, while its inventory
+      // entry stays listed. Any other reason for an inventoried arn is not an expiry: the read cannot be explained.
+      if (failure === undefined || failure.reason !== "MISSING" || !agedOut.has(arn)) {
+        ownership("ECS did not return an exact recorded task.");
+      }
+      expired.push(arn);
+    }
+  }
+  return { tasks, expired };
+}
+
+export interface AwsLiveService {
+  readonly serviceArn: string;
+  readonly status: string;
+  readonly desiredCount: number;
+  readonly runningCount: number;
+  readonly pendingCount: number;
+  readonly deployments: readonly AwsData[];
+  readonly stable: boolean;
+  readonly drained: boolean;
+}
+
+export interface AwsLiveSecret {
+  readonly resource: AwsNativeIdentity;
+  readonly versions: ReadonlyMap<string, readonly string[]>;
+  readonly current?: string;
+}
+
+async function readSecretVersions(read: AwsRead, arn: string): Promise<ReadonlyMap<string, readonly string[]>> {
+  const versions = new Map<string, readonly string[]>();
+  for (const entry of await pages(read, "ListSecretVersionIds", { SecretId: arn, IncludeDeprecated: true }, "Versions", "NextToken")) {
+    if (typeof entry.VersionId !== "string" || versions.has(entry.VersionId) ||
+        !Array.isArray(entry.VersionStages) || entry.VersionStages.some((stage) => stage !== "AWSCURRENT" && stage !== "AWSPREVIOUS")) {
+      ownership("The runtime secret returned an unknown or duplicated version identity.");
+    }
+    versions.set(entry.VersionId, [...entry.VersionStages as string[]].sort());
+  }
+  return versions;
+}
+
+export async function inspectAwsNative(
+  input: AwsStackInput, stack: AwsStack, digest: string, read: AwsRead, taskExpectation: AwsTaskResolver,
+  exactTaskArns: readonly string[] = [], agedOut: ReadonlySet<string> = new Set(),
+) {
+  proveStackOwner(stack, input);
+  const members = await readAwsMembers(read, stack.id);
+  const resources = Object.values(members).sort((a, b) => a.logicalId.localeCompare(b.logicalId));
+  const { outputs } = stack;
+  const repositoryMember = members.Repository;
+  const secretMember = members.RuntimeSecret;
+  if (repositoryMember === undefined || secretMember === undefined) ownership("The exact stack lacks its repository or secret member.");
+  const names = awsResourceNames(input.identity);
+  if (repositoryMember.id !== names.repository) ownership("The repository is not the exact stack member.");
+  const repositoryArn = outputs.RepositoryArn;
+  if (repositoryArn !== awsArn(input.config, "ecr", `repository/${names.repository}`)) {
+    ownership("The exact stack does not output its exact repository ARN.");
+  }
+  const repositoryUri = outputs.RepositoryUri;
+  if (typeof repositoryUri !== "string" || !repositoryUri.endsWith(`/${names.repository}`)) {
+    ownership("The exact stack does not output its exact repository URI.");
+  }
+  const repository = { name: names.repository, arn: repositoryArn!, uri: repositoryUri, resource: repositoryMember };
+  const secretArn = outputs.RuntimeSecretArn;
+  if (secretArn !== secretMember.id || typeof secretArn !== "string" ||
+      !secretArn.startsWith(awsArn(input.config, "secretsmanager", `secret:${names.secret}-`))) {
+    ownership("The exact stack does not output its exact runtime secret ARN.");
+  }
+  const versions = await readSecretVersions(read, secretArn);
+  let current: string | undefined;
+  for (const [id, labels] of versions) {
+    if (!labels.includes("AWSCURRENT")) continue;
+    if (current !== undefined || labels.length !== 1) ownership("The runtime secret has ambiguous current versions.");
+    current = id;
+  }
+  const secret: AwsLiveSecret = { resource: secretMember, versions, ...(current === undefined ? {} : { current }) };
+  const clusterArn = outputs.ClusterArn;
+  if (typeof clusterArn !== "string" || clusterArn !== awsArn(input.config, "ecs", `cluster/${names.cluster}`)) {
+    ownership("The exact stack does not output its exact ECS cluster ARN.");
+  }
+  const definitions: Record<string, string> = {};
+  for (const logicalId of ["ServiceDefinition", "MigrationDefinition"] as const) {
+    const member = members[logicalId];
+    if (member !== undefined) definitions[logicalId] = member.id;
+  }
+  const serviceArn = outputs.ServiceArn;
+  let service: AwsLiveService | undefined;
+  if (serviceArn !== undefined) {
+    if (typeof serviceArn !== "string" || serviceArn !== awsArn(input.config, "ecs", `service/${names.cluster}/${names.service}`)) {
+      ownership("The exact stack does not output its exact ECS service ARN.");
+    }
+    const reply = await read("DescribeServices", { cluster: clusterArn, services: [serviceArn] });
+    const services = rows(reply.services);
+    const observed = services[0];
+    if (services.length !== 1 || observed === undefined || rows(reply.failures, true).length !== 0 ||
+        observed.serviceArn !== serviceArn || observed.clusterArn !== clusterArn || observed.status !== "ACTIVE") {
+      ownership("ECS did not return the exact active service.");
+    }
+    const runningCount = count(observed.runningCount);
+    const pendingCount = count(observed.pendingCount);
+    const deployments = rows(observed.deployments);
+    for (const deployment of deployments) {
+      if (typeof deployment.status !== "string" || !["PRIMARY", "ACTIVE", "INACTIVE"].includes(deployment.status) ||
+          (deployment.rolloutState !== undefined && !["COMPLETED", "IN_PROGRESS", "FAILED"].includes(deployment.rolloutState as string))) {
+        ownership("AWS returned an invalid ECS service deployment state.");
+      }
+      count(deployment.desiredCount);
+      count(deployment.runningCount);
+      count(deployment.pendingCount);
+    }
+    const primaries = deployments.filter((deployment) => deployment.status === "PRIMARY");
+    const [primary] = primaries;
+    const definition = definitions.ServiceDefinition;
+    const stable = deployments.length === 1 && primary !== undefined && primary.rolloutState === "COMPLETED" &&
+      primary.taskDefinition === definition && count(primary.runningCount) === stack.desired && count(primary.pendingCount) === 0 &&
+      runningCount === stack.desired && pendingCount === 0;
+    const drained = stack.desired === 0 && runningCount === 0 && pendingCount === 0 &&
+      deployments.every((deployment) => deployment.rolloutState !== "IN_PROGRESS" &&
+        (deployment.runningCount as number ?? 0) === 0 && (deployment.pendingCount as number ?? 0) === 0);
+    service = { serviceArn, status: "ACTIVE", desiredCount: stack.desired, runningCount, pendingCount, deployments, stable, drained };
+  }
+  const [runningArns, stoppedArns] = await Promise.all([
+    listTaskArns(read, clusterArn, "RUNNING"),
+    listTaskArns(read, clusterArn, "STOPPED"),
+  ]);
+  const allArns = [...new Set([...runningArns, ...stoppedArns, ...exactTaskArns])].sort();
+  const { tasks: described, expired } = await readAwsTasksExact(read, clusterArn, allArns, agedOut);
+  const tasks: AwsTaskProof[] = [];
+  const foreign: AwsData[] = [];
+  for (const task of described) {
+    const expectation = taskExpectation(task, definitions);
+    if (expectation === undefined) { foreign.push(task); continue; }
+    if (typeof task.lastStatus !== "string" || !taskStatuses.has(task.lastStatus)) {
+      ownership("ECS returned a task in an unknown lifecycle status.");
+    }
+    tasks.push(proveAwsTask(input, task, clusterArn, expectation));
+  }
+  const albDnsName = outputs.AlbDnsName;
+  if (typeof albDnsName !== "string" || albDnsName.length === 0) ownership("The exact stack does not output its load balancer's DNS name.");
+  const targetGroupArn = outputs.TargetGroupArn;
+  const targets: AwsData[] = [];
+  if (typeof targetGroupArn === "string") {
+    const reply = await read("DescribeTargetHealth", { TargetGroupArn: targetGroupArn });
+    targets.push(...rows(reply.TargetHealthDescriptions, true));
+  }
+  return {
+    stack, digest, resources, members, repository, secret, targets,
+    ecs: { clusterArn, serviceArn, definitions, service },
+    tasks, foreignTasks: foreign, expiredTasks: expired,
+    albDnsName,
+  };
+}
+
+export type AwsNative = Awaited<ReturnType<typeof inspectAwsNative>>;
+
+// Whether a recorded retained storage member is still there billing, by one exact read: the journal says what to look
+// for and the read says whether it is still there, so an operator-removed member is no longer listed. A member whose
+// recorded creation time does not match what the name now resolves to was removed and re-created: it is not the member
+// the inventory recorded. A read failure stands as the command's error rather than claiming absence.
+export async function verifyAwsRetained(read: AwsRead, retained: readonly AwsNativeIdentity[]): Promise<readonly AwsNativeIdentity[]> {
+  const present: AwsNativeIdentity[] = [];
+  for (const item of retained) {
+    const birth = item.birth !== undefined && "createdAt" in item.birth ? item.birth.createdAt : undefined;
+    if (item.kind === "AWS::EFS::FileSystem") {
+      const reply = await read("DescribeFileSystems", { FileSystemId: item.id }).catch((error: unknown) => {
+        if (error instanceof AwsRequestFailure && error.identifies("FileSystemNotFound", item.id)) return undefined;
+        throw error;
+      });
+      if (reply === undefined) continue;
+      const systems = rows(reply.FileSystems);
+      if (systems.length === 0) continue;
+      const creationTime = systems.length === 1 && systems[0]?.FileSystemId === item.id ? systems[0].CreationTime : undefined;
+      if (!(creationTime instanceof Date)) ownership("EFS did not return the exact retained file system.");
+      if (birth !== undefined && creationTime.toISOString() !== birth) continue;
+      // A record that carries no birth lists the creation time of what the read found there now.
+      present.push(birth === undefined ? { ...item, birth: { createdAt: creationTime.toISOString() } } : item);
+    } else if (item.kind === "AWS::Logs::LogGroup") {
+      const reply = await read("DescribeLogGroups", { logGroupNamePrefix: item.id });
+      const groups = rows(reply.logGroups);
+      const matches = groups.filter((group) => group.logGroupName === item.id);
+      if (matches.length === 0) continue;
+      if (matches.length !== 1 || typeof matches[0]?.creationTime !== "number") {
+        ownership("CloudWatch Logs did not return the exact retained log group.");
+      }
+      const createdAt = new Date(matches[0].creationTime as number).toISOString();
+      if (birth !== undefined && createdAt !== birth) continue;
+      present.push(birth === undefined ? { ...item, birth: { createdAt } } : item);
+    } else {
+      present.push(item);
+    }
+  }
+  return present;
+}
+
+export function awsTaskReceipt(native: AwsNative): readonly AwsNativeIdentity[] {
+  return native.tasks.map((task) => ({
+    logicalId: `Task${task.arn.split("/").at(-1)!}`, kind: "AWS::ECS::Task" as const,
+    id: task.arn, parentId: native.ecs.clusterArn,
+  }));
+}
+
+export function isAwsDrained(native: AwsNative): boolean {
+  const service = native.ecs.service;
+  return native.stack.desired === 0 && (service === undefined || service.drained) &&
+    native.tasks.every((task) => task.status === "STOPPED") &&
+    native.foreignTasks.every((task) => task.lastStatus === "STOPPED") &&
+    native.targets.length === 0;
+}

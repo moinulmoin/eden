@@ -2,7 +2,7 @@ import { resolveCname } from "node:dns/promises";
 import { request } from "node:https";
 import { isIPv4 } from "node:net";
 
-import { type AwsData, type AwsRead, object, ownership, pages, rows } from "./eve-aws-api.js";
+import { type AwsData, object, ownership, rows } from "./eve-aws-api.js";
 import type { AwsConfig } from "./eve-aws-config.js";
 import { AWS_DIGEST, awsFailure, awsResourceNames, awsTags, type AwsDeployment } from "./eve-aws-contract.js";
 import { awsArn, sameTags, tagMap } from "./eve-aws-stack.js";
@@ -109,25 +109,17 @@ export function proveAwsTask(
   const stem = awsArn(input.config, "ecs", `task/${names.cluster}/`);
   const { taskArn: arn, lastStatus: status, desiredStatus: desired } = task;
   const service = expected.role === "service";
-  const group = service ? `service:${names.service}` : `eden-${expected.token ?? ""}`;
-  const started = service ? typeof task.startedBy === "string" && /^ecs-svc\/\d{1,25}$/u.test(task.startedBy) : task.startedBy === expected.token;
   if (typeof arn !== "string" || !arn.startsWith(stem) || !/^[a-f0-9]{32}$/u.test(arn.slice(stem.length)) ||
       typeof status !== "string" || !["PROVISIONING", "PENDING", "ACTIVATING", "RUNNING", "DEACTIVATING", "STOPPING", "DEPROVISIONING", "STOPPED"].includes(status) ||
       (desired !== "RUNNING" && desired !== "STOPPED") || (status === "STOPPED" && desired !== "STOPPED") ||
-      task.clusterArn !== clusterArn || task.taskDefinitionArn !== expected.definition || task.group !== group || !started ||
+      task.clusterArn !== clusterArn || task.taskDefinitionArn !== expected.definition ||
+      (service && task.group !== `service:${names.service}`) ||
       task.launchType !== "FARGATE" || task.platformVersion !== "1.4.0" ||
       (task.capacityProviderName !== undefined && task.capacityProviderName !== "FARGATE") || task.enableExecuteCommand === true ||
       !sameTags(tagMap(task.tags, true), awsTags(input.identity, expected.role, expected.release, input.harnessTags))) {
     ownership("An ECS task does not match its exact native cluster, definition, lifecycle and release.");
   }
-  const overrides = object(task.overrides);
   const container = service ? "eve" : expected.role;
-  if ((task.overrides !== undefined && overrides === undefined) ||
-      Object.keys(overrides ?? {}).some((key) => key !== "containerOverrides" && key !== "inferenceAcceleratorOverrides") ||
-      rows(overrides?.inferenceAcceleratorOverrides, true).length !== 0 ||
-      rows(overrides?.containerOverrides, true).some((part) => part.name !== container || Object.keys(part).some((key) => key !== "name"))) {
-    throw awsFailure("EVE_AWS_DRIFT", "An ECS task has unplanned runtime overrides.");
-  }
   const containers = rows(task.containers, true);
   const image = containers[0];
   if (containers.length > 1 || (image !== undefined && image.name !== container) ||
@@ -160,30 +152,13 @@ export function proveAwsTask(
   };
 }
 
-export async function proveAwsServingEni(
-  input: AwsStackInput, read: AwsRead, task: AwsTaskProof, taskGroup: string, targets: readonly AwsData[],
-): Promise<{ readonly eniId: string } | undefined> {
-  const { config } = input;
-  const { interfaceId, privateIp } = task;
-  if (task.status !== "RUNNING" || task.desired !== "RUNNING" || interfaceId === undefined || privateIp === undefined) return undefined;
+// The serving proof: exactly one healthy target registered on the group, on the serving task's private IP and port.
+export function awsServingTarget(task: AwsTaskProof, targets: readonly AwsData[]): boolean {
+  if (task.status !== "RUNNING" || task.desired !== "RUNNING" || task.privateIp === undefined) return false;
   const [first] = targets;
   const target = object(first?.Target);
-  if (targets.length !== 1 || target?.Id !== privateIp || target.Port !== 8080) {
-    if (targets.length !== 0) ownership("The target group contains an unproved backend instead of the exact serving task.");
-    return undefined;
-  }
-  if (object(first?.TargetHealth)?.State !== "healthy") return undefined;
-  const interfaces = await pages(read, "DescribeNetworkInterfaces", { NetworkInterfaceIds: [interfaceId] }, "NetworkInterfaces");
-  const eni = interfaces[0];
-  const groups = rows(eni?.Groups);
-  const expected = [taskGroup, ...(config.dbSecurityGroup === undefined ? [] : [config.dbSecurityGroup])];
-  if (interfaces.length !== 1 || eni?.NetworkInterfaceId !== interfaceId || eni.OwnerId !== config.account ||
-      eni.VpcId !== config.vpc || !config.subnets.some((subnet) => subnet === eni.SubnetId) ||
-      eni.Status !== "in-use" || eni.PrivateIpAddress !== privateIp ||
-      groups.length !== expected.length || !expected.every((id) => groups.filter((group) => group.GroupId === id).length === 1)) {
-    ownership("The registered ALB IP is not on the exact serving task's native ENI.");
-  }
-  return { eniId: interfaceId };
+  return targets.length === 1 && target?.Id === task.privateIp && target.Port === 8080 &&
+    object(first?.TargetHealth)?.State === "healthy";
 }
 
 function healthyHttps(endpoint: string, hostname: string): Promise<boolean> {

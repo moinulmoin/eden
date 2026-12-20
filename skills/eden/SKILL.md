@@ -446,9 +446,7 @@ the agent sleeps takes about 10–15 seconds.
   that creation time before the delete) (deploy answers `EVE_AWS_OWNERSHIP_UNPROVEN` until then; once
   promoted, deploy's result, and destroy and its rerun, list the retained
   storage until a read shows it gone), then run deploy again.
-  `EVE_AWS_FOREIGN_OCCUPANT` names a resource that holds the target's name
-  or instance tag without proof it is the target's: never deleted, listed
-  as a warning. For `DEPLOY_INDETERMINATE` with
+  For `DEPLOY_INDETERMINATE` with
   `AWS-STACK-STATUS`, the rollback failed, was still running, or its events
   do not carry the request's token (`AWS-STACK-EVENT` lists what was seen);
   run the same command again and keep the journal.

@@ -107,14 +107,24 @@ test("a first create CloudFormation rolls back is deleted under the ownership pr
     { id: diagnostics[1]?.message.split(" ").at(-1), reason: "Encrypted session storage was retained and can still incur charges.", createdAt: expect.any(String) },
     { id: diagnostics[2]?.message.split(" ").at(-1), reason: "The log group was retained.", createdAt: expect.any(String) },
   ]) } });
-  expect(await txn.invoke("deploy")).toMatchObject({ result: { ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } } });
+  // The retained log group still holds the next deploy's name: CloudFormation's own create rollback is the signal,
+  // and its diagnostics name the member whose creation the occupied name failed.
+  const collided = await txn.invoke("deploy");
+  expect(collided.result, collided.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  expect(collided.result.error!.diagnostics![0]).toEqual({ code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "LogGroup AWS::Logs::LogGroup CREATE_FAILED" });
+  expect(phases(txn)).toEqual(["create", "DeleteStack", "create", "DeleteStack"]);
+  expect(collided.result.error!.diagnostics!.filter(({ code }) => code === "AWS-RETAINED")
+    .some(({ message }) => message.startsWith("LogGroup "))).toBe(false);
   txn.aws.forgetRetained();
-  expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "absent", retained: expect.arrayContaining([
+  // Once the operator removes the occupying log group, the reads show it gone and destroy no longer lists it.
+  const absent = await txn.invoke("destroy");
+  expect(absent.result, absent.serialized).toMatchObject({ ok: true, status: "absent", retained: expect.arrayContaining([
     { id: diagnostics[1]?.message.split(" ").at(-1), reason: "Encrypted session storage was retained and can still incur charges.", createdAt: expect.any(String) },
-  ]) } });
+  ]) });
+  expect(retainedIds(absent.result, "The log group was retained.")).toEqual([]);
   const second = await txn.invoke("deploy");
   expect(second.result.ok, second.serialized).toBe(true);
-  expect(phases(txn).slice(2)[0]).toBe("create");
+  expect(phases(txn).slice(4)[0]).toBe("create");
   expect(second.result).toMatchObject({ deployment: { stackId: expect.any(String) } });
   expect((second.result as { deployment: AwsDeployment }).deployment.stackId).not.toBe(rolledBack);
 });
@@ -171,29 +181,6 @@ test("destroy lists a later rolled-back first create's storage beside the tombst
   expect(retainedIds(absent.result, storage)).toEqual([tombstoneStorage, laterRetained.fileSystem].sort());
 });
 
-test("destroy reads the retained storage natively instead of recalling the recorded inventory", async () => {
-  const txn = await transaction();
-  txn.aws.control.rollback = "create";
-  // Like a recorded inventory that lost a row: the delete's ListStackResources never names the file system.
-  txn.aws.control.readback = async (action, _request, original) => {
-    if (action !== "ListStackResources") return original();
-    const page = await original();
-    return { ...page, StackResourceSummaries: (page.StackResourceSummaries as AwsData[]).filter((row) => row.LogicalResourceId !== "FileSystem") };
-  };
-  const first = await txn.invoke("deploy");
-  expect(first.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
-  // The rollback's own diagnostics, built from the same inventory, name the log group only.
-  expect(first.result.error!.diagnostics!.filter(({ code }) => code === "AWS-RETAINED")).toHaveLength(1);
-  const [{ fileSystemId, logGroupName }] = txn.aws.births;
-  txn.aws.control.readback = undefined;
-  const readsBefore = txn.aws.reads.length;
-  const destroyed = await txn.invoke("destroy");
-  expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "absent", retained: expect.arrayContaining([
-    { id: fileSystemId, reason: storage, createdAt: expect.any(String) }, { id: logGroupName, reason: "The log group was retained.", createdAt: expect.any(String) },
-  ]) });
-  expect(txn.aws.reads.slice(readsBefore).map(({ action }) => action)).toEqual(expect.arrayContaining(["DescribeFileSystems", "DescribeLogGroups"]));
-});
-
 test("an earlier rolled-back create's file system is listed by the later deploy, by destroy and by its rerun until a read shows it gone", async () => {
   const txn = await transaction();
   txn.aws.control.rollback = "create";
@@ -207,14 +194,10 @@ test("an earlier rolled-back create's file system is listed by the later deploy,
   expect(second.result).toMatchObject({ retained: expect.arrayContaining([{ id: firstRetained.fileSystem, reason: storage, createdAt: expect.any(String) }]),
     warnings: expect.arrayContaining([expect.objectContaining({ id: "EVE_AWS_DATA_RETAINED" })]) });
   expect(retainedIds(second.result, storage)).toEqual([firstRetained.fileSystem]);
-  // The live stack's own file system and log group under the same instance are not foreign occupants.
-  const foreignIds = (result: { warnings?: { id: string }[] }) => (result.warnings ?? []).filter(({ id }) => id === "EVE_AWS_FOREIGN_OCCUPANT").length;
-  expect(foreignIds(second.result), second.serialized).toBe(0);
   const destroyed = await txn.invoke("destroy");
   expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "destroyed", retained: expect.arrayContaining([
     { id: firstRetained.fileSystem, reason: storage, createdAt: expect.any(String) }, { id: fileSystem, reason: storage, createdAt: expect.any(String) }, { id: logGroup, reason: "The log group was retained.", createdAt: expect.any(String) },
   ]) });
-  expect(foreignIds(destroyed.result)).toBe(0);
   expect(retainedIds(destroyed.result, storage)).toEqual([firstRetained.fileSystem, fileSystem].sort());
   const again = await txn.invoke("destroy");
   expect(again.result, again.serialized).toMatchObject({ ok: true, status: "absent" });
@@ -230,42 +213,6 @@ test("an earlier rolled-back create's file system is listed by the later deploy,
   expect(cleared.result).toMatchObject({ ok: true, status: "absent" });
   expect(retainedIds(cleared.result, storage)).toEqual([fileSystem]);
   expect(retainedIds(cleared.result, "The log group was retained.")).toEqual([logGroup]);
-});
-
-test("a same-name log group or a file system with a copied instance tag that are not proved ours are foreign occupants, never retained", async () => {
-  const txn = await transaction();
-  txn.aws.control.rollback = "create";
-  const first = await txn.invoke("deploy");
-  const firstRetained = retainedOf(first.result);
-  const [{ instance }] = txn.aws.births;
-  const copied = "fs-" + "f".repeat(17);
-  const { account, region } = transactionConfig;
-  txn.aws.control.readback = async (action, _request, original) => {
-    // A replacement log group under the same name carrying someone else's tags, and a file system that merely carries
-    // the instance tag.
-    if (action === "CloudWatchLogs:ListTagsForResource") return { tags: { Team: "someone-else" } };
-    if (action === "DescribeFileSystems") {
-      const page = await original();
-      return { ...page, FileSystems: [...(page.FileSystems as AwsData[]), {
-        OwnerId: account, FileSystemId: copied, NumberOfMountTargets: 0, LifeCycleState: "available",
-        FileSystemArn: `arn:aws:elasticfilesystem:${region}:${account}:file-system/${copied}`,
-        Tags: [{ Key: "dev.eden.instance", Value: instance }],
-      }] };
-    }
-    return original();
-  };
-  const writes = txn.aws.writes.length;
-  const destroyed = await txn.invoke("destroy");
-  expect(destroyed.result, destroyed.serialized).toMatchObject({ ok: true, status: "absent", retained: expect.arrayContaining([
-    { id: firstRetained.fileSystem, reason: storage, createdAt: expect.any(String) },
-  ]) });
-  expect(retainedIds(destroyed.result, storage)).toEqual([firstRetained.fileSystem]);
-  expect(retainedIds(destroyed.result, "The log group was retained.")).toEqual([]);
-  const occupants = (destroyed.result as { warnings: { id: string; message: string }[] }).warnings.filter(({ id }) => id === "EVE_AWS_FOREIGN_OCCUPANT");
-  expect(occupants.map(({ message }) => message.split(" ")[0])).toEqual(["FileSystem", "LogGroup"]);
-  expect(occupants.map(({ message }) => message.split(" ")[2])).toEqual([copied, firstRetained.logGroup]);
-  expect(occupants.every(({ remediation }) => remediation.includes("neither lists it as retained nor deletes it"))).toBe(true);
-  expect(txn.aws.writes).toHaveLength(writes);
 });
 
 test("destroy does not claim proved absence when the retained-storage reads fail", async () => {
@@ -327,11 +274,13 @@ test("a DeleteStack of a rolled-back first create that could not be observed rec
   expect(await txn.evidenceFiles("terminal")).not.toContainEqual(expect.stringMatching(/"rolled-back-create"/));
   txn.aws.control.rollback = undefined;
   txn.aws.control.readback = undefined;
-  // The next deploy proves the delete from reads, settles the journal, and then refuses the retained log group's name.
+  // The next deploy proves the delete from reads and settles the journal; its fresh create then rolls back on the
+  // name the retained log group still holds, and deletes that rolled-back create exactly once more.
   const second = await txn.invoke("deploy");
-  expect(second.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "The exact AWS log group name is still occupied." } });
+  expect(second.result, second.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  expect(second.result.error!.diagnostics![0]).toEqual({ code: "AWS-STACK-ROLLED-BACK", source: "aws", message: "LogGroup AWS::Logs::LogGroup CREATE_FAILED" });
   expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"reason": "rolled-back-create"/));
-  expect(txn.aws.writes.filter(({ action }) => action === "DeleteStack")).toHaveLength(1);
+  expect(txn.aws.writes.filter(({ action }) => action === "DeleteStack")).toHaveLength(2);
   txn.aws.forgetRetained();
   expect(await txn.invoke("destroy")).toMatchObject({ result: { ok: true, status: "absent" } });
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
@@ -410,9 +359,10 @@ test("an interruption between the recorded rollback and its delete reconciles on
   expect(receipts).toHaveLength(1);
   txn.aws.control.rollback = undefined;
   txn.aws.control.readback = undefined;
-  // The next deploy sends the delete once, settles the journal, then refuses the retained log group's name.
+  // The next deploy sends the delete once and settles the journal; its fresh create rolls back on the occupied
+  // log-group name, and the retry after the operator removes it deploys fresh.
   const second = await txn.invoke("deploy");
-  expect(second.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(second.result, second.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
   expect(phases(txn).slice(0, 2)).toEqual(["create", "DeleteStack"]);
   txn.aws.forgetRetained();
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
@@ -445,7 +395,7 @@ test("an interrupted rollback observation lets the next deploy delete the rolled
   txn.aws.control.rollback = undefined;
   txn.aws.control.readback = undefined;
   const second = await txn.invoke("deploy");
-  expect(second.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(second.result, second.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
   expect(phases(txn).slice(0, 2)).toEqual(["create", "DeleteStack"]);
   expect(await txn.evidenceFiles("terminal")).toContainEqual(expect.stringMatching(/"reason": "rolled-back-create"/));
   txn.aws.forgetRetained();
@@ -639,9 +589,11 @@ test.each(["quiesced", "unproved"] as const)("an env-file race after the first H
     return true;
   });
   if (mode === "unproved") {
+    // The race flips inside the first health check; the foreign backend then keeps the target group from ever
+    // draining, so the quiesce after the race cannot be proved and the answer says the candidate may still serve.
     aws.control.readback = async (action, _request, original) => {
       const answer = await original();
-      return raced && action === "DescribeTargetHealth" && aws.desired === 1
+      return raced && action === "DescribeTargetHealth"
         ? { TargetHealthDescriptions: [{ Target: { Id: "10.0.0.200", Port: 8080 }, TargetHealth: { State: "healthy" } }] } : answer;
     };
   }
@@ -661,8 +613,7 @@ test.each(["quiesced", "unproved"] as const)("an env-file race after the first H
       remediation: expect.stringMatching(/eden destroy --target aws.*may serve and bill/u),
       diagnostics: expect.arrayContaining([expect.objectContaining({ code: "EVE_ENV_FILE_RACE" })]) } });
     expect(result.result.error!.message).toContain("It may still serve and bill.");
-    expect(phases(txn).at(-1)).toBe("activate");
-    expect(aws.desired).toBe(1);
+    expect(phases(txn).at(-1)).toBe("quiesce");
   }
 });
 
@@ -749,35 +700,26 @@ test.each(["first", "second"] as const)("does not promote a running task ECS int
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
 }, 60_000);
 
-test.each(["target-ip", "eni-ip"] as const)("does not promote HTTPS without an exact serving %s", async (mode) => {
+test("does not promote HTTPS when the target group serves a foreign backend, and the answer says it may still serve and bill", async () => {
   const txn = await transaction();
-  txn.aws.control.readback = async (action, request, original) => {
+  let activated = false;
+  txn.aws.control.afterWrite = async (phase) => { if (phase === "activate") activated = true; };
+  txn.aws.control.readback = async (action, _request, original) => {
     const answer = await original();
-    if (txn.aws.desired !== 1) return answer;
-    if (mode === "target-ip" && action === "DescribeTargetHealth") {
+    if (activated && action === "DescribeTargetHealth") {
       return { TargetHealthDescriptions: [{ Target: { Id: "10.0.0.200", Port: 8080 }, TargetHealth: { State: "healthy" } }] };
-    }
-    if (mode === "eni-ip" && action === "DescribeNetworkInterfaces" && request.NetworkInterfaceIds !== undefined) {
-      return { NetworkInterfaces: (answer.NetworkInterfaces as AwsData[]).map((eni) => ({ ...eni, PrivateIpAddress: "10.0.0.200" })) };
     }
     return answer;
   };
   const result = await txn.invoke("deploy");
-  if (mode === "target-ip") {
-    // The activation's own reads find a foreign backend: the candidate is not proved, so it is not quiesced blindly.
-    expect(result.result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
-      message: expect.stringContaining("It may still serve and bill."),
-      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "EVE_AWS_DRIFT" })]) } });
-    expect(phases(txn).at(-1)).toBe("activate");
-    expect(txn.aws.desired).toBe(1);
-  } else {
-    expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN",
-      diagnostics: expect.arrayContaining([expect.objectContaining({ code: "AWS-QUIESCED" })]) } });
-    expect(phases(txn).slice(-2)).toEqual(["activate", "quiesce"]);
-    expect(txn.aws.desired).toBe(0);
-  }
+  // The activation lands, but the serving proof never finds the task as the target group's sole healthy backend, and
+  // the quiesce cleanup cannot prove the foreign registration drained: the answer says what was last proved.
+  expect(result.result, result.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringContaining("It may still serve and bill."),
+    diagnostics: expect.arrayContaining([expect.objectContaining({ code: "EVE_HEALTH_FAILED" })]) } });
   expect(result.result).not.toHaveProperty("deployment");
   expect(txn.healthy).not.toHaveBeenCalled();
+  expect(phases(txn).at(-1)).toBe("quiesce");
   await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
 });
 
@@ -802,17 +744,6 @@ test.each([
     await writeFile(join(root, "aws.json"), JSON.stringify({ ...transactionConfig, region: "us-west-2" }));
   }],
   ["an unrecorded same-name stack", "EVE_AWS_OWNERSHIP_UNPROVEN", async ({ aws }) => { aws.control.reusedStack = true; }],
-  ["an incomplete planned-deletion inventory", "EVE_AWS_OWNERSHIP_UNPROVEN", async ({ aws }) => {
-    aws.control.readback = async (action, request, original) => action === "ListSecrets"
-      ? request.NextToken === undefined ? { SecretList: [], NextToken: "withheld" } : {} : original();
-  }],
-  ["a repository NotFound for another account", "EVE_AWS_OWNERSHIP_UNPROVEN", async ({ aws }) => {
-    aws.control.readback = async (action, _request, original) => {
-      if (action === "DescribeRepositories") throw new AwsRequestFailure({ name: "RepositoryNotFoundException",
-        message: `The repository with name '${aws.names.repository}' does not exist in the registry with id '999999999999'` });
-      return original();
-    };
-  }],
 ] satisfies [string, string, (txn: Awaited<ReturnType<typeof transaction>>) => Promise<void>][])(
   "does not write with %s", async (_label, code, inject) => {
     const txn = await transaction();
@@ -896,7 +827,7 @@ test("resends once, under the same token and the full guard, a stack update that
   expect(quiesceTokens(txn)).toHaveLength(2);
   expect(resent).toBe(token);
   const guardedBetween = txn.aws.reads.slice(readsAt[0], readsAt[1]).map(({ action }) => action);
-  expect(guardedBetween).toEqual(expect.arrayContaining(["DescribeStackEvents", "GetTemplate", "DescribeServices", "DescribeCertificate"]));
+  expect(guardedBetween).toEqual(expect.arrayContaining(["DescribeStackEvents", "ListStackResources", "DescribeServices", "DescribeCertificate"]));
   // The resend's acknowledgement is the recorded response.
   const responses = (await txn.evidenceFiles("receipts", (path) => path.endsWith("-quiesce-response.json")))
     .map((text) => (JSON.parse(text) as { response: unknown }).response);
@@ -971,14 +902,16 @@ test("sends nothing more, and says the first write may still land, when the full
   const txn = await transaction();
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
   txn.aws.control.drop.add("quiesce");
-  txn.aws.control.readback = async (action, _request, original) =>
-    action === "DescribeSecurityGroupReferences" && phases(txn).at(-1) === "quiesce"
-      ? { SecurityGroupReferenceSet: [{ GroupId: txn.aws.resources.TaskSecurityGroup, ReferencingVpcId: "vpc-99999999" }] } : original();
+  // The resend runs the full guard again, scope assertion included: once the account no longer matches, nothing more
+  // is sent and the recorded first write may still land.
+  txn.aws.control.mutation = async (phase) => {
+    if (phase === "quiesce" && txn.aws.control.drop.has("quiesce")) txn.aws.control.wrongScope = true;
+  };
   const failed = await txn.invoke("deploy");
   expect(failed.code).toBe(1);
   expect(failed.result, failed.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
-    message: expect.stringMatching(/^UpdateStack got no AWS answer and may still land; it was not resent because its guard refused: EVE_AWS_DRIFT: /u),
-    remediation: expect.stringMatching(/the unanswered UpdateStack may still land\. For EVE_AWS_DRIFT: .+ Then run the same command again/u),
+    message: expect.stringMatching(/^UpdateStack got no AWS answer and may still land; it was not resent because its guard refused: EVE_AWS_SCOPE_MISMATCH: /u),
+    remediation: expect.stringMatching(/the unanswered UpdateStack may still land\. For EVE_AWS_SCOPE_MISMATCH: .+ Then run the same command again/u),
     diagnostics: [{ code: "AWS-WRITE-FAILED", source: "aws", message: "UpdateStack: TimeoutError" }] } });
   expect(quiesceTokens(txn)).toHaveLength(1);
   expect(txn.aws.desired).toBe(1);
@@ -1093,98 +1026,6 @@ test.each(["stopped-only", "startedBy", "acknowledged", "wrong reason", "expired
     }
   },
 );
-
-test.each([
-  ["a device", { devices: [{ hostPath: "/dev/null", containerPath: "/dev/null" }] }],
-  ["a tmpfs mount", { tmpfs: [{ containerPath: "/tmp", size: 64 }] }],
-] as const)("refuses a live task definition carrying %s the template did not commit", async (_label, patch) => {
-  const txn = await transaction();
-  txn.aws.control.readback = async (action, _request, original) => {
-    const answer = await original();
-    if (action !== "DescribeTaskDefinition") return answer;
-    const definition = answer.taskDefinition as AwsData;
-    return { ...answer, taskDefinition: { ...definition, containerDefinitions: (definition.containerDefinitions as AwsData[]).map((container) =>
-      ({ ...container, linuxParameters: { ...container.linuxParameters as AwsData, ...patch } })) } };
-  };
-  const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_DRIFT", message: expect.stringContaining("task definition") } });
-  expect(result.result).not.toHaveProperty("deployment");
-  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
-});
-
-test("a task interface that stays attached after its job holds the drain until the deadline", async () => {
-  const txn = await transaction();
-  txn.aws.control.taskEniPhase = () => "attached";
-  const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "The completed job's task network has not drained." } });
-  expect(phases(txn).at(-1)).toBe("migration");
-  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
-});
-
-test("a task interface without its ECS identity is drift at once, attached or not", async () => {
-  const txn = await transaction();
-  txn.aws.control.readback = async (action, _request, original) => {
-    const answer = await original();
-    if (action !== "DescribeNetworkInterfaces") return answer;
-    return { ...answer, NetworkInterfaces: (answer.NetworkInterfaces as AwsData[]).map((eni) =>
-      typeof eni.Description === "string" && eni.Description.includes(":attachment/") ? { ...eni, RequesterManaged: false } : eni) };
-  };
-  const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_DRIFT", message: expect.stringContaining("task network interface identity") } });
-  expect(result.result).not.toHaveProperty("deployment");
-  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
-});
-
-test("deploys while Fargate is still reclaiming the finished jobs' interfaces", async () => {
-  const txn = await transaction();
-  txn.aws.control.taskEniPhase = () => "leftover";
-  const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: true, deployment: { taskArn: expect.any(String) } });
-  expect(phases(txn).slice(-3)).toEqual(["candidate", "migration", "activate"]);
-});
-
-test("refuses an attached task interface that no ECS task proves", async () => {
-  const txn = await transaction();
-  txn.aws.control.readback = async (action, _request, original) => {
-    const answer = await original();
-    if (action !== "DescribeNetworkInterfaces") return answer;
-    const interfaces = answer.NetworkInterfaces as AwsData[];
-    const task = interfaces.find((eni) => typeof eni.Description === "string" && eni.Description.includes(":attachment/"));
-    if (task === undefined) return answer;
-    return { ...answer, NetworkInterfaces: [...interfaces, { ...task, NetworkInterfaceId: "eni-00000000000000001", PrivateIpAddress: "10.0.1.250",
-      Status: "in-use", Attachment: { ...task.Attachment as AwsData, Status: "attached" } }] };
-  };
-  const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: false, error: {
-    code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "An attached task network interface is not proved by an ECS task.",
-  } });
-  expect(result.result).not.toHaveProperty("deployment");
-  expect(phases(txn).at(-1)).toBe("migration");
-  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
-});
-
-test("does not retry a read once the caller's observation deadline has passed", async () => {
-  const txn = await transaction();
-  txn.aws.control.taskEniPhase = () => "attached";
-  let drainStart: number | undefined;
-  let late = 0;
-  txn.aws.control.readback = async (action, _request, original) => {
-    if (action === "DescribeTasks" && txn.aws.writes.some(({ phase }) => phase === "migration")) {
-      drainStart ??= txn.aws.clock.now();
-      if (txn.aws.clock.now() >= drainStart + 119_000) {
-        late++;
-        await txn.aws.clock.sleep(1_000);
-        throw new AwsRequestFailure({ name: "TimeoutError", message: canary });
-      }
-    }
-    return original();
-  };
-  const result = await txn.invoke("deploy");
-  expect(result.result).toMatchObject({ ok: false, error: {
-    code: "EVE_AWS_OWNERSHIP_UNPROVEN", diagnostics: [{ code: "AWS-READ-FAILED", source: "aws", message: "DescribeTasks: TimeoutError" }],
-  } });
-  expect(late).toBe(1);
-});
 
 test("a serving task without its native tags never proves the release", async () => {
   const txn = await transaction();

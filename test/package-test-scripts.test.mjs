@@ -220,7 +220,7 @@ const distributionPackages = [
       "@moinulmoin/eden-runtime-cloudflare": releaseVersion,
       cf: expect.any(String),
     },
-    awsSdkPins: 14,
+    awsSdkPins: 12,
     bin: {
       eden: "./dist/index.js",
     },
@@ -653,10 +653,10 @@ test.sequential(
         warnings: [{ id: "EVE_AWS_SDK_UNTESTED", remediation: expect.stringContaining(install.slice(0, -1)) }],
         error: { code: "EVE_AWS_ACCESS_FAILED", diagnostics: [{ code: "AWS-CREDENTIALS-UNAVAILABLE" }] },
       });
-      expect(untested.warnings[0].message).toMatch(/^1 of 14 AWS SDK packages are newer than the versions Eden was tested with: @aws-sdk\/client-acm 3\.\d+\.\d+\.$/u);
+      expect(untested.warnings[0].message).toMatch(/^1 of 12 AWS SDK packages are newer than the versions Eden was tested with: @aws-sdk\/client-acm 3\.\d+\.\d+\.$/u);
       const untestedText = await runAwsEntry(sdkConsumer, "AWS entry with a newer AWS SDK, text", false);
       expect(untestedText.stdout).toBe("");
-      expect(untestedText.stderr).toContain("! EVE_AWS_SDK_UNTESTED — 1 of 14 AWS SDK packages are newer");
+      expect(untestedText.stderr).toContain("! EVE_AWS_SDK_UNTESTED — 1 of 12 AWS SDK packages are newer");
       expect(untestedText.stderr).toContain("EVE_AWS_ACCESS_FAILED");
       const pnpmConsumer = await mkdtemp(join(cleanRoom, "pnpm-consumer-"));
       await writeTarballConsumerManifest(

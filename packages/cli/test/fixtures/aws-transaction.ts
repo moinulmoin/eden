@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import type { CertificateDetail } from "@aws-sdk/client-acm";
-import type { ListTagsForResourceResponse as EcrTags } from "@aws-sdk/client-ecr";
 import type { DeploymentCircuitBreaker, Service } from "@aws-sdk/client-ecs";
 
 import { AwsRequestFailure, type AwsApi, type AwsClock, type AwsData, type AwsRead } from "../../src/eve-aws-api.js";
@@ -20,28 +19,15 @@ const born = new Date("2026-12-03T12:00:00.000Z");
 const mediaType = "application/vnd.docker.distribution.manifest.v2+json";
 const digest = (bytes: string | Buffer) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 
-const fail = (name: string, message: string): never => { throw new AwsRequestFailure({ name, message }); };
+const fail = (name: string, message: string): never => {
+  // Transport failures carry no service metadata; the SDK's service errors carry what the refusal logic reads.
+  if (name === "TimeoutError" || name === "NetworkingError") throw new AwsRequestFailure({ name, message });
+  const status = name.startsWith("AccessDenied") ? 403 : 400;
+  throw new AwsRequestFailure({ name, message, $fault: "client", $metadata: { httpStatusCode: status, requestId: "fixture-request" },
+    $response: { statusCode: status } });
+};
 const as = (value: unknown) => value as AwsData;
 const array = (value: unknown) => value as AwsData[];
-// The members ECS returns for every Fargate task definition (shape read from a live DescribeTaskDefinition on
-// 2026-12-19): empty lists and defaults the template does not name, including devices and tmpfs under LinuxParameters.
-const awsTaskDefinition = (native: AwsData): AwsData => ({
-  placementConstraints: [], compatibilities: ["EC2", "FARGATE"], registeredBy: "AWS CloudFormation",
-  requiresAttributes: ["ecs.capability.execution-role-awslogs", "com.amazonaws.ecs.capability.ecr-auth", "ecs.capability.container-restart-policy",
-    "com.amazonaws.ecs.capability.task-iam-role", "com.amazonaws.ecs.capability.task-eni", "com.amazonaws.ecs.capability.logging-driver.awslogs",
-    "ecs.capability.execution-role-ecr-pull", "com.amazonaws.ecs.capability.secrets.asm.environment-variables"].map((name) => ({ name })),
-  ...native,
-  containerDefinitions: array(native.containerDefinitions).map((raw) => {
-    const container = as(raw);
-    return {
-      cpu: 0, links: [], portMappings: [], mountPoints: [], environmentFiles: [], volumesFrom: [], dnsServers: [], dnsSearchDomains: [],
-      extraHosts: [], dockerSecurityOptions: [], dockerLabels: {}, ulimits: [], systemControls: [], credentialSpecs: [], restartPolicy: { enabled: false },
-      ...container,
-      ...(container.linuxParameters === undefined ? {} : { linuxParameters: { devices: [], tmpfs: [], ...as(container.linuxParameters) } }),
-      ...(container.logConfiguration === undefined ? {} : { logConfiguration: { ...as(container.logConfiguration), secretOptions: [] } }),
-    };
-  }),
-});
 const newest = <T>(values: readonly T[]) => values.at(-1)!;
 const tagFields = (tags: Readonly<Record<string, string>>) => Object.entries(tags).map(([key, value]) => ({ key, value }));
 const matches = (filter: unknown, ...values: string[]) =>
@@ -81,7 +67,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   // Destroyed or rolled-back stacks: still readable by exact ARN as DELETE_COMPLETE with their last member inventory,
   // their Retain members still listed until the operator removes them.
   const deleted: (typeof infra & {
-    nonce: string; members: AwsData[]; retainedRemoved: "none" | "log group" | "all";
+    nonce: string; members: AwsData[]; retainedRemoved: "none" | "log group" | "all"; createdAt: Date;
   })[] = [];
   let time = +born;
   let desired = 0;
@@ -116,13 +102,6 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
     // of the landed push's observation is staged.
     afterPush: undefined as (() => void) | undefined,
     readback: undefined as ((action: string, request: AwsData, original: () => Promise<AwsData>) => Promise<AwsData>) | undefined,
-    // Like real AWS: a load balancer's node interfaces are created and attached after CREATE_COMPLETE. The hook says
-    // how the second one appears on each DescribeNetworkInterfaces read; undefined means both attached (the default).
-    albEniSettle: undefined as (() => "missing" | "available" | "attached") | undefined,
-    // Like real AWS: Fargate leaves a stopped task's interface in the task group for about three minutes. The hook forces the
-    // phase a task's interface is in on each read; undefined means the captured lifecycle (attached 34 s after the stop, detached
-    // and available for 8 s, then in use with no attachment until 3 min, then gone).
-    taskEniPhase: undefined as ((taskArn: string) => "attached" | "detached" | "leftover" | "gone" | undefined) | undefined,
     // Like real AWS with rollback enabled: a candidate update whose replacements fail rolls back ("candidate"), ends
     // UPDATE_ROLLBACK_FAILED ("candidate-failed") or stays rolling back ("candidate-stuck"); an activation whose service
     // update fails rolls back ("activate"); a first create whose service fails rolls back ("create"). The stack policy an
@@ -189,16 +168,6 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
     tasks.set(taskArn, task);
     return task;
   };
-  const eniPhase = (taskArn: string): "attached" | "detached" | "leftover" | "gone" => {
-    const eni = taskEnis.get(taskArn);
-    if (eni === undefined) return "gone";
-    return control.taskEniPhase?.(taskArn) ?? (eni.stoppedAt === undefined ? "attached"
-      : time < eni.stoppedAt + 34_000 ? "attached" : time < eni.stoppedAt + 42_000 ? "detached" : time < eni.stoppedAt + 186_000 ? "leftover" : "gone");
-  };
-  const taskInterfaces = () => [...taskEnis].map(([taskArn, { id, ip }]) => ({ phase: eniPhase(taskArn), eni: infra.taskInterface(id, ip, "attached") }))
-    .filter(({ phase }) => phase !== "gone")
-    .map(({ phase, eni }) => phase === "attached" ? eni : { ...eni, Status: phase === "detached" ? "available" : "in-use",
-      ...(phase === "detached" ? { Attachment: { ...as(eni.Attachment), Status: "detached" } } : { Attachment: undefined }) });
   const stopped = () => {
     if (currentServiceTask?.desiredStatus === "STOPPED" && time >= settleAt) {
       const eni = taskEnis.get(currentServiceTask.taskArn as string);
@@ -238,8 +207,6 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   const inCluster = (id: unknown, cluster: string) => id === cluster || id === cluster.split("/").at(-1);
   const listTasks = (request: AwsData) => [...tasks.values()].filter((row) => inCluster(request.cluster, String(row.clusterArn)) &&
     row.desiredStatus === (request.desiredStatus ?? "RUNNING") && matches(request.startedBy, String(row.startedBy)));
-  const noRepository = (name: unknown, account = config.account) => fail("RepositoryNotFoundException",
-    `The repository with name '${name}' does not exist in the registry with id '${account}'`);
   const noSecret = () => fail("ResourceNotFoundException", "Secrets Manager can't find the specified secret.");
   const requireSecret = (id: unknown) => {
     if (!selected() || (id !== names.secret && id !== secretArn)) noSecret();
@@ -289,7 +256,6 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           Outputs: outputs,
         }] };
       }
-      case "GetTemplate": return matchesStack(request.StackName) ? { TemplateBody: JSON.stringify(template) } : noStack(request.StackName);
       case "DescribeStackEvents": {
         const id = matchesStack(request.StackName) ? infra.stack.id : request.StackName;
         const scoped = events.filter((event) => event.StackId === id);
@@ -307,20 +273,6 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         // Like real AWS: a deleted stack's last inventory stays readable by exact ARN, Retain members DELETE_SKIPPED.
         const gone = deleted.find(({ stack }) => stack.id === request.StackName);
         return gone === undefined ? noStack(request.StackName) : { StackResourceSummaries: globalThis.structuredClone(gone.members) };
-      }
-      case "DescribeRepositories": {
-        const [name = names.repository] = (request.repositoryNames as string[] | undefined) ?? [];
-        const account = String(request.registryId ?? config.account);
-        return selected() && name === names.repository && account === config.account
-          ? { repositories: [{ ...registry, repositoryArn, repositoryUri, createdAt: created,
-            imageTagMutability: "IMMUTABLE", encryptionConfiguration: { encryptionType: "AES256" } }] } : noRepository(name, account);
-      }
-      case "ECR:ListTagsForResource": return selected() && request.resourceArn === repositoryArn
-        ? { tags: tagList("repository").map(({ key, value }) => ({ Key: key, Value: value })) } satisfies EcrTags : noRepository(request.resourceArn);
-      case "GetLifecyclePolicy":
-      case "GetRepositoryPolicy": {
-        const kind = action === "GetLifecyclePolicy" ? "Lifecycle" : "Repository";
-        return fail(`${kind}PolicyNotFoundException`, `${kind} policy does not exist for the repository with name '${names.repository}' in the registry with id '${config.account}'`);
       }
       case "ListImages": return { imageIds: [...images].map(([imageTag, image]) => ({ imageTag, imageDigest: image.imageDigest })) };
       case "DescribeImages": {
@@ -350,54 +302,11 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         authorizationToken: "fixture-auth-token", expiresAt: new Date(time + 43_200_000),
         proxyEndpoint: `https://${config.account}.dkr.ecr.${config.region}.amazonaws.com`,
       }] };
-      case "ListSecrets": {
-        const filters = array(request.Filters ?? []);
-        const included = filters.every(({ Key, Values }) => Key !== "name" || (Values as string[]).some((prefix) => names.secret.startsWith(prefix)));
-        return { SecretList: selected() && included ? [{ Name: names.secret, ARN: secretArn }] : [] };
-      }
-      case "DescribeSecret":
-        requireSecret(request.SecretId);
-        return { ARN: secretArn, Name: names.secret, CreatedDate: created, Tags: tagList("runtime-secret").map(({ key, value }) => ({ Key: key, Value: value })),
-          VersionIdsToStages: versionMap() };
-      case "GetResourcePolicy":
-        requireSecret(request.SecretId);
-        return { ARN: secretArn, Name: names.secret };
       case "ListSecretVersionIds":
         requireSecret(request.SecretId);
         return { ARN: secretArn, Name: names.secret,
           Versions: Object.entries(versionMap()).map(([VersionId, VersionStages]) => ({ VersionId, VersionStages })) };
-      case "GetRole": {
-        const name = String(request.RoleName);
-        const execution = name === names.executionRole;
-        if (!selected() || (!execution && name !== names.taskRole)) return fail("NoSuchEntity", `The role with name ${name} cannot be found.`);
-        const props = as(template?.Resources[execution ? "ExecutionRole" : "TaskRole"]?.Properties);
-        const roleId = (ordinal === 1 ? "" : ordinal.toString(16).toUpperCase()).padStart(17, execution ? "E" : "T");
-        return { Role: { RoleName: name, Arn: arn("iam", `role/${name}`), Path: "/", RoleId: `AROA${roleId}`,
-          AssumeRolePolicyDocument: encodeURIComponent(JSON.stringify(props.AssumeRolePolicyDocument)),
-          ...(props.PermissionsBoundary === undefined ? {} : { PermissionsBoundary: {
-            PermissionsBoundaryType: "PermissionsBoundaryPolicy", PermissionsBoundaryArn: props.PermissionsBoundary,
-          } }),
-          Tags: (props.Tags as AwsData[]) } };
-      }
-      case "ListRolePolicies": return { PolicyNames: [request.RoleName === names.executionRole ? "eden-execution" : "eden-sessions"] };
-      case "ListAttachedRolePolicies": return { AttachedPolicies: [] };
-      case "ListInstanceProfilesForRole": return { InstanceProfiles: [] };
-      case "GetRolePolicy": {
-        const execution = request.RoleName === names.executionRole;
-        const policy = execution ? array(as(template!.Resources.ExecutionRole!.Properties).Policies)[0]!.PolicyDocument
-          : as(template!.Resources.TaskMountPolicy!.Properties).PolicyDocument;
-        return { RoleName: request.RoleName, PolicyName: request.PolicyName, PolicyDocument: encodeURIComponent(JSON.stringify(resolve(policy, bindings()))) };
-      }
-      case "DescribeClusters": return describeEcs(request.clusters, "clusters", (id) => selected() && inCluster(id, clusterArn)
-        ? { clusterArn, clusterName: names.cluster, status: "ACTIVE", tags: tagList("cluster") } : undefined);
       case "ListServices": return { serviceArns: selected() && serviceLive && inCluster(request.cluster, clusterArn) ? [serviceArn] : [] };
-      case "ListTaskDefinitions": return { taskDefinitionArns: [...definitions].filter(([, { native }]) =>
-        matches(request.familyPrefix, String(native.family)) && native.status === (request.status ?? "ACTIVE")).map(([arn]) => arn) };
-      case "DescribeTaskDefinition": {
-        const definition = definitions.get(String(request.taskDefinition));
-        return definition === undefined ? fail("ClientException", "Unable to describe task definition.")
-          : { taskDefinition: awsTaskDefinition(definition.native), tags: definition.tags };
-      }
       case "DescribeServices": return describeEcs(request.services, "services", (id) => {
         if (!selected() || !serviceLive || !inCluster(request.cluster, clusterArn) || (id !== serviceArn && id !== names.service)) return undefined;
         const props = as(resolve(as(template!.Resources.Service!.Properties), bindings(), true));
@@ -416,14 +325,6 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
             runningCount: desired, pendingCount: 0, desiredCount: desired }],
         };
       });
-      case "DescribeScalableTargets": return { ScalableTargets: [] };
-      case "ListServiceDeployments": return { serviceDeployments: selected() && serviceLive && inCluster(request.cluster, clusterArn) &&
-        matches(request.service, serviceArn, names.service) ? [{
-          serviceDeploymentArn: deploymentArn(), clusterArn, serviceArn, status: "SUCCESSFUL", targetServiceRevisionArn: revisionArn(),
-        }] : [] };
-      case "DescribeServiceDeployments": return describeEcs(request.serviceDeploymentArns, "serviceDeployments", (id) =>
-        selected() && serviceLive && id === deploymentArn()
-          ? { serviceDeploymentArn: id, clusterArn, serviceArn, status: "SUCCESSFUL", targetServiceRevision: { arn: revisionArn() } } : undefined);
       case "ListTasks": {
         const taskArns = listTasks(request).map((row) => row.taskArn);
         return taskArns.length > 1 && request.nextToken === undefined
@@ -437,78 +338,37 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         delete untagged.tags;
         return untagged;
       });
-      case "DescribeLogGroups": return { logGroups: withLogGroups().flatMap((item) => item.responses.DescribeLogGroups.logGroups)
-        .filter((log) => log.logGroupName.startsWith(String(request.logGroupNamePrefix ?? "")) &&
-          matches(request.logGroupIdentifiers, log.logGroupName, log.logGroupArn)) };
-      case "CloudWatchLogs:ListTagsForResource": {
-        const item = withLogGroups().find(({ responses }) => responses.DescribeLogGroups.logGroups.some((log) => log.logGroupArn === request.resourceArn));
-        return item?.responses[action] ?? fail("ResourceNotFoundException", "The log group does not exist.");
+      case "DescribeLogGroups": {
+        const prefix = String(request.logGroupNamePrefix ?? "");
+        return { logGroups: withLogGroups().filter((item) => item.ids.LogGroup.startsWith(prefix))
+          .map((item) => ({ logGroupName: item.ids.LogGroup,
+            creationTime: +((item as { createdAt?: Date }).createdAt ?? created) })) };
       }
-      case "DescribeFileSystems": return { FileSystems: withFileSystems().flatMap((item) => item.responses.DescribeFileSystems.FileSystems
-        .filter(({ FileSystemId }) => matches(request.FileSystemId, FileSystemId))
-        .map((fs) => selected() && item === infra ? fs : { ...fs, NumberOfMountTargets: 0 })) };
-      case "DescribeFileSystemPolicy": return withFileSystems().find(({ ids }) => ids.FileSystem === request.FileSystemId)?.responses[action]
-        ?? fail("FileSystemNotFound", "The file system does not exist.");
+      case "DescribeFileSystems": {
+        const rows = withFileSystems().map((item) => ({
+          FileSystemId: item.ids.FileSystem, OwnerId: config.account,
+          CreationTime: item === infra ? created : (item as { createdAt?: Date }).createdAt ?? created,
+          FileSystemArn: arn("elasticfilesystem", `file-system/${item.ids.FileSystem}`), LifeCycleState: "available",
+        }));
+        if (request.FileSystemId === undefined) return { FileSystems: rows };
+        const id = String(request.FileSystemId);
+        const found = rows.filter((row) => row.FileSystemId === id);
+        if (found.length === 0) return fail("FileSystemNotFound", `File system ${id} does not exist`);
+        return { FileSystems: found };
+      }
       case "DescribeSecurityGroups": {
         if (String(request.GroupIds) === config.dbSecurityGroup) return { SecurityGroups: [{
           GroupId: config.dbSecurityGroup, OwnerId: config.account, VpcId: config.vpc, IpPermissions: [],
         }] };
-        if (!selected()) return { SecurityGroups: [] };
-        const groups = infra.responses.DescribeSecurityGroups.SecurityGroups;
-        const filters = array(request.Filters ?? []);
-        const reverse = filters.find(({ Name }) => Name === "ip-permission.group-id" || Name === "egress.ip-permission.group-id");
-        const fields = { "group-id": "GroupId", "group-name": "GroupName", "vpc-id": "VpcId" } as const;
-        if (reverse !== undefined) return groups.some(({ GroupId }) => matches(reverse.Values, GroupId))
-          ? infra.read(action, request) : { SecurityGroups: [] };
-        return { SecurityGroups: groups.filter((row) => matches(request.GroupIds, row.GroupId) &&
-          filters.every(({ Name, Values }) => matches(Values, row[fields[Name as keyof typeof fields]]))) };
+        return { SecurityGroups: [] };
       }
-      case "DescribeSecurityGroupRules": return { SecurityGroupRules: selected() ? infra.responses.DescribeSecurityGroupRules.SecurityGroupRules
-        .filter((row) => matches(request.SecurityGroupRuleIds, row.SecurityGroupRuleId) &&
-          array(request.Filters ?? []).every(({ Name, Values }) =>
-            matches(Values, Name === "group-id" ? row.GroupId : row.SecurityGroupRuleId))) : [] };
-      case "DescribeLoadBalancers": return { LoadBalancers: selected() ? infra.responses.DescribeLoadBalancers.LoadBalancers
-        .filter((row) => matches(request.LoadBalancerArns, row.LoadBalancerArn) && matches(request.Names, row.LoadBalancerName)) : [] };
-      case "DescribeTargetGroups": return { TargetGroups: selected() ? infra.responses.DescribeTargetGroups.TargetGroups
-        .filter((row) => matches(request.TargetGroupArns, row.TargetGroupArn) && matches(request.Names, row.TargetGroupName) &&
-          matches(request.LoadBalancerArn, ...row.LoadBalancerArns)) : [] };
-      case "DescribeMountTargets": {
-        if (!selected() || !matches(request.FileSystemId, infra.ids.FileSystem)) return { MountTargets: [] };
-        if (request.MountTargetId !== undefined) return { MountTargets: [
-          ...infra.responses.DescribeMountTargets.MountTargets, ...infra.responses.secondMount.MountTargets,
-        ].filter(({ MountTargetId }) => request.MountTargetId === MountTargetId) };
-        return infra.read(action, request);
-      }
-      case "DescribeAccessPoints": return { AccessPoints: selected() ? infra.responses.DescribeAccessPoints.AccessPoints
-        .filter((row) => matches(request.FileSystemId, row.FileSystemId) && matches(request.AccessPointId, row.AccessPointId)) : [] };
       case "DescribeTargetHealth": {
         const reply = await infra.read(action, request);
         const servingEni = currentServiceTask === undefined ? undefined : taskEnis.get(currentServiceTask.taskArn as string);
         return servingEni === undefined ? reply : { ...reply, TargetHealthDescriptions: array(reply.TargetHealthDescriptions).map((row) =>
           ({ ...as(row), Target: { ...as(as(row).Target), Id: servingEni.ip } })) };
       }
-      case "DescribeNetworkInterfaces": {
-        const settle = control.albEniSettle?.();
-        const all = [...infra.responses.DescribeNetworkInterfaces.NetworkInterfaces.filter((eni) => eni.NetworkInterfaceId !== infra.taskEni),
-          ...taskInterfaces()];
-        const second = all.filter((eni) => typeof eni.Description === "string" && eni.Description.startsWith("ELB "))
-          .map((eni) => eni.NetworkInterfaceId)[1];
-        return { NetworkInterfaces: selected() ? all
-          .filter((eni) => !(settle === "missing" && eni.NetworkInterfaceId === second))
-          .map((eni) => (settle === "available" && eni.NetworkInterfaceId === second)
-            ? { ...eni, Status: "available", Attachment: undefined } : eni)
-          .filter((eni) => matches(request.NetworkInterfaceIds, eni.NetworkInterfaceId) && array(request.Filters ?? []).every(({ Name, Values }) =>
-            Name === "group-id" && eni.Groups.some(({ GroupId }) => matches(Values, GroupId)))) : [] };
-      }
-      default: {
-        const { Alb, Listener, Route, TargetGroup, MountA, MountB } = infra.ids;
-        if (!selected() || !matches(request.LoadBalancerArn, Alb) || !matches(request.ListenerArn, Listener) ||
-            !matches(request.ListenerArns, Listener) || !matches(request.RuleArns, Route) || !matches(request.TargetGroupArn, TargetGroup) ||
-            !matches(request.MountTargetId, MountA, MountB)) return fail("ResourceNotFoundException", "The infrastructure resource does not exist.");
-        if (action === "DescribeTags") return { TagDescriptions: infra.responses.DescribeTags.TagDescriptions
-          .filter(({ ResourceArn }) => matches(request.ResourceArns, ResourceArn)) };
-        return infra.read(action, request);
-      }
+      default: return fail("ResourceNotFoundException", `The fixture has no read for ${action}.`);
     }
   };
 
@@ -551,9 +411,6 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           if (selected() || control.reusedStack) return fail("AlreadyExistsException", `Stack ${names.stack} already exists`);
           const instance = String(array(input.Tags).find(({ Key }) => Key === "dev.eden.instance")?.Value);
           const nextNames = awsResourceNames({ ...identity, instance });
-          if (withLogGroups().some(({ ids }) => ids.LogGroup === nextNames.logGroup)) {
-            return fail("AlreadyExistsException", `Log group ${nextNames.logGroup} already exists`);
-          }
           ordinal++;
           if (ordinal > 1) time = Math.max(time, +created + 1);
           created = new Date(time);
@@ -590,16 +447,26 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           if (parameter.ParameterKey === "DesiredCount") desired = Number(parameter.ParameterValue);
         }
         if (typeof input.TemplateBody === "string") template = JSON.parse(input.TemplateBody) as AwsCfnTemplate;
-        if (phase === "create" && (control.rollback === "create" || control.rollback === "create-stuck")) {
+        // A log group name an earlier retained attempt still holds surfaces as CloudFormation's own create rollback:
+        // the member fails to create and the stack rolls back, which is the signal Eden reports.
+        const occupied = phase === "create" && withLogGroups().some(({ ids }) => ids.LogGroup === names.logGroup);
+        const createRollback = occupied || control.rollback === "create" || control.rollback === "create-stuck";
+        if (phase === "create" && createRollback) {
           template = JSON.parse(String(input.TemplateBody)) as AwsCfnTemplate;
           infra = infrastructure();
-          // Like real AWS: the rollback deletes every member except the Retain ones, which it skips.
+          // Like real AWS: the rollback deletes every member except the Retain ones, which it skips. The colliding log
+          // group was never created: it failed, so the rollback does not retain it under this attempt.
           for (const id of Object.keys(template.Resources)) {
-            memberStatus[id] = id === "FileSystem" || id === "LogGroup" ? "DELETE_SKIPPED" : "DELETE_COMPLETE";
+            memberStatus[id] = occupied && id === "LogGroup" ? "CREATE_FAILED"
+              : id === "FileSystem" || id === "LogGroup" ? "DELETE_SKIPPED" : "DELETE_COMPLETE";
           }
-          record(input, [stack("CREATE_IN_PROGRESS"), ["Service", "AWS::ECS::Service", "CREATE_FAILED", "Resource creation cancelled"],
-            stack("CREATE_FAILED"), stack("ROLLBACK_IN_PROGRESS"), ...(control.rollback === "create-stuck" ? [] : [stack("ROLLBACK_COMPLETE")])]);
-          status = control.rollback === "create-stuck" ? "ROLLBACK_IN_PROGRESS" : "ROLLBACK_COMPLETE";
+          const failed: [string, string, string, string] = occupied
+            ? ["LogGroup", "AWS::Logs::LogGroup", "CREATE_FAILED", `Resource already exists: ${names.logGroup}`]
+            : ["Service", "AWS::ECS::Service", "CREATE_FAILED", "Resource creation cancelled"];
+          record(input, [stack("CREATE_IN_PROGRESS"), failed,
+            stack("CREATE_FAILED"), stack("ROLLBACK_IN_PROGRESS"),
+            ...(occupied || control.rollback !== "create-stuck" ? [stack("ROLLBACK_COMPLETE")] : [])]);
+          status = !occupied && control.rollback === "create-stuck" ? "ROLLBACK_IN_PROGRESS" : "ROLLBACK_COMPLETE";
           return { StackId: infra.stack.id };
         }
         if (phase === "create") checkPolicy(input.StackPolicyBody, template!.Resources, "creation");
@@ -700,7 +567,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           stopped();
         }
         desired = 0;
-        deleted.push({ ...infra, nonce, members: Object.entries(template!.Resources).map(([LogicalResourceId, item]) => ({
+        deleted.push({ ...infra, nonce, createdAt: created, members: Object.entries(template!.Resources).map(([LogicalResourceId, item]) => ({
           LogicalResourceId, PhysicalResourceId: (physical() as AwsData)[LogicalResourceId], ResourceType: item.Type,
           ResourceStatus: memberStatus[LogicalResourceId] ?? (["FileSystem", "LogGroup"].includes(LogicalResourceId) ? "DELETE_SKIPPED" : "DELETE_COMPLETE"),
         })), retainedRemoved: "none" });
