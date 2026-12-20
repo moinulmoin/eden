@@ -42,7 +42,7 @@ How Eden handles it on Cloudflare:
   `bunfig.toml`, `.bunfig.toml`, `.dev.vars`, `.dev.vars.*`, `.netrc`,
   `.git-credentials`, `id_rsa`, `id_ecdsa`, `id_ed25519`, `id_dsa`,
   `id_ecdsa_sk`, `id_ed25519_sk`, `id_xmss`, `*.p12`, `*.pfx`,
-  `.aws/credentials`, `*.tfvars`, `secrets.json`, `credentials.json`,
+  anything under an `.aws` directory, `*.tfvars`, `secrets.json`, `credentials.json`,
   `service-account.json`, `*.pem`, `*.key`). These names match in any letter
   case. Public SSH keys (`*.pub`) are not excluded. If the
   install or `eve build` output still contains one of those files, or a
@@ -706,6 +706,15 @@ list and the HTTP status: `AWS-CREDENTIALS-REJECTED`, `AWS-STS-UNREACHABLE`,
 credential provider's message text never reaches the output. A credential
 refusal is never retried; a transport failure, a throttle or a 5xx is
 retried twice within one 20 second deadline.
+
+Eden selects AWS credentials only on purpose. With a `profile` in the AWS
+config it reads that profile. Without one it reads only the environment and
+workload roles (ECS, EC2 and web identity) and never the shared files, so a
+`[default]` profile there is not used. The files the SDK reads for
+credentials must be outside the project: preflight and deploy stop with
+`EVE_AWS_CREDENTIALS_IN_PROJECT` when the shared credentials file, the
+config file or a web-identity file resolves inside it, and the snapshot
+never includes an `.aws` directory.
 
 In the default mode the deploy identity is equivalent to an administrator
 of the AWS account. Through CloudFormation it can create the two ECS roles

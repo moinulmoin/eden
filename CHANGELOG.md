@@ -136,6 +136,14 @@ The Docker Linux sandbox is in development and is not available in a released Ed
   Eve emits these shapes.
 - Output text keeps masking `Bearer` and `Token` values when the word follows
   a colon without a space, as in `Authorization:Bearer <value>`.
+- Eden no longer copies any `.aws` directory in the project into the build
+  snapshot or image, for every target. Before, only `.aws/credentials` was
+  left out, so `.aws/config` and `.aws/sso/cache` could reach the image.
+- The internal AWS provider no longer picks the `[default]` profile of the
+  AWS files when the AWS config names no `profile`; it uses only the
+  environment and workload roles. Its preflight and deploy refuse an AWS
+  credential, config or web-identity file inside the project with
+  `EVE_AWS_CREDENTIALS_IN_PROJECT`.
 - Docker and Cloudflare output no longer prints a literal `$1` where a
   redacted `Bearer` or `Token` value began. The character before the word
   is kept: text that read `The security$1[redacted]` now reads

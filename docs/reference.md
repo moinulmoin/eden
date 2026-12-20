@@ -420,7 +420,7 @@ generated manifests or logs. Eden also excludes files whose names start with
 `.env`, and any `credentials.json`, `service-account.json`,
 `.npmrc`, `.pnpmrc`, `.pypirc`, `.bunfig.toml`, `.yarnrc`, `.yarnrc.yml`,
 `.dev.vars`, `.dev.vars.*`, `.netrc`, `.git-credentials`, `id_rsa`,
-`id_ecdsa`, `id_ed25519`, `id_dsa`, `*.p12`, `*.pfx`, `.aws/credentials`,
+`id_ecdsa`, `id_ed25519`, `id_dsa`, `*.p12`, `*.pfx`, anything under an `.aws` directory,
 `*.tfvars`, `secrets.json`, `*.pem`, and `*.key` file. Public SSH keys
 (`*.pub`) are not excluded.
 

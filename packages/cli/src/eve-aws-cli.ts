@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 
 import { AwsNotSettled } from "./eve-aws-api.js";
 import { prepareAwsRuntime, validateAwsRuntimeConfig, verifyAwsRuntime, type AwsPreparedRuntime } from "./eve-aws-build.js";
-import { readAwsConfig } from "./eve-aws-config.js";
+import { readAwsConfig, refuseAwsCredentialsInProject } from "./eve-aws-config.js";
 import {
   AWS_CHECK, awsFailure, awsProjectId, awsWithCleanupFailure, validateAwsHarnessOptions, type AwsCandidateSummary, type AwsCommandResult,
   type AwsDeployment, type AwsHarnessOptions, type AwsRetainedItem,
@@ -264,6 +264,7 @@ export async function runEveAwsCli(
         });
       });
     } else {
+      await refuseAwsCredentialsInProject(request.projectRoot, config.profile);
       let inputError: EveCliError | undefined;
       const inputs = await checkEveCandidateInputs(request, {
         async runtimeConfigLoader(path, invocationCwd) {

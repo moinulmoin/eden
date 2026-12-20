@@ -1,5 +1,6 @@
-import { link, readFile, readlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { link, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { expect, test, vi } from "vitest";
 
 import { EveCliError } from "../src/eve.js";
@@ -251,6 +252,48 @@ test("refuses an env file with a second hard link before it can enter the source
   const outcome = await jsonOutcome(["preflight", ...Object.values(settings)], provider);
   expect(outcome.result).toMatchObject({ ok: false, candidate: null, error: { code: "EVE_ENV_FILE_INVALID" } });
   expect(provider).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["AWS_SHARED_CREDENTIALS_FILE", "ci/aws.ini"],
+  ["AWS_CONFIG_FILE", ".aws/config"],
+  ["AWS_WEB_IDENTITY_TOKEN_FILE", "ci/token"],
+  ["web_identity_token_file of profile ci", "ci/token"],
+] as const)("preflight and deploy refuse %s inside the project before the build; destroy still runs", async (source, file) => {
+  const { root, settings } = await fixture();
+  await mkdir(join(root, dirname(file)), { recursive: true });
+  await writeFile(join(root, file), `${canary}\n`);
+  const outside = await mkdtemp(join(tmpdir(), "eden-aws-outside-"));
+  try {
+    if (source.startsWith("AWS_")) vi.stubEnv(source, join(root, file));
+    else {
+      await writeFile(join(outside, "config"), `[profile ci]\nrole_arn = arn:aws:iam::123456789012:role/ci\nweb_identity_token_file = ${join(root, file)}\n`);
+      vi.stubEnv("AWS_CONFIG_FILE", join(outside, "config"));
+      await writeFile(join(root, "aws.json"), JSON.stringify({ ...JSON.parse(await readFile(join(root, "aws.json"), "utf8")), profile: "ci" }));
+    }
+    for (const command of ["preflight", "deploy"]) {
+      const provider = fakeProvider();
+      const outcome = await jsonOutcome([command, ...Object.values(settings)], provider);
+      expect(outcome.code).toBe(1);
+      expect(outcome.result).toMatchObject({ ok: false, candidate: null, error: {
+        code: "EVE_AWS_CREDENTIALS_IN_PROJECT",
+        message: `${source} resolves inside the project at ${file}, and the project is copied into the image.`,
+        remediation: "Move the named AWS credential, config or web-identity file out of the project, point the named variable or profile setting at its new path, then rerun the same command.",
+      } });
+      expect(provider).not.toHaveBeenCalled();
+    }
+    const flags = Object.entries(settings).filter(([key]) => key !== "envFile").map(([, flag]) => flag);
+    const destroy = await jsonOutcome(["destroy", ...flags], fakeProvider({
+      async destroy(request, _options, checks, _state, emit) {
+        emit({ command: "eden destroy", target: "aws", ok: true, environment: request.environment, name: request.name,
+          status: "absent", retained: [], checks, warnings: [] });
+      },
+    }));
+    expect(destroy.result).toMatchObject({ ok: true, status: "absent" });
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(outside, { recursive: true, force: true });
+  }
 });
 
 test("preflight proves a candidate without preparing an archive or applying it", async () => {

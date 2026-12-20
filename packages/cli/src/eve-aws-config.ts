@@ -1,8 +1,10 @@
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
-import { resolve } from "node:path";
+import { open, readFile, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, relative, resolve } from "node:path";
 
 import { awsFailure } from "./eve-aws-contract.js";
+import { isWithin } from "./eve-packaging.js";
 
 const MAX_CONFIG_BYTES = 16 * 1024;
 const ACCOUNT = /^\d{12}$/u;
@@ -134,4 +136,46 @@ export async function readAwsConfig(cwd: string, path: string): Promise<AwsConfi
     invalid("The AWS config could not be read as UTF-8 JSON.");
   }
   return parseAwsConfig(text);
+}
+
+function sdkPath(path: string): string {
+  return resolve(path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
+}
+
+function profileTokenFile(text: string, profile: string): string | undefined {
+  let section: string | undefined;
+  for (const line of text.split(/\r?\n/u)) {
+    const header = /^\s*\[\s*(?:profile\s+)?([^\]]*?)\s*\]\s*$/u.exec(line);
+    if (header !== null) section = header[1];
+    else if (section === profile) {
+      const value = /^\s*web_identity_token_file\s*=\s*(.*?)\s*$/u.exec(line)?.[1];
+      if (value) return value;
+    }
+  }
+  return undefined;
+}
+
+// The project is copied into the image, so the files the AWS SDK reads for credentials must live outside it.
+export async function refuseAwsCredentialsInProject(projectRoot: string, profile: string | undefined): Promise<void> {
+  const config = sdkPath(process.env.AWS_CONFIG_FILE || join(homedir(), ".aws", "config"));
+  const files: [string, string][] = [
+    ["AWS_SHARED_CREDENTIALS_FILE", sdkPath(process.env.AWS_SHARED_CREDENTIALS_FILE || join(homedir(), ".aws", "credentials"))],
+    ["AWS_CONFIG_FILE", config],
+  ];
+  for (const key of ["AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"]) {
+    const value = process.env[key];
+    if (value) files.push([key, sdkPath(value)]);
+  }
+  if (profile !== undefined) {
+    const token = profileTokenFile(await readFile(config, "utf8").catch(() => ""), profile);
+    if (token !== undefined) files.push([`web_identity_token_file of profile ${profile}`, sdkPath(token)]);
+  }
+  for (const [source, path] of files) {
+    const real = await realpath(path).catch(() => undefined);
+    const inside = real === undefined ? undefined : [path, real].find((candidate) => isWithin(projectRoot, candidate));
+    if (inside !== undefined) {
+      throw awsFailure("EVE_AWS_CREDENTIALS_IN_PROJECT",
+        `${source} resolves inside the project at ${relative(projectRoot, inside) || "."}, and the project is copied into the image.`);
+    }
+  }
 }

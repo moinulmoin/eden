@@ -736,7 +736,7 @@ function isCredentialPath(relativePath: string): boolean {
     name.endsWith(".pem") || name.endsWith(".key") ||
     name.endsWith(".p12") || name.endsWith(".pfx") ||
     name.endsWith(".tfvars") ||
-    (name === "credentials" && parts[parts.length - 2]?.toLowerCase() === ".aws")
+    parts.some((part) => part.toLowerCase() === ".aws")
   );
 }
 

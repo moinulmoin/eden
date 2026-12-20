@@ -2,7 +2,7 @@ import { mkdir, readFile, readlink, symlink, unlink, writeFile } from "node:fs/p
 import { once } from "node:events";
 import { createServer } from "node:https";
 import { type AddressInfo, type LookupFunction, Socket, type TcpSocketConnectOpts } from "node:net";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import tls from "node:tls";
 import { CloudFormationClient, CreateStackCommand, DeleteStackCommand, UpdateStackCommand } from "@aws-sdk/client-cloudformation";
 import { afterEach, expect, test, vi } from "vitest";
@@ -1144,8 +1144,10 @@ test("preflight names an STS refusal that is neither a credential nor a transpor
 
 test("preflight names the credential provider when the selected profile has no credentials", async () => {
   const { root, settings } = await fixture();
-  const file = join(root, "absent-credentials.ini");
-  await writeFile(file, "");
+  const outside = join(dirname(root), `${basename(root)}-absent-credentials.ini`);
+  await writeFile(outside, "");
+  cleanups.push(() => unlink(outside));
+  const file = outside;
   vi.stubEnv("AWS_CONFIG_FILE", file);
   vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", file);
   try {
@@ -1161,6 +1163,36 @@ test("preflight names the credential provider when the selected profile has no c
       diagnostics: [{ code: "AWS-CREDENTIALS-UNAVAILABLE", source: "aws", message: "CredentialsProviderError" }],
     } });
     expect(outcome.serialized).not.toContain("absent");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
+test("preflight never selects a default profile from the shared files when the AWS config names no profile", async () => {
+  const sts = await stsEndpoint();
+  sts.replies.push({ status: 200, body: stsIdentity });
+  const { root, settings } = await fixture();
+  const shared = join(dirname(root), `${basename(root)}-shared.ini`);
+  await writeFile(shared, `[default]\naws_access_key_id = AKIAIOSFODNN7EXAMPLE\naws_secret_access_key = ${secretKey}\n`);
+  cleanups.push(() => unlink(shared));
+  for (const [name, value] of [["AWS_CONFIG_FILE", shared], ["AWS_SHARED_CREDENTIALS_FILE", shared], ["AWS_EC2_METADATA_DISABLED", "true"],
+    ["AWS_ACCESS_KEY_ID", undefined], ["AWS_SECRET_ACCESS_KEY", undefined], ["AWS_SESSION_TOKEN", undefined],
+    ["AWS_WEB_IDENTITY_TOKEN_FILE", undefined], ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", undefined],
+    ["AWS_CONTAINER_CREDENTIALS_FULL_URI", undefined]] as const) vi.stubEnv(name, value);
+  try {
+    const refused = await jsonOutcome(["preflight", ...Object.values(settings)], stsProvider());
+    expect(refused.code).toBe(1);
+    expect(refused.result).toMatchObject({ ok: false, error: {
+      code: "EVE_AWS_ACCESS_FAILED",
+      message: "No AWS credentials came from the environment or a workload role, and Eden does not use a default profile.",
+      remediation: "Set profile in the AWS config to the named AWS profile Eden should use, or provide credentials in the environment or through a workload role, then rerun preflight.",
+      diagnostics: [{ code: "AWS-CREDENTIALS-UNAVAILABLE", source: "aws" }],
+    } });
+    expect(sts.requests).toEqual([]);
+    expect(refused.serialized).not.toContain(secretKey);
+    const named = await jsonOutcome(["preflight", ...Object.values(settings)], stsProvider({ ...transactionConfig, profile: "default" }));
+    expect(named.code, named.serialized).toBe(0);
+    expect(sts.requests).toHaveLength(1);
   } finally {
     vi.unstubAllEnvs();
   }

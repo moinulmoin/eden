@@ -28,6 +28,7 @@ import {
   buildEveProjectSnapshot,
   checkEveSandboxProvider,
   createDockerEveProjectBuilder,
+  eveSnapshotSourceEntries,
   jsonBytes,
   revalidateEveProjectCandidateInputs,
   type EveProjectBuilder,
@@ -298,6 +299,32 @@ describe("Eve project snapshot/build boundary", () => {
     if (failed) expect(error?.remediation).toContain("pnpm add just-bash");
   });
 
+
+  test("never copies an .aws directory anywhere in the project into the snapshot or the runtime source", async () => {
+    const root = await createRoot("eden-eve-package-aws-");
+    const artifacts = await createRoot("eden-eve-package-artifacts-");
+    await writeProject(root);
+    const canary = "aws-credential-canary";
+    const planted = [".aws/config", ".aws/credentials", ".aws/sso/cache/session.json", "ci/.aws/config", "src/.AWS/credentials"];
+    for (const file of planted) {
+      await mkdir(join(root, file, ".."), { recursive: true });
+      await writeFile(join(root, file), `[default]\naws_secret_access_key = ${canary}\n`);
+    }
+    const { builder, requests } = fakeBuilder(writeSuccessfulBuild);
+    const result = await buildEveProjectSnapshot({
+      projectRoot: root, artifactRoot: join(artifacts, "generation-one"), builder,
+    });
+    expect(result.status).toBe("ready");
+    const snapshotRoot = requests[0]!.snapshotRoot;
+    const copied = await readdir(snapshotRoot, { recursive: true, withFileTypes: true });
+    for (const entry of copied) {
+      expect(entry.parentPath.toLowerCase().includes("/.aws") || entry.name.toLowerCase() === ".aws", entry.name).toBe(false);
+      if (entry.isFile()) expect(await readFile(join(entry.parentPath, entry.name), "utf8"), entry.name).not.toContain(canary);
+    }
+    expect(await readFile(join(snapshotRoot, "src/index.ts"), "utf8")).toBe("export const value = 1;\n");
+    expect(result.snapshot?.excludedCategories).toContain("credentials");
+    expect(await eveSnapshotSourceEntries(snapshotRoot)).not.toContain(".aws");
+  });
 
   test.each([undefined, "npm@11.13.0"])("packages npm locks without converting source (%s)", async (packageManager) => {
     const root = await createRoot("eden-eve-package-npm-");

@@ -93,9 +93,19 @@ It holds no secrets.
 }
 ```
 
-- `profile` is optional. Without it, Eden uses the environment or role
-  credentials and refuses `AWS_PROFILE`. Eden always refuses AWS endpoint
-  and proxy overrides in the environment.
+- `profile` names the AWS profile Eden uses. Without it, Eden uses only
+  credentials from the environment or a workload role (ECS, EC2 or web
+  identity) and refuses `AWS_PROFILE`. It never picks the `[default]`
+  profile of your AWS files on its own; to use that profile, set
+  `"profile": "default"`. Eden always refuses AWS endpoint and proxy
+  overrides in the environment.
+- The AWS credential, config and web-identity files must be outside the
+  project, which Eden copies into the image. Preflight and deploy stop with
+  `EVE_AWS_CREDENTIALS_IN_PROJECT` when `AWS_SHARED_CREDENTIALS_FILE`,
+  `AWS_CONFIG_FILE`, `AWS_WEB_IDENTITY_TOKEN_FILE`,
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` or the profile's
+  `web_identity_token_file` points inside it. Destroy still runs. Eden never
+  copies an `.aws` directory into the image.
 - `dbSecurityGroup` is optional: a security group with no inbound rules that
   your database already allows. Eden attaches it to the tasks.
 - `cfnRoleArn` selects a CloudFormation service role. The deploy policy on
@@ -130,7 +140,7 @@ the new one, so the agent is down during the update. Destroy needs the same
 ## Permissions
 
 Eden deploys with the AWS identity your config selects: the named `profile`,
-or the environment or role credentials when no profile is set. That identity
+or the environment or workload-role credentials when no profile is set. That identity
 needs two things:
 
 - the one-time account setup below, done once per account by an administrator;
