@@ -1226,7 +1226,7 @@ test("the harness's own secret files go first even when scratch preservation fai
   let repository = () => skip;
   const sim = simulation({ intercept: (call) => repository(call) });
   let deployCall;
-  const result = await runHarness(scope, {
+  await runHarness(scope, {
     aws: sim.aws(), deployAws: sim.aws("AROADEPLOY"), setupCli: () => ({ env: {} }),
     async launch(call) {
       const name = call.args[call.args.indexOf("--name") + 1];
