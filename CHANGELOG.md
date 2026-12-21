@@ -4,6 +4,16 @@
 
 ### Fixed
 
+- A same-version `eden deploy` no longer warns that the image it replaced
+  may not have been deleted when the registry is only slow to un-list it.
+  Cloudflare accepted the delete of the image's release tag and then took
+  28 seconds to drop the tag from its listing on 2026-12-21 (about 15
+  seconds when first measured on 2026-11-18), inside a window Eden closed
+  after 30. Eden now allows each accepted delete 120 seconds to leave the
+  registry's listing before it reports the image as unproven. Deletes that
+  finish faster cost nothing more: the wait ends as soon as the listing and
+  both manifest reads confirm the image is gone.
+
 - `eden deploy --target aws` no longer lets the load balancer's health
   verdict kill a task during start-up. The ECS service now carries
   `HealthCheckGracePeriodSeconds: 120`, and the target group needs three

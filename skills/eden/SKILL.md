@@ -310,7 +310,7 @@ npx @moinulmoin/eden destroy --name <name> --json
   one 30 days after it was created or last restored. `refused-singleton-artifact`:
   an artifact Cloudflare makes for each image. `accepted-still-listed`: a
   manifest whose delete Cloudflare's registry accepted and which it still
-  listed at least 30 seconds later. Tell the user what is listed and that
+  listed at least 120 seconds later. Tell the user what is listed and that
   Eden does not know when Cloudflare removes the last two kinds. Destroy
   has finished; do not rerun it for these.
   `deploy` can carry the same warning and field after it removes a

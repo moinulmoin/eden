@@ -4205,7 +4205,7 @@ const SNAPSHOT_DELETE_REFUSAL = "snapshot manifests cannot be deleted through th
 /** The longest one command waits, in total, on registry requests that get no answer. */
 const REGISTRY_UNANSWERED_BUDGET_MS = 60_000;
 /** How long each accepted delete is given to leave the listing; a repository's cleanup can take longer. */
-const REGISTRY_REMOVAL_WAIT_MS = 30_000;
+const REGISTRY_REMOVAL_WAIT_MS = 120_000;
 /** How many times one repository's cleanup deletes entries it has not tried yet. */
 const REGISTRY_DELETE_PASSES = 3;
 /** How many entries Eden asks for in one page of a listing. */
@@ -4653,10 +4653,11 @@ function registryRepositoryDeleter(registry: CloudflareRegistry): EveRegistryRep
         return unproven(`The registry answered Eden's DELETE of the tag ${image.tag} with ${deleted.status}${deleted.status >= 300 && deleted.status < 400 ? ", a redirect, which Eden does not follow" : ""}.`);
       }
       // A tagged image left the listing about 15 seconds after its tag was
-      // deleted. It is gone only when, before one deadline that starts at the
-      // registry's acceptance, a listing has neither the tag nor the digest
-      // and the registry answers a read of each with MANIFEST_UNKNOWN. A read
-      // that ends after the deadline does not count.
+      // deleted on 2026-11-18, and 28 seconds after it on 2026-12-21. It is
+      // gone only when, before one deadline that starts at the registry's
+      // acceptance, a listing has neither the tag nor the digest and the
+      // registry answers a read of each with MANIFEST_UNKNOWN. A read that
+      // ends after the deadline does not count.
       const deadline = performance.now() + REGISTRY_REMOVAL_WAIT_MS;
       const expired = (seen: string) =>
         unproven(`${seen} The ${REGISTRY_REMOVAL_WAIT_MS / 1_000} seconds Eden allows after the registry accepted the DELETE ran out.`);
@@ -4714,7 +4715,7 @@ function registryRepositoryDeleter(registry: CloudflareRegistry): EveRegistryRep
           );
         }
       } else if (
-        // A tagged image left the listing about 15 seconds after its tag was deleted.
+        // A tagged image left the listing about 15 seconds after its tag was deleted on 2026-11-18, and 28 seconds after it on 2026-12-21.
         entries.some((entry) => {
           const answer = answers.get(entry);
           return typeof answer === "object" && at - answer.acceptedAt < REGISTRY_REMOVAL_WAIT_MS;

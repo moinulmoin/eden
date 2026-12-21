@@ -2553,8 +2553,8 @@ describe("eden destroy", () => {
         authorized: true,
       });
     }
-    // The wait for accepted deletes ends after 30 seconds.
-    expect(fakeRegistry.clock).toBe(30_000);
+    // The wait for accepted deletes ends after 120 seconds.
+    expect(fakeRegistry.clock).toBe(120_000);
     const result = JSON.parse(output[0] as string) as {
       readonly warnings: readonly { readonly id: string; readonly message: string }[];
       readonly registryObjectsKept: readonly unknown[];
@@ -2571,7 +2571,7 @@ describe("eden destroy", () => {
     expect(result.warnings[0]?.message).toContain("still lists 4 object(s)");
     expect(result.warnings[0]?.message).toContain("2 it refused to delete as snapshots (refused-snapshot)");
     expect(result.warnings[0]?.message).toContain("1 it refused to delete with SINGLETON_ARTIFACT_EXISTS (refused-singleton-artifact)");
-    expect(result.warnings[0]?.message).toContain("1 whose delete it accepted and which it still listed at least 30 seconds later (accepted-still-listed)");
+    expect(result.warnings[0]?.message).toContain("1 whose delete it accepted and which it still listed at least 120 seconds later (accepted-still-listed)");
     expect(output[0]).not.toContain("retainedSnapshot");
     expect(output[0]).not.toContain("registry-password");
   });
@@ -2771,7 +2771,7 @@ describe("eden destroy", () => {
     await expect(lstat(currentPointer(root))).resolves.toBeDefined();
   });
 
-  test("gives a manifest whose delete was accepted late its own 30 seconds before reporting it", async () => {
+  test("gives a manifest whose delete was accepted late its own 120 seconds before reporting it", async () => {
     const { root } = await createDeployedFixture();
     const [early, late] = [manifest("a"), manifest("b")].map((entry) => `${destroyRegistryRepository}@${entry}`) as [string, string];
     const { exitCode, output } = await destroyAgainstFakeRegistry(root, {
@@ -2786,8 +2786,8 @@ describe("eden destroy", () => {
     });
     expect(exitCode).toBe(0);
     expect(registryDeletes()).toEqual([destroyRegistryImage, early, late]);
-    // The second delete was accepted at 25 seconds, so its wait ends at 55.
-    expect(fakeRegistry.clock).toBe(55_000);
+    // The second delete was accepted at 25 seconds, so its wait ends at 145.
+    expect(fakeRegistry.clock).toBe(145_000);
     expect(JSON.parse(output[0] as string)).toMatchObject({
       ok: true,
       status: "destroyed",
@@ -5250,7 +5250,7 @@ describe("eden deploy in-place update", () => {
     ["the listing omits the image while the registry still serves its manifest", "stale-listing"],
     ["the registry's 404 for the tag says more than MANIFEST_UNKNOWN for it", "extra-field"],
     ["the registry accepts the DELETE and still lists the tag", "still-listed"],
-    ["the registry answers both manifest reads with MANIFEST_UNKNOWN, but only after 16 seconds each", "slow-reads"],
+    ["the registry answers both manifest reads with MANIFEST_UNKNOWN, but the second finishes after the wait", "slow-reads"],
     ["the registry answers the DELETE with 500", "refused"],
     ["the registry answers the DELETE with a redirect", "redirect"],
     ["the registry does not answer the DELETE", "no-answer"],
@@ -5282,7 +5282,7 @@ describe("eden deploy in-place update", () => {
         fakeRegistry.manifestRead = (ref) => ({
           status: 404,
           body: JSON.stringify({ errors: [{ code: "MANIFEST_UNKNOWN", message: "manifest unknown", detail: { Tag: ref.slice(repository.length + 1) } }] }),
-          takesMs: 16_000,
+          takesMs: 61_000,
         });
       }
       if (scenario === "extra-field") {
@@ -5329,17 +5329,17 @@ describe("eden deploy in-place update", () => {
           "no-answer": `Eden got no answer it could use to its DELETE of the tag ${tag}, so it does not know whether the registry deleted it. Eden did not send the DELETE again.`,
         }[scenario]);
       } else if (scenario === "still-listed") {
-        expect(warning?.message).toBe(lead + `The registry still listed the tag ${tag}. The 30 seconds Eden allows after the registry accepted the DELETE ran out.`);
+        expect(warning?.message).toBe(lead + `The registry still listed the tag ${tag}. The 120 seconds Eden allows after the registry accepted the DELETE ran out.`);
       } else if (scenario === "slow-reads") {
-        // Both answers are right, but the second arrives 37 seconds after the DELETE was accepted.
+        // Both answers are right, but the second arrives 127 seconds after the DELETE was accepted.
         expect(sent).toEqual([...listing, `HEAD ${prior}`, `DELETE ${prior}`, ...listing, ...listing, `GET ${prior}`, `GET ${repository}@${manifest("c")}`]);
-        expect(fakeRegistry.clock - startedAt).toBe(37_000);
-        expect(warning?.message).toBe(lead + `The listing no longer had the tag ${tag} or the image's sha256: entry, but the registry did not answer a manifest read for the digest with MANIFEST_UNKNOWN in time. The 30 seconds Eden allows after the registry accepted the DELETE ran out.`);
+        expect(fakeRegistry.clock - startedAt).toBe(127_000);
+        expect(warning?.message).toBe(lead + `The listing no longer had the tag ${tag} or the image's sha256: entry, but the registry did not answer a manifest read for the digest with MANIFEST_UNKNOWN in time. The 120 seconds Eden allows after the registry accepted the DELETE ran out.`);
       } else {
         // Each listing that omits the image is followed by a read of the tag's manifest, for 30 seconds.
         expect(sent.slice(0, 6)).toEqual([...listing, `HEAD ${prior}`, `DELETE ${prior}`, ...listing]);
         expect(sent.filter((request) => request === `GET ${prior}`).length).toBeGreaterThan(1);
-        expect(warning?.message).toBe(lead + `The listing no longer had the tag ${tag} or the image's sha256: entry, but the registry did not answer a manifest read for the tag with MANIFEST_UNKNOWN in time. The 30 seconds Eden allows after the registry accepted the DELETE ran out.`);
+        expect(warning?.message).toBe(lead + `The listing no longer had the tag ${tag} or the image's sha256: entry, but the registry did not answer a manifest read for the tag with MANIFEST_UNKNOWN in time. The 120 seconds Eden allows after the registry accepted the DELETE ran out.`);
       }
     } finally {
       stop();
