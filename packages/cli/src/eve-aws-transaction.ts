@@ -40,11 +40,22 @@ const ROLLED_BACK = {
   first: "CloudFormation rolled back the first candidate update. The stack is back on its first create at desired 0 and is not serving.",
   // The one update that quiesces and replaces rolls back to the committed revision as it was: still serving at
   // desired 1 when the deploy started serving, down at desired 0 when it did not. The message comes from the
-  // restored count the stack itself reports, because only that says whether the revision serves and bills.
+  // restored count the stack itself reports, because only that says whether the revision serves and bills — and at
+  // desired 0 only the drained task network proves nothing serves. A rollback to desired 0 whose drain is not proved
+  // never claims the revision stopped: it answers indeterminate, saying it may still serve and bill.
   candidate: (desired: 0 | 1) => desired === 1
     ? "CloudFormation rolled back the candidate update. The previous committed revision is restored at desired 1 and may still serve and bill."
     : "CloudFormation rolled back the candidate update. The stack is back at desired 0 and is not serving.",
-  activate: "CloudFormation rolled back the activation. The stack is back on the quiesced candidate at desired 0 and is not serving; the new revision never started.",
+  activate: "CloudFormation rolled back the activation. The stack is back on the quiesced candidate at desired 0 and is not serving.",
+} as const;
+
+const ROLLED_BACK_UNDRAINED = {
+  first: "CloudFormation rolled back the first candidate update. The stack is back on its first create at desired 0, "
+    + "but its task network was not proved drained: tasks may still run and bill.",
+  candidate: "CloudFormation rolled back the candidate update. The stack is back at desired 0, "
+    + "but its task network was not proved drained: the candidate may still serve and bill.",
+  activate: "CloudFormation rolled back the activation. The stack is back on the quiesced candidate at desired 0, "
+    + "but its task network was not proved drained: the candidate may still serve and bill.",
 } as const;
 
 export interface AwsRemote {
@@ -80,6 +91,10 @@ export function retainedEntry(member: AwsNativeIdentity): AwsRetainedEntry {
   };
 }
 
+// The members a stack delete leaves behind and billing or metadata depends on: retained storage, and the task and
+// revision metadata ECS never purges. Everything else the delete removes.
+export const AWS_RETAINED_KINDS = new Set(["AWS::EFS::FileSystem", "AWS::Logs::LogGroup", "AWS::ECS::TaskDefinition", "AWS::ECS::Task"]);
+
 export function entryIdentity(entry: AwsRetainedEntry): AwsNativeIdentity {
   return {
     logicalId: entry.logicalId, kind: entry.kind, id: entry.id,
@@ -103,14 +118,18 @@ export function mergeAwsRetained(
 
 // A rolled-back first create is deleted only under the identity-tag ownership proof: the discovery caller's stack
 // carried it already, but a stack the create's observer reads back has never been proved, and a name alone never is.
-// The members CloudFormation skipped deleting — with their creation times stamped before the delete — are the
-// retained entries the caller merges into the target state. The delete's own interruption is indeterminate like any
-// write's: the next command finds the same rolled-back stack and does this again.
+// The members CloudFormation skipped deleting — with their creation times stamped before the delete — are written
+// to the target state through `persist` before the delete goes out: an interruption of the delete then never loses
+// what storage it retained. The delete's own interruption is indeterminate like any write's: the next command finds
+// the same rolled-back stack and does this again.
 export async function deleteAwsRolledBackCreate(
   remote: Pick<AwsRemote, "api" | "clock">, input: AwsStackInput, stack: AwsStack,
+  persist: (entries: readonly AwsRetainedEntry[], stackId: string) => Promise<void>,
 ): Promise<readonly AwsRetainedEntry[]> {
   proveStackOwner(stack, input);
-  const retained = (await readAwsRetainedMembers(remote.api.read, stack.id)).map(retainedEntry);
+  const retained = (await readAwsRetainedMembers(remote.api.read, stack.id))
+    .filter(({ kind }) => AWS_RETAINED_KINDS.has(kind)).map(retainedEntry);
+  await persist(retained, stack.id);
   const mutate = awsMutations(remote.api, remote.clock);
   await mutate({
     action: "DeleteStack", timeout: STACK_TIMEOUT,
@@ -120,24 +139,41 @@ export async function deleteAwsRolledBackCreate(
       const gone = await readAwsStack(remote.api.read, input.config, input.identity, stack.id);
       if (gone === undefined || gone.status === "DELETE_COMPLETE") return { result: true };
       if (gone.status === "DELETE_IN_PROGRESS") return undefined;
-      ownership("The rolled-back stack delete did not settle.");
+      // Any other read is the predecessor state or the write still settling: it is polled to the deadline, never
+      // the ownership answer. A stable read that does answer must carry the exact identity — a foreign one is the
+      // real mismatch the ownership code exists for.
+      if (isStableAwsStack(gone.status)) proveStackOwner(gone, input);
+      return undefined;
     },
   });
   return retained;
 }
 
 // The events a rolled-back update or create left for this request's token, as diagnostics; an unproved rollback
-// answers indeterminate instead, since the stack's state cannot be named.
+// answers indeterminate instead, since the stack's state cannot be named. An update that rolled back to desired 0
+// earns its "not serving" only from the drained task network: until the existing drain proof — every deployment
+// wanting no task, every task stopped, the target group empty — reads so, the answer is indeterminate and says
+// the candidate may still serve and bill.
 async function awsRolledBackFailure(
-  remote: Pick<AwsRemote, "api">, stack: AwsStack, token: string, create: boolean,
-  message: string, code: "EVE_AWS_CREATE_ROLLED_BACK" | "EVE_AWS_UPDATE_ROLLED_BACK",
+  remote: Pick<AwsRemote, "api" | "clock">, input: AwsStackInput, stack: AwsStack, token: string, create: boolean,
+  message: string, undrained: string, code: "EVE_AWS_CREATE_ROLLED_BACK" | "EVE_AWS_UPDATE_ROLLED_BACK",
 ): Promise<EveCliError> {
   const events = await readAwsRequestEvents(remote.api.read, stack.id, token);
   const proof = awsRollbackProof(events, create);
   if (proof.kind !== "rolled-back") {
     throw awsIndeterminate("AWS did not prove that this request rolled back.", awsUnprovedDiagnostics(stack.status, events));
   }
-  return awsFailure(code, message, awsRolledBackDiagnostics(proof, stack.status));
+  const diagnostics = awsRolledBackDiagnostics(proof, stack.status);
+  if (!create && stack.desired === 0) {
+    const drained = await beforeDeadline(remote.clock, DRAIN_TIMEOUT, async () => {
+      const current = await readAwsStack(remote.api.read, input.config, input.identity, stack.id);
+      if (current === undefined || !isStableAwsStack(current.status) || current.desired !== 0) return undefined;
+      const inspected = await inspectAwsNative(input, current, remote.api.read);
+      return isAwsDrained(inspected) ? true : undefined;
+    });
+    if (drained === undefined) return awsIndeterminate(undrained, diagnostics);
+  }
+  return awsFailure(code, message, diagnostics);
 }
 
 export interface AwsDeployProof {
@@ -205,19 +241,22 @@ export async function deployAwsTransaction(
     const discovery = await discoverAwsTarget(api.read, config, selector, harness);
     requireAwsOwned(discovery);
     let { input } = discovery;
-    // A completed destroy is the only start on a fresh instance: the state file still names the deployment it served,
-    // and its stack is gone. Everything else — a create that never landed, an externally deleted stack — keeps the
-    // recorded instance, so the retained log group of the same birth still collides and names what the operator removes.
-    const freshInstance = discovery.live === undefined && discovery.state?.lastDeployment !== undefined &&
-      discovery.state.stackId === null;
+    // A completed destroy — recorded explicitly when the delete was proved — is the only start on a fresh instance.
+    // Everything else — a create that never landed, an externally deleted stack — keeps the recorded instance, so
+    // the retained log group of the same birth still collides and names what the operator removes.
+    const freshInstance = discovery.live === undefined && discovery.state?.destroyed === true;
     if (freshInstance) {
       input = { ...input, identity: { ...input.identity, instance: randomUUID() } };
     }
     if (discovery.state !== undefined) {
       requireAwsTargetScope(discovery.state, input.config);
-      requireAwsTargetNetwork(discovery.state, input.config);
-      if (discovery.state.databaseFingerprint !== configuration.databaseFingerprint) {
-        throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The direct database fingerprint does not match the recorded AWS target.");
+      // The pins guard the birth they were written for. A proved destroy ends that birth: the fresh start that
+      // follows answers to its own network and database, whatever they are now.
+      if (!freshInstance) {
+        requireAwsTargetNetwork(discovery.state, input.config);
+        if (discovery.state.databaseFingerprint !== configuration.databaseFingerprint) {
+          throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The direct database fingerprint does not match the recorded AWS target.");
+        }
       }
     }
     let live = discovery.live;
@@ -249,14 +288,6 @@ export async function deployAwsTransaction(
         [{ code: "AWS-STACK-STATUS", source: "aws", message: live.status }]);
     }
     let retained: readonly AwsRetainedEntry[] = discovery.state?.retained ?? [];
-    if (live !== undefined && live.status === "ROLLBACK_COMPLETE") {
-      // A rolled-back first create from an earlier interrupted command: it has no service, it cannot be updated, and
-      // its storage is what the fresh create collides with. Delete it under the ownership proof and proceed.
-      const left = await deleteAwsRolledBackCreate(remote, input, live);
-      retained = mergeAwsRetained(retained, left);
-      live = undefined;
-    }
-    if (live === undefined) requireAwsAlbCapacity(await readAwsSubnetCapacity(input.config, api.read));
     const mutate = awsMutations(api, clock);
     const base = { input, databaseFingerprint: configuration.databaseFingerprint, network: awsTargetNetwork(input.config) };
     // The state file is written before the first CreateStack so an interruption never leaves a stack the file does
@@ -269,6 +300,17 @@ export async function deployAwsTransaction(
         ...(lastDeployment === undefined ? {} : { lastDeployment }),
       }));
     };
+    if (live !== undefined && live.status === "ROLLBACK_COMPLETE") {
+      // A rolled-back first create from an earlier interrupted command: it has no service, it cannot be updated, and
+      // its storage is what the fresh create collides with. Delete it under the ownership proof and proceed. The
+      // retained entries stand in the state file before the delete goes out.
+      await deleteAwsRolledBackCreate(remote, input, live, async (entries, stackId) => {
+        retained = mergeAwsRetained(retained, entries);
+        await writeState(stackId);
+      });
+      live = undefined;
+    }
+    if (live === undefined) requireAwsAlbCapacity(await readAwsSubnetCapacity(input.config, api.read));
     const names = awsResourceNames(input.identity);
     let native: AwsNative;
     if (live !== undefined) {
@@ -303,12 +345,14 @@ export async function deployAwsTransaction(
           if (stack === undefined) return undefined;
           if (stack.status === "CREATE_IN_PROGRESS" || stack.status === "ROLLBACK_IN_PROGRESS") return undefined;
           if (stack.status === "ROLLBACK_COMPLETE") {
-            const left = await deleteAwsRolledBackCreate(remote, input, stack);
-            retained = mergeAwsRetained(retained, left);
+            const left = await deleteAwsRolledBackCreate(remote, input, stack, async (entries, stackId) => {
+              retained = mergeAwsRetained(retained, entries);
+              await writeState(stackId);
+            });
             await writeState(null);
-            const failure = await awsRolledBackFailure(remote, stack, token, true,
+            const failure = await awsRolledBackFailure(remote, input, stack, token, true,
               "CloudFormation rolled back the first stack creation and Eden deleted the rolled-back stack under its ownership proof.",
-              "EVE_AWS_CREATE_ROLLED_BACK");
+              "", "EVE_AWS_CREATE_ROLLED_BACK");
             return { failed: new EveCliError({ code: failure.code, source: "aws", message: failure.message, remediation: failure.remediation,
               diagnostics: [...failure.diagnostics, ...left.map((member) => ({ code: "AWS-RETAINED", source: "aws" as const,
                 message: `${member.logicalId} ${member.kind} ${member.id}` }))] }) };
@@ -385,8 +429,10 @@ export async function deployAwsTransaction(
         if (stack.status === "UPDATE_IN_PROGRESS" || stack.status === "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS" ||
             stack.status === "UPDATE_ROLLBACK_IN_PROGRESS" || stack.status === "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS") return undefined;
         if (stack.status === "UPDATE_ROLLBACK_COMPLETE") {
-          return { failed: await awsRolledBackFailure(remote, stack, token, false,
-            native.ecs.serviceArn === undefined ? ROLLED_BACK.first : ROLLED_BACK.candidate(stack.desired), "EVE_AWS_UPDATE_ROLLED_BACK") };
+          const firstCreate = native.ecs.serviceArn === undefined;
+          return { failed: await awsRolledBackFailure(remote, input, stack, token, false,
+            firstCreate ? ROLLED_BACK.first : ROLLED_BACK.candidate(stack.desired),
+            firstCreate ? ROLLED_BACK_UNDRAINED.first : ROLLED_BACK_UNDRAINED.candidate, "EVE_AWS_UPDATE_ROLLED_BACK") };
         }
         if (!isStableAwsStack(stack.status)) {
           throw awsIndeterminate(`The exact stack is in ${stack.status}, which Eden cannot continue or recover.`,
@@ -476,7 +522,8 @@ export async function deployAwsTransaction(
           if (stack.status === "UPDATE_IN_PROGRESS" || stack.status === "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS" ||
               stack.status === "UPDATE_ROLLBACK_IN_PROGRESS" || stack.status === "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS") return undefined;
           if (stack.status === "UPDATE_ROLLBACK_COMPLETE") {
-            return { failed: await awsRolledBackFailure(remote, stack, token, false, ROLLED_BACK.activate, "EVE_AWS_UPDATE_ROLLED_BACK") };
+            return { failed: await awsRolledBackFailure(remote, input, stack, token, false,
+              ROLLED_BACK.activate, ROLLED_BACK_UNDRAINED.activate, "EVE_AWS_UPDATE_ROLLED_BACK") };
           }
           if (!isStableAwsStack(stack.status)) {
             throw awsIndeterminate(`The exact stack is in ${stack.status}, which Eden cannot continue or recover.`,

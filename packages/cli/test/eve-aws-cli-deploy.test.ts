@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 
 import { EVE_AWS_ENTRY_SOURCE } from "../dist/eve-aws-entry.js";
 import type { AwsData } from "../src/eve-aws-api.js";
+import { AwsRequestFailure } from "../src/eve-aws-api.js";
 import {
   phases, prepareAwsRuntime, transaction, transactionConfig, transactionWithLostReplies,
 } from "./fixtures/aws-cli.js";
@@ -369,4 +370,166 @@ test("the exact public CNAME verifies DNS once HTTPS through the hostname answer
   const first = await invoke("deploy");
   expect(first.result, first.serialized).toMatchObject({ ok: true, deployment: { dns: { status: "verified" } } });
   expect(first.result, first.serialized).not.toMatchObject({ warnings: expect.arrayContaining([expect.objectContaining({ id: "EVE_AWS_DNS_PENDING" })]) });
+});
+
+test("an interrupted rolled-back-create cleanup still records the retained storage before the delete", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  // The cleanup's delete lands, then every stack read fails: the deploy answers indeterminate, but the entries
+  // written before the delete went out already stand in the state file.
+  let deleted = false;
+  txn.aws.control.afterWrite = (phase) => { if (phase === "DeleteStack") deleted = true; };
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (deleted && action === "DescribeStacks") {
+      throw new AwsRequestFailure({ name: "ThrottlingException", message: "mock private AWS diagnostic" });
+    }
+    return original();
+  };
+  const first = await txn.invoke("deploy");
+  expect(first.result, first.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  const interrupted = await txn.targetState();
+  expect(interrupted?.retained).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: "AWS::EFS::FileSystem", createdAt: expect.any(String) }),
+    expect.objectContaining({ kind: "AWS::Logs::LogGroup", createdAt: expect.any(String) }),
+  ]));
+  txn.aws.control.readback = undefined;
+  txn.aws.control.afterWrite = undefined;
+  txn.aws.control.rollback = undefined;
+  // The rerun keeps the billing record: destroy reads absent and lists both retained members.
+  const outcome = await txn.invoke("destroy");
+  const result = outcome.result as { status?: string; retained: { id: string; createdAt?: string }[] };
+  expect(outcome.result, outcome.serialized).toMatchObject({ ok: true, status: "absent" });
+  expect(result.retained.some(({ id, createdAt }) => id.startsWith("fs-") && typeof createdAt === "string")).toBe(true);
+  expect(result.retained.some(({ id, createdAt }) => id.startsWith("/eden/") && typeof createdAt === "string")).toBe(true);
+});
+
+test("an activation rollback whose drain is proved says the tasks stopped, never that the revision never started", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "activate";
+  // Like run-time ECS: the rollback leaves the service task STOPPING for a minute before it stops.
+  txn.aws.control.drainDelay = 60_000;
+  const first = await txn.invoke("deploy");
+  expect(first.result, first.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_UPDATE_ROLLED_BACK",
+    message: expect.stringContaining("CloudFormation rolled back the activation.") } });
+  expect(first.serialized).not.toContain("never started");
+  expect(first.serialized).toContain("not serving");
+  expect(first.serialized).not.toContain("may still serve and bill");
+  txn.aws.control.rollback = undefined;
+  txn.aws.control.drainDelay = 0;
+  const recovered = await txn.invoke("deploy");
+  expect(recovered.result, recovered.serialized).toMatchObject({ ok: true });
+});
+
+test("an activation rollback whose drain is not proved answers indeterminate and says the candidate may still serve and bill", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "activate";
+  txn.aws.control.drainDelay = 60_000;
+  // The task network never drains: ECS keeps reporting a deployment that wants a task.
+  let rolledBack = false;
+  txn.aws.control.afterWrite = (phase) => { if (phase === "activate") rolledBack = true; };
+  txn.aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (!rolledBack || action !== "DescribeServices") return reply;
+    return { ...reply, services: (reply.services as AwsData[]).map((service) => ({ ...service, desiredCount: 1,
+      deployments: (service.deployments as AwsData[]).map((deployment) => ({ ...deployment, desiredCount: 1 })) })) };
+  };
+  const first = await txn.invoke("deploy");
+  expect(first.result, first.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringContaining("may still serve and bill") } });
+  expect(first.serialized).not.toContain("never started");
+  expect(first.serialized).not.toContain("it is not serving");
+  expect(first.serialized).toContain("drained");
+});
+
+test("a throttled read after the push answers indeterminate, never an ownership failure", async () => {
+  const txn = await transaction();
+  let pushed = false;
+  txn.aws.control.afterPush = () => { pushed = true; };
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (pushed && action === "DescribeImages") {
+      throw new AwsRequestFailure({ name: "ThrottlingException", message: "mock private AWS diagnostic" });
+    }
+    return original();
+  };
+  const first = await txn.invoke("deploy");
+  expect(first.result, first.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(first.serialized).not.toContain("EVE_AWS_OWNERSHIP_UNPROVEN");
+});
+
+test("a failed push, a destroy and a changed database still start the next deploy fresh", async () => {
+  const txn = await transaction();
+  // The push never lands: no deployment was ever proved, so nothing records a lastDeployment.
+  txn.aws.control.failPush = true;
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  const birth = (await txn.targetState())?.instance;
+  txn.aws.control.failPush = false;
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "destroyed" });
+  // The completed destroy is recorded: the next deploy does not reuse the instance, so it never collides on the
+  // first birth's retained log group, and a changed database is the fresh birth's own.
+  const { writeFile: write, readFile: read } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const envFile = join(txn.root, "runtime.input");
+  await write(envFile, (await read(envFile, "utf8")).replace("db.example.test", "db2.example.test"));
+  const second = await txn.invoke("deploy");
+  expect(second.result, second.serialized).toMatchObject({ ok: true });
+  const reborn = await txn.targetState();
+  expect(reborn?.instance).not.toBe(birth);
+  expect(reborn?.stackId).not.toBeNull();
+});
+
+test("a denied read after a sent write is indeterminate, carrying the write and denial records", async () => {
+  const txn = await transaction();
+  // The candidate update lands but its answer never arrives; the next stack read is denied.
+  txn.aws.control.lose.add("candidate");
+  let armed = false;
+  txn.aws.control.afterWrite = (phase) => { if (phase === "candidate") armed = true; };
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (!armed || action !== "DescribeStacks") return original();
+    throw new AwsRequestFailure({ name: "AccessDeniedException", message: "mock private AWS diagnostic",
+      $fault: "client", $metadata: { httpStatusCode: 403, requestId: "fixture-request" }, $response: { statusCode: 403 } });
+  };
+  const first = await txn.invoke("deploy");
+  expect(first.result.ok).toBe(false);
+  expect(first.result.error!.code).toBe("DEPLOY_INDETERMINATE");
+  expect(first.serialized).not.toContain("EVE_AWS_ACCESS_DENIED");
+  expect(first.serialized).not.toContain("EVE_AWS_OWNERSHIP_UNPROVEN");
+  const kinds = (first.result.error!.diagnostics ?? []).map((diagnostic) => diagnostic.code);
+  expect(kinds).toContain("AWS-WRITE-FAILED");
+  expect(kinds).toContain("AWS-ACCESS-DENIED");
+  const denial = first.result.error!.diagnostics!.find((diagnostic) => diagnostic.code === "AWS-ACCESS-DENIED")!;
+  expect(denial.message).toContain("cloudformation:DescribeStacks");
+  expect(first.serialized).not.toContain("mock private AWS diagnostic");
+});
+
+test("an AccessDenied answer surfaces as a permission failure naming the action, never an ownership failure", async () => {
+  const txn = await transaction();
+  let pushed = false;
+  txn.aws.control.afterPush = () => { pushed = true; };
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (pushed && action === "DescribeImages") {
+      throw new AwsRequestFailure({ name: "AccessDeniedException", message: "mock private AWS diagnostic",
+        $fault: "client", $metadata: { httpStatusCode: 403, requestId: "fixture-request" }, $response: { statusCode: 403 } });
+    }
+    return original();
+  };
+  const first = await txn.invoke("deploy");
+  expect(first.result, first.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_ACCESS_DENIED",
+    message: expect.stringContaining("ecr:DescribeImages") } });
+  expect(first.result.error!.remediation).toContain("docs/aws-policy");
+  expect(first.serialized).not.toContain("EVE_AWS_OWNERSHIP_UNPROVEN");
+  expect(first.serialized).not.toContain("mock private AWS diagnostic");
+
+  // A denied write is just as definitive: the create never lands, and the answer names the action.
+  const denied = await transaction();
+  denied.aws.control.mutation = async (phase) => {
+    if (phase === "create") {
+      throw new AwsRequestFailure({ name: "AccessDeniedException", message: "mock private AWS diagnostic",
+        $fault: "client", $metadata: { httpStatusCode: 403, requestId: "fixture-request" }, $response: { statusCode: 403 } });
+    }
+  };
+  const refused = await denied.invoke("deploy");
+  expect(refused.result, refused.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_ACCESS_DENIED",
+    message: expect.stringContaining("cloudformation:CreateStack") } });
+  expect(refused.serialized).not.toContain("EVE_AWS_OWNERSHIP_UNPROVEN");
+  expect(denied.aws.status).toBe("MISSING");
 });

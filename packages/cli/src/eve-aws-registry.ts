@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
 
-import { AwsRequestFailure, object, ownership, rows, type AwsData, type AwsRead } from "./eve-aws-api.js";
+import { AwsRequestFailure, awsReadDiagnostic, object, ownership, rows, type AwsData, type AwsRead } from "./eve-aws-api.js";
 import { awsPartition } from "./eve-aws-config.js";
 import { AWS_DIGEST, AWS_GENERATION_ID, awsWithCleanupFailure } from "./eve-aws-contract.js";
 import { awsIndeterminate } from "./eve-aws-mutation.js";
@@ -57,7 +57,9 @@ async function registryRead(read: AwsRead, action: string, input: Readonly<AwsDa
   try {
     result = await read(action, input);
   } catch (error: unknown) {
-    if (error instanceof EveCliError) throw error;
+    // A shaped failure carries through: a permission denial keeps its own code, and a raw AWS failure is the
+    // caller's to classify against what it had already sent, never an ownership question.
+    if (error instanceof EveCliError || error instanceof AwsRequestFailure) throw error;
     return ownership("The exact ECR response could not be verified.");
   }
   return object(result) ?? ownership("ECR did not return a complete response.");
@@ -101,7 +103,7 @@ async function describeImage(
       ownership("ECR did not return a complete response.");
   } catch (error: unknown) {
     if (error instanceof AwsRequestFailure && error.code === "ImageNotFoundException") return undefined;
-    if (error instanceof EveCliError) throw error;
+    if (error instanceof EveCliError || error instanceof AwsRequestFailure) throw error;
     return ownership("The exact ECR response could not be verified.");
   }
   requireUnpaged(reply);
@@ -245,12 +247,23 @@ export async function publishAwsImage(
       throw awsIndeterminate("The image push to ECR returned an error before the publication was proved.");
     });
     // The proof is the manifest read back for the release tag afterwards: its digest pins the publication, and its
-    // config must be the verified local image. A push whose observation is interrupted leaves the command failed;
-    // rerunning publishes under a fresh release tag, so nothing here has to reconcile the interrupted one.
-    const detail = await describeImage(read, scope, { imageTag: tag });
-    if (detail === undefined) ownership("ECR did not prove the pushed release tag after the publication returned.");
-    await readAwsImageManifest(read, scope, { imageTag: tag }, detail.digest, imageId);
-    outcome = detail.digest;
+    // config must be the verified local image. The push already returned success, so a read that fails leaves the
+    // publication's outcome unknown — indeterminate, never an ownership question — while a read that answers
+    // without the tag or with a different identity stays the ownership failure it is. A push whose observation is
+    // interrupted leaves the command failed; rerunning publishes under a fresh release tag, so nothing here has
+    // to reconcile the interrupted one.
+    try {
+      const detail = await describeImage(read, scope, { imageTag: tag });
+      if (detail === undefined) ownership("ECR did not prove the pushed release tag after the publication returned.");
+      await readAwsImageManifest(read, scope, { imageTag: tag }, detail.digest, imageId);
+      outcome = detail.digest;
+    } catch (error: unknown) {
+      if (error instanceof EveCliError) throw error;
+      if (error instanceof AwsRequestFailure) {
+        throw awsIndeterminate("The image publication could not be proved: an AWS read failed.", [awsReadDiagnostic(error)]);
+      }
+      throw error;
+    }
   } catch (error: unknown) {
     failure = error;
   } finally {

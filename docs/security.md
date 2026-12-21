@@ -765,17 +765,16 @@ rendered templates references another subnet. Before any write the network
 reads prove both subnets exist in the configured VPC and share one internet
 gateway on their default route.
 
-Three reads cannot be scoped to one resource, so the
-documented deploy policy allows them more widely. None returns a secret value:
+A few reads cannot be scoped to one resource, so the
+documented deploy policy allows them on `*` in the selected region. None
+returns a secret value:
 
-- `ecs:ListTaskDefinitions` and `ec2:DescribeSecurityGroupReferences` on `*`
-  in the selected region. AWS exposes no resource type for them. Eden lists
-  the exact task-definition families and describes references only on
-  the exact security groups it owns.
-- `secretsmanager:ListSecrets` in the selected region. Eden filters by the
-  exact secret name, includes secrets scheduled for deletion, reads every
-  page and compares each returned name, then confirms with a read of that one
-  secret. The list returns names and metadata, never values.
+- `ecr:GetAuthorizationToken`, which AWS exposes only unscoped. The token
+  authorizes the Docker push and never leaves the disposable configuration.
+- `logs:DescribeLogGroups`. AWS exposes no resource type for it; Eden
+  describes only the exact log-group names the deployment itself uses.
+- `ecs:ListTasks`, constrained by an `ecs:cluster` condition to clusters
+  named `eden-*`.
 
 The documented deploy policy's `NetworkRead`
 statement also allows `ec2:DescribeVpcBlockPublicAccessOptions` and

@@ -1,6 +1,6 @@
 import { isIPv4 } from "node:net";
 
-import { AwsRequestFailure } from "./eve-aws-api.js";
+import { AwsRequestFailure, awsAccessDenied, isAwsAccessDenied } from "./eve-aws-api.js";
 import { awsPartition, isAwsHostname, type AwsConfig } from "./eve-aws-config.js";
 import { AWS_UUID, awsFailure } from "./eve-aws-contract.js";
 import { EveCliError } from "./eve.js";
@@ -66,7 +66,8 @@ async function response(
   try {
     output = await read(action, input);
   } catch (error: unknown) {
-    if (error instanceof EveCliError && (error.code === "EVE_AWS_SCOPE_MISMATCH" || error.code === "EVE_AWS_ACCESS_FAILED")) throw error;
+    if (error instanceof EveCliError &&
+        (error.code === "EVE_AWS_SCOPE_MISMATCH" || error.code === "EVE_AWS_ACCESS_FAILED" || error.code === "EVE_AWS_ACCESS_DENIED")) throw error;
     const denial = error instanceof AwsRequestFailure ? error.response : undefined;
     if (action === "DescribeCertificate" && denial?.kind === "service-error" && denial.fault === "client" && denial.retryable !== true &&
         denial.httpStatus === 400 && denial.code === "ResourceNotFoundException") {
@@ -76,15 +77,7 @@ async function response(
         remediation: "Set certificateArn in the AWS config to the ARN of an issued ACM certificate for the configured hostname in the selected account and region, then rerun eden preflight --target aws.",
       });
     }
-    if (denial?.kind === "service-error" && denial.fault === "client" && denial.retryable !== true &&
-        ((denial.httpStatus === 403 && /^(?:AccessDenied(?:Exception)?|(?:Client\.)?UnauthorizedOperation)$/u.test(denial.code)) ||
-          (denial.httpStatus === 401 && denial.code === "NotAuthorized"))) {
-      throw new EveCliError({
-        code: "EVE_AWS_ACCESS_FAILED", source: "aws",
-        message: `AWS denied the required ${action} read.`,
-        remediation: "Restore permission for the named AWS read in the selected account and region, then rerun preflight.",
-      });
-    }
+    if (error instanceof AwsRequestFailure && isAwsAccessDenied(denial)) throw awsAccessDenied(error, action);
     throw new EveCliError({
       code: "EVE_AWS_ACCESS_FAILED", source: "aws",
       message: `AWS could not complete the required ${action} read.`,

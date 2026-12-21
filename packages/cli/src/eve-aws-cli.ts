@@ -43,6 +43,7 @@ const REPEATED_OPTIONS: Readonly<Record<string, string>> = {
 
 const FAILURE_CHECK: Readonly<Record<string, string>> = {
   DEPLOY_INDETERMINATE: AWS_CHECK.ownership,
+  EVE_AWS_ACCESS_DENIED: AWS_CHECK.access,
   EVE_AWS_ACCESS_FAILED: AWS_CHECK.access,
   EVE_AWS_CONFIG_INVALID: AWS_CHECK.access,
   EVE_AWS_SCOPE_MISMATCH: AWS_CHECK.access,

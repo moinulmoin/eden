@@ -16,6 +16,7 @@ export const AWS_FENCE_REFUSED_ENV_KEYS = Object.freeze([
 ] as const);
 
 const REMEDIATIONS = {
+  EVE_AWS_ACCESS_DENIED: "Grant the named action to the selected AWS identity as the deploy policy in docs/aws-policy documents it (see docs/aws.md), then run the same command again.",
   EVE_AWS_ACCESS_FAILED: "Restore the selected AWS credentials and local Docker access, then rerun preflight.",
   EVE_AWS_CERTIFICATE_UNSUPPORTED: "Request a public Amazon-issued ACM certificate for the configured hostname in the selected account and region, set certificateArn to that ARN, then rerun eden preflight --target aws.",
   EVE_AWS_CONFIG_INVALID: "Correct the named field in the nonsecret AWS config and retry.",

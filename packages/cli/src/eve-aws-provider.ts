@@ -165,9 +165,14 @@ export function createAwsProvider(
             requireAwsOwned(discovery);
             if (discovery.state !== undefined) {
               requireAwsTargetScope(discovery.state, config);
-              requireAwsTargetNetwork(discovery.state, config);
-              if (discovery.state.databaseFingerprint !== databaseFingerprint) {
-                throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The direct database does not match the recorded AWS target.");
+              // A recorded destroy ends the birth the pins belong to: the fresh start answers to the network and
+              // database the config carries now.
+              const fresh = discovery.live === undefined && discovery.state.destroyed === true;
+              if (!fresh) {
+                requireAwsTargetNetwork(discovery.state, config);
+                if (discovery.state.databaseFingerprint !== databaseFingerprint) {
+                  throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The direct database does not match the recorded AWS target.");
+                }
               }
             }
             if (discovery.live !== undefined && discovery.live.status.endsWith("_IN_PROGRESS")) {
@@ -231,7 +236,7 @@ export function createAwsProvider(
       const api = await credentials();
       checks.push(check(AWS_CHECK.access, "passed", "The selected AWS scope is pinned."));
       try {
-        await destroyAwsTransaction(remote(api), config, request, options, ({ status, birth, retained }) => {
+        await destroyAwsTransaction(remote(api), config, request, options, ({ status, retained }) => {
           // The check claims what was read: the stack is absent; retained storage is listed, not claimed gone.
           const kept = retained.filter(({ reason }) => RETAINED_STORAGE.has(reason)).length;
           checks.push(check(AWS_CHECK.ownership, "passed", kept === 0 ? "CloudFormation and native reads proved the exact target absent."
@@ -241,7 +246,7 @@ export function createAwsProvider(
             status, retained, checks, warnings: [
             ...sdkWarnings,
             awsWarning("EVE_AWS_DATA_RETAINED", "Eden retained storage, logs, metadata and external resources. " +
-              `The retained list covers what fresh reads still find for birth ${birth} and every earlier interrupted or rolled-back create.`),
+              "The retained list covers every member the target state still records, re-read live on each command until a read shows it gone."),
           ]});
         });
       } catch (error: unknown) {

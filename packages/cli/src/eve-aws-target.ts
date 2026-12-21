@@ -44,10 +44,15 @@ export interface AwsTargetState {
   /** The live stack's ARN, or null after a proved destroy. */
   readonly stackId: string | null;
   readonly network: AwsTargetNetwork;
+  /** The database the deployment was configured with. Empty when the state was written by a destroy that never
+   *  read one — an adopted target has no proved fingerprint — and such a state can never match a deploy's own. */
   readonly databaseFingerprint: string;
   readonly retained: readonly AwsRetainedEntry[];
-  /** The last proved serving deployment. Kept after destroy: it is what tells a completed destroy apart from a
-   *  create that never landed, and only the former starts the next deploy on a fresh instance. */
+  /** Set once a stack delete is proved, whether this command sent it or an earlier one did. It is what tells a
+   *  completed destroy apart from a create that never landed, and only the former starts the next deploy on a
+   *  fresh instance. */
+  readonly destroyed?: true;
+  /** The last proved serving deployment. */
   readonly lastDeployment?: AwsDeployment;
 }
 
@@ -182,14 +187,15 @@ export function parseAwsTargetState(value: unknown, selector: AwsSelector): AwsT
   if (value === null || typeof value !== "object" || Array.isArray(value)) invalid("The AWS target state is not a JSON object.");
   const state = value as AwsTargetState;
   if (!exactKeys(state, ["schemaVersion", "account", "region", "instance", "stackName", "stackId", "network",
-    "databaseFingerprint", "retained", "lastDeployment"])) {
+    "databaseFingerprint", "retained", "destroyed", "lastDeployment"])) {
     invalid("The AWS target state carries unknown or incomplete fields.");
   }
   if (state.schemaVersion !== 1) invalid("The AWS target state schema version is not one Eden writes.");
   if (!matches(state.account, /^\d{12}$/u) || typeof state.region !== "string" || state.region.length === 0 ||
       !matches(state.instance, AWS_UUID) || state.stackName !== awsStackName(selector) ||
       (state.stackId !== null && typeof state.stackId !== "string") ||
-      typeof state.databaseFingerprint !== "string" || state.databaseFingerprint.length === 0 ||
+      typeof state.databaseFingerprint !== "string" ||
+      (state.destroyed !== undefined && state.destroyed !== true) ||
       !validNetwork(state.network) || !validRetained(state.retained) ||
       (state.lastDeployment !== undefined && !validDeployment(state.lastDeployment))) {
     invalid("The AWS target state does not match this project, selector and schema.");

@@ -163,7 +163,7 @@ network loss, a killed process, a write AWS never answered — is continued by
 running the same command again, which re-reads the live AWS state and picks
 up from what it finds. Keep the file. A file that does not parse or does not
 validate stops every AWS command with `EVE_AWS_TARGET_STATE_INVALID` before
-anything touches AWS. A changed network, hostname, certificate or database
+the target's own stack is read or anything written. A changed network, hostname, certificate or database
 in the config is refused against the pins before any write; to change them,
 destroy first. [Recover an interrupted AWS
 operation](./troubleshooting.md#recover-an-interrupted-aws-operation) has the
@@ -428,9 +428,11 @@ No live run covered these cases either. In each one Eden refuses or stays
   stays indeterminate; it never decides from missing events that a request
   did not land.
 - **AWS refusing Eden's own request.** None did in a live run. A structured
-  CloudFormation refusal — access denied, validation, missing capabilities —
-  answers before the request could land, yet still reports
-  `DEPLOY_INDETERMINATE`; the rerun re-reads the live state either way.
+  CloudFormation refusal — validation or missing capabilities — answers
+  before the request could land, yet still reports `DEPLOY_INDETERMINATE`;
+  the rerun re-reads the live state either way. A permission denial is the
+  definitive failure `EVE_AWS_ACCESS_DENIED` instead, naming the denied
+  action.
 - **How IAM, EC2 and the load balancer return a refusal.** These services
   use the AWS query protocol, which can omit the request ID header. Eden
   reads such a refusal as unknown until its reads prove no effect.
@@ -439,8 +441,9 @@ No live run covered these cases either. In each one Eden refuses or stays
   in it when the stack goes, images another writer pushed included. Keep one
   writer per repository.
 
-An `AccessDenied` names the missing action. Report it with the command that
-failed.
+A permission denial fails with `EVE_AWS_ACCESS_DENIED`, which names the
+denied action. The documented deploy policy grants every action Eden calls;
+report the denial with the command that failed.
 
 ## What Eden creates
 
@@ -496,9 +499,10 @@ resolves to a group whose creation time is not the one destroy recorded, a
 same-name replacement, the entry still names it but says Eden cannot verify
 it is the one Eden created, and prints no `createdAt`.
 
-The list covers the birth the warning names and every rolled-back first
-create a fresh read still finds. Storage that an earlier destroy of the same
-environment and name listed is not listed again. It stays, and the file
+The list covers every member the target state still records, across births:
+each destroy merges its own inventory into the entries the state carried,
+and an entry leaves the state when a read shows the member gone. Storage you
+never delete stays listed on every later destroy. It stays, and the file
 system keeps billing, until you delete it.
 
 ### Delete retained storage

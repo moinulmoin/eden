@@ -150,7 +150,6 @@
       "Sid": "RepositoryRead",
       "Effect": "Allow",
       "Action": [
-        "ecr:ListImages",
         "ecr:DescribeImages",
         "ecr:BatchCheckLayerAvailability",
         "ecr:BatchGetImage"

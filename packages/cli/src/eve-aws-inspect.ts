@@ -26,6 +26,8 @@ export interface AwsDiscovery {
   readonly ownership: "owned" | "foreign" | "free";
   /** True when the live stack is owned but the state file is missing: a target adopted from its identity tags. */
   readonly adopted: boolean;
+  /** True when the state file pinned a stack id and its exact read proved it deleted or gone. */
+  readonly pinProvedGone: boolean;
 }
 
 const IDENTITY_TAG_KEYS = ["dev.eden.manager", "dev.eden.schema", "dev.eden.provider", "dev.eden.project",
@@ -36,7 +38,22 @@ export async function discoverAwsTarget(
 ): Promise<AwsDiscovery> {
   const layout = awsLayout(selector);
   const state = await readAwsTargetState(layout);
-  const live = await readAwsStack(read, config, selector, awsStackName(selector));
+  // The recorded ARN is the pin: reads resolve it first and the name only reconciles it. A name-only answer never
+  // stands for the pinned stack — neither its absence nor another stack under the name — and the two answers must
+  // agree before anything is declared absent, owned or writable.
+  const pinned = state === undefined ? null : awsTargetStackId(state);
+  const byId = pinned === null ? undefined : await readAwsStack(read, config, selector, pinned);
+  // A delete already in flight is waited out by exact id downstream; its name is irrelevant until the pin is gone.
+  const skipName = byId !== undefined && byId.status === "DELETE_IN_PROGRESS";
+  const byName = skipName ? undefined : await readAwsStack(read, config, selector, awsStackName(selector));
+  const pinGone = pinned !== null && (byId === undefined || byId.status === "DELETE_COMPLETE");
+  if (!skipName && byId !== undefined && !pinGone && (byName === undefined || byName.id !== byId.id)) {
+    ownership("The pinned AWS stack id reads live while the target name does not resolve to it; nothing was written.");
+  }
+  if (pinGone && byName !== undefined) {
+    ownership("The pinned AWS stack id is gone while the target name resolves to another stack; nothing was written.");
+  }
+  const live = pinGone ? undefined : pinned === null ? byName : byId;
   const tags = live?.tags ?? {};
   const taggedInstance = tags["dev.eden.instance"];
   const pins = (instance: string) => awsTags(awsTargetIdentity(selector, instance), "stack", undefined, harness.harnessTags);
@@ -62,11 +79,7 @@ export async function discoverAwsTarget(
   }
   const input: AwsStackInput = { config, identity: awsTargetIdentity(selector, instance),
     ...(harness.harnessTags === undefined ? {} : { harnessTags: harness.harnessTags }) };
-  // The state file's stack id may differ from the live stack's when an interrupted write left it stale; the identity
-  // tags are the stronger proof — two live stacks cannot both carry one birth's instance — so the live id stands and
-  // the file is corrected at the next write.
-  if (state !== undefined) awsTargetStackId(state);
-  return { layout, input, state, live, ownership: ownership_, adopted };
+  return { layout, input, state, live, ownership: ownership_, adopted, pinProvedGone: pinGone };
 }
 
 export function requireAwsOwned(discovery: AwsDiscovery): void {
