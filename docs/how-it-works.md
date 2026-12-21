@@ -338,7 +338,7 @@ behavior and the warning that an Eve upgrade can strand sessions.
   shown when the registry accepts it, and then a listing no longer has the
   tag or the image's `sha256:` entry and the registry answers a `GET` of
   the manifest of each with `404` `MANIFEST_UNKNOWN`. Every one of those
-  reads must finish within 30 seconds of the acceptance. Eden does not ask the registry to collect unused
+  reads must finish within 120 seconds of the acceptance. Eden does not ask the registry to collect unused
   layers. It deletes nothing when the
   repository also holds the image of a kept version or of a version whose
   retirement the record still names. If the delete cannot be shown, the
@@ -447,7 +447,7 @@ page. Eden does not follow it.
 Cloudflare keeps three kinds of object (observed on 2026-11-18). Its
 registry refuses to delete a container snapshot. It refuses to delete the
 chain artifact that Cloudflare makes for each pushed image. And it can
-accept the delete of a manifest and still list it at least 30 seconds
+accept the delete of a manifest and still list it at least 120 seconds
 later, which was seen for an earlier image with no tag. Destroy lists each
 kept object, with the registry's answer, in the warning
 `EVE_REGISTRY_OBJECTS_KEPT`. It clears the target's local pointer only
