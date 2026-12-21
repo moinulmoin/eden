@@ -60,7 +60,7 @@ For a fresh project, scaffold Eve and install the paired Postgres World:
 npx eve@1.21.0 init my-agent --non-interactive
 cd my-agent
 npm pkg set dependencies.eve="1.21.0"
-npm install just-bash@3.6.5 @workflow/world-postgres@5.8.1
+npm install just-bash@3.6.5 @workflow/world-postgres@5.9.0
 ```
 
 Copy the sandbox and channel auth examples (steps 1 and 2 of the
