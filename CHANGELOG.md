@@ -4,6 +4,19 @@
 
 ### Changed
 
+- `eden deploy --target aws` no longer leaves the pushed release reference
+  on the local verified image. The end-of-deploy discard now removes
+  exactly the one reference the push created — the recorded
+  `repository:tag` string, never anything matched by pattern — after
+  proving the image is the recorded id and still carries the deployment's
+  generation label, with `--no-prune` so untagged parent images are never
+  deleted with it. A reference Eden did not create keeps the image alive:
+  the deploy then answers `CLEANUP_UNVERIFIED` naming the image id, the
+  image stays, and no foreign tag is ever touched. Before this change the
+  reference stayed behind and the same deploys answered
+  `CLEANUP_UNVERIFIED` every time, because the scoped discard refuses a
+  tagged image.
+
 - The documented AWS operator policy in `docs/aws-policy/` covers the
   read-backs CloudFormation's resource handlers make with the deploy
   identity's credentials to stabilize each resource after creating or

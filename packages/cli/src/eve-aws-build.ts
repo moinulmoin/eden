@@ -300,7 +300,9 @@ export async function prepareAwsRuntime(
   const runtime = await bootAwsRuntime(request, candidate, engine, runtimeConfig, generationId, true);
   const { imageId } = runtime;
   let disposal: Promise<void> | undefined;
-  const dispose = () => disposal ??= runtime.discard();
+  let pushedReference: string | undefined;
+  let pushedDigest: `sha256:${string}` | undefined;
+  const dispose = () => disposal ??= discardAwsRuntimeImage(engine, request.projectRoot, imageId, generationId, pushedReference, pushedDigest, runtime.discard);
   const revalidate = async () => {
     if (disposal !== undefined) throw cleanupFailure(imageId);
     await runtime.revalidate();
@@ -320,16 +322,109 @@ export async function prepareAwsRuntime(
     });
   };
   const pushImage = async (reference: string, environment: Readonly<Record<string, string>>): Promise<void> => {
-    const run = async (args: readonly string[]) => {
-      await engine.assertPinned();
-      await exec("docker", [...eveDockerHostArgs(engine.socket), ...args], {
-        cwd: request.projectRoot, env: { ...pinnedEveDockerEnvironment(), ...environment },
-        timeout: 3_600_000, maxBuffer: 4 * 1024 * 1024,
-      });
-      await engine.assertPinned();
-    };
-    await run(["image", "tag", imageId, reference]);
-    await run(["push", reference]);
+    pushedDigest = await pushAwsImage(engine, request.projectRoot, imageId, reference, environment, () => {
+      pushedReference = reference;
+    });
   };
   return { ...runtime.evidence, imageId, pushImage, revalidate, dispose };
+}
+
+// The AWS push: the verified image is tagged onto the release reference and pushed through the caller's Docker
+// configuration. The reference is recorded the moment the tag lands — through the caller's hook, before the push
+// goes out — so every failure path after the tag was added still finds the reference on the discard's list. The
+// digest the daemon reports for the publication is the push's own digest reference: it is the only digest reference
+// Eden ever creates on this image, and the discard can tell it apart from any a foreign pull added.
+export async function pushAwsImage(
+  engine: DockerEngine, projectRoot: string, imageId: string, reference: string,
+  environment: Readonly<Record<string, string>>, tagged?: () => void,
+): Promise<`sha256:${string}` | undefined> {
+  const run = async (args: readonly string[]) => {
+    await engine.assertPinned();
+    const result = await exec("docker", [...eveDockerHostArgs(engine.socket), ...args], {
+      cwd: projectRoot, env: { ...pinnedEveDockerEnvironment(), ...environment },
+      timeout: 3_600_000, maxBuffer: 4 * 1024 * 1024,
+    });
+    await engine.assertPinned();
+    return result;
+  };
+  await run(["image", "tag", imageId, reference]);
+  tagged?.();
+  const { stdout } = await run(["push", reference]);
+  return parsePushedImageDigest(stdout);
+}
+
+// The digest the daemon reports for the publication is the push's own digest reference: it is the only digest
+// reference Eden ever creates on this image, and the discard can tell it apart from any a foreign pull added. The
+// daemon answers a push with one line of the form `<tag>: digest: sha256:<hex> size: <bytes>`; a push whose output
+// does not carry exactly one leaves the digest unrecorded, and the discard then treats any digest reference it
+// finds as foreign — it refuses, which is the safe outcome.
+export function parsePushedImageDigest(stdout: string): `sha256:${string}` | undefined {
+  const digests = [...stdout.matchAll(/^[^\s:]+: digest: (sha256:[a-f0-9]{64}) size: \d+\s*$/gmu)].map((match) => match[1]);
+  return digests.length !== 0 && digests.every((digest) => digest === digests[0]) ? digests[0] as `sha256:${string}` : undefined;
+}
+
+// The AWS end-of-deploy discard. Eden's push left exactly one reference on the verified image — the recorded
+// repository:tag string — and the scoped discard refuses a tagged image, so the reference goes first. Ownership is
+// proved before anything is removed: the image must be the recorded image id and carry Eden's generation label.
+// Removal passes --no-prune so untagged parent images are never deleted with it. When the reference was the image's
+// only one the image goes with it, which is the intended outcome; when another reference Eden did not create keeps
+// the image alive, the image stays and the cleanup is the unverified failure it is. A digest reference the push's
+// own output recorded is a reference Eden created, so it never keeps the image alive; any other digest reference is
+// foreign and does. An inspect that cannot prove presence or absence is never read as absence — the cleanup is the
+// unverified failure it is. With no pushed reference (the deploy never reached the tag) the image never carried one,
+// and the plain scoped discard is correct.
+export async function discardAwsRuntimeImage(
+  engine: DockerEngine, projectRoot: string, imageId: string, generationId: string,
+  pushedReference: string | undefined, pushedDigest: `sha256:${string}` | undefined, scopedDiscard: () => Promise<void>,
+): Promise<void> {
+  if (pushedReference === undefined) {
+    await scopedDiscard();
+    return;
+  }
+  const run = async (args: readonly string[]) => {
+    await engine.assertPinned();
+    const result = await exec("docker", [...eveDockerHostArgs(engine.socket), ...args], {
+      cwd: projectRoot, env: pinnedEveDockerEnvironment(),
+      timeout: 120_000, maxBuffer: 4 * 1024 * 1024,
+    });
+    await engine.assertPinned();
+    return result;
+  };
+  const inspect = () => engine.inspect<readonly [unknown, unknown, readonly string[], readonly string[]]>(
+    "image", imageId, ["Id", "Config.Labels", "RepoTags", "RepoDigests"],
+  );
+  const repository = pushedReference.slice(0, pushedReference.lastIndexOf(":"));
+  const clean = (tags: readonly string[], digests: readonly string[]) => tags.length === 0 &&
+    digests.every((digest) => pushedDigest !== undefined && digest === `${repository}@${pushedDigest}`);
+  try {
+    const before = await inspect();
+    if (before !== undefined) {
+      const [id, labels, tags] = before;
+      if (id !== imageId || (labels as Record<string, unknown> | null)?.["eden.eve.generation"] !== generationId) {
+        throw new Error("The recorded AWS image no longer carries its generation label.");
+      }
+      if (tags.includes(pushedReference)) {
+        await run(["image", "rm", "--no-prune", pushedReference]).catch(() => {
+          throw new Error("The pushed release reference could not be removed.");
+        });
+      }
+    }
+    const after = await inspect();
+    if (after === undefined) return;
+    // Every reference Eden created is now gone: the recorded tag is removed, and the only digest reference the push
+    // ever creates is the one its output recorded. Anything else that remains is a reference Eden did not create.
+    if (!clean(after[2], after[3])) throw new Error("A reference Eden did not create keeps the image.");
+    const consumers = await run(["container", "ls", "--all", "--no-trunc", "--filter", `ancestor=${imageId}`, "--format", "{{.ID}}"]).catch(() => {
+      throw new Error("The image's consumers could not be read.");
+    });
+    if (consumers.stdout.trim().length !== 0) throw new Error("A container still uses the image.");
+    const fresh = await inspect();
+    if (fresh === undefined || !clean(fresh[2], fresh[3])) {
+      throw new Error("The image changed under the discard.");
+    }
+    await run(["image", "rm", "--no-prune", imageId]).catch(() => undefined);
+    if (await inspect() !== undefined) throw new Error("The image remains after its removal.");
+  } catch {
+    throw cleanupFailure(imageId);
+  }
 }

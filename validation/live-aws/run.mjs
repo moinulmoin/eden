@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL, URL } from "node:url";
 import { promisify } from "node:util";
 import { engine } from "../live-docker/engine.mjs";
 import { assertCleanImage, assertCleanRecords, assertNoSecrets, watchDockerArgv } from "../live-docker/secrets.mjs";
-import { createAws, entrypoint, expiryKey, harnessTags, managerKey, managerValue, pinScope, readConfig } from "./aws.mjs";
+import { createAws, entrypoint, expiryKey, harnessTags, managerKey, managerValue, pinScope, readConfig, runKey } from "./aws.mjs";
 import {
   assertLookalikes, createLookalike, fixtureCa, readDatabase, removeDatabase, removeLookalike,
   startDatabase, writeRuntimeFiles,
@@ -21,7 +21,7 @@ import {
   withSecondary,
 } from "./native.mjs";
 import * as probes from "./probes.mjs";
-import { deleteOrphan, deleteRunStack, sweep } from "./sweep.mjs";
+import { deleteOrphan, deleteRunStack, logArn, readFileSystem, readLogGroup, sweep } from "./sweep.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const internal = join(root, "packages", "cli", "dist", "eve-aws-cli.js");
@@ -302,7 +302,7 @@ export async function runHarness(scope, {
   const contexts = [];
   const observed = new Map();
   const summary = { ok: false, target: "aws", fixture: "latest", runId, steps, trials: [], deployments: [] };
-  let scratch, project, cfg, cli, runtime, providerTouched, providerDestroyed, destroyStarted, startSwept, safeRetentions, revision;
+  let scratch, project, cfg, cli, runtime, providerTouched, providerDestroyed, destroyStarted, startSwept, safeRetentions, noContextRetained, revision;
   let providerFailure, sentinelWritten, providerAmbiguous;
 
   // The harness's own evidence folder, listed next to the provider evidence once it holds something: the redacted cause of a
@@ -556,7 +556,26 @@ export async function runHarness(scope, {
         assert(stoppedTask && memoryTaskOk(stoppedTask));
         observed.set(stoppedTask.taskArn, stoppedTask);
       } else {
-        assert(destroyed.retained?.length === 0);
+        // With no deployment context the provider never activated: a first create that rolled back is deleted with
+        // its retained storage policy intact, so the destroy answers the file system and log group the stack delete
+        // kept. The harness accepts exactly the list the CLI names, reads each one back live, and keeps only what
+        // carries this run's exact tags for the retention cleanup — an entry the reads cannot prove is a failure,
+        // never a silent skip. Entries that are neither a file system id nor a log group reference (the external
+        // network dependencies Eden never deletes) are not receipts.
+        assert(Array.isArray(destroyed.retained));
+        // The receipts collect before the list is accepted: a proof failure partway leaves the run unreconciled,
+        // with the verified few still deleted by the retention cleanup and the rest for the end-sweep.
+        const receipts = [];
+        for (const { id } of destroyed.retained) {
+          const isFile = /^fs-[0-9a-f]+$/u.test(id);
+          const isLog = id.startsWith("arn:aws:logs:") || id.startsWith("/");
+          if (!isFile && !isLog) continue;
+          const receipt = isFile ? await readFileSystem(aws, scope, id) : await readLogGroup(aws, scope, logArn(scope, id.replace(/^arn:aws:logs:[^:]+:[^:]+:log-group:/u, "")));
+          assert(receipt, `The destroy's retained ${id} did not read back.`);
+          assert(receipt.tags[runKey] === runId, `The destroy's retained ${id} is not tagged for this run.`);
+          receipts.push(receipt);
+        }
+        noContextRetained = receipts;
       }
     } finally {
       abort.abort();
@@ -683,7 +702,9 @@ export async function runHarness(scope, {
         safeRetentions = await proveAbsence();
       }
     });
-    if (providerTouched && !safeRetentions) {
+    // A destroy that never activated reconciles through the retained list the CLI named, not the absence proof:
+    // the proof needs a deployment context the rolled-back create never produced.
+    if (providerTouched && !safeRetentions && noContextRetained === undefined) {
       failures.push("provider-reconciliation");
       // Eden's own proof of deletion stands on its own: the provider is listed as remaining only when Eden never proved it
       // gone, while every native resource the harness's own proof still found stays listed whatever Eden answered.
@@ -695,11 +716,12 @@ export async function runHarness(scope, {
       });
       if (recovery) await checkRecovery(recovery, needles, cleanup);
     }
-    if (safeRetentions) {
-      for (const receipt of [safeRetentions.efs, safeRetentions.log]) {
-        if (!await cleanup("provider-retention", () => deleteOrphan(aws, scope, receipt, evidenceOptions()))) {
-          remaining.push({ kind: receipt.kind, id: receipt.id });
-        }
+    // The receipts the retention cleanup deletes come from Eden's own absence proof on a deployed run, or from the
+    // destroy's retained list on a run that never activated: both were read back live and proved tagged for this run.
+    const retentions = safeRetentions ? [safeRetentions.efs, safeRetentions.log] : (noContextRetained ?? []);
+    for (const receipt of retentions) {
+      if (!await cleanup("provider-retention", () => deleteOrphan(aws, scope, receipt, evidenceOptions()))) {
+        remaining.push({ kind: receipt.kind, id: receipt.id });
       }
     }
     // An ambiguous provider's service can still run with the fixture's client security group on its task interfaces, so the
