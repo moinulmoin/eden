@@ -4,6 +4,18 @@
 
 ### Changed
 
+- The documented AWS operator policy in `docs/aws-policy/` covers the
+  read-backs CloudFormation's resource handlers make with the deploy
+  identity's credentials to stabilize each resource after creating or
+  changing it. Without them the first stack creation rolled back: a live
+  run's CloudTrail on 2026-12-21 showed the handlers denied on
+  `iam:GetRole`, `ecs:DescribeClusters`, `ecr:DescribeRepositories`,
+  `elasticloadbalancing:DescribeTargetGroups`, `secretsmanager:DescribeSecret`,
+  `iam:ListRolePolicies` and `iam:ListAttachedRolePolicies`. The policy now
+  restores the 33 reads CloudFormation's handlers were observed using,
+  scoped as they were in the live-proven revision of the policy, and a test
+  fails when a resource kind the template renders loses one of them.
+
 - The internal AWS target replaces its journal with a single target state
   file. `.eden/eve-deploy/providers/aws/targets/<env>-<name>/target.json`
   is the only local record: it pins the account, region and birth instance,

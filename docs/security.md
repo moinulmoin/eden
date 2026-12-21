@@ -743,8 +743,10 @@ what those roles can be given. Use AWS v1 only with trusted administrators,
 in an AWS account dedicated to Eden. The documented deploy policy for this
 mode is in [`docs/aws-policy/`](./aws-policy/), described in
 [Deploy to AWS](./aws.md#who-can-deploy). It is not a security boundary. It
-limits Eden's own calls to Eden's names, tags and region, allows the calls
-CloudFormation makes for the stack only through CloudFormation, and has no
+limits Eden's own calls to Eden's names, tags and region, allows the writes
+CloudFormation makes for the stack only through CloudFormation, and allows
+the read-backs those handlers use to stabilize each resource on Eden's names
+or in the selected region. It has no
 direct delete of the retained file system or log group. A task that runs
 with a role the identity wrote can still delete them. One live run on
 2026-12-19 and 2026-12-20 ran Eden's internal provider entry through the

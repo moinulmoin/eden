@@ -280,6 +280,18 @@ What the policy allows, and how it is scoped:
   CloudTrail on 2026-12-19 showed these three reads made with the deploy
   identity's credentials. The policy allows them only through CloudFormation,
   and the Service Quotas and network ACL reads only in the selected region.
+- **CloudFormation's stabilization reads.** After it creates or changes a
+  resource, each of CloudFormation's resource handlers reads the resource
+  back with the deploy identity's credentials, and denies for these reads
+  roll the deployment back. A live run's CloudTrail on 2026-12-21 showed the
+  handlers reading roles, clusters, repositories, target groups and secrets
+  this way. The policy allows these reads on Eden's names, or on `*` in the
+  selected region where AWS scopes nothing narrower, with no `aws:CalledVia`
+  condition because a read discloses nothing beyond the identity's own
+  resources: `GetTemplate` and `GetStackPolicy` on the stack, the ECS, ECR,
+  IAM, log-group and secret reads named by the `Read` statements, the load
+  balancer's describe reads, and the file system's describe reads. A test
+  fails when a resource kind the template renders loses one of these reads.
 - **Writes are limited to Eden's names and tags.** Stack creation must carry
   Eden's tags and no service role. Image upload, the secret value and stack
   updates require those tags on the existing resource. Names and tags are
@@ -315,8 +327,10 @@ the ones only template properties that Eden never sets would use:
 - Security group attribute and rule-description changes.
 - `iam:CreateServiceLinkedRole`: the account setup above covers it.
 
-A test in `packages/cli/test/eve-aws-artifacts.test.ts` fails when an action
-Eden sends is missing from the policy. It checks action names only: it
+Tests in `packages/cli/test/eve-aws-artifacts.test.ts` fail when an action
+Eden sends is missing from the policy, or when a resource kind the template
+renders loses one of the stabilization reads CloudFormation's handlers make
+for it. They check action names only: they
 cannot show that AWS grants a request under the policy's resources and
 conditions.
 

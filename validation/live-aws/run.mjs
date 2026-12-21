@@ -544,7 +544,11 @@ export async function runHarness(scope, {
     try {
       const destroyed = await eden("destroy", cfg);
       rememberDestroy("destroy", destroyed);
-      assert(destroyed.ok && destroyed.status === "destroyed" && !destroyed.deployment);
+      // With no deployment context the provider never activated: when a rolled-back first create is cleaned
+      // up by Eden itself, nothing is left to destroy and the correct answer is `absent`, not `destroyed`.
+      assert(destroyed.ok && !destroyed.deployment);
+      if (last) assert(destroyed.status === "destroyed");
+      else assert(["destroyed", "absent"].includes(destroyed.status), `unexpected destroy status ${destroyed.status}`);
       providerDestroyed = true;
       if (last) {
         assertRetention(destroyed, last);
