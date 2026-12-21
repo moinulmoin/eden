@@ -91,6 +91,38 @@
   still performs, and the `@aws-sdk/client-iam` and
   `@aws-sdk/client-application-auto-scaling` packages are no longer
   needed.
+
+### Fixed
+
+- The internal AWS target deletes a rolled-back first create only under
+  the identity-tag ownership proof. A rolled-back create the observer
+  reads back after the write — the discovery path had never tagged it as
+  this target's — now goes through the same proof before any delete: a
+  stack whose tags do not carry this target's pinned identity answers
+  `EVE_AWS_OWNERSHIP_UNPROVEN` and is never deleted.
+- The internal AWS target carries a fresh operation nonce per update
+  phase instead of one per command. The candidate update and the
+  activation commit at states their predecessor phases already read — a
+  shared nonce could never tell a dropped send apart from the landed
+  predecessor, so a write AWS never answered always ran out its deadline
+  indeterminate. With per-phase nonces the resend proof holds, and the
+  update goes out exactly once more under the same client token.
+- A candidate rollback's answer matches what CloudFormation restores.
+  The one update that quiesces and replaces rolls back to the committed
+  revision as it was — at desired 1 when the deploy started serving,
+  where it may still serve and bill — and the answer now says so instead
+  of claiming the previous revision stays down at desired 0.
+- A failure after the activation no longer claims the candidate was
+  quiesced on the count alone. When the stack already reads desired 0,
+  the cleanup proves the task network drained from reads — nothing is
+  written — and a network that never drains within the deadline answers
+  `DEPLOY_INDETERMINATE`: it may still serve and bill.
+- `EVE_AWS_DATABASE_SHARED` is removed: no path ever produced it. The
+  code tables in the CLI, the docs and the troubleshooting guide no
+  longer list it, and the rollback, delete-proof and subnet descriptions
+  in `docs/`, `docs/security.md` and the agent skill now match what the
+  current target does.
+
 ## 0.17.4 — 2026-12-20
 
 Eve `1.21.0` compatibility and stricter secret handling in builds.

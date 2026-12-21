@@ -162,20 +162,43 @@ test("a first deploy's candidate rollback answers the definite code and the reru
   txn.aws.control.rollback = "candidate";
   const first = await txn.invoke("deploy");
   expect(first.result, first.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_UPDATE_ROLLED_BACK",
-    message: expect.stringContaining("CloudFormation rolled back the first candidate update.") } });
+    message: expect.stringContaining("CloudFormation rolled back the first candidate update. "
+      + "The stack is back on its first create at desired 0 and is not serving.") } });
   expect(first.result.error!.diagnostics!.some(({ code }) => code === "AWS-STACK-ROLLED-BACK")).toBe(true);
   txn.aws.control.rollback = undefined;
   const recovered = await txn.invoke("deploy");
   expect(recovered.result, recovered.serialized).toMatchObject({ ok: true });
 });
 
-test("a serving deploy's candidate rollback answers the definite code and the rerun recovers", async () => {
+test("a serving deploy's candidate rollback restores desired 1 and the answer says it may still serve and bill", async () => {
   const txn = await transaction();
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
   txn.aws.control.rollback = "candidate";
   const update = await txn.invoke("deploy");
+  // The one candidate update quiesces before it replaces, so its rollback restores the committed revision as it was:
+  // desired 1 for a serving deploy, still able to serve and bill.
   expect(update.result, update.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_UPDATE_ROLLED_BACK",
-    message: expect.stringContaining("CloudFormation rolled back the candidate update.") } });
+    message: expect.stringContaining("CloudFormation rolled back the candidate update. "
+      + "The previous committed revision is restored at desired 1 and may still serve and bill.") } });
+  expect(txn.aws.desired).toBe(1);
+  txn.aws.control.rollback = undefined;
+  const recovered = await txn.invoke("deploy");
+  expect(recovered.result, recovered.serialized).toMatchObject({ ok: true });
+});
+
+test("a quiesced deploy's candidate rollback restores desired 0 and the answer says nothing serves", async () => {
+  const txn = await transaction();
+  // The first deploy fails its serving proof: the candidate is left quiesced at desired 0 on a committed service.
+  txn.healthy.mockResolvedValue(false);
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "EVE_HEALTH_FAILED" } });
+  expect(txn.aws.desired).toBe(0);
+  txn.healthy.mockResolvedValue(true);
+  txn.aws.control.rollback = "candidate";
+  const update = await txn.invoke("deploy");
+  expect(update.result, update.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_UPDATE_ROLLED_BACK",
+    message: expect.stringContaining("CloudFormation rolled back the candidate update. "
+      + "The stack is back at desired 0 and is not serving.") } });
+  expect(update.serialized).not.toContain("may still serve and bill");
   txn.aws.control.rollback = undefined;
   const recovered = await txn.invoke("deploy");
   expect(recovered.result, recovered.serialized).toMatchObject({ ok: true });
@@ -191,6 +214,91 @@ test("an activation rollback answers the definite code and the rerun recovers", 
   txn.aws.control.rollback = undefined;
   const recovered = await txn.invoke("deploy");
   expect(recovered.result, recovered.serialized).toMatchObject({ ok: true });
+});
+
+test("a rolled-back create that reads foreign tags is never deleted", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  // Like a stack someone else put under this target's names between the create and the read-back: the observer's
+  // rolled-back stack carries another instance's tags, so the name alone never proves it this target's to delete.
+  txn.aws.control.afterWrite = (phase) => { if (phase === "create") txn.aws.control.foreignStack = true; };
+  const first = await txn.invoke("deploy");
+  expect(first.result, first.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(txn.aws.writes.some(({ action }) => action === "DeleteStack")).toBe(false);
+  expect(txn.aws.status).toBe("ROLLBACK_COMPLETE");
+});
+
+test("a serving proof failure on an externally quiesced candidate still proves the drain by reads, without a write", async () => {
+  const txn = await transaction();
+  // After the activation committed, an outside session quiesces the stack before its health check answers: the
+  // candidate stops serving and the deploy fails, but the count already reads 0, so cleanup must prove the drain
+  // by reads alone — never send another update.
+  txn.healthy.mockImplementation(async () => { txn.aws.quiesceExternally(); return false; });
+  const first = await txn.invoke("deploy");
+  expect(first.result, first.serialized).toMatchObject({ ok: false, error: { code: "EVE_HEALTH_FAILED",
+    message: expect.stringContaining("Eden quiesced the candidate to desired 0; it is not serving.") } });
+  expect(first.result.error!.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({ code: "AWS-QUIESCED" })]));
+  expect(txn.aws.desired).toBe(0);
+  // Candidate and activate are the only updates the deploy ever sent: the cleanup wrote nothing.
+  expect(txn.aws.writes.filter(({ action }) => action === "UpdateStack")).toHaveLength(2);
+  expect(first.serialized).not.toContain("may still serve and bill");
+  txn.healthy.mockResolvedValue(true);
+  const recovered = await txn.invoke("deploy");
+  expect(recovered.result, recovered.serialized).toMatchObject({ ok: true });
+});
+
+test("a desired-0 readback whose task network never drains answers indeterminate, never claims quiescence", async () => {
+  const txn = await transaction();
+  // The stack reads desired 0 but the service still wants its task: nothing drained, and the cleanup must not
+  // claim the candidate quiesced on the count alone.
+  let faked = false;
+  txn.aws.control.readback = async (action, request, original) => {
+    const reply = await original();
+    if (!faked || action !== "DescribeStacks") return reply;
+    return { ...reply, Stacks: (reply.Stacks as AwsData[]).map((stack) => ({ ...stack,
+      Parameters: (stack.Parameters as AwsData[]).map((parameter) => parameter.ParameterKey === "DesiredCount"
+        ? { ...parameter, ParameterValue: "0" } : parameter) })) };
+  };
+  txn.healthy.mockImplementation(async () => { faked = true; return false; });
+  const first = await txn.invoke("deploy");
+  expect(first.result, first.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringContaining("may still serve and bill") } });
+  expect(first.serialized).not.toContain("it is not serving");
+  expect(first.serialized).toContain("did not drain within the deadline");
+});
+
+test("a dropped activation send is resent once under the same token and the deploy succeeds", async () => {
+  const txn = await transaction();
+  // The first activation write never reaches AWS; the resend must carry the same client token, and the reads must
+  // be able to tell the dropped send apart from the landed one because the candidate's nonce is a different one.
+  txn.aws.control.drop.add("activate");
+  let dropped = false;
+  txn.aws.control.mutation = async (phase) => {
+    if (phase === "activate" && dropped) txn.aws.control.drop.delete("activate");
+    if (phase === "activate" && !dropped) dropped = true;
+  };
+  const first = await txn.invoke("deploy");
+  expect(first.result, first.serialized).toMatchObject({ ok: true });
+  const activations = txn.aws.writes.filter(({ phase }) => phase === "activate");
+  expect(activations).toHaveLength(2);
+  expect(activations[0]?.request.ClientRequestToken).toBe(activations[1]?.request.ClientRequestToken);
+});
+
+test("a dropped candidate send on a first deploy is resent once under the same token and the deploy succeeds", async () => {
+  const txn = await transaction();
+  // A first deploy's candidate update settles at the same desired 0 its create does; only its own nonce tells a
+  // dropped send apart from the create that committed before it, so the resend can go out.
+  txn.aws.control.drop.add("candidate");
+  let dropped = false;
+  txn.aws.control.mutation = async (phase) => {
+    if (phase === "candidate" && dropped) txn.aws.control.drop.delete("candidate");
+    if (phase === "candidate" && !dropped) dropped = true;
+  };
+  const first = await txn.invoke("deploy");
+  expect(first.result, first.serialized).toMatchObject({ ok: true });
+  const candidates = txn.aws.writes.filter(({ phase }) => phase === "candidate");
+  expect(candidates).toHaveLength(2);
+  expect(candidates[0]?.request.ClientRequestToken).toBe(candidates[1]?.request.ClientRequestToken);
 });
 
 test("a serving proof failure quiesces the candidate to desired 0 and says so", async () => {

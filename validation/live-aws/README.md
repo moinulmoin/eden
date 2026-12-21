@@ -1,9 +1,9 @@
 # AWS live validation
 
 The live runner and sweeper are opt-in. Neither runs in CI or from the public
-Eden CLI. The live runner needs the built internal AWS provider from PR D.
-Do not run against AWS until the destructive paths have had independent review
-and the maintainer has approved the sandbox, budget alarm, and exact run.
+Eden CLI. The live runner needs the built internal AWS provider. Do not run
+against AWS until the destructive paths have had independent review and the
+maintainer has approved the sandbox, budget alarm, and exact run.
 
 ## Offline checks
 
@@ -14,13 +14,12 @@ node --test validation/live-aws/offline.test.mjs
 ```
 
 The separate AWS harness workflow runs only this command on PRs and pushes
-to `main` that touch `validation/live-aws/`. It runs in parallel with the
-normal gate and compatibility jobs. It needs no dependency install, AWS
-credentials, Docker, or network requests from the tests. The simulator covers
-what sweep refuses, the exact writes it makes, and the harness's teardown
-after a simulated deploy. It preserves retentions when native absence can't
-be proved. The real Eve fixture can also be typechecked and built offline
-once its pinned npm packages are installed. Neither check proves live AWS
+to `main` that touch `validation/live-aws/`. It needs no dependency install,
+AWS credentials, Docker, or network access. The smoke test covers the two
+safety properties of the harness: sweep never selects a resource without the
+exact harness identity tags — untagged, partial, wrong-manager, non-canonical
+expiry and non-v4 run-id cases — and no credential material survives in
+harness output, in plain or JSON-escaped form. It does not prove live AWS
 responses, IAM permissions, network wiring, task metadata, or a memory size.
 
 ## Approved sandbox only
@@ -53,8 +52,7 @@ run's explicit allowlist, not auto-detected values. Replace every example ID:
   to the ALB DNS name with the configured hostname as TLS SNI and HTTP Host, so
   a routing CNAME isn't needed and the harness never writes DNS.
 - The deploy profile needs only the approved provider grants in
-  `docs/aws-policy/`. The harness's own IAM absence reads under it name roles
-  inside those grants. The fixture profile needs exact stack, RDS, SG, and
+  `docs/aws-policy/`. The fixture profile needs exact stack, RDS, SG, and
   log-group provisioning/deletion; scoped native inventory and exact reads for
   the provider proof; `ecs:StopTask` for the one confirmed serving task; and
   the image pull's ECR reads on `eden-*` repositories. Two of them a deploy
@@ -89,7 +87,7 @@ sentinel. It stops the exact serving ECS task and checks a healthy same-revision
 replacement within a window read from the stack before the stop: the target
 group's deregistration delay ECS waits out before SIGTERM, the definition's
 stop timeout, the 300 s boot gate, the target group's health checks and a
-margin (`restart.window`), never a constant. It scans CLI output, Docker argv and layers, provider records,
+margin (`restart.window`), never a constant. It scans CLI output, Docker argv and layers, provider state,
 native definitions, and application logs for the fixture canaries. It rejects
 `NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_OPTIONS` in task environments,
 secret names, task overrides, or the image config matched to the
@@ -104,17 +102,14 @@ path. ECS environment files are refused because their values
 aren't visible in those reads. It removes the runtime env files and canary
 list before calling destroy twice, records every destroy result in
 `destroyResults` (the rerun must answer `absent` with the same retained
-ids, compared sorted, none missing and none added), checks native absence and retentions, and verifies both look-alikes
-before removing them. IAM reads of the absence proof run under the deploy
-identity: the fixture identity carries no IAM permissions and is not widened.
-A native resource the absence proof still finds is named on the step and
-listed in `cleanup.remaining`. Before anything is created,
-`PREFLIGHT_READERS` exercises every absence reader a later step depends on
-under the identity that will call it, with resources that cannot exist; each
-must answer missing, never denied (`readers`), as must the readers the later
-steps use on what will exist: the retained log group's tags and events, the
-fixture database, the target group's health, the serving definition, the
-fixture secret value and the registry login.
+ids, compared sorted, none missing and none added), and verifies both look-alikes
+before removing them.
+
+What the harness proves after destroy: the stack's own `DELETE_COMPLETE`
+record — CloudFormation reports it only after every resource handler
+confirmed its deletion, the emptied ECR repository included — the repository
+absent by name, and the two retained members still present by exact identity,
+birth and tags, so a same-name replacement never stands for Eden's own.
 
 The trial runs at Eden's serving size, 0.25 vCPU with 1 GiB. It requires two
 starts within 300 seconds after image pull, a concurrent Eve plus EFS
@@ -152,11 +147,13 @@ stack membership as applicable. Unreadable, incomplete, or
 ambiguous responses are failures, not absence. Native attachments or live
 stack ownership can block deletion. Before deleting a stack with an ECS
 service, sweep must see that service and its deployments at zero desired,
-running and pending tasks, with no registered ALB targets. It never scales a
-service, deregisters a target, force-deletes a stack, or purges ECR. If an
-expired provider stack isn't drained (`AWS_SWEEP_ECS_SERVICE_NOT_DRAINED`
-or `AWS_SWEEP_ALB_TARGET_REGISTERED`) or ECR is nonempty, reconcile the exact
-provider records via provider destroy before running the harness again.
+running and pending tasks. It never scales a
+service, deregisters a target, force-deletes a stack, or purges ECR:
+CloudFormation empties the repository itself when the stack goes, because the
+template sets `EmptyOnDelete` on it. If an
+expired provider stack isn't drained (`AWS_SWEEP_ECS_SERVICE_NOT_DRAINED`),
+reconcile the exact
+provider state via provider destroy before running the harness again.
 Don't strip dependencies to make sweep pass.
 
 [CloudWatch Logs deletes by name only](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_DeleteLogGroup.html).
@@ -173,17 +170,17 @@ error text. If sweep stops at a selected resource, its `remaining.reason`
 is the same code. Keep the exact IDs in `remaining`, including `potentiallyBillable`
 stack members, and verify charges separately. If provider reconciliation is
 unproved, the runner keeps the run's scratch directory and reports it as
-`cleanup.recovery.directory`. The provider records stay in the project they
-were written in (`cleanup.recovery.project`), because Eden's project id is a
+`cleanup.recovery.directory`. The provider state stays in the project it
+was written in (`cleanup.recovery.project`), because Eden's project id is a
 hash of that path, and a copy elsewhere is a different target. The runner
 removes everything else in scratch (the harness's own secret files go first, in teardown) and keeps only
 `project`, the nonsecret `aws.json` and `recovery.json`. It keeps the
-journal before it checks anything, and never deletes it while Eden has not
-proved the target gone. It then checks the journal under `project/.eden`
-and `aws.json` for every canary (`provider-receipts`), and on its own the
+state before it checks anything, and never deletes it while Eden has not
+proved the target gone. It then checks the state under `project/.eden`
+and `aws.json` for every canary (`provider-state`), and on its own the
 disposable build material: the `container`, `node_modules` and `.output`
 trees and the project sources (`provider-build-scratch`). A canary in either
-fails that cleanup and names it in `step-causes.log`; the journal stays, and
+fails that cleanup and names it in `step-causes.log`; the state stays, and
 `--recover` still replays from it. If the summary itself carries a canary,
 the runner prints only `AWS_LIVE_SECRETS`, plus `cleanup.recovery.directory`
 when it kept one. `recovery.json` holds the exact destroy arguments
@@ -204,7 +201,7 @@ exit. When an
 `eden` invocation fails, the runner also keeps an evidence directory per
 failure, listed in `evidence` (`command`, `path`) and printed to stderr:
 Eden's parsed JSON result, its stdout and stderr, and the project folder
-with the journal and receipts, without the container build tree. Every
+with the provider state, without the container build tree. Every
 runtime secret is replaced with `<redacted>` in those files, and the copy is
 read back to prove it. The evidence is kept before the runner's own secret
 check refuses the output, so a failed call that echoed a secret still leaves
@@ -218,35 +215,22 @@ does not call destroy, and Eden's service can still run. Its task
 interfaces carry the fixture's client security group, so CloudFormation
 cannot delete the fixture stack while that service runs (run 12 answered
 `DELETE_FAILED`). In that case cleanup first deletes this run's Eden stack
-by its exact id, once its manager and run tags prove it. Every check that
-the stack can be deleted (settled, known members, storage attachments,
-unchanged identity) passes with its service still running, and the
-repository's own run tag is read, before anything is deleted. The load
-balancer may hold only the service's own tasks: each registered IP and port
-must be the private address of one of the service's tasks at the port the
-service registers; any other registration refuses with
-`ALB_TARGET_FOREIGN`. CloudFormation does not empty a repository, so the
-first DeleteStack ends `DELETE_FAILED` on it. Only when the repository is
-the sole member left, the service and task definitions that pull its images
-already deleted, are the images deleted by digest and the stack deleted
-again. Any other `DELETE_FAILED` keeps the images and refuses with
-`STACK_DELETE_FAILED`. Then the file system and log group the delete
-retained go, the log group's events exported first. Its ECR and
-CloudFormation writes use the deploy identity. The removed members are
+by its exact id, once its manager and run tags prove it. The delete passes
+with its service still running: CloudFormation stops the service as it
+deletes and empties the repository itself. Then the file system and log group
+the delete retained go, the log group's events exported first. The
+CloudFormation write uses the deploy identity. The removed members are
 listed in `providerStackRemoved`; the provider stays listed in
 `cleanup.remaining` because Eden never proved it gone, and its INACTIVE task
 definitions stay for the operator. Only then is the fixture stack deleted.
-If more than one other stack carries the run's tags, the repository does not
-carry them, the load balancer holds a foreign registration, the delete fails
-on anything but the repository, or ECR does not confirm an image deleted,
+If more than one other stack carries the run's tags or the delete fails,
 the `provider-stack` cleanup fails with nothing deleted past that point, and
-`step-causes.log` names the refusal (`RUN_STACK_AMBIGUOUS`,
-`REPOSITORY_UNPROVEN`, `ALB_TARGET_FOREIGN`, `STACK_DELETE_FAILED` or
-`IMAGE_DELETE_UNVERIFIED`); reconcile the exact stack and repository by hand.
+`step-causes.log` names the refusal (`RUN_STACK_AMBIGUOUS` or
+`STACK_DELETE_FAILED`); reconcile the exact stack by hand.
 The final
 sweep reports current-run leftovers without deleting them, even when they
 have expired. Use the records for manual reconciliation, not blind retries.
-The runner reports when it cannot preserve safe receipts. An interrupted last
+The runner reports when it cannot preserve safe state. An interrupted last
 run can keep billing until manual action or a later sweep. No background
 janitor runs, and the sandbox must reserve these tags exclusively for this
 harness.
@@ -258,7 +242,7 @@ harness.
 | `AWS_SWEEP_PAGE_ITEMS_MISSING`, `AWS_SWEEP_PAGE_CURSOR_INVALID`, `AWS_SWEEP_ACCESS_DENIED`, `AWS_SWEEP_THROTTLED`, `AWS_SWEEP_REQUEST_FAILED` | Check the named AWS operation before another dry run. Restore permissions or let throttling clear. Check the outcome before retrying a write. |
 | `AWS_SWEEP_NOT_FOUND_UNPROVEN`, `AWS_SWEEP_DELETE_REQUEST_UNVERIFIED`, `AWS_SWEEP_STACK_DELETE_UNVERIFIED`, `AWS_SWEEP_NATIVE_DELETE_UNVERIFIED` | Check the exact identity and any deletion event. Don't assume a 404, a failed request, or a deadline proves absence. |
 | `AWS_SWEEP_STACK_NOT_SETTLED`, `AWS_SWEEP_STACK_KIND_UNKNOWN`, `AWS_SWEEP_STACK_NESTED`, `AWS_SWEEP_STACK_TERMINATION_PROTECTED` | Wait for a changing stack. Leave unsupported, nested, and protected stacks to their owner. |
-| `AWS_SWEEP_ECS_SERVICE_NOT_DRAINED`, `AWS_SWEEP_ALB_TARGET_REGISTERED` | Reconcile and drain the exact provider stack with destroy; sweep won't scale or deregister it. |
+| `AWS_SWEEP_ECS_SERVICE_NOT_DRAINED` | Reconcile and drain the exact provider stack with destroy; sweep won't scale it down. |
 | `AWS_SWEEP_EFS_MOUNT_UNPROVEN`, `AWS_SWEEP_EFS_ACCESS_POINT_UNPROVEN`, `AWS_SWEEP_EFS_REPLICATION_PRESENT`, `AWS_SWEEP_LOG_SUBSCRIPTION_PRESENT`, `AWS_SWEEP_LOG_METRIC_FILTER_PRESENT` | Leave the native resource intact. Check the attachment, replica, or filter with its owner. |
 
 Other sweep codes identify the unproved identity, membership, attachment or
@@ -271,13 +255,12 @@ applying again.
 | `AWS_LIVE_SCOPE` | Use the approved sandbox profiles and remove endpoint, region or certificate overrides. |
 | `AWS_LIVE_SETUP`, `AWS_LIVE_FIXTURE`, `AWS_LIVE_DOCKER` | Check private scratch space, the pinned root, fixture permissions and DB capacity, or the local Docker context. |
 | `AWS_LIVE_START_SWEEP` | Read `startSweep.error` and run sweep without `--apply` to reconcile the exact remaining identities. |
-| `AWS_LIVE_PREFLIGHT_READERS` | The named read was refused under the named identity. Give that identity the read or stop; the fixture role is not widened. |
 | `AWS_LIVE_PREFLIGHT_SCOPE`, `AWS_LIVE_PREFLIGHT_DB`, `AWS_LIVE_PREFLIGHT_ABSENCE` | Compare the refusal and native census with the internal provider contract. |
 | `AWS_LIVE_DEPLOY`, `AWS_LIVE_UPDATE` | Build the internal provider if `providerCode` is `INTERNAL_PROVIDER_NOT_BUILT`; otherwise reconcile the provider's stable result and exact resource IDs. |
 | `AWS_LIVE_HEALTH`, `AWS_LIVE_SESSION`, `AWS_LIVE_PERSISTENCE`, `AWS_LIVE_SSE` | Check the exact ALB target, certificate, Eve admission, direct TLS Postgres path, or paced stream. |
 | `AWS_LIVE_SENTINEL`, `AWS_LIVE_UPDATE_PERSISTENCE`, `AWS_LIVE_MEMORY`, `AWS_LIVE_RESTART` | Use the reported task IDs to check the EFS mount, samples, exit reasons, and same-revision replacement. |
 | `AWS_LIVE_SECRETS` | Inspect the affected surface without printing runtime values. Don't share a raw artifact. |
-| `AWS_LIVE_DESTROY`, `AWS_LIVE_DESTROY_REPEAT`, `AWS_LIVE_ABSENCE`, `AWS_LIVE_FOREIGN_SURVIVAL`, `AWS_LIVE_CLEANUP` | Preserve checked receipts. Reconcile exact native resources, required retentions, and look-alikes before retrying. |
+| `AWS_LIVE_DESTROY`, `AWS_LIVE_DESTROY_REPEAT`, `AWS_LIVE_ABSENCE`, `AWS_LIVE_FOREIGN_SURVIVAL`, `AWS_LIVE_CLEANUP` | Preserve checked state. Reconcile exact native resources, required retentions, and look-alikes before retrying. |
 | `AWS_LIVE_RECOVER` | Pass `--live --recover` with the `cleanup.recovery.directory` a run reported, with the internal provider built. Keep that directory until destroy answers `destroyed` or `absent`. |
 
 The public CA material in [`fixture/rds-roots.crt`](fixture/rds-roots.crt)

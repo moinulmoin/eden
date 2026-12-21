@@ -809,6 +809,15 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
       infra = infrastructure(true);
       return currentServiceTask.taskArn;
     },
+    // The console or another session quiescing the stack behind Eden's back: the count parameter drops to 0 and the
+    // running task stops, exactly as a landed quiesce update would leave it.
+    quiesceExternally() {
+      if (currentServiceTask === undefined) throw new Error("The fixture has no service task to quiesce.");
+      desired = 0;
+      currentServiceTask.desiredStatus = "STOPPED";
+      settleAt = time;
+      stopped();
+    },
     // The operator removed the resources a rolled-back or destroyed create retained (the log group keeps the next
     // deploy's name); before that, a create under the same names is refused as occupied.
     forgetRetained(what: "log group" | "all" = "log group") {

@@ -759,8 +759,11 @@ them.
 A CloudFormation service role is not supported: AWS v1 passes none, and a
 `cfnRoleArn` field in the AWS config fails fast with `EVE_AWS_CONFIG_INVALID`.
 
-The rendered load balancer creation grant requires subnet IDs
-in the request. Every ID must match a subnet in the AWS config.
+The template puts the load balancer, the EFS mount targets and the task
+network on exactly the two subnet IDs the AWS config names; nothing in the
+rendered templates references another subnet. Before any write the network
+reads prove both subnets exist in the configured VPC and share one internet
+gateway on their default route.
 
 Three reads cannot be scoped to one resource, so the
 documented deploy policy allows them more widely. None returns a secret value:
@@ -892,7 +895,7 @@ npm view @moinulmoin/eden dist.attestations
 ```
 
 The internal AWS target's SDK is not part of that install. Eden records
-the 14 SDK versions it was tested with as exact development dependencies, and
+the 12 SDK versions it was tested with as exact development dependencies, and
 the user installs them with the command `EVE_AWS_SDK_MISSING` prints. The
 installer fetches them from npm and resolves their own dependencies, such as
 `@aws-sdk/core` and the `@smithy` packages, within the SDK's version ranges

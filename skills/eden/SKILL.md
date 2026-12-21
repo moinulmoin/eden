@@ -433,16 +433,19 @@ the agent sleeps takes about 10–15 seconds.
 - `EVE_AWS_UPDATE_ROLLED_BACK` means CloudFormation rolled the update back:
   the events for the request's own token carry both the update's start and
   the rollback's completion, and the stack is back on its previous committed
-  state: after a candidate update the service is down at desired 0, after
-  the first deploy's candidate the stack is back on its first create, after
-  a quiesce it is back on its committed state, after an activation the new
-  revision is down at desired 0. Run deploy again or destroy; do not resend or send
+  state: after a candidate update the previous committed revision is
+  restored as it was — at desired 1 when the deploy started serving, where
+  it may still serve and bill, or at desired 0 on a stack already quiesced —
+  after the first deploy's candidate the stack is back on its first create
+  at desired 0 and is not serving, after an activation the candidate is back
+  quiesced at desired 0 and the new revision never started. Run deploy again
+  or destroy; do not resend or send
   `ContinueUpdateRollback`. `EVE_AWS_CREATE_ROLLED_BACK` means a rolled-back
   first create was deleted under its ownership proof; remove the resources
   the `AWS-RETAINED` diagnostics name when they hold the next deploy's
   names, only as docs/aws.md "Delete retained storage" shows (destroy lists
   each with its `createdAt`; a fresh read must match the account, the ID and
-  that creation time before the delete) (deploy answers `EVE_AWS_OWNERSHIP_UNPROVEN` until then; once
+  that creation time before the delete) (deploy answers `EVE_AWS_CREATE_ROLLED_BACK` until then; once
   promoted, deploy's result, and destroy and its rerun, list the retained
   storage until a read shows it gone), then run deploy again.
   For `DEPLOY_INDETERMINATE` with

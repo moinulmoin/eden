@@ -29,5 +29,5 @@ jobs:
         with:
           node-version-file: .nvmrc
 
-      - name: Run the offline simulator
+      - name: Run the offline smoke test
         run: node --test validation/live-aws/offline.test.mjs
