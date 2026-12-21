@@ -757,10 +757,10 @@ the activation each carry their own nonce, so a dropped send always reads
 different from its predecessor — and for the secret write, the version still
 absent. A first create and the migration run
 are never resent. A write whose outcome no read can show ends the command
-`DEPLOY_INDETERMINATE`; when the write itself got no AWS answer, the message
-carries the request's client token: it is in CloudTrail and on the stack's
-lifecycle events, so the account owner or AWS Support can tell whether it
-landed. Missing events and quiet time are never proof that a write did not
+`DEPLOY_INDETERMINATE`; the request's client token is in CloudTrail and on
+the stack's lifecycle events, so the account owner or AWS Support can tell
+whether it landed, and an answer that carries the token names it. Missing
+events and quiet time are never proof that a write did not
 land.
 
 A read that fails on a transport error or throttling is retried twice, never

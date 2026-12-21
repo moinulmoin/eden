@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  type AwsApi, type AwsClock, type AwsData, AwsRequestFailure, type AwsWriteResponse, awsAccessDenied, awsReadDiagnostic,
+  type AwsApi, type AwsClock, type AwsData, AwsRequestFailure, type AwsWriteResponse, awsAccessDenied,
+  awsAccessDeniedDiagnostic, awsReadDiagnostic,
   beforeDeadline, isAwsAccessDenied, isAwsStackRefusal, ownership,
 } from "./eve-aws-api.js";
 import { type EveCliDiagnostic, EveCliError } from "./eve.js";
@@ -103,11 +104,27 @@ export function awsMutations(api: AwsApi, clock: AwsClock) {
         }
       }
       let failed: { readonly failed: EveCliError } | undefined;
-      proved = await beforeDeadline(clock, request.timeout, async () => {
-        const seen = await request.observe(reply, requestToken);
-        if (seen !== undefined && "failed" in seen) failed = seen;
-        return seen;
-      }) ?? failed;
+      try {
+        proved = await beforeDeadline(clock, request.timeout, async () => {
+          const seen = await request.observe(reply, requestToken);
+          if (seen !== undefined && "failed" in seen) failed = seen;
+          return seen;
+        }) ?? failed;
+      } catch (denied: unknown) {
+        // A denial inside the observe loop is not the bare permission failure: the write was already sent, and it may
+        // have landed — the outcome only reads can prove is indeterminate, with both the write's and the denial's record.
+        if (denied instanceof EveCliError && denied.code === "EVE_AWS_ACCESS_DENIED") {
+          throw awsIndeterminate(
+            `${request.action} was sent and its outcome could not be read: AWS then denied the read (request ${requestToken}).`,
+            [...failures, ...denied.diagnostics]);
+        }
+        if (denied instanceof AwsRequestFailure && isAwsAccessDenied(denied.response)) {
+          throw awsIndeterminate(
+            `${request.action} was sent and its outcome could not be read: AWS then denied the read (request ${requestToken}).`,
+            [...failures, awsAccessDeniedDiagnostic(denied, request.action)]);
+        }
+        throw denied;
+      }
       if (proved === undefined) throw awsIndeterminate(undefined, failures.length === 0 ? undefined : failures);
     } catch (cause: unknown) {
       if (cause instanceof EveCliError) throw cause;

@@ -477,6 +477,30 @@ test("a failed push, a destroy and a changed database still start the next deplo
   expect(reborn?.stackId).not.toBeNull();
 });
 
+test("a denied read after a sent write is indeterminate, carrying the write and denial records", async () => {
+  const txn = await transaction();
+  // The candidate update lands but its answer never arrives; the next stack read is denied.
+  txn.aws.control.lose.add("candidate");
+  let armed = false;
+  txn.aws.control.afterWrite = (phase) => { if (phase === "candidate") armed = true; };
+  txn.aws.control.readback = async (action, _request, original) => {
+    if (!armed || action !== "DescribeStacks") return original();
+    throw new AwsRequestFailure({ name: "AccessDeniedException", message: "mock private AWS diagnostic",
+      $fault: "client", $metadata: { httpStatusCode: 403, requestId: "fixture-request" }, $response: { statusCode: 403 } });
+  };
+  const first = await txn.invoke("deploy");
+  expect(first.result.ok).toBe(false);
+  expect(first.result.error!.code).toBe("DEPLOY_INDETERMINATE");
+  expect(first.serialized).not.toContain("EVE_AWS_ACCESS_DENIED");
+  expect(first.serialized).not.toContain("EVE_AWS_OWNERSHIP_UNPROVEN");
+  const kinds = (first.result.error!.diagnostics ?? []).map((diagnostic) => diagnostic.code);
+  expect(kinds).toContain("AWS-WRITE-FAILED");
+  expect(kinds).toContain("AWS-ACCESS-DENIED");
+  const denial = first.result.error!.diagnostics!.find((diagnostic) => diagnostic.code === "AWS-ACCESS-DENIED")!;
+  expect(denial.message).toContain("cloudformation:DescribeStacks");
+  expect(first.serialized).not.toContain("mock private AWS diagnostic");
+});
+
 test("an AccessDenied answer surfaces as a permission failure naming the action, never an ownership failure", async () => {
   const txn = await transaction();
   let pushed = false;

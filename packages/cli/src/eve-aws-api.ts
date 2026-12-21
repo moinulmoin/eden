@@ -91,10 +91,14 @@ export function isAwsAccessDenied(response: AwsWriteResponse | undefined): boole
 
 // A denied read or write is a definitive answer, never an ownership question: it names the exact IAM action and
 // points at the documented deploy policy. The service's own message text never reaches the output.
+export function awsAccessDeniedDiagnostic(error: AwsRequestFailure, action: string | undefined): EveCliDiagnostic {
+  return { code: "AWS-ACCESS-DENIED", source: "aws", message: `${awsActionName(action ?? error.action)}: ${error.shown}` };
+}
+
 export function awsAccessDenied(error: AwsRequestFailure, action: string | undefined): EveCliError {
   const named = awsActionName(action ?? error.action);
   return awsFailure("EVE_AWS_ACCESS_DENIED", `AWS denied the ${named} action in the selected account and region.`,
-    [{ code: "AWS-ACCESS-DENIED", source: "aws", message: `${named}: ${error.shown}` }]);
+    [awsAccessDeniedDiagnostic(error, action)]);
 }
 
 export class AwsRequestFailure extends Error {
