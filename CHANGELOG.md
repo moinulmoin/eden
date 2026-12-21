@@ -4,6 +4,31 @@
 
 ### Changed
 
+- `eden deploy --target aws` no longer leaves the pushed release reference
+  on the local verified image. The end-of-deploy discard now removes
+  exactly the one reference the push created — the recorded
+  `repository:tag` string, never anything matched by pattern — after
+  proving the image is the recorded id and still carries the deployment's
+  generation label, with `--no-prune` so untagged parent images are never
+  deleted with it. A reference Eden did not create keeps the image alive:
+  the deploy then answers `CLEANUP_UNVERIFIED` naming the image id, the
+  image stays, and no foreign tag is ever touched. Before this change the
+  reference stayed behind and the same deploys answered
+  `CLEANUP_UNVERIFIED` every time, because the scoped discard refuses a
+  tagged image.
+
+- The documented AWS operator policy in `docs/aws-policy/` covers the
+  read-backs CloudFormation's resource handlers make with the deploy
+  identity's credentials to stabilize each resource after creating or
+  changing it. Without them the first stack creation rolled back: a live
+  run's CloudTrail on 2026-12-21 showed the handlers denied on
+  `iam:GetRole`, `ecs:DescribeClusters`, `ecr:DescribeRepositories`,
+  `elasticloadbalancing:DescribeTargetGroups`, `secretsmanager:DescribeSecret`,
+  `iam:ListRolePolicies` and `iam:ListAttachedRolePolicies`. The policy now
+  restores the 33 reads CloudFormation's handlers were observed using,
+  scoped as they were in the live-proven revision of the policy, and a test
+  fails when a resource kind the template renders loses one of them.
+
 - The internal AWS target replaces its journal with a single target state
   file. `.eden/eve-deploy/providers/aws/targets/<env>-<name>/target.json`
   is the only local record: it pins the account, region and birth instance,

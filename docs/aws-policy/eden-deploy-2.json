@@ -5,6 +5,13 @@
       "Sid": "LoadBalancerRead",
       "Effect": "Allow",
       "Action": [
+        "elasticloadbalancing:DescribeLoadBalancers",
+        "elasticloadbalancing:DescribeLoadBalancerAttributes",
+        "elasticloadbalancing:DescribeTargetGroups",
+        "elasticloadbalancing:DescribeTargetGroupAttributes",
+        "elasticloadbalancing:DescribeListeners",
+        "elasticloadbalancing:DescribeRules",
+        "elasticloadbalancing:DescribeTags",
         "elasticloadbalancing:DescribeTargetHealth"
       ],
       "Resource": "*",
@@ -21,6 +28,21 @@
         "acm:DescribeCertificate"
       ],
       "Resource": "arn:aws:acm:AWS_REGION:AWS_ACCOUNT_ID:certificate/*"
+    },
+    {
+      "Sid": "FileSystemRead",
+      "Effect": "Allow",
+      "Action": [
+        "elasticfilesystem:DescribeFileSystemPolicy",
+        "elasticfilesystem:DescribeAccessPoints",
+        "elasticfilesystem:DescribeMountTargets",
+        "elasticfilesystem:DescribeMountTargetSecurityGroups",
+        "elasticfilesystem:ListTagsForResource"
+      ],
+      "Resource": [
+        "arn:aws:elasticfilesystem:AWS_REGION:AWS_ACCOUNT_ID:file-system/*",
+        "arn:aws:elasticfilesystem:AWS_REGION:AWS_ACCOUNT_ID:access-point/*"
+      ]
     },
     {
       "Sid": "CfnRoles",

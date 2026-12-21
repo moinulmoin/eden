@@ -100,3 +100,47 @@ test("the documented operator policy covers every AWS action Eden sends", async 
   const allowed = new Set(statements.flatMap((statement) => statement.Action));
   for (const action of AWS_REQUEST_ACTIONS) expect(allowed, `${action} is sent by Eden`).toContain(action);
 });
+
+test("the documented operator policy covers every handler read of every resource kind the template renders", async () => {
+  // CloudFormation's resource handlers run with the operator's credentials, and each stabilizes its resource
+  // by reading it back. A cut that drops these reads rolls back every deployment: the table is the evidence
+  // from the live runs, so removing an entry or the matching policy action fails here.
+  const handlerReads: Readonly<Record<string, readonly string[]>> = {
+    "AWS::EC2::SecurityGroup": ["ec2:DescribeSecurityGroupRules"],
+    "AWS::EC2::SecurityGroupIngress": ["ec2:DescribeSecurityGroupRules"],
+    "AWS::ECR::Repository": ["ecr:DescribeRepositories", "ecr:GetRepositoryPolicy", "ecr:GetLifecyclePolicy", "ecr:ListTagsForResource"],
+    "AWS::ECS::Cluster": ["ecs:DescribeClusters"],
+    "AWS::ECS::Service": ["ecs:DescribeServices", "ecs:DescribeServiceDeployments", "ecs:ListServiceDeployments"],
+    "AWS::ECS::TaskDefinition": ["ecs:DescribeTaskDefinition"],
+    "AWS::EFS::AccessPoint": ["elasticfilesystem:DescribeAccessPoints"],
+    "AWS::EFS::FileSystem": ["elasticfilesystem:DescribeFileSystemPolicy"],
+    "AWS::EFS::MountTarget": ["elasticfilesystem:DescribeMountTargets", "elasticfilesystem:DescribeMountTargetSecurityGroups"],
+    "AWS::ElasticLoadBalancingV2::Listener": ["elasticloadbalancing:DescribeListeners"],
+    "AWS::ElasticLoadBalancingV2::ListenerRule": ["elasticloadbalancing:DescribeRules"],
+    "AWS::ElasticLoadBalancingV2::LoadBalancer": ["elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeLoadBalancerAttributes", "elasticloadbalancing:DescribeTags"],
+    "AWS::ElasticLoadBalancingV2::TargetGroup": ["elasticloadbalancing:DescribeTargetGroups", "elasticloadbalancing:DescribeTargetGroupAttributes"],
+    "AWS::IAM::Role": ["iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies"],
+    "AWS::IAM::RolePolicy": ["iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies"],
+    "AWS::Logs::LogGroup": ["logs:ListTagsForResource"],
+    "AWS::SecretsManager::Secret": ["secretsmanager:DescribeSecret"],
+  };
+  const files = (await readdir(operatorPolicyRoot)).filter((name) => /^eden-deploy-\d+\.json$/u.test(name)).sort();
+  const statements = (await Promise.all(files.map((name) => readFile(join(operatorPolicyRoot, name), "utf8"))))
+    .flatMap((text) => (JSON.parse(text) as { Statement: { Action: string[] }[] }).Statement);
+  const allowed = new Set(statements.flatMap((statement) => statement.Action));
+  const types = new Set<string>();
+  for (const phase of [
+    renderAwsStackPhase(input, { phase: "foundation", nonce }),
+    renderAwsStackPhase(input, { phase: "candidate", candidate: shipped }),
+  ]) {
+    if (phase.phase === "quiesce" || phase.phase === "activate") throw new Error("Unexpected AWS stack phase");
+    for (const resource of Object.values(phase.template.Resources)) types.add((resource as { Type: string }).Type);
+  }
+  expect(types.size).toBeGreaterThan(0);
+  for (const type of types) {
+    const reads = handlerReads[type];
+    expect(reads, `no handler-read entry for rendered resource kind ${type}`).toBeDefined();
+    for (const action of reads) expect(allowed, `${type} stabilization read ${action}`).toContain(action);
+  }
+  for (const type of Object.keys(handlerReads)) expect(types, `${type} is in the table but the template renders no such resource`).toContain(type);
+});
