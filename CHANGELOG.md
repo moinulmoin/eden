@@ -128,6 +128,30 @@
 
 ### Fixed
 
+- `eden deploy --target aws` no longer rejects live ECS deployment states
+  it does not know as unowned. During a live update, AWS reported the
+  undocumented deployment status `DRAINING` while tearing the replaced
+  tasks down — a state absent from both the botocore and aws-sdk-js
+  service models — and the update failed `EVE_AWS_OWNERSHIP_UNPROVEN` mid-
+  activation, leaving the deployment quiesced. The native inspection now
+  validates the shape of what AWS returns, never enum membership: a state
+  or lifecycle value Eden does not know simply never matches a decision,
+  which fails safe, instead of bricking every update the day AWS extends
+  the set. The same applies to task lifecycle states.
+
+- `eden deploy --target aws` no longer rejects the runtime secret's
+  version inventory when a fully-deprecated version answers without
+  `VersionStages` at all. AWS omits the field entirely on a version with
+  no labels — captured live from the secrets service — so after two secret
+  rotations every update failed the same ownership check. Missing and
+  empty both read as no labels now, and unknown stage labels answer as
+  not-current rather than unowned.
+
+- Every AWS ownership or validation failure now names the offending field
+  and the value AWS returned in its `AWS-OWNERSHIP` diagnostic, truncated,
+  instead of the bare message. An absent field reads `absent` rather than
+  `unprintable`.
+
 - The internal AWS target no longer loses the billing record of the
   storage a delete retains. Before every `DeleteStack` — the rolled-back
   first create's cleanup and destroy's own alike — the target state now
