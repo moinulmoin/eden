@@ -4245,7 +4245,7 @@ export default eveChannel({
         cwd: root,
         stdout: (line) => output.push(line),
         eveControlPlane: {
-          ...passingControlPlane(root, entryBuilder({ eveVersion: "1.22.0", ...options })),
+          ...passingControlPlane(root, entryBuilder({ eveVersion: "1.23.0", ...options })),
           publish: async () => { throw new Error("nothing may be published"); },
         },
       },
@@ -4267,7 +4267,7 @@ export default eveChannel({
       remediation: expect.stringContaining(remediation),
     });
     expect(result.checks.find((value) => value.id === "EVE_COMPILED_AGENT_UNREADABLE")?.message).toContain(
-      `Eve 1.22.0 built it; the newest Eve Eden has tested is ${EVE_LATEST_TESTED_VERSION}.`,
+      `Eve 1.23.0 built it; the newest Eve Eden has tested is ${EVE_LATEST_TESTED_VERSION}.`,
     );
     expect(result.checks.map((value) => value.id)).not.toContain("EVE-SCHEDULES");
     expect(result.warnings.map((warning) => warning.id)).not.toContain("EVE_WORLD_LOCAL");
@@ -4285,7 +4285,7 @@ export default eveChannel({
         cwd: root,
         stdout: (line) => output.push(line),
         eveControlPlane: {
-          ...passingControlPlane(root, entryBuilder({ eveVersion: "1.22.0", gateway: false })),
+          ...passingControlPlane(root, entryBuilder({ eveVersion: "1.23.0", gateway: false })),
           containerImageReference: `registry.cloudflare.com/account-test/eve@sha256:${"a".repeat(64)}`,
           cloudflareRead: async () => ({
             accountAccess: "available" as const,
@@ -4311,7 +4311,7 @@ export default eveChannel({
     };
     expect(result.warnings).toEqual([expect.objectContaining({
       id: "EVE_VERSION_UNTESTED",
-      message: expect.stringContaining(`Eve 1.22.0 is newer than Eve ${EVE_LATEST_TESTED_VERSION}`),
+      message: expect.stringContaining(`Eve 1.23.0 is newer than Eve ${EVE_LATEST_TESTED_VERSION}`),
     })]);
     expect(result.warnings[0]?.message).toContain("could read the build");
     expect(result.warnings[0]?.message).toContain("no compatibility fixture");
@@ -4360,12 +4360,12 @@ export default eveChannel({
     const errors: string[] = [];
     writeEveDockerResult("preflight", false, (line) => lines.push(line), (line) => errors.push(line), {
       selectors: { environment: "preview", name: "eve-docker-warn" }, candidate: null, result: undefined, error: undefined, checks: [],
-      warnings: [{ id: "EVE_VERSION_UNTESTED", message: "Eve 1.22.0 is newer than Eve 1.21.0.", remediation: "Pin Eve to 1.21.0." }],
+      warnings: [{ id: "EVE_VERSION_UNTESTED", message: "Eve 1.23.0 is newer than Eve 1.22.0.", remediation: "Pin Eve to 1.22.0." }],
     });
     expect(lines).toEqual([
       "eden preflight: Docker target eve-docker-warn completed.",
-      "! EVE_VERSION_UNTESTED — Eve 1.22.0 is newer than Eve 1.21.0.",
-      "  → Pin Eve to 1.21.0.",
+      "! EVE_VERSION_UNTESTED — Eve 1.23.0 is newer than Eve 1.22.0.",
+      "  → Pin Eve to 1.22.0.",
     ]);
     expect(errors).toEqual([]);
   });

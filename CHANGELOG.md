@@ -4,14 +4,19 @@
 
 ### Changed
 
-- Test Eve `1.21.0` with Postgres World `5.9.0`. The World logs a pooled
+- Test Eve `1.22.0` with Postgres World `5.9.0`. Eve `1.22.0` compiles the
+  same shape Eden reads and bundles Workflow core `5.13.2` with
+  `@workflow/world` `5.5.3`, the line Postgres World `5.9.0` uses; its
+  widened peer range lets npm, pnpm and bun all install the pair, so the
+  documented fresh-project install moves from `5.8.1` to `5.9.0`. Projects
+  that stay on Eve `1.21.0` or older keep the earlier install instructions,
+  because Eve `1.21.0`'s peer range stops below `5.9.0`.
+
+- Postgres World `5.9.0` logs a pooled
   connection the server drops instead of crashing, skips and logs a run row
   that fails its schema during startup recovery, and adds migration `0038`,
   which restores the terminal status of runs an upstream race before `5.1.0`
-  set back to `running`. Eve `1.21.0`'s peer range stops below `5.9.0`, so
-  npm refuses the pair with `ERESOLVE` and the documented fresh-project
-  install stays `5.8.1`; the compatibility docs say what an existing
-  project that wants `5.9.0` does.
+  set back to `running`.
 
 - `eden deploy --target aws` no longer leaves the pushed release reference
   on the local verified image. The end-of-deploy discard now removes

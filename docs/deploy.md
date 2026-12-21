@@ -511,24 +511,24 @@ easy to miss; `eden preflight` warns when it sees a pooled URL.
 ### 1. Add the version-paired dependency
 
 Use the tested pairs below. Eden checks the installed World after the
-packaging build, before booting the runtime image. Eve `1.21.0`, the latest
-tested, bundles Workflow core `5.12.0` and `@workflow/world` `5.5.1`:
+packaging build, before booting the runtime image. Eve `1.22.0`, the latest
+tested, bundles Workflow core `5.13.2` and `@workflow/world` `5.5.3`:
 
 ```sh
-npm add @workflow/world-postgres@5.8.1
+npm add @workflow/world-postgres@5.9.0
 ```
 
 | Eve | `@workflow/world-postgres` |
 | --- | --- |
-| `1.17.0` and later | `5.8.1` (`5.6.3`, `5.7.0` and `5.8.0` also start) |
+| `1.22.0` and later | `5.9.0` |
+| `1.17.0` to `1.21.0` | `5.8.1` (`5.6.3`, `5.7.0` and `5.8.0` also start) |
 | `1.11.0` to `1.16.0` | `5.6.3` |
 | `1.8.0` to `1.10.0` | `5.5.3` |
 
-World `5.9.0` is the tested World at runtime, but Eve `1.21.0`'s peer range
-stops below it, so `npm` refuses the pair. `5.8.1` is what a fresh project
-installs; see the
+Eve `1.21.0` and older declare a peer range that stops below `5.9.0`, so
+`npm` refuses the pair there; see the
 [compatibility table](./eve-compatibility.md#supported-versions) for what
-an existing project that wants `5.9.0` does.
+an existing project on such an Eve does to run `5.9.0`.
 
 Preflight and deploy refuse World `5.7.0` and later on Eve `1.14.0` to
 `1.16.0`, which do not start them; see

@@ -1,5 +1,62 @@
 # Eve compatibility history
 
+## Eve 1.22.0 as the latest tested Eve (2026-12-21)
+
+Eve `1.22.0` compiles the same shape Eden reads. Its `agentEntryData`
+literals are byte-identical in shape to `1.21.0`'s — 244 paths each with
+zero differences, both at `bundleFormatVersion` 1 with compile metadata
+version 7 and agent-summary schema 5 — and it bundles Workflow core
+`5.13.2` with `@workflow/world` `5.5.3`, the line Postgres World `5.9.0`
+uses. It widens the `@workflow/world-postgres` peer range to
+`>=5.5.0 <5.10.0`, so `5.9.0` installs without a flag on every package
+manager. The latest fixture moved from Eve `1.21.0` to `1.22.0`; Postgres
+World stays `5.9.0` with `ai` `7.1.4` and `just-bash` `3.6.5`, and the
+documented fresh-project install moves from `5.8.1` to `5.9.0`, because
+the peer conflict that forced `5.8.1` on Eve `1.21.0` is gone.
+
+On 2026-12-21, on the Linux x86_64 cloud machine of the thread that made
+this change (Node `24.22.3`, npm `11.19.1`, pnpm `11.21.0`, bun `1.4.4`,
+Docker Engine `29.10.2`), each proof ran once. The fresh-project steps the
+READMEs document were run exactly as written — `npx eve@1.22.0 init
+my-agent --non-interactive`, `npm pkg set dependencies.eve="1.22.0"`, then
+the install — three times: `npm install` exited 0, `corepack pnpm install`
+exited 0, and `bun install` exited 0 after adding 205 packages, and each
+installed Eve `1.22.0` with `@workflow/world-postgres` `5.9.0`. The upgrade
+from a project on Eve `1.21.0` ran once: a copy of the fixture pinned to
+`1.21.0` was built and booted on a fresh `postgres:16` database
+(`bootstrap` applied 39 migrations, 0000 to 0038), a session was admitted
+and ended, and the project was rebuilt on `1.22.0` against the same
+database:
+
+- `pnpm exec bootstrap` printed `No migrations to apply`: the schema was
+  already current, because the Postgres World stayed `5.9.0` across the
+  Eve upgrade.
+- `eve start` on `1.22.0` reported healthy. `POST /eve/v1/session`
+  answered 401 without a bearer token and 202
+  (`wrun_01MAD4BEN3BF2KY6ETMWKN2G1T`) with one, and a message to the
+  ended pre-upgrade session answered 409 `session_not_active`, the same
+  answer Eve `1.21.0` gave before the upgrade. The log carried no errors.
+  No model key was present, so no session was kept in flight across the
+  upgrade; live-session continuity is untested here, and the docs claim
+  nothing about it.
+
+`WORKFLOW_POSTGRES_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres
+pnpm run compat:eve:local` passed, exit 0 in 331 seconds, with both
+fixtures and both legs: the floor's Eve `0.91.0` and the latest fixture's
+Eve `1.22.0`, each built and booted on the pinned Postgres World (`5.0.5`
+and `5.9.0`) and then through `eden preflight` and Eden's own linux/amd64
+image on the workspace Cloudflare World. The latest fixture passed
+`VAL-BUILD-001` to `007`, `EVE-WORLD`, `EVE-SCHEDULES` and
+`EVE_WORLD_PAIRING`, and admitted a session `wrun_01MAD4P6MHFTTNYNJ5C17TQY8B`;
+its Postgres leg admitted `wrun_01MAD4HBGPWR83N4CA20GXDD18`. The floor
+passed the same checks without `EVE-SCHEDULES` and admitted
+`wrun_01MAD4GXF8DD9RR7D1P0SP0B49` and `wrun_01MAD4CM6Z5Z9FY53JJJJK649V`.
+Only the two `VAL-CLI-007` Cloudflare checks did not pass, as the gate
+documents for a machine without Cloudflare access. No model key was
+present, so the eval runner was skipped. `pnpm run typecheck` and
+`pnpm run lint` passed, and the test suite passed 1256 tests with 25 skipped and none failed.
+
+
 ## Postgres World 5.9.0 in the latest fixture (2026-12-21)
 
 Postgres World `5.9.0` changes nothing Eden reads. It uses `@workflow/world`
