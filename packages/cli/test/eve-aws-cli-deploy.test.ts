@@ -533,3 +533,60 @@ test("an AccessDenied answer surfaces as a permission failure naming the action,
   expect(refused.serialized).not.toContain("EVE_AWS_OWNERSHIP_UNPROVEN");
   expect(denied.aws.status).toBe("MISSING");
 });
+
+test("an update proceeds when a drained predecessor deployment carries a state Eden does not know", async () => {
+  const txn = await transaction();
+  const { aws, invoke } = txn;
+  expect((await invoke("deploy")).result.ok).toBe(true);
+  // Real AWS keeps a replaced deployment listed for a while, and its state strings grow over time: the
+  // service-deployments era added rollback states the legacy deployments array answers as plain strings. None of
+  // that is Eden's to reject as unowned — the decisions match exact values, so an unknown or absent state simply
+  // never reads as stable, drained or serving.
+  // The stale entries are transient exactly as in real AWS: they answer the pre-mutation inspect and are gone by the
+  // time the serving proof reads the service, where the proof requires the single primary deployment.
+  let firstRead = true;
+  aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (action !== "DescribeServices" || !firstRead) return reply;
+    firstRead = false;
+    return { ...reply, services: (reply.services as AwsData[]).map((service) => ({ ...service,
+      deployments: [...(service.deployments as AwsData[]),
+        { id: "ecs-svc/0000", status: "INACTIVE", rolloutState: "ROLLBACK_COMPLETED", taskDefinition: (service.deployments as AwsData[])[0]?.taskDefinition,
+          desiredCount: 0, runningCount: 0, pendingCount: 0 },
+        { id: "ecs-svc/0001", status: "INACTIVE", taskDefinition: (service.deployments as AwsData[])[0]?.taskDefinition,
+          desiredCount: 0, runningCount: 0, pendingCount: 0 }] })) };
+  };
+  const update = await invoke("deploy");
+  expect(update.result, update.serialized).toMatchObject({ ok: true, command: "eden deploy" });
+});
+
+test("updates proceed when a fully-deprecated secret version answers without version stages", async () => {
+  const txn = await transaction();
+  const { invoke } = txn;
+  expect((await invoke("deploy")).result.ok).toBe(true);
+  expect((await invoke("deploy")).result.ok).toBe(true);
+  // The third rotation drops the first version out of AWSPREVIOUS entirely. Real AWS answers that version with no
+  // VersionStages key at all — captured live from the secrets service — and the fixture omits the key the same way.
+  // Its write observation reads the stageless version before the update's pre-flight inspect ever does.
+  const update = await invoke("deploy");
+  expect(update.result, update.serialized).toMatchObject({ ok: true, command: "eden deploy" });
+});
+
+test("an invalid service count is an ownership failure that names the field and the value AWS returned", async () => {
+  const txn = await transaction();
+  const { aws, invoke } = txn;
+  expect((await invoke("deploy")).result.ok).toBe(true);
+  aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (action !== "DescribeServices") return reply;
+    return { ...reply, services: (reply.services as AwsData[]).map((service) => {
+      const copy = { ...service };
+      delete copy.desiredCount;
+      return copy;
+    }) };
+  };
+  const update = await invoke("deploy");
+  expect(update.result, update.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  const diagnostic = update.result.error?.diagnostics?.find(({ code }) => code === "AWS-OWNERSHIP");
+  expect(diagnostic?.message).toContain("service.desiredCount");
+});

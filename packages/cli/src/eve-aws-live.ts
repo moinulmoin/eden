@@ -33,11 +33,9 @@ export interface AwsClusterTask {
   readonly raw: AwsData;
 }
 
-const taskStatuses = new Set(["PROVISIONING", "PENDING", "ACTIVATING", "RUNNING", "DEACTIVATING", "STOPPING", "DEPROVISIONING", "STOPPED"]);
-
-function count(value: unknown): number {
+function count(value: unknown, field: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    ownership("AWS returned an invalid ECS task or service count.");
+    ownership("AWS returned an invalid ECS task or service count.", { name: field, value });
   }
   return value;
 }
@@ -100,11 +98,16 @@ export async function readAwsTasksExact(
 async function readSecretVersions(read: AwsRead, arn: string): Promise<ReadonlyMap<string, readonly string[]>> {
   const versions = new Map<string, readonly string[]>();
   for (const entry of await pages(read, "ListSecretVersionIds", { SecretId: arn, IncludeDeprecated: true }, "Versions", "NextToken")) {
-    if (typeof entry.VersionId !== "string" || versions.has(entry.VersionId) ||
-        !Array.isArray(entry.VersionStages) || entry.VersionStages.some((stage) => stage !== "AWSCURRENT" && stage !== "AWSPREVIOUS")) {
-      ownership("The runtime secret returned an unknown or duplicated version identity.");
+    if (typeof entry.VersionId !== "string" || versions.has(entry.VersionId)) {
+      ownership("The runtime secret returned an unknown or duplicated version identity.", { name: "secret.versionId", value: entry.VersionId });
     }
-    versions.set(entry.VersionId, [...entry.VersionStages as string[]].sort());
+    // AWS omits VersionStages entirely on a fully-deprecated version, and its label set is open. Only the shape is
+    // validated — Eden's decisions read AWSCURRENT by string equality, so a label it does not know answers as
+    // not-current, never as unowned. Missing and empty both read as no labels.
+    if (entry.VersionStages !== undefined && (!Array.isArray(entry.VersionStages) || entry.VersionStages.some((stage) => typeof stage !== "string"))) {
+      ownership("The runtime secret returned an invalid version stage.", { name: "secret.versionStages", value: entry.VersionStages });
+    }
+    versions.set(entry.VersionId, [...(entry.VersionStages as string[] | undefined) ?? []].sort());
   }
   return versions;
 }
@@ -112,11 +115,16 @@ async function readSecretVersions(read: AwsRead, arn: string): Promise<ReadonlyM
 function exactTask(raw: AwsData, clusterArn: string): AwsClusterTask {
   const stem = `${clusterArn.replace(":cluster/", ":task/")}/`;
   const { taskArn: arn, lastStatus: status, desiredStatus: desired } = raw;
-  if (typeof arn !== "string" || !arn.startsWith(stem) || !/^[a-f0-9]{32}$/u.test(arn.slice(stem.length)) ||
-      typeof status !== "string" || !taskStatuses.has(status) ||
-      (desired !== "RUNNING" && desired !== "STOPPED") || (status === "STOPPED" && desired !== "STOPPED") ||
-      raw.clusterArn !== clusterArn) {
-    ownership("ECS returned a task outside the exact cluster, lifecycle and desired state.");
+  if (typeof arn !== "string" || !arn.startsWith(stem) || !/^[a-f0-9]{32}$/u.test(arn.slice(stem.length))) {
+    ownership("ECS returned a task outside the exact cluster.", { name: "task.taskArn", value: arn });
+  }
+  // The lifecycle is a string, never an enum membership: a state AWS adds later reads as not-RUNNING and not-STOPPED
+  // to every decision here, which fails safe — rejecting it would brick the inspect the way the deployment enum did.
+  if (typeof status !== "string" || status.length === 0) {
+    ownership("ECS returned a task without a lifecycle state.", { name: "task.lastStatus", value: status });
+  }
+  if ((desired !== "RUNNING" && desired !== "STOPPED") || (status === "STOPPED" && desired !== "STOPPED") || raw.clusterArn !== clusterArn) {
+    ownership("ECS returned a task outside the exact lifecycle and desired state.", { name: "task.desiredStatus", value: desired });
   }
   return { arn, status, desired, raw };
 }
@@ -175,29 +183,35 @@ export async function inspectAwsNative(input: AwsStackInput, stack: AwsStack, re
         observed.serviceArn !== serviceArn || observed.clusterArn !== clusterArn || observed.status !== "ACTIVE") {
       ownership("ECS did not return the exact active service.");
     }
-    const desiredCount = count(observed.desiredCount);
-    const runningCount = count(observed.runningCount);
-    const pendingCount = count(observed.pendingCount);
+    // The service reads validate shape, never enum membership: AWS extends its deployment states over time (the
+    // service-deployments era added rollback states the legacy array answers as strings), and a state Eden does not
+    // know is a state its decisions fail to match — the service reads as not stable, not drained, never serving —
+    // which is the safe answer. Rejecting the unknown as unowned is how an AWS addition bricks every update.
+    const desiredCount = count(observed.desiredCount, "service.desiredCount");
+    const runningCount = count(observed.runningCount, "service.runningCount");
+    const pendingCount = count(observed.pendingCount, "service.pendingCount");
     const deployments = rows(observed.deployments);
     for (const deployment of deployments) {
-      if (typeof deployment.status !== "string" || !["PRIMARY", "ACTIVE", "INACTIVE"].includes(deployment.status) ||
-          (deployment.rolloutState !== undefined && !["COMPLETED", "IN_PROGRESS", "FAILED"].includes(deployment.rolloutState as string))) {
-        ownership("AWS returned an invalid ECS service deployment state.");
+      if (deployment.status !== undefined && typeof deployment.status !== "string") {
+        ownership("AWS returned an invalid ECS service deployment status.", { name: "deployment.status", value: deployment.status });
       }
-      count(deployment.desiredCount);
-      count(deployment.runningCount);
-      count(deployment.pendingCount);
+      if (deployment.rolloutState !== undefined && typeof deployment.rolloutState !== "string") {
+        ownership("AWS returned an invalid ECS service deployment rollout state.", { name: "deployment.rolloutState", value: deployment.rolloutState });
+      }
+      count(deployment.desiredCount, "deployment.desiredCount");
+      count(deployment.runningCount, "deployment.runningCount");
+      count(deployment.pendingCount, "deployment.pendingCount");
     }
     const primaries = deployments.filter((deployment) => deployment.status === "PRIMARY");
     const [primary] = primaries;
     const definition = definitions.ServiceDefinition;
     const stable = deployments.length === 1 && primary !== undefined && primary.rolloutState === "COMPLETED" &&
-      primary.taskDefinition === definition && count(primary.runningCount) === desiredCount && count(primary.pendingCount) === 0 &&
+      primary.taskDefinition === definition && count(primary.runningCount, "deployment.runningCount") === desiredCount && count(primary.pendingCount, "deployment.pendingCount") === 0 &&
       desiredCount === stack.desired && runningCount === desiredCount && pendingCount === 0;
     // Drained is what ECS reports, not what the parameter asked for: a deployment that still wants a task is not
     // drained even when nothing runs or pends right now, since ECS can start one at any moment.
     const drained = stack.desired === 0 && desiredCount === 0 && runningCount === 0 && pendingCount === 0 &&
-      deployments.every((deployment) => deployment.rolloutState !== "IN_PROGRESS" && count(deployment.desiredCount) === 0 &&
+      deployments.every((deployment) => deployment.rolloutState !== "IN_PROGRESS" && count(deployment.desiredCount, "deployment.desiredCount") === 0 &&
         (deployment.runningCount as number ?? 0) === 0 && (deployment.pendingCount as number ?? 0) === 0);
     service = { serviceArn, status: "ACTIVE", desiredCount, runningCount, pendingCount, deployments, stable, drained };
   }

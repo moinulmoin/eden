@@ -150,8 +150,21 @@ export function object(value: unknown): AwsData | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as AwsData : undefined;
 }
 
-export function ownership(message: string): never {
-  throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", message);
+// An ownership or validation failure names what was rejected, never just that something was: the offending field and
+// the value AWS returned for it ride the diagnostic, truncated, so a live answer Eden did not expect is diagnosable
+// from the output alone. Values are never secret material — the reads these validate are shapes and metadata.
+function printRejected(value: unknown): string {
+  if (value === undefined) return "absent";
+  const printed = JSON.stringify(value);
+  return printed === undefined ? "unprintable" : printed.slice(0, 200);
+}
+
+export function ownership(message: string, field?: { readonly name: string; readonly value: unknown }): never {
+  const diagnostics = field === undefined ? undefined : [{
+    code: "AWS-OWNERSHIP" as const, source: "aws" as const,
+    message: `Rejected ${field.name}: ${printRejected(field.value)}`,
+  }];
+  throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", message, diagnostics);
 }
 
 // The only names a failed AWS request may show as: a transport, throttling, credential or provider kind from these lists, else

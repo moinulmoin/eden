@@ -473,8 +473,11 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
       }] };
       case "ListSecretVersionIds":
         requireSecret(request.SecretId);
+        // Real AWS omits VersionStages entirely on a fully-deprecated version — captured live from the secrets
+        // service: a version with no labels answers VersionId only, never an empty array.
         return { ARN: secretArn, Name: names.secret,
-          Versions: Object.entries(versionMap()).map(([VersionId, VersionStages]) => ({ VersionId, VersionStages })) };
+          Versions: Object.entries(versionMap()).map(([VersionId, VersionStages]) =>
+            VersionStages.length === 0 ? { VersionId } : { VersionId, VersionStages }) };
       case "ListServices": return { serviceArns: selected() && serviceLive && inCluster(request.cluster, clusterArn) ? [serviceArn] : [] };
       case "DescribeServices": return describeEcs(request.services, "services", (id) => {
         if (!selected() || !serviceLive || !inCluster(request.cluster, clusterArn) || (id !== serviceArn && id !== names.service)) return undefined;
