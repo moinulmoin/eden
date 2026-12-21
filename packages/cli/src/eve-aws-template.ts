@@ -254,7 +254,7 @@ function foundation(input: AwsStackInput) {
       HealthCheckIntervalSeconds: 10,
       HealthCheckTimeoutSeconds: 5,
       HealthyThresholdCount: 2,
-      UnhealthyThresholdCount: 2,
+      UnhealthyThresholdCount: 3,
       Matcher: { HttpCode: "200" },
       TargetGroupAttributes: [{ Key: "deregistration_delay.timeout_seconds", Value: "15" }],
       Tags: cfnTags(input, "target-group"),
@@ -379,6 +379,10 @@ function candidateResources(input: AwsStackInput, candidate: AwsCandidateInput) 
         },
       },
       LoadBalancers: [{ ContainerName: "eve", ContainerPort: 8080, TargetGroupArn: ref("TargetGroup") }],
+      // A new task gets two minutes before the load balancer's verdict may stop it: the application's first minute
+      // is when its own startup work (migrations, worker pool warmup, cold routes) can starve the health endpoint,
+      // and without the grace period ECS kill-loops a slow starter forever — observed live, see the changelog.
+      HealthCheckGracePeriodSeconds: 120,
       Tags: cfnTags(input, "service"),
     }, { DependsOn: ["Route", "TaskIngress", "MountA", "MountB", "TaskMountPolicy"] }),
   };
