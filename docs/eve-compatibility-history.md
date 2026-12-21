@@ -58,7 +58,18 @@ a session `wrun_01MAD0RRBZ582VDG0CF601GQKA`; its Postgres leg admitted
 `wrun_01MAD0MBN6CH0N2DHPEM90JQTB`. Only the two `VAL-CLI-007` Cloudflare
 checks did not pass, as the gate documents for a machine without Cloudflare
 access. No model key was present, so the eval runner was skipped.
-`pnpm run typecheck` and `pnpm run lint` passed.
+`pnpm run typecheck` and `pnpm run lint` passed, and the test suite passed
+1256 tests with 25 skipped and none failed.
+
+CI built both fixtures on commit
+`8cbdd169eaab54a2a88e87ab02077823f2af1d71`: CI run
+[50880415425](https://github.com/moinulmoin/eden/actions/runs/50880415425)
+passed `eden-compat (floor)` from `19:26:50Z` to `19:29:54Z`,
+`eden-compat (latest)` from `19:26:50Z` to `19:29:38Z`, and `gate`, which
+runs both Postgres legs, from `19:26:50Z` to `19:32:43Z`. Docker sandbox
+build proof run
+[50880415680](https://github.com/moinulmoin/eden/actions/runs/50880415680)
+passed. Neither was rerun.
 
 ## Eden 0.17.4 release checks (2026-12-20)
 
