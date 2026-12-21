@@ -56,6 +56,16 @@ documents for a machine without Cloudflare access. No model key was
 present, so the eval runner was skipped. `pnpm run typecheck` and
 `pnpm run lint` passed, and the test suite passed 1256 tests with 25 skipped and none failed.
 
+CI built both fixtures on commit
+`3fb41c211e7466502c1eac96a7ed43628a847be2`: CI run
+[50893052899](https://github.com/moinulmoin/eden/actions/runs/50893052899)
+passed `eden-compat (latest)` from `20:34:37Z` to `20:38:22Z`,
+`eden-compat (floor)` from `20:34:38Z` to `20:38:13Z`, and `gate`, which
+runs both Postgres legs, from `20:34:38Z` to `20:40:27Z`. Docker sandbox
+build proof run
+[50893052882](https://github.com/moinulmoin/eden/actions/runs/50893052882)
+passed. Neither was rerun.
+
 
 ## Postgres World 5.9.0 in the latest fixture (2026-12-21)
 
