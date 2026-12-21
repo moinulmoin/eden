@@ -71,6 +71,22 @@ test("retains the file system and the log group on delete and replacement", () =
   }
 });
 
+test("the serving service gives a new task room to start before the load balancer's verdict may stop it", () => {
+  // Live evidence (2026-12-21, EDEN-48): tasks that pass their first health checks then fail them mid-first-minute
+  // while their own startup work runs were killed by the target group's verdict inside ~30 seconds and replaced —
+  // the replacement cold-started the same way, and the loop repeated until one boot happened to stay healthy.
+  // The grace period makes the verdict unable to stop a task for its first two minutes, and three unhealthy
+  // answers — never two — declare a running task unhealthy.
+  const candidate = renderAwsStackPhase(input, { phase: "candidate", candidate: shipped });
+  if (candidate.phase !== "candidate") throw new Error("Unexpected AWS stack phase");
+  expect(candidate.template.Resources.Service).toMatchObject({
+    Properties: { HealthCheckGracePeriodSeconds: 120 },
+  });
+  expect(candidate.template.Resources.TargetGroup).toMatchObject({
+    Properties: { UnhealthyThresholdCount: 3, HealthyThresholdCount: 2, HealthCheckIntervalSeconds: 10 },
+  });
+});
+
 test("the foundation carries the one static stack policy and the candidate carries none", () => {
   const foundation = renderAwsStackPhase(input, { phase: "foundation", nonce });
   const candidate = renderAwsStackPhase(input, { phase: "candidate", candidate: shipped });

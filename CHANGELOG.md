@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+### Fixed
+
+- `eden deploy --target aws` no longer lets the load balancer's health
+  verdict kill a task during start-up. The ECS service now carries
+  `HealthCheckGracePeriodSeconds: 120`, and the target group needs three
+  consecutive unhealthy answers — never two — before a running task is
+  declared unhealthy. A live validation session on 2026-12-21 watched the
+  old configuration kill-loop freshly activated tasks: a task passed its
+  first health checks, then failed them for twenty-plus seconds in its
+  first minute while its own startup work ran, was stopped by ECS inside
+  thirty seconds, and its replacement cold-started the same way. Every
+  such task ended with a graceful shutdown in its own logs, memory far
+  below its limit — never an out-of-memory or application crash. An
+  application whose first minute is slow enough now gets two minutes of
+  room before the verdict may stop it.
+
 ### Changed
 
 - Test Eve `1.21.0` with Postgres World `5.9.0`. The World logs a pooled
