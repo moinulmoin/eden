@@ -168,7 +168,11 @@ sandbox, channel auth, and durable state edits below.
   Upgrading Eve instead may strand Postgres-World sessions; see
   [session_stranded](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade).
   The latest tested public-target pair is Eve `1.21.0` with Postgres World
-  `5.8.1`, `ai` `7.1.4` and `just-bash` `3.6.5`. Eve `1.11.0` to `1.20.0`
+  `5.9.0`, `ai` `7.1.4` and `just-bash` `3.6.5`. Eve `1.21.0`'s peer range
+  stops below `5.9.0`, so npm refuses the pair with `ERESOLVE`: install
+  Postgres World `5.8.1` in a fresh project, and use `5.9.0` only in an
+  existing project that installs with pnpm or npm's `--legacy-peer-deps`.
+  Eve `1.11.0` to `1.20.0`
   are accepted; Eve `1.14.0` to `1.16.0` need Postgres World `5.6.3`, and
 `5.7.0` or later fail `EVE_WORLD_PAIRING` there. An Eve
   newer than `1.21.0` warns `EVE_VERSION_UNTESTED`. When Eden cannot read

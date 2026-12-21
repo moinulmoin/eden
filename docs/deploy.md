@@ -524,6 +524,12 @@ npm add @workflow/world-postgres@5.8.1
 | `1.11.0` to `1.16.0` | `5.6.3` |
 | `1.8.0` to `1.10.0` | `5.5.3` |
 
+World `5.9.0` is the tested World at runtime, but Eve `1.21.0`'s peer range
+stops below it, so `npm` refuses the pair. `5.8.1` is what a fresh project
+installs; see the
+[compatibility table](./eve-compatibility.md#supported-versions) for what
+an existing project that wants `5.9.0` does.
+
 Preflight and deploy refuse World `5.7.0` and later on Eve `1.14.0` to
 `1.16.0`, which do not start them; see
 [`EVE_WORLD_PAIRING`](./troubleshooting.md#eve_world_pairing--the-world-version-does-not-pair-with-eve).

@@ -1,5 +1,82 @@
 # Eve compatibility history
 
+## Postgres World 5.9.0 in the latest fixture (2026-12-21)
+
+Postgres World `5.9.0` changes nothing Eden reads. It uses `@workflow/world`
+`5.5.3`, the same `5.x` line as `5.8.1`'s `5.5.2`, and still declares spec
+11, so `EVE_WORLD_PAIRING` and its `POSTGRES_WORLD_FIRST_EVE` rows did not
+change. Upstream, it exports `handleConnectionErrors` for caller-supplied
+pools (a pool `createWorld` itself makes is already handled), skips and logs
+a run row that fails its schema during startup recovery instead of failing
+`start()`, and adds migration `0038_repair_ended_runs_marked_active`, which
+restores the terminal status of runs a race before `5.1.0` set back to
+`running`. Eve `1.21.0` declares the peer range `@workflow/world-postgres`
+`>=5.5.0 <5.9.0`, written before `5.9.0` was released. The range is install
+metadata: `npm` enforces it and refuses the pair with `ERESOLVE` on Eve
+`1.21.0` (verified once on this machine: exit 1, while
+`@workflow/world-postgres@5.8.1` installed cleanly), `pnpm` warns and
+installs, and nothing enforces it at runtime, because Eve's runtime World
+check reads the World's `@workflow/world` line. The gate installs with
+pnpm, so it passes on this pair. Eve `1.22.0`, published the same day,
+widens the range to `>=5.5.0 <5.10.0`. The latest fixture moved from
+Postgres World `5.8.1` to `5.9.0`; Eve stays `1.21.0` with `ai` `7.1.4` and
+`just-bash` `3.6.5`, and the documented fresh-project install stays
+`5.8.1`.
+
+On 2026-12-21, on the Linux x86_64 cloud machine of the thread that made
+this change (Node `24.22.3`, pnpm `11.21.0`, Docker Engine `29.10.2`), the
+upgrade from a database migrated by `5.8.1` ran once. A copy of the latest
+fixture pinned to `@workflow/world-postgres` `5.8.1` was built and booted on
+a fresh `postgres:16` database: `pnpm exec bootstrap` applied migrations
+0000 to 0037, and `eve start` admitted two sessions. One was ended over HTTP
+(`POST /eve/v1/session/<id>/end`, 202), and the ended run's row read
+`completed` before Eve was stopped. Two rows were then corrupted by hand:
+the ended run was set back to `running` with its completion time kept (the
+pre-`5.1.0` race shape migration 0038 repairs), and a copy of another run
+was inserted as `running` with a completion time and no terminal event.
+The project was rebuilt on `@workflow/world-postgres` `5.9.0` against the
+same database:
+
+- `pnpm exec bootstrap` applied exactly one migration,
+  `0038_repair_ended_runs_marked_active`. After it, the racy run read
+  `completed` again; the row without a terminal event was left `running`,
+  as the migration's own comment says it must be.
+- `eve start` on `5.9.0` reported ready. Its log carried the new startup
+  recovery line, `Skipping run 10dafdbc… in startup recovery: its row
+  (status "running") does not match the run schema`, exactly once, and the
+  server stayed up.
+- `POST /eve/v1/session` answered 401 without a bearer token and 202
+  (`wrun_01MAD0DSH9EJ33G79NNJ60Y8SZ`) with one. The two pre-upgrade
+  sessions behaved as ended sessions must: messages to them returned 409
+  `session_not_active`, the same answer Eve `5.8.1` gave before the
+  upgrade. No model call was made anywhere in the test.
+
+`WORKFLOW_POSTGRES_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres
+pnpm run compat:eve:local` passed, exit 0 in 321 seconds, with both fixtures
+and both legs: the floor's Eve `0.91.0` and the latest fixture's Eve
+`1.21.0`, each built and booted on the pinned Postgres World (`5.0.5` and
+`5.9.0`) and then through `eden preflight` and Eden's own linux/amd64 image
+on the workspace Cloudflare World. The latest fixture passed `VAL-BUILD-001`
+to `007`, `EVE-WORLD`, `EVE-SCHEDULES` and `EVE_WORLD_PAIRING`, and admitted
+a session `wrun_01MAD0RRBZ582VDG0CF601GQKA`; its Postgres leg admitted
+`wrun_01MAD0MS6QNH325ETWXX5387X8`. The floor passed the same checks without
+`EVE-SCHEDULES` and admitted `wrun_01MAD0FHPRG1YM3S59NZ8KGY6K` and
+`wrun_01MAD0MBN6CH0N2DHPEM90JQTB`. Only the two `VAL-CLI-007` Cloudflare
+checks did not pass, as the gate documents for a machine without Cloudflare
+access. No model key was present, so the eval runner was skipped.
+`pnpm run typecheck` and `pnpm run lint` passed, and the test suite passed
+1256 tests with 25 skipped and none failed.
+
+CI built both fixtures on commit
+`8cbdd169eaab54a2a88e87ab02077823f2af1d71`: CI run
+[50880415425](https://github.com/moinulmoin/eden/actions/runs/50880415425)
+passed `eden-compat (floor)` from `19:26:50Z` to `19:29:54Z`,
+`eden-compat (latest)` from `19:26:50Z` to `19:29:38Z`, and `gate`, which
+runs both Postgres legs, from `19:26:50Z` to `19:32:43Z`. Docker sandbox
+build proof run
+[50880415680](https://github.com/moinulmoin/eden/actions/runs/50880415680)
+passed. Neither was rerun.
+
 ## Eden 0.17.4 release checks (2026-12-20)
 
 One run of `pnpm run check:live -- --env-file ~/.config/eden/eve-compat.env`

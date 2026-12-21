@@ -29,7 +29,7 @@ not. No fixture builds an accepted version.
 | Eve | Postgres World | Cloudflare World | Status |
 | --- | --- | --- | --- |
 | `0.91.0`, the oldest supported | `@workflow/world-postgres` `5.0.5` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Tested: CI and Publish build the pinned Postgres World and the workspace Cloudflare World |
-| `1.21.0`, the latest tested | `@workflow/world-postgres` `5.8.1` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Tested: same |
+| `1.21.0`, the latest tested | `@workflow/world-postgres` `5.9.0` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Tested: same |
 | `1.20.0` | `@workflow/world-postgres` `5.6.3`, `5.7.0`, `5.8.0` or `5.8.1` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted |
 | `1.17.0`, `1.18.0`, `1.19.0` | `@workflow/world-postgres` `5.6.3`, `5.7.0` or `5.8.0` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted |
 | `1.14.0`, `1.15.0`, `1.16.0` | `@workflow/world-postgres` `5.6.3` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted. World `5.7.0` and `5.8.0` do not start on these Eve versions |
@@ -43,21 +43,41 @@ Versions between the floor and latest, such as `1.5.0`, are still accepted by
 `eden preflight` and `eden deploy`, but the gate no longer tests them.
 Eve `1.8.0` to `1.11.0` bundle Workflow core `5.9.0` and `@workflow/world`
 `5.4.2`; `1.18.0` to `1.21.0` bundle `5.12.0` and `5.5.1`. Postgres World
-`5.8.1` uses `@workflow/world` `5.5.2`, the same line. Postgres World
+`5.9.0` uses `@workflow/world` `5.5.3`, the same line. Postgres World
 `5.5.3` reports lost database connections as retryable transport errors.
+Postgres World `5.9.0` also logs a pooled connection the server drops
+instead of crashing the process, skips and logs a run row that fails its
+schema during startup recovery instead of failing `start()`, and adds
+migration `0038`, which restores the terminal status of runs an upstream
+race before `5.1.0` set back to `running`; upgrading a database migrated by
+`5.8.1` applies it with `bootstrap`.
+Eve `1.21.0` declares the peer range `@workflow/world-postgres`
+`>=5.5.0 <5.9.0`, written before `5.9.0` was released. `npm` enforces peer
+ranges, so in an Eve `1.21.0` project `npm install
+@workflow/world-postgres@5.9.0` fails with `ERESOLVE` and exits 1; `pnpm`
+warns and installs. Nothing enforces the range at runtime — Eve's runtime
+World check reads the World's `@workflow/world` line — and the gate passes
+on this pair because its fixtures install with pnpm. An existing project
+that wants `5.9.0` on Eve `1.21.0` installs it with pnpm, or with npm's
+`--legacy-peer-deps`; a fresh project installs `5.8.1` as the
+[fresh-project steps](../README.md#starting-from-a-fresh-eve-project) say.
+Eve `1.22.0`, published after `1.21.0`, widens the range to
+`>=5.5.0 <5.10.0`; it is newer than the latest tested Eve, so Eden accepts
+it only with the `EVE_VERSION_UNTESTED` warning until the gate moves.
 
 An Eve newer than `1.21.0` is accepted with one `EVE_VERSION_UNTESTED`
 warning. Eve publishes several releases a week, so Eden refuses a version
 only when it cannot read what that Eve built; see
 [what Eden reads from a build](#what-eden-reads-from-a-build).
 
-Postgres World `5.7.0`, `5.8.0` and `5.8.1` declare Workflow spec 11. Eve
-`1.14.0` to `1.16.0` support spec 6 through 10 and stop at start with Eve's
-own error, "this Workflow runtime supports Worlds with spec version 6 through
-10". Eve `1.17.0` and later support spec 11. `EVE_WORLD_PAIRING` refuses that
-pair in preflight and deploy on every Eve older than `1.17.0`, including the
-versions the rows above accept with `5.5.3` or `5.6.3`: install
-`@workflow/world-postgres@5.6.3`, or upgrade Eve to `1.17.0` or later.
+Postgres World `5.7.0`, `5.8.0`, `5.8.1` and `5.9.0` declare Workflow spec
+11. Eve `1.14.0` to `1.16.0` support spec 6 through 10 and stop at start
+with Eve's own error, "this Workflow runtime supports Worlds with spec
+version 6 through 10". Eve `1.17.0` and later support spec 11.
+`EVE_WORLD_PAIRING` refuses that pair in preflight and deploy on every Eve
+older than `1.17.0`, including the versions the rows above accept with
+`5.5.3` or `5.6.3`: install `@workflow/world-postgres@5.6.3`, or upgrade
+Eve to `1.17.0` or later.
 
 Eve `1.13.0` changes the Workflow step IDs of runs Eve starts from compiled
 package files without a versioned module specifier: they become
