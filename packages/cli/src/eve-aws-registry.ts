@@ -243,12 +243,8 @@ export async function publishAwsImage(
     // A failed push leaves the publication unproved: how much of it landed is not knowable here, and it does not
     // matter — the rerun publishes under a fresh release tag, so nothing has to be reconciled. The error's own text
     // is never carried: it is the daemon's and the registry's, not Eden's.
-    await push(reference, { DOCKER_CONFIG: directory }).catch((error: unknown) => {
-      // The push's own error is the daemon's and the registry's, never carried; a cleanup failure the push function
-      // raised about the local release reference is Eden's, and its diagnostic travels with the indeterminate result.
-      const cleanup = error instanceof EveCliError && error.code === "CLEANUP_UNVERIFIED"
-        ? [{ code: error.code, source: "aws" as const, message: `${error.message} ${error.remediation}` }] : undefined;
-      throw awsIndeterminate("The image push to ECR returned an error before the publication was proved.", cleanup);
+    await push(reference, { DOCKER_CONFIG: directory }).catch(() => {
+      throw awsIndeterminate("The image push to ECR returned an error before the publication was proved.");
     });
     // The proof is the manifest read back for the release tag afterwards: its digest pins the publication, and its
     // config must be the verified local image. The push already returned success, so a read that fails leaves the

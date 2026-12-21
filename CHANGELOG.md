@@ -15,11 +15,6 @@
   restores the 33 reads CloudFormation's handlers were observed using,
   scoped as they were in the live-proven revision of the policy, and a test
   fails when a resource kind the template renders loses one of them.
-- `eden deploy --target aws` no longer answers `CLEANUP_UNVERIFIED` after a
-  landed deployment. The local release reference Eden makes only to push the
-  image stayed on the image, and the scoped discard refuses a tagged image;
-  the reference is now removed right after the push, and a removal the
-  daemon refuses is reported as the cleanup failure it is.
 
 - The internal AWS target replaces its journal with a single target state
   file. `.eden/eve-deploy/providers/aws/targets/<env>-<name>/target.json`

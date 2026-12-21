@@ -319,49 +319,17 @@ export async function prepareAwsRuntime(
       throw awsFailure("EVE_AWS_ACCESS_FAILED", "The selected local Docker engine could not be revalidated.");
     });
   };
-  const pushImage = (reference: string, environment: Readonly<Record<string, string>>) =>
-    pushAwsImage(engine, request.projectRoot, imageId, reference, environment);
-  return { ...runtime.evidence, imageId, pushImage, revalidate, dispose };
-}
-
-// The push tags the verified local image onto the release reference and pushes that. The local reference is Eden's own,
-// made only for the push, and it goes before any outcome is reported: a tagged image is not unreferenced, so the
-// scoped discard refuses it. Removing the only reference removes the image too, so the image's absence afterwards is
-// as good a result as an untagged image; what is refused is a remaining reference, or a removal that failed, and
-// either is a cleanup failure, never silent.
-export async function pushAwsImage(
-  engine: DockerEngine, projectRoot: string, imageId: string, reference: string,
-  environment: Readonly<Record<string, string>>,
-): Promise<void> {
-  const run = async (args: readonly string[]) => {
-    await engine.assertPinned();
-    await exec("docker", [...eveDockerHostArgs(engine.socket), ...args], {
-      cwd: projectRoot, env: { ...pinnedEveDockerEnvironment(), ...environment },
-      timeout: 3_600_000, maxBuffer: 4 * 1024 * 1024,
-    });
-    await engine.assertPinned();
-  };
-  await run(["image", "tag", imageId, reference]);
-  let pushed: unknown;
-  try {
+  const pushImage = async (reference: string, environment: Readonly<Record<string, string>>): Promise<void> => {
+    const run = async (args: readonly string[]) => {
+      await engine.assertPinned();
+      await exec("docker", [...eveDockerHostArgs(engine.socket), ...args], {
+        cwd: request.projectRoot, env: { ...pinnedEveDockerEnvironment(), ...environment },
+        timeout: 3_600_000, maxBuffer: 4 * 1024 * 1024,
+      });
+      await engine.assertPinned();
+    };
+    await run(["image", "tag", imageId, reference]);
     await run(["push", reference]);
-  } catch (error: unknown) {
-    pushed = error;
-  }
-  // The reference's removal runs after a landed push and after a failed one alike: a failed push is retried under a
-  // fresh release tag, so the reference is Eden's to drop either way. A removal that fails is a cleanup failure,
-  // never silent; it is thrown in the push's place, since the caller classifies a push error as indeterminate and
-  // would otherwise drop the one remediation that names the leftover image.
-  try {
-    await run(["image", "rm", reference]);
-    const exact = await engine.inspect<readonly [unknown, readonly string[], readonly string[]] | undefined>(
-      "image", imageId, ["Id", "RepoTags", "RepoDigests"],
-    ).catch(() => undefined);
-    if (exact !== undefined && (exact[0] !== imageId || exact[1].length !== 0 || exact[2].length !== 0)) {
-      throw new Error("The pushed image still carries a local reference.");
-    }
-  } catch {
-    throw cleanupFailure(imageId);
-  }
-  if (pushed !== undefined) throw pushed;
+  };
+  return { ...runtime.evidence, imageId, pushImage, revalidate, dispose };
 }

@@ -10,7 +10,6 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { AwsRequestFailure, type AwsData, type AwsRead } from "../src/eve-aws-api.js";
 import type { AwsConfig } from "../src/eve-aws-config.js";
 import { publishAwsImage } from "../src/eve-aws-registry.js";
-import { EveCliError } from "../src/eve.js";
 
 const config: AwsConfig = {
   account: "123456789012", region: "us-east-1", hostname: "example.test",
@@ -264,22 +263,6 @@ describe.sequential("the ephemeral Docker push publication", () => {
       async () => { throw new Error(remoteValue); }, project);
     await expect(result).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE" });
     await expect(result).rejects.not.toThrow(remoteValue);
-    expect(await escapees(scratch)).toEqual([]);
-  });
-
-  test("carries a local cleanup failure the push raised as a diagnostic on the indeterminate result", async () => {
-    const { scratch, project } = await staged();
-    const ecr = registry();
-    const result = publishAwsImage(ecr.read, { ...repo, uri: repositoryUri }, tag, imageId, async () => {
-      throw new EveCliError({
-        code: "CLEANUP_UNVERIFIED", source: "aws", message: "Cleanup of the disposable AWS candidate image or probe could not be proved.",
-        remediation: `Keep the AWS generation evidence and inspect only its recorded local artifacts and image ${imageId}.`,
-      });
-    }, project);
-    await expect(result).rejects.toMatchObject({
-      code: "DEPLOY_INDETERMINATE",
-      diagnostics: [{ code: "CLEANUP_UNVERIFIED", source: "aws", message: expect.stringContaining(imageId) }],
-    });
     expect(await escapees(scratch)).toEqual([]);
   });
 
