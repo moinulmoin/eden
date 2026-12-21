@@ -54,7 +54,7 @@ const instructions = {
   RESTART: "Check the exact stopped task and the healthy same-revision replacement before proceeding.",
   SECRETS: "Check ECS environment and secret names, the image config and fixture logs without printing runtime values.",
   DESTROY: "Reconcile the exact AWS provider state and retry destroy without the env file.",
-  DESTROY_REPEAT: "Check the provider tombstone and fresh native proof, then retry destroy.",
+  DESTROY_REPEAT: "Check the target state's retained entries and fresh native proof, then retry destroy.",
   ABSENCE: "Inspect native identities, task exits and the two expected retained resources.",
   FOREIGN_SURVIVAL: "Inspect the original look-alike log groups and private fixture DB by exact identity.",
   CLEANUP: "Inspect the remaining fixture or provider resources. Remove only resources you can prove belong to this run.",

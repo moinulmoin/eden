@@ -20,7 +20,7 @@ const stackKinds = new Set([
   "AWS::EFS::FileSystem", "AWS::EFS::AccessPoint", "AWS::EFS::MountTarget",
   "AWS::ElasticLoadBalancingV2::LoadBalancer", "AWS::ElasticLoadBalancingV2::Listener",
   "AWS::ElasticLoadBalancingV2::ListenerRule", "AWS::ElasticLoadBalancingV2::TargetGroup",
-  "AWS::IAM::Role", "AWS::Logs::LogGroup", "AWS::SecretsManager::Secret",
+  "AWS::IAM::Role", "AWS::IAM::RolePolicy", "AWS::Logs::LogGroup", "AWS::SecretsManager::Secret",
   "AWS::RDS::DBInstance", "AWS::RDS::DBParameterGroup", "AWS::RDS::DBSubnetGroup",
 ]);
 const billableKinds = new Set([

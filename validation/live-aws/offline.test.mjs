@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath, URL } from "node:url";
 import { expiryKey, harnessTags, managerKey, runKey } from "./aws.mjs";
 import { assertCleanRecords, assertNoSecrets } from "../live-docker/secrets.mjs";
 import { redact } from "./run.mjs";
@@ -33,12 +34,15 @@ function fakeAccount() {
   const files = new Map();
   const groups = new Map();
   const events = new Map();
-  const addStack = (name, tags) => {
+  const addStack = (name, tags, kinds = ["AWS::ECR::Repository", "AWS::EFS::FileSystem"]) => {
     const id = arn("cloudformation", `stack/${name}/${runId}`);
-    const members = [
-      { LogicalResourceId: "Repository", ResourceType: "AWS::ECR::Repository", PhysicalResourceId: name, ResourceStatus: "CREATE_COMPLETE" },
-      { LogicalResourceId: "FileSystem", ResourceType: "AWS::EFS::FileSystem", PhysicalResourceId: "fs-00000000000000001", ResourceStatus: "CREATE_COMPLETE" },
-    ];
+    const members = kinds.map((type, index) => ({
+      LogicalResourceId: `${type.replaceAll("AWS::", "").replaceAll("::", "")}Member${index}`, ResourceType: type,
+      PhysicalResourceId: type === "AWS::EFS::FileSystem" ? "fs-00000000000000001"
+        : type === "AWS::Logs::LogGroup" ? "/eden/live/template-members"
+        : type === "AWS::ECS::Service" ? `arn:aws:ecs:${scope.region}:${scope.account}:service/eden-cluster-member/${name}-member-${index}`
+        : `${name}-member-${index}`, ResourceStatus: "CREATE_COMPLETE",
+    }));
     stacks.set(id, { StackId: id, StackName: name, StackStatus: "CREATE_COMPLETE", CreationTime: birth, Tags: kv(tags), members });
     return id;
   };
@@ -89,6 +93,12 @@ function fakeAccount() {
           LogicalResourceId: row.StackName, ClientRequestToken: input.ClientRequestToken, ResourceStatus: "DELETE_COMPLETE",
         }]);
         return {};
+      }
+      if (service === "ecs" && operation === "describeServices") {
+        // Every service reads back fully drained: the sweep proofs apply to a stack Eden already stopped serving.
+        return { failures: [], services: (input.services ?? []).map((serviceArn) => ({
+          serviceArn, clusterArn: input.cluster, desiredCount: 0, runningCount: 0, pendingCount: 0, deployments: [],
+        })) };
       }
       if (service === "efs" && operation === "describeFileSystems") {
         if (input.FileSystemId === undefined) return { FileSystems: [...files.values()] };
@@ -169,6 +179,20 @@ test("sweep deletes only resources carrying the exact harness identity tags", as
   const remaining = result.remaining.map(({ id }) => id);
   assert(remaining.length === 1 + 1 + 1, `expected only the unexpired resources to remain listed: ${remaining.join(", ")}`);
   assert(result.remaining.every(({ reason }) => reason === "unexpired"));
+});
+
+test("sweep deletes a stack holding every resource kind the Eden template renders", async () => {
+  // The kind list comes from the template source itself, so a kind the template grows cannot drift out of the
+  // sweeper's allow-list: a missing one would strand a live run's cleanup with AWS_SWEEP_STACK_KIND_UNKNOWN.
+  const source = await readFile(fileURLToPath(new URL("../../packages/cli/src/eve-aws-template.ts", import.meta.url)), "utf8");
+  const kinds = [...source.matchAll(/resource\("(AWS::[^"]+)"/gu)].map((match) => match[1]);
+  assert(kinds.length >= 15, `the template renders fewer kinds than expected: ${kinds.length}`);
+  const fake = fakeAccount();
+  const full = fake.addStack("eden-preview-template-members", expired, kinds);
+  const result = await sweep(fake.api, scope, { apply: true });
+  assert(result.ok, JSON.stringify(result.error));
+  assert(fake.writes.some(([operation]) => operation === "deleteStack"), `sweep never deleted the full-kind stack: ${JSON.stringify(fake.writes)}`);
+  assert(result.removed.some(({ id }) => id === full), "the full-kind stack was not in the removed list");
 });
 
 test("sweep refuses rather than treating a changed tag set as proof", async () => {
