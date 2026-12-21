@@ -863,6 +863,13 @@ temporary `DOCKER_CONFIG` directory the message names holds the registry
 authorization token. Remove the exact directory yourself before reusing the
 credential, then rerun the same command.
 
+`Cleanup of the disposable AWS candidate image or probe could not be proved.`
+The message names the local image. Eden tags that image onto the release
+reference only to push it and removes the reference right after, so the
+image is unreferenced when the scoped discard runs. Inspect the named image
+with `docker image inspect <id>`; a remaining reference is a container that
+still uses it. Remove only the recorded image yourself. Never prune Docker.
+
 ### `WORLD_MIGRATION_FAILED` — the Postgres World setup failed
 
 `The Postgres World schema migration or cbor-x codec check failed inside the
