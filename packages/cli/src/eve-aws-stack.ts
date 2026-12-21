@@ -1,8 +1,7 @@
 import { AwsRequestFailure, type AwsRead, inventoryPages, ownership, pages, rows } from "./eve-aws-api.js";
 import type { EveCliDiagnostic } from "./eve.js";
 import { awsPartition, type AwsConfig } from "./eve-aws-config.js";
-import { AWS_UUID, awsFailure, awsStackName, awsTags, type AwsTargetIdentity } from "./eve-aws-contract.js";
-import type { AwsNativeIdentity } from "./eve-aws-state.js";
+import { AWS_UUID, awsFailure, awsStackName, awsTags, type AwsNativeIdentity, type AwsTargetIdentity } from "./eve-aws-contract.js";
 import type { AwsStackInput } from "./eve-aws-template.js";
 
 export interface AwsStack {
@@ -242,32 +241,4 @@ export function awsUnprovedDiagnostics(status: string, events: AwsRequestEvents)
     ...events.failures.map((failure) => ({ code: "AWS-STACK-UNPROVEN", source: "aws" as const,
       message: `${failure.logicalId} ${failure.type} ${failure.status}` })),
   ];
-}
-
-
-export async function readAwsCommitEvents(
-  read: AwsRead, stackId: string, token: string, status: "CREATE_COMPLETE" | "UPDATE_COMPLETE" | "DELETE_COMPLETE",
-  refusedToken?: string,
-): Promise<boolean> {
-  const start = status.replace("_COMPLETE", "_IN_PROGRESS");
-  let committed = false;
-  for await (const page of inventoryPages(read, "DescribeStackEvents", { StackName: stackId }, "StackEvents")) {
-    if (refusedToken !== undefined && page.some((event) => event.ClientRequestToken === refusedToken)) {
-      ownership("CloudFormation returned a lifecycle event for the recorded refused request.");
-    }
-    for (const event of page) {
-      if (event.StackId !== stackId || event.ClientRequestToken !== token ||
-          event.ResourceType !== "AWS::CloudFormation::Stack" || event.PhysicalResourceId !== stackId) continue;
-      const seen = event.ResourceStatus;
-      if (typeof seen !== "string" || /(?:FAILED|ROLLBACK)/u.test(seen) || (committed && seen === status)) {
-        ownership("CloudFormation returned conflicting events for the exact stack and request token.");
-      }
-      if (seen === start) return committed;
-      if (seen === status) {
-        if (refusedToken !== undefined) return true;
-        committed = true;
-      }
-    }
-  }
-  return false;
 }

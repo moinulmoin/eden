@@ -4,19 +4,11 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
 
-import { AwsRequestFailure, object, ownership, pages, rows, type AwsData, type AwsRead } from "./eve-aws-api.js";
+import { AwsRequestFailure, object, ownership, rows, type AwsData, type AwsRead } from "./eve-aws-api.js";
 import { awsPartition } from "./eve-aws-config.js";
 import { AWS_DIGEST, AWS_GENERATION_ID, awsWithCleanupFailure } from "./eve-aws-contract.js";
-import type { AwsPhaseReceipt } from "./eve-aws-state.js";
+import { awsIndeterminate } from "./eve-aws-mutation.js";
 import { EveCliError } from "./eve.js";
-
-type AwsReceiptFields = AwsPhaseReceipt["fields"];
-
-export type AwsMutation = (
-  action: string, input: Readonly<AwsData>, fields: AwsReceiptFields,
-  evidence: (reply: AwsData | undefined) => Promise<AwsReceiptFields | undefined>,
-  send?: () => Promise<AwsData>,
-) => Promise<AwsReceiptFields>;
 
 interface AwsRepository {
   readonly name: string;
@@ -76,34 +68,6 @@ function requireUnpaged(reply: AwsData): void {
       reply.IsTruncated === true || reply.isTruncated === true) {
     ownership("ECR returned an incomplete single-request result.");
   }
-}
-
-async function imageInventory(read: AwsRead, scope: RegistryScope) {
-  const images = await pages(async (action, input) => {
-    const reply = await registryRead(read, action, input);
-    if (reply.nextToken === "" || reply.NextToken !== undefined) ownership("ECR returned an invalid image continuation token.");
-    return { ...reply, nextToken: reply.nextToken ?? undefined, IsTruncated: reply.IsTruncated === true || reply.isTruncated === true };
-  }, "ListImages", { ...registryRequest(scope), filter: { tagStatus: "ANY", imageStatus: "ANY" }, maxResults: 1000 },
-  "imageIds", "nextToken");
-  const tagged = new Map<string, string>();
-  const untagged = new Set<string>();
-  for (const row of images) {
-    const { imageTag: tag, imageDigest: digest } = row;
-    if (!isDigest(digest)) ownership("ECR returned an image without an exact digest.");
-    if (tag === undefined) {
-      if (untagged.has(digest)) ownership("ECR returned a duplicate untagged image.");
-      untagged.add(digest);
-    } else {
-      if (typeof tag !== "string" || !IMAGE_TAG.test(tag) || tagged.has(tag)) {
-        ownership("ECR returned an invalid or duplicate image tag.");
-      }
-      tagged.set(tag, digest);
-    }
-  }
-  if ([...tagged.values()].some((digest) => untagged.has(digest))) {
-    ownership("ECR returned conflicting tagged and untagged image membership.");
-  }
-  return { tagged, untagged };
 }
 
 function singleBatchOutcome(reply: AwsData, key: string): { result?: AwsData; failure?: AwsData } {
@@ -231,14 +195,13 @@ async function publishTempRoot(projectRoot: string): Promise<string> {
   return cache;
 }
 
-// The publication is the journaled PutImage mutation: the send is the Docker daemon's tag and push through an ephemeral
-// Docker configuration, and the proof is the manifest DescribeImages and BatchGetImage read back for the release tag
-// afterwards — its digest pins the publication, and its config must be the verified local image. The temporary
-// configuration directory is removed whether the push lands, fails, the process is interrupted, or the outcome stays
-// unproved; a removal that fails is a cleanup failure, never silent. The user's own Docker configuration is never
-// read or written.
+// The publication is the Docker daemon's tag and push through an ephemeral Docker configuration; the proof is the
+// manifest DescribeImages and BatchGetImage read back for the release tag afterwards — its digest pins the publication,
+// and its config must be the verified local image. The temporary configuration directory is removed whether the push
+// lands, fails, the process is interrupted, or the outcome stays unproved; a removal that fails is a cleanup failure,
+// never silent. The user's own Docker configuration is never read or written.
 export async function publishAwsImage(
-  read: AwsRead, mutate: AwsMutation, repo: AwsRepository & { readonly uri: string },
+  read: AwsRead, repo: AwsRepository & { readonly uri: string },
   tag: string, imageId: string, push: AwsDockerPush, projectRoot: string,
 ): Promise<string> {
   const scope = registryScope(repo);
@@ -270,21 +233,24 @@ export async function publishAwsImage(
     message: "The disposable ECR push configuration could not be verified removed.",
     remediation: `Inspect and remove ${JSON.stringify(directory)} before reusing the registry credential, then rerun the same command.`,
   });
-  let outcome: AwsReceiptFields | undefined;
+  let outcome: string | undefined;
   let failure: unknown;
   let cleanup: EveCliError | undefined;
   try {
     await writeFile(join(directory, "config.json"), JSON.stringify({ auths: { [host]: { auth: token } } }), { mode: 0o600 });
-    const identity = { repositoryArn: repo.arn, imageTag: tag, imageConfigDigest: imageId };
-    outcome = await mutate("PutImage", { reference }, identity, async () => {
-      const detail = await describeImage(read, scope, { imageTag: tag });
-      if (detail === undefined) return undefined;
-      await readAwsImageManifest(read, scope, { imageTag: tag }, detail.digest, imageId);
-      return { ...identity, imageDigest: detail.digest };
-    }, async () => {
-      await push(reference, { DOCKER_CONFIG: directory });
-      return {};
+    // A failed push leaves the publication unproved: how much of it landed is not knowable here, and it does not
+    // matter — the rerun publishes under a fresh release tag, so nothing has to be reconciled. The error's own text
+    // is never carried: it is the daemon's and the registry's, not Eden's.
+    await push(reference, { DOCKER_CONFIG: directory }).catch(() => {
+      throw awsIndeterminate("The image push to ECR returned an error before the publication was proved.");
     });
+    // The proof is the manifest read back for the release tag afterwards: its digest pins the publication, and its
+    // config must be the verified local image. A push whose observation is interrupted leaves the command failed;
+    // rerunning publishes under a fresh release tag, so nothing here has to reconcile the interrupted one.
+    const detail = await describeImage(read, scope, { imageTag: tag });
+    if (detail === undefined) ownership("ECR did not prove the pushed release tag after the publication returned.");
+    await readAwsImageManifest(read, scope, { imageTag: tag }, detail.digest, imageId);
+    outcome = detail.digest;
   } catch (error: unknown) {
     failure = error;
   } finally {
@@ -297,57 +263,6 @@ export async function publishAwsImage(
     throw awsWithCleanupFailure(failure instanceof EveCliError ? failure : undefined, cleanup);
   }
   if (cleanup !== undefined) throw cleanup;
-  if (outcome === undefined || !isDigest(outcome.imageDigest)) ownership("ECR did not prove an exact manifest digest for the release tag.");
-  return outcome.imageDigest;
+  if (outcome === undefined || !isDigest(outcome)) ownership("ECR did not prove an exact manifest digest for the release tag.");
+  return outcome;
 }
-
-// What an interrupted publication left: the fields fresh reads prove for it, or false when ECR does not prove the
-// recorded outcome. The tag must name an image whose manifest still has the recorded candidate as its config; the
-// read-back digest completes the receipt.
-export async function proveAwsRegistryWrite(
-  read: AwsRead, repo: AwsRepository,
-  fields: AwsReceiptFields,
-): Promise<AwsReceiptFields | false> {
-  const scope = registryScope(repo);
-  if (fields.repositoryArn !== repo.arn) ownership("The interrupted ECR request names another repository.");
-  const { imageTag, imageDigest, imageConfigDigest } = fields;
-  if (typeof imageTag !== "string" || !AWS_GENERATION_ID.test(imageTag) || !isDigest(imageConfigDigest)) return false;
-  const detail = await describeImage(read, scope, { imageTag });
-  if (detail === undefined) return false;
-  if (imageDigest !== undefined && imageDigest !== detail.digest) {
-    ownership("The tagged ECR image does not match the recorded manifest digest.");
-  }
-  await readAwsImageManifest(read, scope, { imageTag }, detail.digest, imageConfigDigest);
-  return { imageDigest: detail.digest };
-}
-
-export async function readAwsImages(
-  read: AwsRead, repo: AwsRepository, expected: ReadonlyMap<string, { digest: string; configDigest: string }>,
-): Promise<ReadonlyMap<string, { digest: string; configDigest: string }>> {
-  const scope = registryScope(repo);
-  const { tagged, untagged } = await imageInventory(read, scope);
-  // Eden never untags: the repository is emptied by EmptyOnDelete when CloudFormation deletes it.
-  // Any untagged image is foreign.
-  if (untagged.size !== 0) {
-    ownership("ECR has an untagged image outside the recorded inventory.");
-  }
-  const verified = new Map<string, { digest: string; configDigest: string }>();
-  const digests = new Map<string, string>();
-  for (const [tag, digest] of tagged) {
-    const image = expected.get(tag);
-    if (image?.digest !== digest || !isDigest(image.configDigest)) {
-      ownership("ECR has an image tag or digest outside the recorded inventory.");
-    }
-    const configDigest = digests.get(digest);
-    if (configDigest === undefined) digests.set(digest, image.configDigest);
-    else if (configDigest !== image.configDigest) {
-      ownership("ECR image receipts disagree about the config for an exact manifest digest.");
-    }
-    verified.set(tag, { digest, configDigest: image.configDigest });
-  }
-  if ([...expected.keys()].some((tag) => !verified.has(tag))) {
-    ownership("ECR did not return every recorded immutable image tag.");
-  }
-  return verified;
-}
-

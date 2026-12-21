@@ -9,10 +9,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { AwsRequestFailure, type AwsData, type AwsRead } from "../src/eve-aws-api.js";
 import type { AwsConfig } from "../src/eve-aws-config.js";
-import {
-  publishAwsImage, readAwsImages, type AwsMutation,
-} from "../src/eve-aws-registry.js";
-import { EveCliError } from "../src/eve.js";
+import { publishAwsImage } from "../src/eve-aws-registry.js";
 
 const config: AwsConfig = {
   account: "123456789012", region: "us-east-1", hostname: "example.test",
@@ -38,7 +35,6 @@ afterEach(async () => {
   await Promise.all(tempRoots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 
-
 const digestOf = (bytes: string | Buffer) => `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
 // What docker push sends: a schema-2 manifest whose config descriptor is the verified local image's digest, keyed by
 // the release so every tag's bytes differ. Its sha256 is the digest ECR pins for the tag.
@@ -49,15 +45,12 @@ const manifestFor = (release: string, configDigest = imageId) => JSON.stringify(
 });
 const digestFor = (release: string, configDigest = imageId) => digestOf(manifestFor(release, configDigest));
 
-// The registry ECR the push flow reads: a tag either is absent or names the immutable digest of its image. The
-// mutation records the journaled write, performs the send exactly as the transaction does (a thrown send only means
-// the reply is lost), and proves the outcome from the evidence reads alone.
+// The registry ECR the publish flow reads: a tag either is absent or names the immutable digest of its image, with
+// the manifest bytes behind BatchGetImage.
 function registry() {
   const images = new Map<string, string>();
   const manifestByDigest = new Map<string, string>();
   const calls: { action: string; input: Readonly<AwsData> }[] = [];
-  const writes: typeof calls = [];
-  const receipts: { action: string; fields: AwsData }[] = [];
   const read: AwsRead = async (action, input) => {
     calls.push({ action, input });
     if (action === "GetAuthorizationToken") {
@@ -65,12 +58,6 @@ function registry() {
       return { authorizationData: [{ authorizationToken: "fixture-auth-token", proxyEndpoint: `https://${registryHost}` }] };
     }
     expect(input).toMatchObject(scope);
-    if (action === "ListImages") {
-      expect(input.filter).toEqual({ tagStatus: "ANY", imageStatus: "ANY" });
-      const entries = [...images].map(([imageTag, imageDigest]) => ({ imageTag, imageDigest }));
-      const start = input.nextToken === undefined ? 0 : Number(input.nextToken);
-      return { imageIds: entries.slice(start, start + 1), ...(start + 1 < entries.length ? { nextToken: String(start + 1) } : {}) };
-    }
     const [id] = input.imageIds as [{ imageTag?: string; imageDigest?: string }];
     const entry = id.imageTag === undefined ? [...images].find(([, digest]) => digest === id.imageDigest)
       : [...images].find(([imageTag]) => imageTag === id.imageTag);
@@ -89,26 +76,13 @@ function registry() {
       : { images: [{ ...scope, imageId: { imageTag: entry[0], imageDigest: entry[1] },
         imageManifest: manifestByDigest.get(entry[1]) }], failures: [] };
   };
-  const mutate: AwsMutation = async (action, input, fields, evidence, send) => {
-    writes.push({ action, input });
-    expect(send).toBeDefined();
-    const reply = await send!().catch(() => undefined);
-    for (let poll = 0; poll < 3; poll++) {
-      const proved = await evidence(reply);
-      if (proved !== undefined) {
-        receipts.push({ action, fields: proved });
-        return { ...fields, ...proved };
-      }
-    }
-    throw new EveCliError({ code: "DEPLOY_INDETERMINATE", source: "aws", message: "Reconcile the exact AWS request." });
-  };
   // What the daemon's push leaves in the registry: the tag pinned to the sha256 of its manifest bytes.
   const land = (release: string, configDigest = imageId) => {
     const manifest = manifestFor(release, configDigest);
     manifestByDigest.set(digestOf(manifest), manifest);
     images.set(release, digestOf(manifest));
   };
-  return { calls, writes, receipts, images, read, mutate, land, manifestByDigest };
+  return { calls, images, read, land, manifestByDigest };
 }
 
 // A fake Docker CLI on PATH in the style of eve-runtime-image.test.ts: it logs every invocation's arguments and
@@ -180,12 +154,8 @@ describe.sequential("the ephemeral Docker push publication", () => {
       await realRunner(["push", reference], environment);
       ecr.land(tag);
     };
-    const digest = await publishAwsImage(ecr.read, ecr.mutate, { ...repo, uri: repositoryUri }, tag, imageId, push, project);
+    const digest = await publishAwsImage(ecr.read, { ...repo, uri: repositoryUri }, tag, imageId, push, project);
     expect(digest).toBe(digestFor(tag));
-    expect(ecr.writes).toEqual([{ action: "PutImage", input: { reference: `${repositoryUri}:${tag}` } }]);
-    expect(ecr.receipts).toEqual([{ action: "PutImage", fields: {
-      repositoryArn: repo.arn, imageTag: tag, imageConfigDigest: imageId, imageDigest: digestFor(tag),
-    } }]);
     expect(ecr.calls.map(({ action }) => action)).toEqual(["DescribeImages", "GetAuthorizationToken", "DescribeImages", "BatchGetImage"]);
     const invocations = await dockerLog(fake.log);
     const reference = `${repositoryUri}:${tag}`;
@@ -216,7 +186,7 @@ describe.sequential("the ephemeral Docker push publication", () => {
       await realRunner(["image", "tag", imageId, reference], environment);
       await realRunner(["push", reference], environment);
     };
-    const outcome = publishAwsImage(ecr.read, ecr.mutate, { ...repo, uri: repositoryUri }, tag, imageId, push, project);
+    const outcome = publishAwsImage(ecr.read, { ...repo, uri: repositoryUri }, tag, imageId, push, project);
     await expect(outcome).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE" });
     await expect(outcome).rejects.not.toThrow("denied");
     expect(directory).toBeDefined();
@@ -227,7 +197,6 @@ describe.sequential("the ephemeral Docker push publication", () => {
     expect(invocations.map(({ args }) => args[0] === "image" ? "tag" : args[0])).toEqual(["tag", "push"]);
     for (const { env } of invocations) expect(env.DOCKER_CONFIG).toBe(directory);
     expect(ecr.images.has(tag)).toBe(false);
-    expect(ecr.receipts).toEqual([]);
   });
 
   test("writes the registry authorization only into the disposable config.json, mode 0600, gone afterwards", async () => {
@@ -240,7 +209,7 @@ describe.sequential("the ephemeral Docker push publication", () => {
       seen.push({ directory, content: await readFile(file, "utf8"), mode: (await stat(file)).mode & 0o777 });
       ecr.land(tag);
     };
-    await publishAwsImage(ecr.read, ecr.mutate, { ...repo, uri: repositoryUri }, tag, imageId, push, project);
+    await publishAwsImage(ecr.read, { ...repo, uri: repositoryUri }, tag, imageId, push, project);
     expect(seen).toHaveLength(1);
     expect(seen[0]!.content).toBe(JSON.stringify({ auths: { [registryHost]: { auth: "fixture-auth-token" } } }));
     expect(seen[0]!.mode).toBe(0o600);
@@ -248,14 +217,16 @@ describe.sequential("the ephemeral Docker push publication", () => {
     expect((await readdir(scratch)).filter((name) => name !== "fixture" && !name.startsWith("eden-aws-ecr-test"))).toEqual([]);
   });
 
-  test("refuses to reuse an immutable tag before any mutation is journaled", async () => {
+  test("refuses to reuse an immutable tag before the authorization is read or the push starts", async () => {
     const { scratch, project } = await staged();
     const ecr = registry();
     ecr.land(otherTag);
     ecr.land(tag);
-    await expect(publishAwsImage(ecr.read, ecr.mutate, { ...repo, uri: repositoryUri }, tag, imageId, async () => {}, project))
+    let pushed = false;
+    await expect(publishAwsImage(ecr.read, { ...repo, uri: repositoryUri }, tag, imageId, async () => { pushed = true; }, project))
       .rejects.toMatchObject(unproven);
-    expect(ecr.writes).toEqual([]);
+    expect(ecr.calls.map(({ action }) => action)).toEqual(["DescribeImages"]);
+    expect(pushed).toBe(false);
     expect(await escapees(scratch)).toEqual([]);
   });
 
@@ -264,10 +235,9 @@ describe.sequential("the ephemeral Docker push publication", () => {
     ["a URI outside the repository", { ...repo, uri: `${registryHost}/other` }],
   ])("refuses %s without reading authorization", async (_label, repository) => {
     const ecr = registry();
-    await expect(publishAwsImage(ecr.read, ecr.mutate, repository, tag, imageId, async () => {}, tmpdir()))
+    await expect(publishAwsImage(ecr.read, repository, tag, imageId, async () => {}, tmpdir()))
       .rejects.toMatchObject(unproven);
     expect(ecr.calls).toEqual([]);
-    expect(ecr.writes).toEqual([]);
   });
 
   test.each([
@@ -278,9 +248,8 @@ describe.sequential("the ephemeral Docker push publication", () => {
     const { scratch, project } = await staged();
     const ecr = registry();
     const read: AwsRead = async (action, input) => action === "GetAuthorizationToken" ? reply : ecr.read(action, input);
-    await expect(publishAwsImage(read, ecr.mutate, { ...repo, uri: repositoryUri }, tag, imageId, async () => {}, project))
+    await expect(publishAwsImage(read, { ...repo, uri: repositoryUri }, tag, imageId, async () => {}, project))
       .rejects.toMatchObject(unproven);
-    expect(ecr.writes).toEqual([]);
     expect(await escapees(scratch)).toEqual([]);
   });
 
@@ -290,7 +259,7 @@ describe.sequential("the ephemeral Docker push publication", () => {
     const read: AwsRead = async (action, input) => action === "GetAuthorizationToken"
       ? { authorizationData: [{ authorizationToken: remoteValue, proxyEndpoint: `https://${registryHost}` }] }
       : ecr.read(action, input);
-    const result = publishAwsImage(read, ecr.mutate, { ...repo, uri: repositoryUri }, tag, imageId,
+    const result = publishAwsImage(read, { ...repo, uri: repositoryUri }, tag, imageId,
       async () => { throw new Error(remoteValue); }, project);
     await expect(result).rejects.toMatchObject({ code: "DEPLOY_INDETERMINATE" });
     await expect(result).rejects.not.toThrow(remoteValue);
@@ -304,11 +273,20 @@ describe.sequential("the ephemeral Docker push publication", () => {
       // The daemon pushed, but the manifest ECR stored names another config: what the build verified is not what would run.
       ecr.land(tag, `sha256:${"d".repeat(64)}`);
     };
-    const outcome = publishAwsImage(ecr.read, ecr.mutate, { ...repo, uri: repositoryUri }, tag, imageId, push, project);
+    const outcome = publishAwsImage(ecr.read, { ...repo, uri: repositoryUri }, tag, imageId, push, project);
     await expect(outcome).rejects.toMatchObject({
       code: "EVE_AWS_OWNERSHIP_UNPROVEN", remediation: expect.stringContaining("docs/troubleshooting.md"),
     });
-    expect(ecr.receipts).toEqual([]);
+    expect(await escapees(scratch)).toEqual([]);
+  });
+
+  test("refuses the publication when the push landed nothing readable", async () => {
+    const { scratch, project } = await staged();
+    const ecr = registry();
+    // The push returned without error, yet the tag never appears: the read-back absence is not proof of the
+    // publication, whatever the daemon said.
+    const outcome = publishAwsImage(ecr.read, { ...repo, uri: repositoryUri }, tag, imageId, async () => {}, project);
+    await expect(outcome).rejects.toMatchObject(unproven);
     expect(await escapees(scratch)).toEqual([]);
   });
 
@@ -328,7 +306,7 @@ describe.sequential("the ephemeral Docker push publication", () => {
       directory = String(environment.DOCKER_CONFIG);
       ecr.land(tag);
     };
-    await publishAwsImage(ecr.read, ecr.mutate, { ...repo, uri: repositoryUri }, tag, imageId, push, project);
+    await publishAwsImage(ecr.read, { ...repo, uri: repositoryUri }, tag, imageId, push, project);
     expect(directory).toBeDefined();
     expect(directory!.startsWith(join(home, ".cache"))).toBe(true);
     expect(directory!.startsWith(project)).toBe(false);
@@ -347,9 +325,8 @@ describe.sequential("the ephemeral Docker push publication", () => {
     vi.stubEnv("HOME", join(project, "home"));
     await mkdir(join(project, "home"));
     const ecr = registry();
-    await expect(publishAwsImage(ecr.read, ecr.mutate, { ...repo, uri: repositoryUri }, tag, imageId, async () => {}, project))
+    await expect(publishAwsImage(ecr.read, { ...repo, uri: repositoryUri }, tag, imageId, async () => {}, project))
       .rejects.toMatchObject(unproven);
-    expect(ecr.writes).toEqual([]);
     expect((await readdir(projectTmp)).filter((name) => name.startsWith("eden-aws-ecr-"))).toEqual([]);
   });
 
@@ -375,21 +352,13 @@ describe.sequential("the ephemeral Docker push publication", () => {
       "  }",
       "  throw new Error('unexpected read: ' + action);",
       "};",
-      "const mutate = async (action, input, fields, evidence, send) => {",
-      "  const reply = await send().then(() => ({}), () => undefined);",
-      "  for (let poll = 0; poll < 3; poll++) {",
-      "    const proved = await evidence(reply);",
-      "    if (proved !== undefined) return { ...fields, ...proved };",
-      "  }",
-      "  throw new Error('unproved');",
-      "};",
       "const push = async () => {",
       "  landed = true;",
       "  // A slow push keeps the process alive on its child process or sockets; the never-firing interval stands in for them.",
       "  setInterval(() => {}, 3_600_000);",
       "  await new Promise(() => {});",
       "};",
-      `publishAwsImage(read, mutate, { name: ${JSON.stringify(repo.name)}, arn: ${JSON.stringify(repo.arn)}, uri: ${JSON.stringify(repositoryUri)} }, ${JSON.stringify(tag)}, ${JSON.stringify(imageId)}, push, process.argv[2]).catch(() => process.exit(2));`,
+      `publishAwsImage(read, { name: ${JSON.stringify(repo.name)}, arn: ${JSON.stringify(repo.arn)}, uri: ${JSON.stringify(repositoryUri)} }, ${JSON.stringify(tag)}, ${JSON.stringify(imageId)}, push, process.argv[2]).catch(() => process.exit(2));`,
     ].join("\n"), "utf8");
     const child = spawn(process.execPath, [script, project, `https://${registryHost}`], { stdio: "ignore" });
     const exited = new Promise<NodeJS.Signals | null>((resolve) => child.on("close", (_code, by) => resolve(by)));
@@ -399,32 +368,4 @@ describe.sequential("the ephemeral Docker push publication", () => {
     expect(await exited).toBe(signal);
     expect(configs()).toEqual([]);
   }, 30_000);
-});
-
-function recorded(release: string) {
-  return new Map([[release, { digest: digestFor(release), configDigest: imageId }]]);
-}
-
-test("reads every image page, refusing partial pages, token loops, and foreign tags", async () => {
-  const ecr = registry();
-  ecr.images.set(tag, digestFor(tag));
-  ecr.images.set(otherTag, digestFor(otherTag));
-  const expected = new Map([...recorded(tag), ...recorded(otherTag)]);
-  await expect(readAwsImages(ecr.read, repo, expected)).resolves.toEqual(expected);
-  await expect(readAwsImages(ecr.read, repo, recorded(tag))).rejects.toMatchObject(unproven);
-  for (const page of [{}, { imageIds: [], nextToken: "1" }]) {
-    const read: AwsRead = (action, input) => action === "ListImages" && input.nextToken !== undefined
-      ? Promise.resolve(page)
-      : ecr.read(action, input);
-    await expect(readAwsImages(read, repo, expected)).rejects.toMatchObject(unproven);
-  }
-});
-
-test("refuses digest-only metadata as foreign whether or not the image still reads", async () => {
-  const listRow = { imageDigest: digestFor(tag) };
-  const read: AwsRead = async (action) => {
-    if (action === "ListImages") return { imageIds: [listRow] };
-    throw new Error(`unexpected read: ${action}`);
-  };
-  await expect(readAwsImages(read, repo, recorded(tag))).rejects.toMatchObject(unproven);
 });

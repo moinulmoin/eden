@@ -15,7 +15,7 @@ export function awsServingFailed(): EveCliError {
   return new EveCliError({
     code: "EVE_HEALTH_FAILED", source: "aws",
     message: "The exact AWS service did not prove its sole healthy task through the load balancer.",
-    remediation: "Inspect the recorded ECS task, target health and configured HTTPS endpoint, then run eden deploy --target aws to deploy again " +
+    remediation: "Inspect the serving ECS task, target health and configured HTTPS endpoint, then run eden deploy --target aws to deploy again " +
       "or eden destroy --target aws to remove the stack. Until then the load balancer and storage remain and can still incur charges.",
   });
 }
@@ -30,7 +30,7 @@ function stated(error: unknown): EveCliError | undefined {
 function unlisted(): EveCliError {
   return new EveCliError({
     code: "EVE_EXECUTION_FAILED", source: "aws", message: "The AWS command stopped without a verified outcome.",
-    remediation: "Preserve the AWS generation receipts and inspect the failed checks before retrying the same selectors.",
+    remediation: "Keep the AWS target state and inspect the failed checks before retrying the same selectors.",
   });
 }
 
@@ -65,9 +65,9 @@ export function awsCandidateNotQuiesced(error: unknown, state: keyof typeof NOT_
   return new EveCliError({
     code: "DEPLOY_INDETERMINATE", source: "aws",
     message: `${NOT_QUIESCED[state](stated(error)?.code ?? "an unlisted error")} It may still serve and bill.`,
-    remediation: "Keep AWS CURRENT and the journal. Run eden destroy --target aws, or eden deploy --target aws, with the same AWS config " +
-      "and selectors: either reconciles the recorded activation and quiesces the exact candidate before any other change. " +
-      "If it refuses, follow the AWS reconciliation steps in docs/troubleshooting.md. Until then the service may serve and bill.",
+    remediation: "Keep the AWS target state. Run eden deploy --target aws, or eden destroy --target aws, with the same AWS config " +
+      "and selectors: deploy re-quiesces whatever is serving before its candidate steps, and destroy quiesces and removes the stack. " +
+      "If it refuses, follow the AWS steps in docs/troubleshooting.md. Until then the service may serve and bill.",
     diagnostics: [...named(error, "AWS-DEPLOY-FAILED"), ...(cleanup === undefined ? [] : named(cleanup, "AWS-QUIESCE-FAILED"))],
   });
 }

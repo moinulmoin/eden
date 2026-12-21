@@ -9,7 +9,7 @@ import {
   type AwsDeployment, type AwsHarnessOptions, type AwsRetainedItem,
 } from "./eve-aws-contract.js";
 import type { createAwsProvider } from "./eve-aws-provider.js";
-import { awsLayout, verifyAwsLayout } from "./eve-aws-state.js";
+import { awsLayout, verifyAwsLayout } from "./eve-aws-target.js";
 import {
   buildEveCandidate, candidateMetadata, checkEveCandidateInputs, checkEveWorldPairing,
   DEFAULT_EVE_NODE_IMAGE, EveCompiledAgentError, readCompiledAgent, readInstalledManifest, untestedEveVersionWarning,
@@ -179,7 +179,7 @@ function awsRunFailure(error: unknown): EveCliError {
   }
   return new EveCliError({
     code: "EVE_EXECUTION_FAILED", source: "aws", message: "The AWS command stopped without a verified outcome.",
-    remediation: "Preserve the AWS generation receipts and inspect the failed checks before retrying the same selectors.",
+    remediation: "Preserve the AWS target state and inspect the failed checks before retrying the same selectors.",
   });
 }
 
@@ -254,7 +254,7 @@ export async function runEveAwsCli(
       }, (code, message, remediation) => {
         throw new EveCliError({
           code, message, source: "aws",
-          remediation: remediation ?? "Preserve the AWS receipts, then inspect the exact stack and native resources before retrying destroy.",
+          remediation: remediation ?? "Preserve the AWS target state, then inspect the exact stack and native resources before retrying destroy.",
         });
       });
     } else {

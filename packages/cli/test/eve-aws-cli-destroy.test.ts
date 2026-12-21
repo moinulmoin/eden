@@ -1,298 +1,227 @@
-import { lstat, readlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { expect, test } from "vitest";
 
-import { type AwsData, AwsRequestFailure, awsClock, beforeDeadline, withTransientReadRetry } from "../src/eve-aws-api.js";
-import { canary, password, phases, transaction, transactionWithLostReplies } from "./fixtures/aws-cli.js";
+import type { AwsData } from "../src/eve-aws-api.js";
+import { AwsRequestFailure } from "../src/eve-aws-api.js";
+import { phases, transaction } from "./fixtures/aws-cli.js";
 
-test.each(["destroyed", "absent"] as const)("preserves %s after a real target lock release failure", async (status) => {
+test("destroys an exact AWS deployment and lists what keeps billing", async () => {
+  const txn = await transaction();
+  const { aws, invoke } = txn;
+  expect((await invoke("deploy")).result.ok).toBe(true);
+  const outcome = await invoke("destroy");
+  expect(aws.fixtureErrors).toEqual([]);
+  expect(outcome.result, outcome.serialized).toMatchObject({ ok: true, command: "eden destroy", status: "destroyed",
+    warnings: expect.arrayContaining([expect.objectContaining({ id: "EVE_AWS_DATA_RETAINED" })]) });
+  const result = outcome.result as { retained: { id: string; reason: string; createdAt?: string }[] };
+  const storage = result.retained.filter(({ reason }) => reason.includes("retained"));
+  // The file system and the log group are listed with the creation times stamped before the delete; task metadata
+  // the delete left behind is named too, and the external resources are never claimed removed.
+  expect(storage.some(({ id, createdAt }) => id.startsWith("fs-") && typeof createdAt === "string")).toBe(true);
+  expect(storage.some(({ id, createdAt }) => id.startsWith("/eden/") && typeof createdAt === "string")).toBe(true);
+  expect(result.retained.some(({ id }) => id.startsWith("postgres:"))).toBe(true);
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toEqual(["DeleteStack"]);
+  // The tombstone write: the state file says the stack is gone and carries the retained entries.
+  const state = await txn.targetState();
+  expect(state).toMatchObject({ stackId: null });
+  expect(state).toHaveProperty("lastDeployment");
+  expect(state?.retained).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: "AWS::EFS::FileSystem", createdAt: expect.any(String) }),
+    expect.objectContaining({ kind: "AWS::Logs::LogGroup", createdAt: expect.any(String) }),
+  ]));
+});
+
+test("re-proves absence on repeated destroy without writing and still emits the retained warning", async () => {
   const txn = await transaction();
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  if (status === "absent") expect((await txn.invoke("destroy")).result.ok).toBe(true);
-  const lock = join(txn.state, "../../locks/preview-fixture.lock");
-  if (status === "destroyed") {
-    txn.aws.control.afterWrite = async (phase) => {
-      if (phase === "DeleteStack") await writeFile(lock, "changed reservation");
-    };
-  } else {
-    txn.aws.control.readback = async (action, _request, original) => {
-      if (action === "DescribeStackEvents") await writeFile(lock, "changed reservation");
-      return original();
-    };
-  }
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "destroyed" });
+  const writes = txn.aws.writes.length;
+  const repeated = await txn.invoke("destroy");
+  expect(repeated.result, repeated.serialized).toMatchObject({ ok: true, status: "absent",
+    warnings: expect.arrayContaining([expect.objectContaining({ id: "EVE_AWS_DATA_RETAINED" })]) });
+  const result = repeated.result as { retained: { id: string; reason: string }[] };
+  expect(result.retained.some(({ id }) => id.startsWith("fs-"))).toBe(true);
+  expect(result.retained.some(({ id }) => id.startsWith("/eden/"))).toBe(true);
+  // Nothing but reads: no delete, no update, nothing.
+  expect(txn.aws.writes).toHaveLength(writes);
+});
+
+test("destroy on a target nothing was ever deployed to answers absent and writes nothing", async () => {
+  const txn = await transaction();
   const outcome = await txn.invoke("destroy");
-  expect(outcome.code).toBe(1);
-  expect(outcome.result).toMatchObject({ ok: false, status, error: { code: "CLEANUP_UNVERIFIED" } });
-  await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
-  expect(await txn.evidenceFiles("terminal", (path) => path.endsWith("/tombstone.json"))).toHaveLength(1);
-  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
-});
-
-test("destroys an exact AWS deployment without replaying lost writes", async () => {
-  const txn = await transactionWithLostReplies();
-  const { aws, invoke, current } = txn;
-  for (let round = 0; round < 3; round++) {
-    const deployed = await invoke("deploy");
-    expect(deployed.result.ok, deployed.serialized).toBe(true);
-  }
-
-  const destroy = await invoke("destroy");
-  expect(destroy.result.ok, destroy.serialized).toBe(true);
-  expect(destroy.result).toMatchObject({ ok: true, status: "destroyed", retained: expect.arrayContaining([
-    expect.objectContaining({ id: aws.resources.FileSystem }), expect.objectContaining({ id: aws.resources.LogGroup }),
-  ]) });
-  await expect(lstat(current)).rejects.toHaveProperty("code", "ENOENT");
-  expect(aws.writes.find(({ phase }) => phase === "DeleteStack")?.request).toEqual({
-    StackName: aws.stackId, ClientRequestToken: expect.any(String),
-  });
-  const terminal = await txn.evidenceFiles("terminal");
-  expect(terminal.map((text) => JSON.parse(text) as AwsData).filter((item) => item.deployment)).toHaveLength(3);
-  expect(terminal.map((text) => JSON.parse(text) as AwsData).filter((item) => item.deleted)).toHaveLength(1);
-  const records = [...terminal, ...await txn.evidenceFiles("receipts")].join("\n");
-  expect(records).not.toContain(canary);
-  expect(records).not.toContain(password);
-  expect(records).not.toContain("mock private AWS diagnostic");
-});
-
-test("re-proves native absence on repeated destroy without writing", async () => {
-  const txn = await transactionWithLostReplies();
-  const { aws, invoke } = txn;
-  const deployed = await invoke("deploy");
-  expect(deployed.result.ok, deployed.serialized).toBe(true);
-  const destroy = await invoke("destroy");
-  expect(destroy.result.ok, destroy.serialized).toBe(true);
-  const before = aws.writes.length;
-  aws.control.readback = async (action, _request, original) => {
-    const reply = await original();
-    if (action !== "DescribeLogGroups") return reply;
-    return { logGroups: (reply.logGroups as AwsData[]).map((group) => ({ ...group, retentionInDays: 30 })) };
-  };
-  expect(destroy.result).toMatchObject({ retained: expect.arrayContaining([{ id: aws.resources.LogGroup, reason: "The log group was retained.", createdAt: expect.any(String) }]) });
-  expect((destroy.result as { retained: { id: string; reason: string }[] }).retained.filter(({ id }) => id.startsWith("postgres:")))
-    .toEqual([{ id: expect.stringMatching(/^postgres:/u), reason: "Eden does not delete the external PostgreSQL database." }]);
-  // Retained storage names its creation time as AWS reports it, so a manual delete can tell it from a same-name replacement.
-  const kept = (destroy.result as { retained: { id: string; reason: string; createdAt?: string }[] }).retained;
-  const fileSystem = kept.find(({ id }) => id.startsWith("fs-"))!;
-  const fsRead = await aws.api.read("DescribeFileSystems", { FileSystemId: fileSystem.id });
-  expect(fileSystem.createdAt).toBe(new Date((fsRead.FileSystems as AwsData[])[0]!.CreationTime as Date).toISOString());
-  const logRead = await aws.api.read("DescribeLogGroups", { logGroupNamePrefix: aws.resources.LogGroup });
-  const logBirth = (logRead.logGroups as AwsData[]).find(({ logGroupName }) => logGroupName === aws.resources.LogGroup)!.creationTime as number;
-  expect(kept.find(({ id }) => id === aws.resources.LogGroup)?.createdAt).toBe(new Date(logBirth).toISOString());
-  expect(kept.filter(({ createdAt }) => createdAt !== undefined).map(({ id }) => id).sort()).toEqual([fileSystem.id, aws.resources.LogGroup].sort());
-  expect((await invoke("destroy")).result).toMatchObject({ ok: true, status: "absent", retained: (destroy.result as { retained: unknown }).retained });
-  expect(aws.writes).toHaveLength(before);
-  aws.control.readback = async (action, _request, original) => {
-    if (action === "DescribeFileSystems") throw new AwsRequestFailure({ name: "AccessDeniedException", message: canary });
-    return original();
-  };
-  expect((await invoke("destroy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
-  expect(aws.writes).toHaveLength(before);
+  expect(outcome.result, outcome.serialized).toMatchObject({ ok: true, status: "absent" });
+  expect(txn.aws.writes).toHaveLength(0);
+  expect((await txn.targetState()) === null || (await txn.targetState())?.stackId === null).toBe(true);
 });
 
 test("a same-name log group that is not the retained one is listed as unverified, never with its creation time", async () => {
   const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "destroyed" });
+  // Like real AWS: the operator deleted the retained group and a different group with the same name exists now.
+  txn.aws.recreateLogGroup();
+  const repeated = await txn.invoke("destroy");
+  const result = repeated.result as { retained: { id: string; reason: string; createdAt?: string }[] };
+  const logGroup = result.retained.find(({ id }) => id.startsWith("/eden/"));
+  expect(logGroup).toMatchObject({
+    reason: "A log group with this name exists, but Eden cannot verify it is the one Eden created.",
+  });
+  expect(logGroup).not.toHaveProperty("createdAt");
+});
+
+test("retained entries leave the listing once the operator removes them", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "destroyed" });
+  txn.aws.forgetRetained("all");
+  const repeated = await txn.invoke("destroy");
+  const result = repeated.result as { retained: { id: string; reason: string }[] };
+  expect(result.retained.some(({ id }) => id.startsWith("fs-") || id.startsWith("/eden/"))).toBe(false);
+  const state = await txn.targetState();
+  expect((state?.retained as { kind: string }[] | undefined)?.some(({ kind }) =>
+    kind === "AWS::EFS::FileSystem" || kind === "AWS::Logs::LogGroup")).toBe(false);
+});
+
+test("a rolled-back first create destroys without a quiesce and lists its retained storage", async () => {
+  const txn = await transaction();
+  txn.aws.control.rollback = "create";
+  expect((await txn.invoke("deploy")).result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  txn.aws.control.rollback = undefined;
+  // Re-stage the rolled-back create: the retry collides on the log group and leaves its own retained members behind.
+  const collided = await txn.invoke("deploy");
+  expect(collided.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_CREATE_ROLLED_BACK" } });
+  const outcome = await txn.invoke("destroy");
+  expect(outcome.result, outcome.serialized).toMatchObject({ ok: true, status: "absent" });
+  const result = outcome.result as { retained: { id: string; reason: string; createdAt?: string }[] };
+  expect(result.retained.filter(({ reason }) => reason.includes("retained")).length).toBeGreaterThanOrEqual(2);
+});
+
+test("destroy does not claim proved absence when the retained-storage reads fail after the delete", async () => {
+  const txn = await transaction();
+  expect((await txn.invoke("deploy")).result.ok).toBe(true);
+  let deleted = false;
+  txn.aws.control.afterWrite = (phase) => { if (phase === "DeleteStack") deleted = true; };
+  txn.aws.control.readback = async (action, request, original) => {
+    if (deleted && (action === "DescribeLogGroups" || action === "DescribeFileSystems")) {
+      throw new AwsRequestFailure({ name: "TimeoutError", message: "mock private AWS diagnostic" });
+    }
+    return original();
+  };
+  const outcome = await txn.invoke("destroy");
+  expect(outcome.result, outcome.serialized).toMatchObject({ ok: false, error: { code: "EVE_DESTROY_ABSENCE_UNPROVEN" } });
+  expect(outcome.result).toMatchObject({ status: "indeterminate" });
+  expect(outcome.serialized).not.toContain("mock private AWS diagnostic");
+  // The tombstone already stands: the rerun does not delete again, it re-reads the listing and answers absent.
+  txn.aws.control.readback = undefined;
+  const recovered = await txn.invoke("destroy");
+  expect(recovered.result, recovered.serialized).toMatchObject({ ok: true, status: "absent" });
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
+});
+
+test("a throttled read while a delete settles never stands for the stack's absence", async () => {
+  const txn = await transaction();
   const { aws, invoke } = txn;
   expect((await invoke("deploy")).result.ok).toBe(true);
-  const destroy = await invoke("destroy");
-  expect(destroy.result.ok, destroy.serialized).toBe(true);
-  type Item = { id: string; reason: string; createdAt?: string };
-  const retained = (result: unknown) => (result as { retained: Item[] }).retained;
-  const own = retained(destroy.result).find(({ id }) => id === aws.resources.LogGroup)!;
-  expect(own.reason).toBe("The log group was retained.");
-  expect(own.createdAt).toEqual(expect.any(String));
-
-  // The operator deletes the retained group and a different group with the same name appears: the repeat destroy
-  // still lists the name, but cannot claim it is the group Eden created.
-  aws.recreateLogGroup();
-  const repeat = await invoke("destroy");
-  expect(repeat.result.ok, repeat.serialized).toBe(true);
-  const replacement = retained(repeat.result).find(({ id }) => id === aws.resources.LogGroup)!;
-  expect(replacement.reason).toBe("A log group with this name exists, but Eden cannot verify it is the one Eden created.");
-  expect(replacement.createdAt).toBeUndefined();
-  expect(replacement.createdAt).not.toBe(own.createdAt);
-  // The id-keyed file system is unaffected by the name collision.
-  expect(retained(repeat.result).find(({ id }) => id.startsWith("fs-"))).toMatchObject({
-    reason: "Encrypted session storage was retained and can still incur charges.", createdAt: expect.any(String),
-  });
-});
-
-test("names the birth its retained list covers; a later birth's destroy does not list an earlier destroyed birth again", async () => {
-  const txn = await transaction();
-  const retainedOf = (result: unknown) => (result as { retained: { id: string }[] }).retained.map(({ id }) => id);
-  const birthOf = (result: unknown) => {
-    const warning = (result as { warnings: { id: string; message: string }[] }).warnings.find(({ id }) => id === "EVE_AWS_DATA_RETAINED");
-    return /The retained list covers birth (\S+) and every rolled-back first create a fresh read still finds; storage an earlier destroy listed for an earlier birth is not listed again\./u
-      .exec(warning?.message ?? "")?.[1];
-  };
-  expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  const first = await txn.invoke("destroy");
-  expect(first.result, first.serialized).toMatchObject({ ok: true, status: "destroyed" });
-  const [a] = txn.aws.births;
-  expect(retainedOf(first.result)).toEqual(expect.arrayContaining([a!.fileSystemId, a!.logGroupName]));
-  const firstBirth = birthOf(first.result);
-  expect(firstBirth).toBeDefined();
-
-  expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  const second = await txn.invoke("destroy");
-  expect(second.result, second.serialized).toMatchObject({ ok: true, status: "destroyed" });
-  const b = txn.aws.births.at(-1)!;
-  expect(retainedOf(second.result)).toEqual(expect.arrayContaining([b.fileSystemId, b.logGroupName]));
-  expect(retainedOf(second.result)).not.toContain(a!.fileSystemId);
-  expect(birthOf(second.result)).toBeDefined();
-  expect(birthOf(second.result)).not.toBe(firstBirth);
-  const rerun = await txn.invoke("destroy");
-  expect(rerun.result, rerun.serialized).toMatchObject({ ok: true, status: "absent" });
-  expect(birthOf(rerun.result)).toBe(birthOf(second.result));
-});
-
-test("preserves a pinned role mismatch after DeleteStack without clearing CURRENT", async () => {
-  const txn = await transaction();
-  const { aws } = txn;
-  expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  const current = await readlink(txn.current);
-  let stack: AwsData | undefined;
-  aws.control.readback = async (action, request, original) => {
-    if (action !== "DescribeStacks" || request.StackName !== aws.stackId) return original();
-    if (aws.status === "DELETE_COMPLETE") {
-      if (stack === undefined) throw new Error("The fixture must have captured the exact stack.");
-      return { Stacks: [{ ...stack, StackStatus: aws.status, RoleARN: "arn:aws:iam::123456789012:role/other-role" }] };
-    }
-    const reply = await original();
-    [stack] = reply.Stacks as AwsData[];
-    return reply;
-  };
-  const outcome = await txn.invoke("destroy");
-  expect(outcome.code).toBe(1);
-  expect(outcome.result).toMatchObject({ ok: false, error: {
-    code: "EVE_AWS_SCOPE_MISMATCH", remediation: expect.stringContaining("recorded AWS account"),
-  } });
-  expect(await readlink(txn.current)).toBe(current);
-  aws.control.readback = undefined;
-  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "absent" });
-  await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
-  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
-});
-
-test.each([
-  ["another owner", "EVE_DESTROY_ABSENCE_UNPROVEN"],
-  ["another nonce", "EVE_DEPLOY_BUSY"],
-] as const)("refuses a deleted stack record with %s and keeps CURRENT", async (mode, code) => {
-  const txn = await transaction();
-  const { aws } = txn;
-  expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  const current = await readlink(txn.current);
-  let stack: AwsData | undefined;
-  aws.control.readback = async (action, request, original) => {
-    if (action !== "DescribeStacks" || request.StackName !== aws.stackId) return original();
-    if (aws.status !== "DELETE_COMPLETE") {
+  const before = await txn.targetState();
+  // The discovery read sees the delete in progress; reads of it after that are throttled twice, then not-found. A
+  // throttle retries and never stands for the stack's absence: only the read's own not-found ends the watch, no
+  // delete is sent, and a watch that never settles fails indeterminate with the state file untouched.
+  let discovered = false;
+  let throttled = 0;
+  let notFound = false;
+  aws.control.readback = async (action, _request, original) => {
+    if (action !== "DescribeStacks") return original();
+    if (!discovered) {
+      discovered = true;
       const reply = await original();
-      [stack] = reply.Stacks as AwsData[];
-      return reply;
+      return { ...reply, Stacks: (reply.Stacks as AwsData[]).map((stack) => ({ ...stack, StackStatus: "DELETE_IN_PROGRESS" })) };
     }
-    if (stack === undefined) throw new Error("The fixture must have captured the exact stack.");
-    const tags = (stack.Tags as AwsData[]).map((tag) => mode === "another owner" && tag.Key === "dev.eden.instance"
-      ? { ...tag, Value: "00000000-0000-4000-8000-000000000000" } : tag);
-    const parameters = (stack.Parameters as AwsData[]).map((parameter) => mode === "another nonce" && parameter.ParameterKey === "OperationNonce"
-      ? { ...parameter, ParameterValue: "00000000-0000-4000-8000-000000000000" } : parameter);
-    return { Stacks: [{ ...stack, StackStatus: aws.status, Tags: tags, Parameters: parameters }] };
+    // Throttled through one whole read's retry budget, then the read's own not-found on the next. Neither the
+    // throttle nor the wait may stand in for a write, and only the not-found ends the watch as absence — a watch
+    // that treated the first read's failure as the stack's absence never reads this far.
+    if (throttled < 4) { throttled++; throw new AwsRequestFailure({ name: "ThrottlingException", message: "mock private AWS diagnostic" }); }
+    notFound = true;
+    throw new AwsRequestFailure({ name: "ValidationError", message: `Stack with id ${aws.stackId} does not exist` });
   };
-  const outcome = await txn.invoke("destroy");
-  expect(outcome.code).toBe(1);
-  expect(outcome.result).toMatchObject({ ok: false, error: { code } });
-  expect(outcome.result).not.toMatchObject({ status: "destroyed" });
-  expect(await readlink(txn.current)).toBe(current);
+  const outcome = await invoke("destroy");
+  expect(throttled).toBe(4);
+  expect(notFound).toBe(true);
+  expect(outcome.result, outcome.serialized).toMatchObject({ ok: true, status: "absent" });
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(0);
+  // The stack really is gone, so the state now says so — on the not-found read, never on the throttled ones.
+  expect(await txn.targetState()).toMatchObject({ stackId: null, instance: before?.instance });
+  expect((outcome.result as { retained: { id: string }[] }).retained.length).toBeGreaterThan(0);
+});
+
+test("an interruption after the delete lands still lists the retained storage the next destroy re-reads", async () => {
+  const txn = await transaction();
+  const { aws, invoke } = txn;
+  expect((await invoke("deploy")).result.ok).toBe(true);
+  // The delete lands, then every stack read is throttled: the command fails before the tombstone write. The entries
+  // written before the delete went out are what the state file already carries.
+  let deleted = false;
+  aws.control.afterWrite = (phase) => { if (phase === "DeleteStack") deleted = true; };
+  aws.control.readback = async (action, _request, original) => {
+    if (deleted && action === "DescribeStacks") {
+      throw new AwsRequestFailure({ name: "ThrottlingException", message: "mock private AWS diagnostic" });
+    }
+    return original();
+  };
+  const outcome = await invoke("destroy");
+  expect(outcome.result, outcome.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  const interrupted = await txn.targetState();
+  expect(interrupted?.retained).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: "AWS::EFS::FileSystem", createdAt: expect.any(String) }),
+    expect.objectContaining({ kind: "AWS::Logs::LogGroup", createdAt: expect.any(String) }),
+  ]));
   aws.control.readback = undefined;
-  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "absent" });
-  await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  aws.control.afterWrite = undefined;
+  // The rerun deletes nothing again: the name is free, and the retained list the file carried is re-read live with
+  // both storage members still billing — never an empty list.
+  const recovered = await invoke("destroy");
+  expect(recovered.result, recovered.serialized).toMatchObject({ ok: true, status: "absent" });
   expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
+  const result = recovered.result as { retained: { id: string; reason: string; createdAt?: string }[] };
+  expect(result.retained.some(({ id, createdAt }) => id.startsWith("fs-") && typeof createdAt === "string")).toBe(true);
+  expect(result.retained.some(({ id, createdAt }) => id.startsWith("/eden/") && typeof createdAt === "string")).toBe(true);
 });
 
-test.each(["unknown-delete", "unreadable-absence"] as const)("preserves CURRENT for destroy with %s", async (mode) => {
+test("a network that never drains leaves destroy indeterminate without deleting", async () => {
   const txn = await transaction();
-  const first = await txn.invoke("deploy");
-  expect(first.result.ok, first.serialized).toBe(true);
-  const current = await readlink(txn.current);
-  if (mode === "unknown-delete") txn.aws.control.drop.add("DeleteStack");
-  else txn.aws.control.readback = async (action, _request, original) => {
-    if (txn.aws.status === "DELETE_COMPLETE" && action === "DescribeFileSystems") {
-      throw new AwsRequestFailure({ name: "AccessDeniedException", message: canary });
-    }
-    return original();
+  const { aws, invoke } = txn;
+  expect((await invoke("deploy")).result.ok).toBe(true);
+  aws.control.readback = async (action, _request, original) => {
+    const reply = await original();
+    if (action !== "DescribeServices") return reply;
+    return { ...reply, services: (reply.services as AwsData[]).map((service) => ({ ...service, desiredCount: 1,
+      deployments: (service.deployments as AwsData[]).map((deployment) => ({ ...deployment, desiredCount: 1 })) })) };
   };
-  const result = await txn.invoke("destroy");
-  // The delete itself is proved, but the retained-storage verification cannot complete when its read fails, so the
-  // command fails before the tombstone and CURRENT stays for the next destroy to reconcile.
-  expect(result.result).toMatchObject({ ok: false,
-    error: { code: mode === "unknown-delete" ? "DEPLOY_INDETERMINATE" : "EVE_AWS_OWNERSHIP_UNPROVEN" } });
-  if (mode === "unreadable-absence") {
-    expect(result.result).toMatchObject({ status: "failed", error: { diagnostics: [
-      { code: "AWS-READ-FAILED", source: "aws", message: "DescribeFileSystems: AccessDenied" },
-    ] } });
-    expect(result.serialized).not.toContain(canary);
-  } else {
-    expect(result.result).toMatchObject({ status: "indeterminate" });
-  }
-  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
-  expect(await readlink(txn.current)).toBe(current);
+  const outcome = await invoke("destroy");
+  expect(outcome.result, outcome.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE",
+    message: expect.stringContaining("did not drain") } });
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(0);
 });
 
-test("retries a transport failure on an ECS read inside the destroy and completes", async () => {
+test("a stack with an operation in progress answers EVE_DEPLOY_BUSY before any write", async () => {
   const txn = await transaction();
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  let dropped = 0;
   txn.aws.control.readback = async (action, _request, original) => {
-    if (action === "DescribeServices" && dropped < 2) {
-      dropped++;
-      throw new AwsRequestFailure({ name: "TimeoutError", message: canary });
-    }
-    return original();
+    const reply = await original();
+    if (action !== "DescribeStacks") return reply;
+    return { ...reply, Stacks: (reply.Stacks as AwsData[]).map((stack) => ({ ...stack, StackStatus: "UPDATE_IN_PROGRESS" })) };
   };
-  expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "destroyed" });
-  expect(dropped).toBe(2);
-  expect(phases(txn).filter((phase) => phase === "quiesce")).toHaveLength(1);
-  await expect(readlink(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+  const writes = txn.aws.writes.length;
+  const busy = await txn.invoke("destroy");
+  expect(busy.result, busy.serialized).toMatchObject({ ok: false, error: { code: "EVE_DEPLOY_BUSY" } });
+  expect(txn.aws.writes).toHaveLength(writes);
 });
 
-test("does not retry a transient read once the observation deadline passes during the retry pause", async () => {
-  let reads = 0;
-  const transport = withTransientReadRetry({
-    assertScope: async () => {}, write: async () => ({}),
-    read: async () => { reads++; throw new AwsRequestFailure({ name: "TimeoutError", message: canary }); },
-  });
-  let failure: unknown;
-  await beforeDeadline(awsClock, 200, async () => {
-    try {
-      await transport.read("DescribeServices", {});
-    } catch (error: unknown) {
-      failure = error;
-    }
-    return true;
-  });
-  expect(reads).toBe(1);
-  expect(failure).toBeInstanceOf(AwsRequestFailure);
-  expect(failure).toMatchObject({ action: "DescribeServices" });
-});
-
-test.each([
-  ["TimeoutError", {}, "TimeoutError"],
-  ["ThrottlingException", { $metadata: { httpStatusCode: 400 } }, "Throttling HTTP 400"],
-] as const)("names the kind of an ECS read that stays unreadable after two retries: %s", async (name, extra, shown) => {
+test("a stack without this target's pinned identity is never destroyed", async () => {
   const txn = await transaction();
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  let calls = 0;
-  txn.aws.control.readback = async (action, _request, original) => {
-    if (action === "DescribeServices") {
-      calls++;
-      throw new AwsRequestFailure({ name, message: canary, ...extra });
-    }
-    return original();
-  };
-  const outcome = await txn.invoke("destroy");
-  expect(outcome.result).toMatchObject({ ok: false, error: {
-    code: "EVE_AWS_OWNERSHIP_UNPROVEN", message: "A required exact AWS inventory could not be read during destroy.",
-    diagnostics: [{ code: "AWS-READ-FAILED", source: "aws", message: `DescribeServices: ${shown}` }],
-  } });
-  expect(outcome.serialized).not.toContain(canary);
-  expect(calls).toBe(3);
-  expect(typeof (await readlink(txn.current))).toBe("string");
+  txn.aws.control.foreignStack = true;
+  const writes = txn.aws.writes.length;
+  const refused = await txn.invoke("destroy");
+  expect(refused.result, refused.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  expect(txn.aws.writes).toHaveLength(writes);
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(0);
 });
