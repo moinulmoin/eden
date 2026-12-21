@@ -967,10 +967,11 @@ deletion or absence was proved but local cleanup failed. It still returns
 `ok: false`, exit 1 and `CLEANUP_UNVERIFIED`. Check all three; do not repeat
 an AWS write to recover a local operation lock.
 
-While storage from a rolled-back first create remains, deploy's result
-(once promoted) and destroy's result carry it in `retained`, read again on
-each command until a read shows it gone; while the retained log group blocks
-deploy, destroy gives the fresh listing.
+Deploy's result (once promoted) and destroy's result carry the retained
+storage in `retained`: the members the deleted or rolled-back stack's own
+inventory recorded, merged across births in the target state and read again
+on each command until a read shows one gone; while the retained log group
+blocks deploy, destroy gives the fresh listing.
 
 Each `retained` item has an `id` and a `reason`. A retained file system or
 log group also has `createdAt`: its creation time as AWS reported it, in

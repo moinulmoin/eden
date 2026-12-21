@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  type AwsApi, type AwsClock, type AwsData, AwsRequestFailure, type AwsWriteResponse, awsReadDiagnostic, beforeDeadline, isAwsStackRefusal, ownership,
+  type AwsApi, type AwsClock, type AwsData, AwsRequestFailure, type AwsWriteResponse, awsAccessDenied, awsReadDiagnostic,
+  beforeDeadline, isAwsAccessDenied, isAwsStackRefusal, ownership,
 } from "./eve-aws-api.js";
 import { type EveCliDiagnostic, EveCliError } from "./eve.js";
 
@@ -73,6 +74,8 @@ export function awsMutations(api: AwsApi, clock: AwsClock) {
       } catch (error: unknown) {
         const response = answered(error);
         failures.push(awsWriteDiagnostic(request.action, response));
+        // A permission denial is the write's definitive failure, never resendable and never indeterminate.
+        if (error instanceof AwsRequestFailure && isAwsAccessDenied(response)) throw awsAccessDenied(error, request.action);
         const resend = error instanceof AwsRequestFailure && response.kind === "unknown" && request.resendable !== undefined &&
           await request.resendable(requestToken).catch(() => false);
         if (resend) {
@@ -82,6 +85,7 @@ export function awsMutations(api: AwsApi, clock: AwsClock) {
           } catch (again: unknown) {
             const second = answered(again);
             failures.push(awsWriteDiagnostic(request.action, second));
+            if (again instanceof AwsRequestFailure && isAwsAccessDenied(second)) throw awsAccessDenied(again, request.action);
             throw awsIndeterminate(
               `${request.action} got no AWS answer when sent, nor when resent once under the same client token (request ${requestToken}).`,
               failures);

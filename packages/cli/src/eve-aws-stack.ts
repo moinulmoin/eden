@@ -158,18 +158,24 @@ export async function readAwsRequestEvents(read: AwsRead, stackId: string, token
   return found();
 }
 
-// What a rolled-back first create left in place: the members CloudFormation skipped deleting, from the stack's own
-// inventory, by logical id, resource type and physical id. A retained storage member carries its creation time: the
-// name is not identity, and a member re-created under it later is not the member this inventory recorded.
+// The inventory of a stack about to be deleted: its committed members — and the DELETE_SKIPPED members of a
+// rolled-back create, which are the retained storage the delete leaves behind — by logical id, resource type and
+// physical id. Members already gone or never created read as DELETE_COMPLETE or CREATE_FAILED and are skipped.
+// A retained storage member carries its creation time: the name is not identity, and a member re-created under
+// it later is not the member this inventory recorded.
 export async function readAwsRetainedMembers(read: AwsRead, stackId: string): Promise<readonly AwsNativeIdentity[]> {
   const retained: AwsNativeIdentity[] = [];
   for (const row of await pages(read, "ListStackResources", { StackName: stackId }, "StackResourceSummaries")) {
     const { LogicalResourceId, ResourceType, PhysicalResourceId, ResourceStatus } = row;
-    if (ResourceStatus !== "DELETE_SKIPPED" && ResourceStatus !== "CREATE_COMPLETE") continue;
+    if (ResourceStatus === "DELETE_COMPLETE" || ResourceStatus === "CREATE_FAILED") continue;
+    if (ResourceStatus !== "DELETE_SKIPPED" && ResourceStatus !== "CREATE_COMPLETE" &&
+        ResourceStatus !== "UPDATE_COMPLETE" && ResourceStatus !== "UPDATE_ROLLBACK_COMPLETE") {
+      ownership("The exact stack's inventory has an unknown or uncommitted member before its delete.");
+    }
     if (typeof LogicalResourceId !== "string" || !/^[A-Za-z][A-Za-z0-9]{0,254}$/u.test(LogicalResourceId) ||
         typeof ResourceType !== "string" || !/^(?:AWS|Custom)::[A-Za-z0-9:]{1,128}$/u.test(ResourceType) ||
-        typeof PhysicalResourceId !== "string" || !/^[\w.:/-]{1,512}$/u.test(PhysicalResourceId)) {
-      ownership("The rolled-back stack returned an unreadable retained member.");
+        typeof PhysicalResourceId !== "string" || PhysicalResourceId.length === 0 || PhysicalResourceId.length > 1024) {
+      ownership("The exact stack returned an unreadable inventory member.");
     }
     const member: AwsNativeIdentity = { logicalId: LogicalResourceId, kind: ResourceType as AwsNativeIdentity["kind"], id: PhysicalResourceId };
     const birth = ResourceType === "AWS::EFS::FileSystem" || ResourceType === "AWS::Logs::LogGroup"

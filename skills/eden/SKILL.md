@@ -437,8 +437,11 @@ the agent sleeps takes about 10–15 seconds.
   restored as it was — at desired 1 when the deploy started serving, where
   it may still serve and bill, or at desired 0 on a stack already quiesced —
   after the first deploy's candidate the stack is back on its first create
-  at desired 0 and is not serving, after an activation the candidate is back
-  quiesced at desired 0 and the new revision never started. Run deploy again
+  at desired 0, and after an activation the candidate is back
+  quiesced at desired 0; whenever the rollback ends at desired 0 Eden proves
+  the task network drained before it says nothing serves, and when the drain
+  is not proved the answer is `DEPLOY_INDETERMINATE` saying the candidate
+  may still serve and bill. Run deploy again
   or destroy; do not resend or send
   `ContinueUpdateRollback`. `EVE_AWS_CREATE_ROLLED_BACK` means a rolled-back
   first create was deleted under its ownership proof; remove the resources
@@ -485,12 +488,13 @@ the agent sleeps takes about 10–15 seconds.
   Add no custom roots, trust settings or grants. Explicit destroy remains
   available after this refusal.
 - If internal AWS reports `EVE_AWS_ACCESS_FAILED` and names ambient proxy
-  variables, unset them and rerun preflight with direct AWS access. If it
-  names a denied network read, restore permission for that exact read in
-  the selected account and region before rerunning preflight.
+  variables, unset them and rerun preflight with direct AWS access.
   If the read could not complete, retry the same preflight; check service
   availability and the selected credentials if it still fails. Do not
-  change the network based on an unreadable response. For the diagnostic
+  change the network based on an unreadable response. A permission denial
+  is instead the definitive `EVE_AWS_ACCESS_DENIED`, naming the exact IAM
+  action: check it against the documented deploy policy in docs/aws-policy
+  and restore that permission, then rerun the same command. For the diagnostic
   `AWS-CREDENTIALS-REJECTED`, refresh the selected credentials and allow
   `sts:GetCallerIdentity`. For `AWS-CREDENTIALS-UNAVAILABLE`, restore them.
   For `AWS-STS-UNREACHABLE`, check that this host reaches AWS STS over

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { awsFailure } from "./eve-aws-contract.js";
-import type { EveCliDiagnostic } from "./eve.js";
+import { EveCliError, type EveCliDiagnostic } from "./eve.js";
 
 export type AwsData = Record<string, unknown>;
 export type AwsRead = (action: string, input: Readonly<AwsData>) => Promise<AwsData>;
@@ -59,9 +59,42 @@ export function isAwsStackRefusal(action: string, response: AwsWriteResponse | u
   if ((action !== "CreateStack" && action !== "UpdateStack" && action !== "DeleteStack") ||
       response?.kind !== "service-error" || response.fault !== "client" || response.retryable === true) return false;
   // AlreadyExistsException joins the definite refusals: CloudFormation answers it before anything of the create lands.
-  return (response.httpStatus === 403 && /^(?:AccessDenied|AccessDeniedException)$/u.test(response.code)) ||
-    (response.httpStatus === 400 && (response.code === "ValidationError" ||
-      (action === "CreateStack" && (/^InsufficientCapabilities(?:Exception)?$/u.test(response.code) || response.code === "AlreadyExistsException"))));
+  return response.httpStatus === 400 && (response.code === "ValidationError" ||
+    (action === "CreateStack" && (/^InsufficientCapabilities(?:Exception)?$/u.test(response.code) || response.code === "AlreadyExistsException")));
+}
+
+// The IAM actions behind the bare SDK action names every caller passes, for the permission failure's message.
+const AWS_ACTION_SERVICE: Readonly<Record<string, string>> = {
+  DescribeStacks: "cloudformation", DescribeStackEvents: "cloudformation", ListStackResources: "cloudformation",
+  CreateStack: "cloudformation", UpdateStack: "cloudformation", DeleteStack: "cloudformation",
+  DescribeServices: "ecs", DescribeTasks: "ecs", ListTasks: "ecs", RunTask: "ecs",
+  DescribeImages: "ecr", BatchGetImage: "ecr", GetAuthorizationToken: "ecr",
+  ListSecretVersionIds: "secretsmanager", PutSecretValue: "secretsmanager",
+  DescribeLogGroups: "logs",
+  DescribeVpcs: "ec2", DescribeSubnets: "ec2", DescribeRouteTables: "ec2", DescribeInternetGateways: "ec2",
+  DescribeSecurityGroups: "ec2", DescribeVpcBlockPublicAccessOptions: "ec2", DescribeVpcBlockPublicAccessExclusions: "ec2",
+  DescribeFileSystems: "elasticfilesystem", DescribeTargetHealth: "elasticloadbalancing", DescribeCertificate: "acm",
+  GetCallerIdentity: "sts",
+};
+
+export function awsActionName(action: string | undefined): string {
+  const service = action === undefined ? undefined : AWS_ACTION_SERVICE[action];
+  return service === undefined || action === undefined ? action ?? "unknown" : `${service}:${action}`;
+}
+
+// A permission denial AWS answered with, as the services shape it: never a credential problem, which has its own codes.
+export function isAwsAccessDenied(response: AwsWriteResponse | undefined): boolean {
+  return response?.kind === "service-error" && response.fault === "client" && response.retryable !== true &&
+    ((response.httpStatus === 403 && /^(?:AccessDenied(?:Exception)?|(?:Client\.)?UnauthorizedOperation)$/u.test(response.code)) ||
+      (response.httpStatus === 401 && response.code === "NotAuthorized"));
+}
+
+// A denied read or write is a definitive answer, never an ownership question: it names the exact IAM action and
+// points at the documented deploy policy. The service's own message text never reaches the output.
+export function awsAccessDenied(error: AwsRequestFailure, action: string | undefined): EveCliError {
+  const named = awsActionName(action ?? error.action);
+  return awsFailure("EVE_AWS_ACCESS_DENIED", `AWS denied the ${named} action in the selected account and region.`,
+    [{ code: "AWS-ACCESS-DENIED", source: "aws", message: `${named}: ${error.shown}` }]);
 }
 
 export class AwsRequestFailure extends Error {
@@ -161,7 +194,8 @@ const readBudget = new AsyncLocalStorage<{ readonly deadline: number; readonly n
 
 // A read that fails at the transport level or on throttling is tried again twice, 250 ms apart. A retry never starts once the
 // caller's observation deadline has passed, checked before and after the pause; a read already in flight finishes within its own
-// request timeout. Writes never retry: their outcome is unknown until a read proves it.
+// request timeout. Writes never retry: their outcome is unknown until a read proves it. A permission denial is never retried and
+// never left to a caller's catch-all: it converts here to the permission failure that names the denied action.
 export function withTransientReadRetry(api: AwsApi, attempts = 3): AwsApi {
   const read: AwsRead = async (action, input) => {
     for (let attempt = 1; ; attempt++) {
@@ -171,6 +205,7 @@ export function withTransientReadRetry(api: AwsApi, attempts = 3): AwsApi {
         const budget = readBudget.getStore();
         if (!(error instanceof AwsRequestFailure)) throw error;
         error.action ??= action;
+        if (isAwsAccessDenied(error.response)) throw awsAccessDenied(error, action);
         const spent = () => budget !== undefined && budget.now() >= budget.deadline;
         if (!error.kind.transient || attempt >= attempts || spent()) throw error;
         await sleep(250);

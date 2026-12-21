@@ -695,8 +695,10 @@ write is atomic: the whole document to a temporary sibling, fsync, rename,
 fsync the directory, so a reader sees the old state or the new one, never a
 part of either. Every read validates the whole document against the schema,
 the selector and the pinned formats; a file that does not parse or validate
-refuses the command with `EVE_AWS_TARGET_STATE_INVALID` before anything
-touches AWS, and Eden never operates on pins it cannot read.
+refuses the command with `EVE_AWS_TARGET_STATE_INVALID` before the target's
+own stack is read and before anything is written, and Eden never operates on
+pins it cannot read. The credential verification and network reads of the
+preflight run before it, since they do not depend on the pins.
 
 The file pins what live AWS reads cannot prove on their own:
 
@@ -711,10 +713,11 @@ The file pins what live AWS reads cannot prove on their own:
 - the retained storage — file system, log group, task metadata — with the
   creation times recorded before the stack delete, so a same-name replacement
   reads as a different group, never as Eden's own;
-- the last proved serving deployment. It is kept after destroy: it is what
-  tells a completed destroy apart from a create that never landed, and only
-  the former starts the next deploy on a fresh instance. A retry of a
-  rolled-back create keeps the recorded instance, so the retained log group
+- the last proved serving deployment, and the proved destroy itself. A
+  destroy records the delete it proved; only a file that carries it starts
+  the next deploy on a fresh instance, answering to the network and database
+  the config carries now. Anything else — a create that never landed, a
+  rolled-back one — keeps the recorded instance, so the retained log group
   of that birth still occupies its name and the collision is what surfaces
   for the operator.
 
@@ -754,10 +757,11 @@ the activation each carry their own nonce, so a dropped send always reads
 different from its predecessor — and for the secret write, the version still
 absent. A first create and the migration run
 are never resent. A write whose outcome no read can show ends the command
-`DEPLOY_INDETERMINATE`, and the message carries the request's client token:
-it is in CloudTrail and on the stack's lifecycle events, so the account owner
-or AWS Support can tell whether it landed. Missing events and quiet time are
-never proof that a write did not land.
+`DEPLOY_INDETERMINATE`; when the write itself got no AWS answer, the message
+carries the request's client token: it is in CloudTrail and on the stack's
+lifecycle events, so the account owner or AWS Support can tell whether it
+landed. Missing events and quiet time are never proof that a write did not
+land.
 
 A read that fails on a transport error or throttling is retried twice, never
 once the observation deadline has passed. The deadlines — 15 minutes for a
@@ -815,7 +819,7 @@ migration whose outcome the interruption left unproved runs again on the
 rerun, as a fresh task; Eden never infers success from a task ECS no longer
 describes. A serving-but-unpromoted candidate is never adopted: the rerun
 quiesces everything and goes through the full sequence again. If a proved
-migration or current serving task stops with a wrapper fence exit, Eden names
+migration task stops with a wrapper fence exit, Eden names
 the task and exit and directs the operator to the wrapper's startup markers
 for exit 75 without reading the task log.
 
@@ -835,8 +839,11 @@ nothing more and answers
 `DEPLOY_INDETERMINATE`: the message says the service may still serve and
 bill, names the last state it proved, and the diagnostics name the original
 failure. Eden says the candidate was quiesced only after the drain is
-proved. A failure CloudFormation already rolled back owes nothing more: the
-candidate is back at desired 0 by the service's own proof.
+proved. A failure CloudFormation already rolled back needs no quiescing
+write of its own: the rollback puts the candidate back at desired 0, and
+the answer then still depends on the drain proof — Eden says nothing serves
+only once the drained task network is proved, and otherwise answers
+`DEPLOY_INDETERMINATE`, saying the candidate may still serve and bill.
 
 Live runs on 2026-12-19 measured 150 to 227 seconds from the image pull's
 end to the first admitted request at 512 MiB and 1 GiB alike; those runs
@@ -855,11 +862,11 @@ target state recorded it and a fresh read still finds it. A resource the
 name resolves to with a different creation time is not the member the state
 recorded: it is listed as unverified, with no creation time.
 
-Destroy's retained list covers one birth: the one it destroys (or, on a
-rerun, the one it destroyed), plus every rolled-back first create a fresh
-read still finds. Storage an earlier destroy listed for an earlier birth is
-not listed again. The `EVE_AWS_DATA_RETAINED` warning names the covered
-birth by its pinned instance ID.
+Destroy's retained list covers every birth the target state still records:
+each destroy merges its own inventory into the entries the state carried,
+across births, and the list is whatever fresh reads still find. An entry
+leaves the state when a read shows the member gone, so storage stays listed
+for as long as it stays there — which is what the operator removes it by.
 
 Both lists also name the external Postgres database. Deploy's entry says it
 ran the World schema setup there, in the migration job. Destroy's says Eden

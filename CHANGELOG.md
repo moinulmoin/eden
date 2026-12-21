@@ -94,6 +94,46 @@
 
 ### Fixed
 
+- The internal AWS target no longer loses the billing record of the
+  storage a delete retains. Before every `DeleteStack` — the rolled-back
+  first create's cleanup and destroy's own alike — the target state now
+  carries the exact stack id and the retained members stamped with their
+  creation times, read through the one inventory reader both commands
+  share, which accepts the `DELETE_SKIPPED` members a rollback leaves.
+  An interruption of the delete, or a destroy rerun after one, lists the
+  file system and log group again instead of answering `absent` over
+  storage that still bills, and an adopted target persists the same
+  retention-only record before its delete goes out.
+- The internal AWS target reads its stack by the recorded id first. A
+  name-only "does not exist" answer never stands for the pinned stack's
+  absence and never clears the pin or stops a delete; a pin that reads
+  live while the name resolves elsewhere, or a pin gone while the name
+  is held, refuses with `EVE_AWS_OWNERSHIP_UNPROVEN` before anything is
+  written, and a pinned stack whose tags or id do not match is never
+  mutated.
+- The internal AWS target no longer reports a rollback's tasks stopped
+  without observing them. The rollback messages never say the new
+  revision never started, and a rollback that ends at desired 0 — the
+  candidate update's, the first deploy's or the activation's — says the
+  tasks stopped only once the existing drain proof reads the task
+  network empty. When the drain cannot be proved the answer is
+  `DEPLOY_INDETERMINATE` saying the candidate may still serve and bill.
+- A write whose post-send reads fail or answer the predecessor state is
+  no longer an ownership failure. Predecessor and non-terminal reads are
+  polled to their existing deadlines, and a read that fails after the
+  send — of a stack delete, an update or the image publication — answers
+  `DEPLOY_INDETERMINATE`; only a read that answers with a different
+  identity stays `EVE_AWS_OWNERSHIP_UNPROVEN`.
+- A proved destroy is recorded explicitly in the target state. The next
+  deploy no longer infers the fresh start from the absence of a serving
+  deployment, so a failed push, a destroy and a changed database deploy
+  fresh instead of reusing the old instance and rolling back on its
+  retained log group.
+- An AWS permission denial surfaces as the new `EVE_AWS_ACCESS_DENIED`,
+  naming the denied action — `ecr:DescribeImages`, for example — with a
+  remediation pointing at the documented deploy policy, on reads and
+  writes alike. It is never retried and never collapses into
+  `EVE_AWS_OWNERSHIP_UNPROVEN` or `DEPLOY_INDETERMINATE`.
 - The internal AWS target deletes a rolled-back first create only under
   the identity-tag ownership proof. A rolled-back create the observer
   reads back after the write — the discovery path had never tagged it as
@@ -122,6 +162,14 @@
   longer list it, and the rollback, delete-proof and subnet descriptions
   in `docs/`, `docs/security.md` and the agent skill now match what the
   current target does.
+- The unused `ecr:ListImages` is dropped from the SDK binding and the
+  documented deploy policy, and the recovery docs now match the target:
+  the target state is validated before the target's own stack is read,
+  not before preflight's credential and network reads; the client token
+  appears in the indeterminate message only for a write that got no AWS
+  answer; the retained list covers every birth the state still records
+  rather than one; and `docs/security.md` names the unscoped reads the
+  policy actually grants instead of three it no longer carries.
 
 ## 0.17.4 — 2026-12-20
 
