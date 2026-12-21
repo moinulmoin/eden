@@ -70,22 +70,31 @@ export async function destroyAwsTransaction(
       throw awsBusy();
     }
     if (live !== undefined && live.status === "DELETE_IN_PROGRESS") {
+      // Only the read's own not-found or an observed DELETE_COMPLETE ends the wait as gone. Any other failure of the
+      // read retries until the deadline and fails indeterminate: a throttled or refused read is not the stack's absence.
       const gone = await beforeDeadline(clock, STACK_TIMEOUT, async () => {
-        const observed = await readAwsStack(api.read, input.config, input.identity, live!.id).catch(() => undefined);
+        let observed: Awaited<ReturnType<typeof readAwsStack>>;
+        try {
+          observed = await readAwsStack(api.read, input.config, input.identity, live!.id);
+        } catch {
+          return undefined;
+        }
         return observed === undefined || observed.status === "DELETE_COMPLETE" ? true : undefined;
       });
-      if (gone === undefined) throw awsIndeterminate("The exact stack's delete did not settle within the deadline.");
+      if (gone === undefined) {
+        throw awsIndeterminate("The exact stack's delete could not be proved within the deadline: its reads did not settle.");
+      }
       live = undefined;
     }
     const mutate = awsMutations(api, clock);
     // Only a target the state file already knows is written back: an adopted target's pins were never proved, so
     // nothing is recorded for it — its retained listing is verified live for the output instead.
-    const writeState = async (entries: readonly AwsRetainedEntry[]) => {
+    const writeState = async (entries: readonly AwsRetainedEntry[], stackId: string | null) => {
       if (state === undefined) return;
       await writeAwsTargetState(layout, {
         schemaVersion: 1, account: input.config.account, region: input.config.region,
         instance: input.identity.instance, stackName: awsResourceNames(input.identity).stack,
-        stackId: null, network: state.network,
+        stackId, network: state.network,
         databaseFingerprint: state.databaseFingerprint,
         retained: entries,
         ...(state.lastDeployment === undefined ? {} : { lastDeployment: state.lastDeployment }),
@@ -99,7 +108,7 @@ export async function destroyAwsTransaction(
         logicalId: item.logicalId, kind: item.kind, id: item.id,
         ...(item.birth !== undefined && "createdAt" in item.birth ? { createdAt: item.birth.createdAt } : {}),
       }));
-      await writeState(entries);
+      await writeState(entries, null);
       emit({ status: "absent", birth: input.identity.instance,
         retained: awsRetained(config, verified, state?.databaseFingerprint, "destroy") });
       return;
@@ -155,6 +164,9 @@ export async function destroyAwsTransaction(
     const stopped = awsTaskReceipt(drained);
     const inventory = [...storage, ...stopped];
     const deletedRetained = inventory.filter(({ kind }) => RETAINED_KINDS.has(kind)).map(retainedEntry);
+    // The stamped retained entries are written before the delete goes out, with the stack id still recorded: an
+    // interruption anywhere after this never loses what storage the delete retained, and the rerun re-reads it.
+    await writeState(mergeAwsRetained(state?.retained ?? [], deletedRetained), live.id);
     await mutate({
       action: "DeleteStack", timeout: STACK_TIMEOUT,
       guard: async () => {
@@ -177,7 +189,7 @@ export async function destroyAwsTransaction(
     // The tombstone write comes before the verification reads: once the delete is proved the state must already say
     // the stack is gone, so a failure afterwards never repeats the delete.
     const merged = mergeAwsRetained(state?.retained ?? [], deletedRetained);
-    await writeState(merged);
+    await writeState(merged, null);
     const verified = await verifyAwsRetained(api.read, merged.map(entryIdentity)).catch((error: unknown) => {
       if (error instanceof EveCliError) throw error;
       if (error instanceof AwsRequestFailure) {

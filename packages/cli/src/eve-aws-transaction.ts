@@ -216,11 +216,20 @@ export async function deployAwsTransaction(
     }
     if (live !== undefined && live.status === "DELETE_IN_PROGRESS") {
       // A delete settles on its own once started. Waiting it out is read-only; afterwards the name is free.
+      // Only the read's own not-found or an observed DELETE_COMPLETE ends the wait as gone. Any other failure of the
+      // read retries until the deadline and fails indeterminate: a throttled or refused read is not the stack's absence.
       const gone = await beforeDeadline(clock, STACK_TIMEOUT, async () => {
-        const observed = await readAwsStack(api.read, input.config, input.identity, live!.id).catch(() => undefined);
+        let observed: Awaited<ReturnType<typeof readAwsStack>>;
+        try {
+          observed = await readAwsStack(api.read, input.config, input.identity, live!.id);
+        } catch {
+          return undefined;
+        }
         return observed === undefined || observed.status === "DELETE_COMPLETE" ? true : undefined;
       });
-      if (gone === undefined) throw awsIndeterminate("The exact stack's delete did not settle within the deadline.");
+      if (gone === undefined) {
+        throw awsIndeterminate("The exact stack's delete could not be proved within the deadline: its reads did not settle.");
+      }
       live = undefined;
     }
     if (live !== undefined && !isStableAwsStack(live.status) && live.status !== "ROLLBACK_COMPLETE") {

@@ -117,6 +117,74 @@ test("destroy does not claim proved absence when the retained-storage reads fail
   expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
 });
 
+test("a throttled read while a delete settles never stands for the stack's absence", async () => {
+  const txn = await transaction();
+  const { aws, invoke } = txn;
+  expect((await invoke("deploy")).result.ok).toBe(true);
+  const before = await txn.targetState();
+  // The discovery read sees the delete in progress; reads of it after that are throttled twice, then not-found. A
+  // throttle retries and never stands for the stack's absence: only the read's own not-found ends the watch, no
+  // delete is sent, and a watch that never settles fails indeterminate with the state file untouched.
+  let discovered = false;
+  let throttled = 0;
+  let notFound = false;
+  aws.control.readback = async (action, _request, original) => {
+    if (action !== "DescribeStacks") return original();
+    if (!discovered) {
+      discovered = true;
+      const reply = await original();
+      return { ...reply, Stacks: (reply.Stacks as AwsData[]).map((stack) => ({ ...stack, StackStatus: "DELETE_IN_PROGRESS" })) };
+    }
+    // Throttled through one whole read's retry budget, then the read's own not-found on the next. Neither the
+    // throttle nor the wait may stand in for a write, and only the not-found ends the watch as absence — a watch
+    // that treated the first read's failure as the stack's absence never reads this far.
+    if (throttled < 4) { throttled++; throw new AwsRequestFailure({ name: "ThrottlingException", message: "mock private AWS diagnostic" }); }
+    notFound = true;
+    throw new AwsRequestFailure({ name: "ValidationError", message: `Stack with id ${aws.stackId} does not exist` });
+  };
+  const outcome = await invoke("destroy");
+  expect(throttled).toBe(4);
+  expect(notFound).toBe(true);
+  expect(outcome.result, outcome.serialized).toMatchObject({ ok: true, status: "absent" });
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(0);
+  // The stack really is gone, so the state now says so — on the not-found read, never on the throttled ones.
+  expect(await txn.targetState()).toMatchObject({ stackId: null, instance: before?.instance });
+  expect((outcome.result as { retained: { id: string }[] }).retained.length).toBeGreaterThan(0);
+});
+
+test("an interruption after the delete lands still lists the retained storage the next destroy re-reads", async () => {
+  const txn = await transaction();
+  const { aws, invoke } = txn;
+  expect((await invoke("deploy")).result.ok).toBe(true);
+  // The delete lands, then every stack read is throttled: the command fails before the tombstone write. The entries
+  // written before the delete went out are what the state file already carries.
+  let deleted = false;
+  aws.control.afterWrite = (phase) => { if (phase === "DeleteStack") deleted = true; };
+  aws.control.readback = async (action, _request, original) => {
+    if (deleted && action === "DescribeStacks") {
+      throw new AwsRequestFailure({ name: "ThrottlingException", message: "mock private AWS diagnostic" });
+    }
+    return original();
+  };
+  const outcome = await invoke("destroy");
+  expect(outcome.result, outcome.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  const interrupted = await txn.targetState();
+  expect(interrupted?.retained).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: "AWS::EFS::FileSystem", createdAt: expect.any(String) }),
+    expect.objectContaining({ kind: "AWS::Logs::LogGroup", createdAt: expect.any(String) }),
+  ]));
+  aws.control.readback = undefined;
+  aws.control.afterWrite = undefined;
+  // The rerun deletes nothing again: the name is free, and the retained list the file carried is re-read live with
+  // both storage members still billing — never an empty list.
+  const recovered = await invoke("destroy");
+  expect(recovered.result, recovered.serialized).toMatchObject({ ok: true, status: "absent" });
+  expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(1);
+  const result = recovered.result as { retained: { id: string; reason: string; createdAt?: string }[] };
+  expect(result.retained.some(({ id, createdAt }) => id.startsWith("fs-") && typeof createdAt === "string")).toBe(true);
+  expect(result.retained.some(({ id, createdAt }) => id.startsWith("/eden/") && typeof createdAt === "string")).toBe(true);
+});
+
 test("a network that never drains leaves destroy indeterminate without deleting", async () => {
   const txn = await transaction();
   const { aws, invoke } = txn;
