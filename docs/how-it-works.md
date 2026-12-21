@@ -447,7 +447,7 @@ page. Eden does not follow it.
 Cloudflare keeps three kinds of object (observed on 2026-11-18). Its
 registry refuses to delete a container snapshot. It refuses to delete the
 chain artifact that Cloudflare makes for each pushed image. And it can
-accept the delete of a manifest and still list it at least 120 seconds
+accept the delete of a manifest and still list it at least 30 seconds
 later, which was seen for an earlier image with no tag. Destroy lists each
 kept object, with the registry's answer, in the warning
 `EVE_REGISTRY_OBJECTS_KEPT`. It clears the target's local pointer only

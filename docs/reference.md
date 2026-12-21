@@ -167,7 +167,7 @@ repositories: every tag, and every `sha256:` entry, which the registry
 lists for each manifest. Cloudflare's registry keeps some objects. It
 refuses to delete container snapshots and the chain artifact it makes for
 each pushed image, and it can accept the delete of a manifest and still
-list it at least 120 seconds later. When such objects are all that is left,
+list it at least 30 seconds later. When such objects are all that is left,
 destroy still succeeds and adds the warning `EVE_REGISTRY_OBJECTS_KEPT`
 with each object and the registry's answer for it. Anything else left
 behind, and a final listing that cannot be read in full, fails destroy with
