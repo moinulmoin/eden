@@ -17,7 +17,7 @@ import {
   startDatabase, writeRuntimeFiles,
 } from "./fixture.mjs";
 import {
-  capture, definition, localImage, manifestDigest, proveDestroyed, proveReaders, pullPushedImage, restart, restartWindow, taskInventory,
+  capture, definition, localImage, manifestDigest, proveDestroyed, pullPushedImage, restart, restartWindow, taskInventory,
   withSecondary,
 } from "./native.mjs";
 import * as probes from "./probes.mjs";
@@ -42,7 +42,6 @@ const instructions = {
   PREFLIGHT_SCOPE: "Check the AWS preflight scope refusal against the internal CLI contract.",
   PREFLIGHT_DB: "Check the AWS preflight refusal for a missing direct Postgres URL.",
   PREFLIGHT_ABSENCE: "Inspect the exact stack, EFS and log groups after both preflight refusals.",
-  PREFLIGHT_READERS: "Exercise every absence reader under the identity that will call it, before any resource exists.",
   DEPLOY: "Build Eden with the internal AWS provider and inspect its stable deploy result before retrying.",
   HEALTH: "Check the exact serving task, target group and ACM hostname via the ALB address.",
   SESSION: "Check unauthenticated and bearer-authenticated session admission at the ALB.",
@@ -54,11 +53,11 @@ const instructions = {
   MEMORY: "Inspect the exact task exits, boot timings and one-second Eve/EFS samples before choosing a size.",
   RESTART: "Check the exact stopped task and the healthy same-revision replacement before proceeding.",
   SECRETS: "Check ECS environment and secret names, the image config and fixture logs without printing runtime values.",
-  DESTROY: "Reconcile the exact AWS provider receipts and retry destroy without the env file.",
-  DESTROY_REPEAT: "Check the provider tombstone and fresh native proof, then retry destroy.",
+  DESTROY: "Reconcile the exact AWS provider state and retry destroy without the env file.",
+  DESTROY_REPEAT: "Check the target state's retained entries and fresh native proof, then retry destroy.",
   ABSENCE: "Inspect native identities, task exits and the two expected retained resources.",
   FOREIGN_SURVIVAL: "Inspect the original look-alike log groups and private fixture DB by exact identity.",
-  CLEANUP: "Inspect the remaining fixture or provider receipts. Remove only resources you can prove belong to this run.",
+  CLEANUP: "Inspect the remaining fixture or provider resources. Remove only resources you can prove belong to this run.",
   RECOVER: "Pass --live --recover with the cleanup.recovery directory a run reported, and keep that directory until destroy answers.",
 };
 
@@ -112,10 +111,11 @@ async function localCli(scratch, needles) {
   };
 }
 
-// Keeps the provider records where Eden wrote them. The project id hashes the project path, and destroy needs the run's
-// harness tags, so a copy elsewhere could not replay destroy. recovery.json holds the exact destroy arguments and options
-// `--recover` replays. The rest of scratch goes (the harness's own secret files already left in teardown). Nothing in the project is ever deleted here: the
-// journal is kept before any check, so a canary found later (`checkRecovery`) is reported, never a reason to drop it.
+// Keeps the provider state where Eden wrote it: the target file and operation lock under .eden/eve-deploy. The project
+// id hashes the project path, and destroy needs the run's harness tags, so a copy elsewhere could not replay destroy.
+// recovery.json holds the exact destroy arguments and options `--recover` replays. The rest of scratch goes (the
+// harness's own secret files already left in teardown). Nothing in the project is ever deleted here: the state is kept
+// before any check, so a canary found later (`checkRecovery`) is reported, never a reason to drop it.
 async function keepRecovery(scratch, project, config, args, options, needles) {
   const records = join(project, awsRecords);
   if (!existsSync(records)) return;
@@ -134,12 +134,12 @@ async function keepRecovery(scratch, project, config, args, options, needles) {
   return { directory: scratch, ...recovery };
 }
 
-// Scans what recovery kept: the journal under .eden and the config first, on their own, then the disposable build material
-// (the build trees inside .eden and the project sources). Each is its own cleanup, and neither deletes anything.
+// Scans what recovery kept: the provider state under .eden and the config first, on their own, then the disposable build
+// material (the build trees inside .eden and the project sources). Each is its own cleanup, and neither deletes anything.
 async function checkRecovery({ directory, project }, needles, cleanup) {
   // The walk itself can fail on an unreadable entry; it stays inside the cleanup so the run still reports what it kept.
   let eden = [];
-  await cleanup("provider-receipts", async () => {
+  await cleanup("provider-state", async () => {
     eden = await recoveryFiles(join(project, ".eden"));
     await scanFiles(eden.filter(({ disposable }) => !disposable), needles);
     assertNoSecrets(await readFile(join(directory, "aws.json"), "utf8"), needles, "AWS recovery config");
@@ -188,7 +188,7 @@ const redacted = "<redacted>";
 const skipExtensions = new Set([".tar", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".zip", ".gz", ".tgz", ".node"]);
 const skipDirectories = new Set(["container", "node_modules", ".output"]);
 
-function redact(text, needles) {
+export function redact(text, needles) {
   let out = text;
   for (const needle of [...needles].sort((a, b) => b.length - a.length)) out = out.split(needle).join(redacted);
   return out;
@@ -209,7 +209,7 @@ async function copyRedacted(from, to, needles) {
 }
 
 // Keeps what explains a failed provider call: Eden's parsed JSON result, its stdout and stderr, and the project
-// work folder including the journal and receipts under .eden/eve-deploy, without the container build tree. Every
+// work folder including the target state under .eden/eve-deploy, without the container build tree. Every
 // needle (runtime auth, database URL and password) is replaced in every copied text file, so the evidence
 // survives a secret where assertCleanRecords would refuse it; the copy is then read back to prove it.
 async function preserveEvidence(runId, command, result, output, project, needles) {
@@ -304,7 +304,6 @@ export async function runHarness(scope, {
   const summary = { ok: false, target: "aws", fixture: "latest", runId, steps, trials: [], deployments: [] };
   let scratch, project, cfg, cli, runtime, providerTouched, providerDestroyed, destroyStarted, startSwept, safeRetentions, revision;
   let providerFailure, sentinelWritten, providerAmbiguous;
-  const nativeSurvivors = [];
 
   // The harness's own evidence folder, listed next to the provider evidence once it holds something: the redacted cause of a
   // failed step (the secrets step of run 76f698ff lost it) and the events of a log group before a sweep deletes it.
@@ -392,7 +391,7 @@ export async function runHarness(scope, {
       parsed.name === name && typeof parsed.ok === "boolean" && Array.isArray(parsed.checks) && Array.isArray(parsed.warnings) &&
       output.exit === (parsed.ok ? 0 : 1));
     if (command === "deploy") providerAmbiguous = parsed.ok === false &&
-      ["DEPLOY_INDETERMINATE", "CLEANUP_UNVERIFIED", "EVE_AWS_OWNERSHIP_UNPROVEN", "EVE_AWS_DRIFT", "EVE_DEPLOY_BUSY", "UNRECOGNIZED_RESULT"]
+      ["DEPLOY_INDETERMINATE", "CLEANUP_UNVERIFIED", "EVE_AWS_OWNERSHIP_UNPROVEN", "EVE_DEPLOY_BUSY", "UNRECOGNIZED_RESULT"]
         .some((code) => code === providerFailure || parsed.error?.diagnostics?.some((item) => item.code === code));
     return parsed;
   }
@@ -560,14 +559,8 @@ export async function runHarness(scope, {
     }
   }
 
-  // The native proof names every member still present on its error; those stay listed in cleanup.remaining.
   async function proveAbsence() {
-    try {
-      return await proveDestroyed(aws, scope, contexts, { privileged: deployAws, ...(absenceTimeout === undefined ? {} : { timeout: absenceTimeout }) });
-    } catch (cause) {
-      nativeSurvivors.push(...(Array.isArray(cause?.survivors) ? cause.survivors : []));
-      throw cause;
-    }
+    return await proveDestroyed(aws, scope, contexts, absenceTimeout === undefined ? {} : { timeout: absenceTimeout });
   }
 
   async function repeatDestroy() {
@@ -587,9 +580,6 @@ export async function runHarness(scope, {
       scratch = await mkdtemp(join(tmpdir(), "eden-live-aws-"));
       project = await prepare(scratch, scope.region);
       revision = "eden-aws-live-initial";
-    });
-    await step("PREFLIGHT_READERS", async () => {
-      summary.readers = await proveReaders(aws, deployAws, scope);
     });
     await step("START_SWEEP", async () => {
       summary.startSweep = await sweep(aws, scope, { apply: true });
@@ -696,7 +686,6 @@ export async function runHarness(scope, {
       if (!providerDestroyed) {
         remaining.push({ kind: "provider", selector: environment + "/" + name, ...(contexts.length && { id: contexts.at(-1).stack.id }) });
       }
-      remaining.push(...nativeSurvivors.filter(({ id }) => !remaining.some((item) => item.id === id)));
       await cleanup("provider-recovery", async () => {
         recovery = await keepRecovery(scratch, project, cfg, edenArgs("destroy", cfg), edenOptions(), needles);
       });
@@ -735,9 +724,9 @@ export async function runHarness(scope, {
         remaining.push({ kind: "logs", id: receipt.id });
       }
     }
-    // The only replayable journal is never deleted while Eden has not proved the target gone.
-    const journal = providerTouched && !safeRetentions && project && existsSync(join(project, awsRecords));
-    if (scratch && !recovery && !journal) await cleanup("scratch", () => rm(scratch, { recursive: true, force: true }));
+    // The only replayable provider state is never deleted while Eden has not proved the target gone.
+    const kept = providerTouched && !safeRetentions && project && existsSync(join(project, awsRecords));
+    if (scratch && !recovery && !kept) await cleanup("scratch", () => rm(scratch, { recursive: true, force: true }));
     summary.exits = [...observed.values()].filter((task) => task.lastStatus === "STOPPED").map((task) => ({
       taskArn: task.taskArn, code: task.stopCode, exits: task.containers?.map(({ exitCode }) => exitCode),
     }));

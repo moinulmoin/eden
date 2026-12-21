@@ -366,7 +366,7 @@ Explicit destroy remains available without a supported certificate.
 The AWS target is in development and is not available in a released Eden yet.
 
 Eden does not install the AWS SDK. The CLI's dependencies are
-`@moinulmoin/eden-runtime-cloudflare` and `cf`; the 14 SDK packages it was
+`@moinulmoin/eden-runtime-cloudflare` and `cf`; the 12 SDK packages it was
 tested with are its exact development dependencies. Before an AWS command
 loads the SDK, Eden reads each package's version where Eden is installed. A
 missing package, an older version or another major version stops the

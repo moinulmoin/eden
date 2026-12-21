@@ -18,7 +18,7 @@ import {
 } from "./eve-aws-serving.js";
 import {
   type AwsStack, awsRolledBackDiagnostics, awsRollbackProof, awsUnprovedDiagnostics, isStableAwsStack,
-  readAwsRequestEvents, readAwsRetainedMembers, readAwsStack,
+  proveStackOwner, readAwsRequestEvents, readAwsRetainedMembers, readAwsStack,
 } from "./eve-aws-stack.js";
 import {
   type AwsRetainedEntry, type AwsTargetState, acquireAwsTargetLock, awsLayout, awsTargetNetwork, awsTargetStackId,
@@ -37,9 +37,14 @@ const DRAIN_TIMEOUT = 10 * 60_000;
 const SERVING_DEADLINE = 300_000;
 
 const ROLLED_BACK = {
-  first: "CloudFormation rolled back the first candidate update. The stack is back on its first create and is not serving.",
-  candidate: "CloudFormation rolled back the candidate update. The previous revision stays at desired 0 and is not serving.",
-  activate: "CloudFormation rolled back the activation. The new revision stays at desired 0 and is not serving.",
+  first: "CloudFormation rolled back the first candidate update. The stack is back on its first create at desired 0 and is not serving.",
+  // The one update that quiesces and replaces rolls back to the committed revision as it was: still serving at
+  // desired 1 when the deploy started serving, down at desired 0 when it did not. The message comes from the
+  // restored count the stack itself reports, because only that says whether the revision serves and bills.
+  candidate: (desired: 0 | 1) => desired === 1
+    ? "CloudFormation rolled back the candidate update. The previous committed revision is restored at desired 1 and may still serve and bill."
+    : "CloudFormation rolled back the candidate update. The stack is back at desired 0 and is not serving.",
+  activate: "CloudFormation rolled back the activation. The stack is back on the quiesced candidate at desired 0 and is not serving; the new revision never started.",
 } as const;
 
 export interface AwsRemote {
@@ -96,13 +101,15 @@ export function mergeAwsRetained(
   return [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
-// A rolled-back first create is deleted under the ownership proof already established for it, and the members
-// CloudFormation skipped deleting — with their creation times stamped before the delete — are the retained entries
-// the caller merges into the target state. The delete's own interruption is indeterminate like any write's: the next
-// command finds the same rolled-back stack and does this again.
+// A rolled-back first create is deleted only under the identity-tag ownership proof: the discovery caller's stack
+// carried it already, but a stack the create's observer reads back has never been proved, and a name alone never is.
+// The members CloudFormation skipped deleting — with their creation times stamped before the delete — are the
+// retained entries the caller merges into the target state. The delete's own interruption is indeterminate like any
+// write's: the next command finds the same rolled-back stack and does this again.
 export async function deleteAwsRolledBackCreate(
   remote: Pick<AwsRemote, "api" | "clock">, input: AwsStackInput, stack: AwsStack,
 ): Promise<readonly AwsRetainedEntry[]> {
+  proveStackOwner(stack, input);
   const retained = (await readAwsRetainedMembers(remote.api.read, stack.id)).map(retainedEntry);
   const mutate = awsMutations(remote.api, remote.clock);
   await mutate({
@@ -181,6 +188,11 @@ export async function deployAwsTransaction(
   const { api, clock, serving } = remote;
   const { generationId } = summary;
   const nonce = randomUUID();
+  // Each update phase carries its own nonce: the commit proof of one phase is the predecessor state of the next, and
+  // a resend must tell a dropped send apart from a landed one in both. Shared nonces could not — the create and the
+  // candidate both settle at desired 0 on this command, and the activation's predecessor is the candidate itself.
+  const candidateNonce = randomUUID();
+  const activateNonce = randomUUID();
   const secretVersion = randomUUID();
   if (!AWS_GENERATION_ID.test(generationId) || (summary.imageDigest !== undefined && summary.imageDigest !== ready.imageId)) {
     ownership("The deploy does not have the exact verified local image and release identity.");
@@ -360,12 +372,12 @@ export async function deployAwsTransaction(
         await runtimeConfig.revalidate();
       },
       send: (token) => api.write("UpdateStack", {
-        StackName: native.stack.id, ClientRequestToken: token, Parameters: updateParameters(candidate.parameters, nonce),
+        StackName: native.stack.id, ClientRequestToken: token, Parameters: updateParameters(candidate.parameters, candidateNonce),
         TemplateBody: JSON.stringify(candidate.template), Capabilities: ["CAPABILITY_NAMED_IAM"],
       }),
       resendable: async () => {
         const stack = await readAwsStack(api.read, input.config, input.identity, native.stack.id);
-        return stack !== undefined && isStableAwsStack(stack.status) && stack.nonce !== nonce;
+        return stack !== undefined && isStableAwsStack(stack.status) && stack.nonce !== candidateNonce;
       },
       observe: async (_reply, token) => {
         const stack = await readAwsStack(api.read, input.config, input.identity, native.stack.id);
@@ -374,15 +386,15 @@ export async function deployAwsTransaction(
             stack.status === "UPDATE_ROLLBACK_IN_PROGRESS" || stack.status === "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS") return undefined;
         if (stack.status === "UPDATE_ROLLBACK_COMPLETE") {
           return { failed: await awsRolledBackFailure(remote, stack, token, false,
-            native.ecs.serviceArn === undefined ? ROLLED_BACK.first : ROLLED_BACK.candidate, "EVE_AWS_UPDATE_ROLLED_BACK") };
+            native.ecs.serviceArn === undefined ? ROLLED_BACK.first : ROLLED_BACK.candidate(stack.desired), "EVE_AWS_UPDATE_ROLLED_BACK") };
         }
         if (!isStableAwsStack(stack.status)) {
           throw awsIndeterminate(`The exact stack is in ${stack.status}, which Eden cannot continue or recover.`,
             [{ code: "AWS-STACK-STATUS", source: "aws", message: stack.status }]);
         }
-        // The commit proof: the update committed, on this command's nonce, at the quiesced count. The foundation's
-        // own nonce equals this command's, so CREATE_COMPLETE can never stand in for the candidate update.
-        if (stack.status !== "UPDATE_COMPLETE" || stack.nonce !== nonce || stack.desired !== 0) return undefined;
+        // The commit proof: the update committed, on this phase's own nonce, at the quiesced count. The foundation's
+        // nonce is a different one, so a read back on the first create can never stand in for the candidate update.
+        if (stack.status !== "UPDATE_COMPLETE" || stack.nonce !== candidateNonce || stack.desired !== 0) return undefined;
         return { result: await inspectAwsNative(input, stack, api.read) };
       },
     });
@@ -450,13 +462,13 @@ export async function deployAwsTransaction(
           const activate = renderAwsStackPhase(input, { phase: "activate" });
           return api.write("UpdateStack", {
             StackName: native.stack.id, ClientRequestToken: token,
-            Parameters: updateParameters(activate.parameters, nonce), UsePreviousTemplate: true,
+            Parameters: updateParameters(activate.parameters, activateNonce), UsePreviousTemplate: true,
             Capabilities: ["CAPABILITY_NAMED_IAM"],
           });
         },
         resendable: async () => {
           const stack = await readAwsStack(api.read, input.config, input.identity, native.stack.id);
-          return stack !== undefined && isStableAwsStack(stack.status) && stack.nonce !== nonce;
+          return stack !== undefined && isStableAwsStack(stack.status) && stack.nonce !== activateNonce;
         },
         observe: async (_reply, token) => {
           const stack = await readAwsStack(api.read, input.config, input.identity, native.stack.id);
@@ -470,7 +482,7 @@ export async function deployAwsTransaction(
             throw awsIndeterminate(`The exact stack is in ${stack.status}, which Eden cannot continue or recover.`,
               [{ code: "AWS-STACK-STATUS", source: "aws", message: stack.status }]);
           }
-          if (stack.status !== "UPDATE_COMPLETE" || stack.nonce !== nonce || stack.desired !== 1) return undefined;
+          if (stack.status !== "UPDATE_COMPLETE" || stack.nonce !== activateNonce || stack.desired !== 1) return undefined;
           return { result: await inspectAwsNative(input, stack, api.read) };
         },
       });
@@ -535,6 +547,12 @@ export async function deployAwsTransaction(
         if (current === undefined || !isStableAwsStack(current.status)) {
           throw awsIndeterminate("The candidate could not be quiesced while the stack is absent or still settling.");
         }
+        const drainedProof = async () => {
+          const stack = await readAwsStack(api.read, input.config, input.identity, candidateNative.stack.id);
+          if (stack === undefined || !isStableAwsStack(stack.status) || stack.desired !== 0) return undefined;
+          const inspected = await inspectAwsNative(input, stack, api.read);
+          return isAwsDrained(inspected) ? true : undefined;
+        };
         if (current.desired === 1) {
           await mutate({
             action: "UpdateStack", timeout: STACK_TIMEOUT,
@@ -554,6 +572,13 @@ export async function deployAwsTransaction(
               return isAwsDrained(inspected) ? { result: true } : undefined;
             },
           });
+        } else {
+          // Already reading desired 0 is not the drained proof: the activation's task can still run, register or
+          // want a replacement until ECS settles the quiesce it reports. Nothing is written; reads decide.
+          const drained = await beforeDeadline(clock, DRAIN_TIMEOUT, drainedProof);
+          if (drained === undefined) {
+            throw awsIndeterminate("The candidate already read desired 0 but its task network did not drain within the deadline.");
+          }
         }
       } catch (cleanup: unknown) {
         throw awsCandidateNotQuiesced(error, "activated", cleanup);

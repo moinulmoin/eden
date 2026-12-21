@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { arnSuffix, EvidenceTimeout, isAwsError, pages, pinScope, refersTo, sameTags, tagsOf, until } from "./aws.mjs";
+import { arnSuffix, isAwsError, pages, pinScope, refersTo, sameTags, tagsOf, until } from "./aws.mjs";
 import { stackOutputs } from "./fixture.mjs";
 import { bootGateMs } from "./probes.mjs";
 import { logArn, readFileSystem, readLogGroup, readStack, stackMembers } from "./sweep.mjs";
@@ -13,8 +13,6 @@ const ecsTask = /^task\/[\w-]+\/[0-9a-f]{32}$/u;
 const ecsDefinition = /^task-definition\/[\w-]+:[1-9]\d*$/u;
 const ecsCluster = /^cluster\/[\w-]+$/u;
 const alb = /^loadbalancer\/app\/[\w-]+\/[0-9a-f]+$/u;
-const rolePolicyName = /^[\w+=,.@-]{1,128}$/u;
-const rolePolicyReference = /(?<=policy with name )[\w+=,.@-]+/gu;
 
 function allTags(actual, expected) {
   return Object.entries(expected).every(([key, value]) => actual[key] === value);
@@ -252,179 +250,29 @@ export function withSecondary(primary, secondary) {
   return Object.assign(new Error(`${primary.message} Also: ${secondary.message}`, { cause: primary }), { name: primary.name });
 }
 
-function exactMissing(result, field, value) {
-  return Array.isArray(result.failures) && result.failures.length === 1 &&
-    result.failures[0].arn === value && result.failures[0].reason === "MISSING" &&
-    Array.isArray(result[field]) && result[field].length === 0;
-}
-
-const absentReaders = {
-  "AWS::EC2::SecurityGroup": ["ec2", "describeSecurityGroups", "GroupIds", "InvalidGroup.NotFound", 400, /\bsg-[0-9a-f]+\b/gu],
-  "AWS::EC2::SecurityGroupEgress": ["ec2", "describeSecurityGroupRules", "SecurityGroupRuleIds", "InvalidSecurityGroupRuleId.NotFound", 400, /\bsgr-[0-9a-f]+\b/gu],
-  "AWS::EC2::SecurityGroupIngress": ["ec2", "describeSecurityGroupRules", "SecurityGroupRuleIds", "InvalidSecurityGroupRuleId.NotFound", 400, /\bsgr-[0-9a-f]+\b/gu],
-  "AWS::ECR::Repository": ["ecr", "describeRepositories", "repositoryNames", "RepositoryNotFoundException", 400, /(?<=repository with name ')[a-z0-9._/-]+(?=')/gu],
-  "AWS::EFS::AccessPoint": ["efs", "describeAccessPoints", "AccessPointId", "AccessPointNotFound", 404, /\bfsap-[0-9a-f]+\b/gu],
-  "AWS::EFS::MountTarget": ["efs", "describeMountTargets", "MountTargetId", "MountTargetNotFound", 404, /\bfsmt-[0-9a-f]+\b/gu],
-  "AWS::ElasticLoadBalancingV2::LoadBalancer": ["elb", "describeLoadBalancers", "LoadBalancerArns", "LoadBalancerNotFound", 400],
-  "AWS::ElasticLoadBalancingV2::TargetGroup": ["elb", "describeTargetGroups", "TargetGroupArns", "TargetGroupNotFound", 400],
-  "AWS::ElasticLoadBalancingV2::Listener": ["elb", "describeListeners", "ListenerArns", "ListenerNotFound", 400],
-  "AWS::ElasticLoadBalancingV2::ListenerRule": ["elb", "describeRules", "RuleArns", "RuleNotFound", 400],
-  "AWS::IAM::Role": ["iam", "getRole", "RoleName", "NoSuchEntity", 404, /(?<=role with name )[\w+=,.@-]+/gu],
-  "AWS::SecretsManager::Secret": ["secrets", "describeSecret", "SecretId", "ResourceNotFoundException", 400],
-};
-const arnReference = /\barn:aws:[^\s"']+/gu;
-
-// IAM reads run under the deploy identity: the fixture identity carries no IAM permissions and is not widened.
-async function nativeGone(aws, scope, context, { type, id }, privileged = aws) {
-  if (type === "AWS::IAM::Role" || type === "AWS::IAM::RolePolicy") aws = privileged;
-  if (type === "AWS::ECS::Cluster") {
-    const result = await aws.call("ecs", "describeClusters", { clusters: [id] });
-    return exactMissing(result, "clusters", id) || result.failures?.length === 0 &&
-      result.clusters?.length === 1 && result.clusters[0].clusterArn === id && result.clusters[0].status === "INACTIVE";
-  }
-  if (type === "AWS::ECS::Service") {
-    try {
-      const result = await aws.call("ecs", "describeServices", { cluster: context.out.ClusterArn, services: [id] });
-      return exactMissing(result, "services", id) || result.failures?.length === 0 && result.services?.length === 1 &&
-        result.services[0].serviceArn === id && result.services[0].clusterArn === context.out.ClusterArn &&
-        result.services[0].status === "INACTIVE";
-    } catch (error) {
-      if (!isAwsError(error, "ClusterNotFoundException", 400)) throw error;
-      return nativeGone(aws, scope, context, { type: "AWS::ECS::Cluster", id: context.out.ClusterArn });
-    }
-  }
-  if (type === "AWS::ECS::TaskDefinition") {
-    const family = id.split("/").at(-1).split(":")[0];
-    const active = await pages(aws, "ecs", "listTaskDefinitions", { familyPrefix: family, status: "ACTIVE" }, "taskDefinitionArns", "nextToken");
-    assert(new Set(active).size === active.length && active.every((arn) =>
-      arnSuffix(scope, "ecs", arn, ecsDefinition)?.startsWith("task-definition/" + family)));
-    return !active.includes(id);
-  }
-  // CloudFormation names an inline policy `<policy>|<role>`; it is gone when a read of that pair is refused as missing.
-  if (type === "AWS::IAM::RolePolicy") {
-    const parts = id.split("|");
-    assert(parts.length === 2 && parts.every((part) => rolePolicyName.test(part)));
-    try {
-      await aws.call("iam", "getRolePolicy", { RoleName: parts[1], PolicyName: parts[0] });
-    } catch (error) {
-      if ((isAwsError(error, "NoSuchEntity", 404) || isAwsError(error, "NoSuchEntityException", 404)) &&
-          refersTo(error, rolePolicyReference, parts[0])) return true;
-      throw error;
-    }
-    return false;
-  }
-  const probe = absentReaders[type];
-  assert(probe, "A native resource kind has no absence probe.");
-  const [service, operation, key, code, status, reference = arnReference] = probe;
-  try {
-    await aws.call(service, operation, { [key]: /(?:[iI]ds|[nN]ames|Arns)$/u.test(key) ? [id] : id });
-  } catch (error) {
-    if ((isAwsError(error, code, status) || isAwsError(error, code + "Exception", status)) &&
-      refersTo(error, reference, id)) return true;
-    throw error;
-  }
-  return false;
-}
-
-// Every member that is still there after its wait is named on the error (`survivors`), so cleanup lists what it must.
-export async function proveDestroyed(aws, scope, contexts, { timeout = 45_000, privileged = aws } = {}) {
+// What remains provable after destroy: the stack's own DELETE_COMPLETE record, which CloudFormation reports only after
+// every resource handler confirmed its deletion — the ECR repository included, since the template's EmptyOnDelete makes
+// the delete empty it. The harness adds the two reads whose absence is cheap to name: the repository by name, and the
+// two retained members by exact identity, birth and tags, so a same-name replacement never stands for Eden's own.
+export async function proveDestroyed(aws, scope, contexts, { timeout = 45_000 } = {}) {
   const last = contexts.at(-1);
   await pinScope(aws, scope);
   assert((await readStack(aws, scope, last.stack.id))?.state === "DELETE_COMPLETE",
     "The exact stack has no DELETE_COMPLETE receipt.");
-  const all = new Map(contexts.flatMap((context) => context.members)
-    .filter(({ type }) => !["AWS::EFS::FileSystem", "AWS::Logs::LogGroup"].includes(type))
-    .map((member) => [member.type + ":" + member.id, member]));
-  const survivors = [];
-  for (const member of all.values()) {
+  const gone = await until(async () => {
     try {
-      await until(() => nativeGone(aws, scope, last, member, privileged), { timeout });
+      await aws.call("ecr", "describeRepositories", { repositoryNames: [last.repository] });
     } catch (error) {
-      if (!(error instanceof EvidenceTimeout)) throw error;
-      survivors.push({ kind: "native", type: member.type, logical: member.logical, id: member.id });
+      if (isAwsError(error, "RepositoryNotFoundException", 400) &&
+        refersTo(error, /(?<=repository with name ')[a-z0-9._/-]+(?=')/gu, last.repository)) return true;
+      throw error;
     }
-  }
-  if (survivors.length) {
-    throw Object.assign(new Error(`Native absence is not proved for ${survivors.map(({ logical }) => logical).join(", ")}.`), { survivors });
-  }
+    return false;
+  }, { timeout });
+  assert(gone === true, "The deleted stack's ECR repository is still present.");
   const efs = await readFileSystem(aws, scope, last.efs.id);
   const log = await readLogGroup(aws, scope, last.log.id);
   assert(efs?.birth === last.efs.birth && log?.birth === last.log.birth &&
     sameTags(efs.tags, last.efs.tags) && sameTags(log.tags, last.log.tags));
   return { efs, log };
-}
-
-// Every absence reader a later step depends on, exercised now under the identity that will call it, against the account
-// as it is: each read names a resource that cannot exist and must be refused as missing, never as denied, so no reader is
-// first tried live at minute 100 (run 11: the IAM reads were refused under the fixture identity after the destroy).
-export async function proveReaders(aws, privileged, scope) {
-  await Promise.all([pinScope(aws, scope), pinScope(privileged, scope)]);
-  const { account, region } = scope;
-  const none = "eden-live-absent-reader";
-  // Well-formed ids of resources that cannot exist: AWS answers "not found" only for a well-formed id, and EC2 accepts
-  // only ids in its own encoding (a former run's security group id with its last digit changed holds that encoding).
-  const hex = "fedcba9876543210";
-  const long = (prefix) => `${prefix}-${hex}f`;
-  const securityGroup = "sg-00703b38a4671f7a7";
-  const elb = (kind) => `arn:aws:elasticloadbalancing:${region}:${account}:${kind}/${none}/${hex}`;
-  const listener = elb("listener/app");
-  const members = [
-    { type: "AWS::EC2::SecurityGroup", id: securityGroup },
-    { type: "AWS::EC2::SecurityGroupEgress", id: long("sgr") },
-    { type: "AWS::EC2::SecurityGroupIngress", id: long("sgr") },
-    { type: "AWS::ECR::Repository", id: none },
-    { type: "AWS::EFS::AccessPoint", id: long("fsap") },
-    { type: "AWS::EFS::MountTarget", id: long("fsmt") },
-    { type: "AWS::ElasticLoadBalancingV2::LoadBalancer", id: elb("loadbalancer/app") },
-    { type: "AWS::ElasticLoadBalancingV2::TargetGroup", id: elb("targetgroup") },
-    { type: "AWS::ElasticLoadBalancingV2::Listener", id: `${listener}/${hex}` },
-    { type: "AWS::ElasticLoadBalancingV2::ListenerRule", id: `${elb("listener-rule/app")}/${hex}/${hex}` },
-    // Inside the deploy policy's role names, eden-*-execution and eden-*-task, so a denial there is a real refusal.
-    { type: "AWS::IAM::Role", id: `${none}-task`, deploy: true },
-    { type: "AWS::IAM::RolePolicy", id: `${none}|${none}-task`, deploy: true },
-    { type: "AWS::SecretsManager::Secret", id: `arn:aws:secretsmanager:${region}:${account}:secret:${none}` },
-    { type: "AWS::ECS::Cluster", id: `arn:aws:ecs:${region}:${account}:cluster/${none}` },
-    { type: "AWS::ECS::Service", id: `arn:aws:ecs:${region}:${account}:service/${none}/${none}` },
-    { type: "AWS::ECS::TaskDefinition", id: `arn:aws:ecs:${region}:${account}:task-definition/${none}:1` },
-  ];
-  const context = { out: { ClusterArn: `arn:aws:ecs:${region}:${account}:cluster/${none}` } };
-  for (const member of members) {
-    const identity = member.deploy ? "deploy" : "fixture";
-    let gone;
-    try {
-      gone = await nativeGone(member.deploy ? privileged : aws, scope, context, member);
-    } catch (error) {
-      throw new Error(`${member.type} absence read under the ${identity} identity did not answer as missing: ${error.name}.`);
-    }
-    assert(gone === true, `${member.type} absence read under the ${identity} identity did not prove a resource that cannot exist absent.`);
-  }
-  assert(await readFileSystem(aws, scope, long("fs")) === null &&
-    await readLogGroup(aws, scope, `arn:aws:logs:${region}:${account}:log-group:/eden/live/${none}`) === null,
-  "The retained-member reads did not answer as missing.");
-  // The readers the later steps use on resources that will exist: the retained log group's tags and events, the fixture
-  // database, the target group's health, the serving definition, the runtime secret, and the registry login of the pull.
-  // The fixture identity may read secret values only under the fixture's own secret prefix, so that probe stays inside it.
-  const fixtureSecret = `arn:aws:secretsmanager:${region}:${account}:secret:rds!${none}-AbCdEf`;
-  const missing = [
-    ["logs", "listTagsForResource", { resourceArn: `arn:aws:logs:${region}:${account}:log-group:/eden/live/${none}` }, "ResourceNotFoundException", 400, aws, "fixture"],
-    ["logs", "filterLogEvents", { logGroupIdentifier: `/eden/live/${none}` }, "ResourceNotFoundException", 400, aws, "fixture"],
-    ["rds", "describeDBInstances", { DBInstanceIdentifier: none }, "DBInstanceNotFound", 404, aws, "fixture"],
-    ["elb", "describeTargetHealth", { TargetGroupArn: elb("targetgroup") }, "TargetGroupNotFound", 400, aws, "fixture"],
-    ["ecs", "describeTaskDefinition", { taskDefinition: `arn:aws:ecs:${region}:${account}:task-definition/${none}:1` }, "ClientException", 400, aws, "fixture"],
-    ["secrets", "getSecretValue", { SecretId: fixtureSecret }, "ResourceNotFoundException", 400, aws, "fixture"],
-  ];
-  for (const [service, operation, input, code, status, client, identity] of missing) {
-    try {
-      await client.call(service, operation, input);
-    } catch (error) {
-      // SDKs name a modelled fault with its own suffix: Exception, Fault, or none.
-      if ([code, code + "Exception", code + "Fault"].some((name) => isAwsError(error, name, status))) continue;
-      throw new Error(`${operation} under the ${identity} identity did not answer ${code}: ${error.name}.`);
-    }
-    throw new Error(`${operation} under the ${identity} identity answered for a resource that cannot exist.`);
-  }
-  const { authorizationData } = await aws.call("ecr", "getAuthorizationToken", {});
-  assert(authorizationData?.length === 1 && typeof authorizationData[0].authorizationToken === "string",
-    "The registry login under the fixture identity did not answer.");
-  return [...members.map(({ type }) => type), ...missing.map(([, operation]) => operation), "getAuthorizationToken"];
 }

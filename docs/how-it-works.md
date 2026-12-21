@@ -748,9 +748,11 @@ one send under a fresh client request token, then reads until they prove the
 outcome or the deadline passes. A token never repeats inside one command. A
 send whose answer never arrived may be resent exactly once under the same
 token — which CloudFormation and Secrets Manager deduplicate — and only when
-reads prove the first one did not land: for an update, the stack still
-settled on a nonce and desired count that are not this command's; for the
-secret write, the version still absent. A first create and the migration run
+reads prove the first one did not land: for an update, the stack settled on
+a nonce that is not this update's own — the create, the candidate update and
+the activation each carry their own nonce, so a dropped send always reads
+different from its predecessor — and for the secret write, the version still
+absent. A first create and the migration run
 are never resent. A write whose outcome no read can show ends the command
 `DEPLOY_INDETERMINATE`, and the message carries the request's client token:
 it is in CloudTrail and on the stack's lifecycle events, so the account owner
@@ -807,7 +809,7 @@ definitions.
    proved, may the file name it.
 
 Every step's write is fresh per command: the release tag, the secret version
-and the operation nonce are new random values each time, so a redriven update
+and the operation nonces are new random values each time, so a redriven update
 is never a no-op and needs no memory of which earlier attempt landed. A
 migration whose outcome the interruption left unproved runs again on the
 rerun, as a fresh task; Eden never infers success from a task ECS no longer
@@ -822,19 +824,24 @@ for exit 75 without reading the task log.
 From the activation's send until the deployment is recorded, every exit
 answers for the candidate. Any failure — `EVE_HEALTH_FAILED`, a serving
 fence exit, a changed env file or any other — first re-proves the exact
-candidate, quiesces it to desired 0 and proves its task network drained, then
-returns the original code with the diagnostic `AWS-QUIESCED`, so a revision
-that was never promoted does not keep serving. The load balancer and storage
+candidate, then proves its task network drained: by a quiescing update when
+the stack still reads desired 1, or by reads alone when it already reads
+desired 0. Then the command returns the original code with the diagnostic
+`AWS-QUIESCED`, so a revision that was never promoted does not keep serving.
+The load balancer and storage
 remain until the next deploy or destroy. If Eden cannot re-prove the
-candidate, or its quiesce fails, it changes nothing more and answers
+candidate, or its drain is never proved within the deadline, it changes
+nothing more and answers
 `DEPLOY_INDETERMINATE`: the message says the service may still serve and
 bill, names the last state it proved, and the diagnostics name the original
-failure. Eden says the candidate was quiesced only after the quiesce is
+failure. Eden says the candidate was quiesced only after the drain is
 proved. A failure CloudFormation already rolled back owes nothing more: the
 candidate is back at desired 0 by the service's own proof.
 
-Live runs measured 150 to 227 seconds from the image pull's end to the first
-admitted request at 512 MiB and 1 GiB alike. The serving task runs on 0.25
+Live runs on 2026-12-19 measured 150 to 227 seconds from the image pull's
+end to the first admitted request at 512 MiB and 1 GiB alike; those runs
+still used slower target-group health checks than the current template. The
+serving task runs on 0.25
 vCPU with 1 GiB of memory; at 512 MiB a live run measured 82% and 85% of the
 limit (Eve plus the Fargate EFS supervisor), at 1 GiB 35%. The migration job
 runs on 0.25 vCPU with 512 MiB.

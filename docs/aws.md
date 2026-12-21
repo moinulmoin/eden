@@ -44,7 +44,7 @@ dedicated to Eden. The deploy policy does limit these things:
 You need:
 
 - Eden on Node 24.22 or later on the 24 line, or 26.12 or later on the 26
-  line, with the 14 AWS SDK packages it was tested with. Eden does not
+  line, with the 12 AWS SDK packages it was tested with. Eden does not
   depend on them; install them next to a global Eden with npm or Bun
   ([AWS SDK](./install.md#aws-sdk-internal)). When one is missing, older
   than tested, or on another major version, the AWS target answers
@@ -632,7 +632,6 @@ details.
 | `EVE_AWS_UPDATE_ROLLED_BACK` | CloudFormation rolled the update back. Deploy again, or destroy. |
 | `EVE_AWS_CREATE_ROLLED_BACK` | CloudFormation rolled the first create back and kept the file system and log group. Delete a retained resource only when it holds a name the next deploy needs. The log group does: unless you want its logs, run destroy to list it with its `createdAt`, then delete it as [Delete retained storage](#delete-retained-storage) shows; until then deploy answers `EVE_AWS_CREATE_ROLLED_BACK` for the occupied name. The file system holds the agent's sandbox data and has no name; do not delete it as a step to deploy again. Then deploy again. |
 | `EVE_AWS_FENCE_FAILED`, `EVE_AWS_FENCE_REFUSED`, `EVE_AWS_FENCE_LOST` | The task could not hold its database lock. For a serving task, Eden quiesced the candidate to desired 0 before answering (diagnostic `AWS-QUIESCED`). Keep the service down, check the named task and the direct Postgres endpoint, then deploy or destroy. |
-| `EVE_AWS_DATABASE_SHARED` | Give this target its own database. |
 | `EVE_HEALTH_FAILED` | The new task did not become the healthy backend in time, or ECS no longer meant to keep it running. Eden stopped it (desired 0) before answering, so it is not serving; the target state file keeps naming the previous serving deployment, when there was one. The load balancer and storage remain and can still cost money. Check the ECS task, target health and the HTTPS endpoint, then deploy again or destroy. |
 | `DEPLOY_INDETERMINATE` | AWS did not prove the outcome. Keep the target state and run the same command again; the rerun re-reads the live state and continues. When the message says the service may still serve and bill, a deploy stopped after its activation was sent and Eden could not prove the new task stopped: the activation's outcome was not proved, the quiesce failed, or the drain never settled. Run deploy, or destroy, with the same config and selectors soon; either stops the exact candidate first. |
 | `EVE_DEPLOY_BUSY` | Another command holds the target. Wait for it; never remove its lock while it runs. |

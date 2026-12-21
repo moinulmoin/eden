@@ -169,7 +169,7 @@ Continue with [Deploy an existing Eve project](./deploy.md).
 
 The AWS target is in development and is not available in a released Eden yet.
 
-The AWS target needs 14 AWS SDK packages, about 68 MB. Eden does not depend
+The AWS target needs 12 AWS SDK packages, about 62 MB. Eden does not depend
 on them, so Cloudflare and Docker users never download them, and a project
 that uses its own AWS SDK versions still installs Eden. The published package
 lists the exact versions Eden was tested with as development dependencies.
