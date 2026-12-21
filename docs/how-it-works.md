@@ -808,23 +808,29 @@ definitions.
    reports both its desired and last status `RUNNING`; a slower start fails
    as `EVE_HEALTH_FAILED`. The service carries a health-check grace period
    of 120 seconds, so the load balancer's verdict cannot stop the task
-   while its first two minutes run: an application's own startup work —
-   migrations, worker pools, cold routes — can starve the health endpoint
-   for tens of seconds, and without the grace period ECS kills the task and
-   its replacement starts the same way, forever. The target group declares
-   a running task unhealthy after three consecutive failed checks at ten
-   second intervals, never two.
+   while its first two minutes run. Without it, the previous settings let
+   ECS stop tasks in their first minute — observed live on 2026-12-21, when
+   freshly activated tasks passed their first health checks, then failed
+   them for twenty-plus seconds and were stopped inside thirty seconds; why
+   those checks failed after passing is not known. In the same day's harness
+   run with these settings, a registered target answered 502 for 6.6 to
+   17.6 seconds until the task's server listened, no task's event loop ever
+   stalled, and no task was stopped by a health check anywhere in the run.
+   The target group declares a running task unhealthy after three
+   consecutive failed checks at ten second intervals, never two.
 9. Record the deployment in the target state — only now, when serving is
    proved, may the file name it.
 
-Measured on the live validation session of 2026-12-21 (one small
-application, warm image cache): an update ran about ten and a half minutes
-end to end — image build and push about 2.7 minutes, the quiesce update
-about 1.5 minutes, drain and migration about 1 minute, the activation
-update about 1.2 minutes, and the serving proof the remainder. The outage
-an update causes is inherent to the sequence: serving stops when the
-service quiesces for the migration and resumes when the replacement task
-passes health, measured at about three and a half minutes.
+Measured on 2026-12-21 (one small application, warm image cache): two full
+updates ran end to end in 628 seconds and 394 seconds, with the agent down
+for 214 seconds and 190 seconds of them. A secrets change — the same
+sequence with a new secret version — measured 893 seconds end to end, 227
+seconds to the new task's first answer and 652 seconds until serving was
+stable; it was measured before the health-check fix, on slower start-ups.
+The outage an update causes is inherent to the sequence: serving stops when
+the service quiesces for the migration and resumes when the replacement
+task passes health, so every stream the agent serves ends at an update —
+clients reconnect when the new task is serving.
 
 Every step's write is fresh per command: the release tag, the secret version
 and the operation nonces are new random values each time, so a redriven update

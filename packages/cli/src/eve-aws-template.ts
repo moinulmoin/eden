@@ -379,9 +379,9 @@ function candidateResources(input: AwsStackInput, candidate: AwsCandidateInput) 
         },
       },
       LoadBalancers: [{ ContainerName: "eve", ContainerPort: 8080, TargetGroupArn: ref("TargetGroup") }],
-      // A new task gets two minutes before the load balancer's verdict may stop it: the application's first minute
-      // is when its own startup work (migrations, worker pool warmup, cold routes) can starve the health endpoint,
-      // and without the grace period ECS kill-loops a slow starter forever — observed live, see the changelog.
+      // A new task gets two minutes before the load balancer's verdict may stop it. The previous
+      // settings (no grace, two consecutive failures) let ECS stop tasks in their first minute —
+      // observed live, see the changelog; why those health checks failed after passing is not known.
       HealthCheckGracePeriodSeconds: 120,
       Tags: cfnTags(input, "service"),
     }, { DependsOn: ["Route", "TaskIngress", "MountA", "MountB", "TaskMountPolicy"] }),

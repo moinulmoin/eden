@@ -5,6 +5,13 @@ Load Balancer, in your AWS account. Conversation files live on EFS, the
 runtime environment in Secrets Manager, and workflows in your own Postgres
 database. Eden creates everything in one CloudFormation stack.
 
+Know before you start: an update or a secrets change takes the agent
+offline for minutes — measured 3.2 to 3.6 minutes of downtime in updates of
+6.6 to 10.5 minutes, see [How long it takes](#how-long-it-takes) — and every
+stream the agent serves ends, so clients reconnect. The always-on parts cost
+about $39 a month at list prices before the database, see
+[What it costs](#what-it-costs).
+
 ## Who can deploy
 
 The deploy identity is equivalent to an administrator of the AWS account.
@@ -149,8 +156,10 @@ load balancer, deploy answers with the warning `EVE_AWS_DNS_PENDING`. The
 deployment still works through the load balancer.
 
 Deploy again to update. An update stops the running release before it starts
-the new one, so the agent is down during the update. Destroy needs the same
-`--project`, `--env` and `--name`, and no env file.
+the new one: the agent is offline for minutes during an update or a secrets
+change (see [How long it takes](#how-long-it-takes)), and every stream it
+serves ends — clients reconnect when the new task is serving. Destroy needs
+the same `--project`, `--env` and `--name`, and no env file.
 
 ### The target state file
 
@@ -588,6 +597,26 @@ A later deploy with the same `--env` and `--name` creates a new file system
 and log group; it does not reuse these.
 
 ## How long it takes
+
+Measured on 2026-12-21 in us-east-1, with the current template, in a live
+validation session and a start-to-finish harness run of one small
+application (warm image cache, both runs including the local build and the
+image upload):
+
+- An update took 628 and 394 seconds end to end. The agent was down for 214
+  and 190 seconds of them, from the running task's drain to the replacement
+  serving again.
+- A secrets change — the same sequence with a new secret version — took 893
+  seconds end to end: 227 seconds to the new task's first answer and 652
+  seconds until serving was stable. It was measured before the health-check
+  fix, on slower start-ups.
+- A first deploy's task answered 377 seconds after the load balancer
+  appeared: most of that is the load balancer's DNS name propagating. The
+  task itself listened within about 90 seconds of starting.
+
+An update or a secrets change takes the agent offline for minutes; every
+stream it serves ends when the running task stops, and clients reconnect
+when the new task is serving.
 
 Measured in Eden's live runs on 2026-12-19, in us-east-1, including the
 local build and the image upload. Those runs still ran a separate
