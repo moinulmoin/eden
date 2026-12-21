@@ -1,7 +1,7 @@
 # AWS live validation
 
 The live runner and sweeper are opt-in. Neither runs in CI or from the public
-Eden CLI. The live runner needs the built internal AWS provider. Do not run
+Eden CLI. The live runner needs the built AWS provider. Do not run
 against AWS until the destructive paths have had independent review and the
 maintainer has approved the sandbox, budget alarm, and exact run.
 

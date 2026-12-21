@@ -165,9 +165,7 @@ lockfile. `.npmrc` is excluded from the build, so private registries and project
 
 Continue with [Deploy an existing Eve project](./deploy.md).
 
-## AWS SDK (internal)
-
-The AWS target is in development and is not available in a released Eden yet.
+## AWS SDK
 
 The AWS target needs 12 AWS SDK packages, about 62 MB. Eden does not depend
 on them, so Cloudflare and Docker users never download them, and a project
@@ -178,25 +176,64 @@ Before an AWS command loads the SDK, Eden checks each package where Eden is
 installed:
 
 - missing, older than tested, or another major version: the command stops
-  with [`EVE_AWS_SDK_MISSING`](./troubleshooting.md#aws-codes-internal);
+  with [`EVE_AWS_SDK_MISSING`](./troubleshooting.md#aws-codes);
 - newer on the same major version: the command runs and adds the warning
   `EVE_AWS_SDK_UNTESTED`.
 
-Both print one command with this Eden version and every tested version:
+Both print a remediation for where Eden runs from. A project line names only
+the packages that need a change: the missing and refused ones, or for the
+warning the newer ones. The global line names all 12.
+
+When Eden runs from the `node_modules` of a project that contains the
+current directory (for example `npx -- @moinulmoin/eden` inside a project
+that has Eden installed), the line uses the project's package manager. Eden
+picks it from the root lockfile and the `packageManager` field only; the
+packager checks more, such as an exact pnpm pin and nested lockfiles, and
+names its own problems. A project with `package-lock.json` gets:
+
+```sh
+npm install --save-dev --save-exact @aws-sdk/client-acm@<tested> ...
+```
+
+A project with `pnpm-lock.yaml` gets:
+
+```sh
+pnpm add -D --save-exact @aws-sdk/client-acm@<tested> ...
+```
+
+A package the project declares in `dependencies`, `optionalDependencies` or
+`peerDependencies` is not in that line, so the line never moves it or
+changes its version, and production installs keep it. A separate sentence
+names its section and says to set the tested version there, then run the
+project's install. For the warning that step is optional, and it lowers the
+newer version.
+
+Otherwise it installs Eden and the tested versions globally. That covers a
+global Eden, `npx` outside such a project, and a project with any other
+lockfile or more than one, which the packager refuses:
 
 ```sh
 npm install --global @moinulmoin/eden@<version> @aws-sdk/client-acm@<tested> ...
 ```
 
-Run it as printed, then use the global `eden`. An Eden installed in a project
-loads that project's AWS SDK instead. With Bun, run `bun add --global` with
-the same list. pnpm 11 and later put each global package in its own
-directory, so Eden cannot load an SDK added with `pnpm add --global`; use npm
-or Bun for the AWS target. After an update, run the printed command again if
-the tested versions changed.
+Run it as printed, then rerun the same command; after the global line, rerun
+it with the global `eden`. With Bun, run `bun add --global` with the same
+list. pnpm 11 and later put each global package in its own directory, so Eden
+cannot load an SDK added with `pnpm add --global`; use npm or Bun for a
+global AWS target. After an update, run the printed command again if the
+tested versions changed.
 
 On 2026-12-19 on Linux, global installs of the packed CLI with npm 11.19.1
 and Bun 1.4.4 loaded the SDK this way. pnpm 11.21.0 and 12.11.2 did not.
+On 2026-12-20 on macOS with npm 11.19.1, the packed CLI printed the project
+line under `npx` in a project that has it installed, and the global line
+from a global install and from `npx` outside a project. After each printed
+install, the same command passed the SDK check. In a pnpm 11.21.0 project,
+it printed the `pnpm add` line; after it ran, the project had no
+`package-lock.json` and Eden's packager still accepted it. With npm and
+pnpm, an older `@aws-sdk/client-sts` in `dependencies` or
+`optionalDependencies` stayed in that section after the printed line, and
+the production-only install still had it.
 
 ## Update Eden
 

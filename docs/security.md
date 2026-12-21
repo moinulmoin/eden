@@ -674,9 +674,7 @@ An unresolved create remains an intent in the offline snapshot.
 The offline reader refuses staged ledger writes. A restarting broker
 preserves them and starts fenced from the validated committed records.
 
-## AWS template security boundary (internal)
-
-The AWS target is in development and is not available in a released Eden yet.
+## AWS template security boundary
 
 AWS v1 accepts only classic public Amazon-issued ACM server certificates on
 the Amazon Trust Services chain. Imported certificates, including publicly
@@ -758,8 +756,12 @@ A fresh account also needs four service-linked roles, and a fifth for an RDS
 database, which an administrator creates once; the deploy policy cannot create
 them.
 
-A CloudFormation service role is not supported: AWS v1 passes none, and a
-`cfnRoleArn` field in the AWS config fails fast with `EVE_AWS_CONFIG_INVALID`.
+Eden does not support a CloudFormation service role: AWS v1 passes none.
+The CLI refuses an AWS config that sets `cfnRoleArn`, whatever the value,
+before checking any other field and before any AWS access, with
+`EVE_AWS_CONFIG_INVALID`. Only a config that cannot be read, is over 16 KiB
+or is not one JSON object fails first. CloudFormation always uses the
+selected credentials.
 
 The template puts the load balancer, the EFS mount targets and the task
 network on exactly the two subnet IDs the AWS config names; nothing in the
@@ -855,9 +857,7 @@ later command needs to read the live state safely.
 Nothing. Eden builds your project and Eve's own files as they are; it patches
 neither.
 
-## AWS container entry and logs (internal)
-
-The AWS target is in development and is not available in a released Eden yet.
+## AWS container entry and logs
 
 The AWS wrapper reads its database URL from the task environment, not its
 arguments. Put the username, password, DNS hostname, and database in the URL.
@@ -895,9 +895,13 @@ from this repository:
 npm view @moinulmoin/eden dist.attestations
 ```
 
-The internal AWS target's SDK is not part of that install. Eden records
+The AWS target's SDK is not part of that install. Eden records
 the 12 SDK versions it was tested with as exact development dependencies, and
-the user installs them with the command `EVE_AWS_SDK_MISSING` prints. The
+the user installs them with the line `EVE_AWS_SDK_MISSING` prints, in the
+project or globally, depending on where Eden runs from. The project line uses
+the project's npm or pnpm and never names a package the project declares in
+`dependencies`, `optionalDependencies` or `peerDependencies`, so it does not
+move an application's own SDK out of its production install. The
 installer fetches them from npm and resolves their own dependencies, such as
 `@aws-sdk/core` and the `@smithy` packages, within the SDK's version ranges
 at install time; Eden's lockfile does not pin those for you. Eden refuses a

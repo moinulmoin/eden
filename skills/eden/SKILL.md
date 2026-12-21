@@ -1,9 +1,9 @@
 ---
 name: eden
-description: Deploy, update, check, or remove a Vercel Eve agent on Cloudflare or a local Docker engine with the Eden CLI. Use when someone wants to run Eve off Vercel, check if an Eve project is ready to deploy, ship a change, upgrade Eve, or tear a deployment down.
+description: Deploy, update, check, or remove a Vercel Eve agent on Cloudflare, a local Docker engine or AWS with the Eden CLI. Use when someone wants to run Eve off Vercel, check if an Eve project is ready to deploy, ship a change, upgrade Eve, or tear a deployment down.
 ---
 
-# Eden: run an Eve agent on Cloudflare or Docker
+# Eden: run an Eve agent on Cloudflare, Docker or AWS
 
 Eden (`@moinulmoin/eden`) builds an existing Eve project as-is. It never
 rewrites the project; use preflight to find any changes it needs. The notes
@@ -14,8 +14,9 @@ Docs: https://github.com/moinulmoin/eden (failure and warning codes:
 `docs/troubleshooting.md`).
 
 Omit `--target` or use `--target cloudflare` for the default. The Cloudflare
-instructions start at [The loop](#the-loop). For Docker, use the steps below
-instead. Both targets accept `--target=value` as well as `--target value`.
+instructions start at [The loop](#the-loop). For Docker or AWS, use the
+steps below instead. Every target accepts `--target=value` as well as
+`--target value`.
 
 ## Docker target
 
@@ -109,6 +110,50 @@ only the exact recorded resources. Do not steal a reservation, restart an
 unproved service, or prune Docker. If `EVE_DOCKER_IMAGES_RETAINED` appears,
 inspect `retainedImages` and remove those IDs only if no longer needed.
 See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#docker-target).
+
+## AWS target
+
+1. Follow [Deploy to AWS](https://github.com/moinulmoin/eden/blob/main/docs/aws.md)
+   for the prerequisites: the 12 AWS SDK packages next to Eden, Docker, the
+   compiled Postgres World paired with Eve, a direct TLS Postgres database
+   for this target alone, a VPC with two public subnets, and an issued ACM
+   certificate for the hostname. An administrator does the one-time account
+   setup and attaches the deploy policy; ask the user, never do it yourself.
+2. Write the nonsecret AWS config file the user gives you. Do not add
+   `cfnRoleArn`: Eden refuses it, whatever the value, with
+   `EVE_AWS_CONFIG_INVALID`; remove it.
+3. Install Eden in the project with its package manager: `npm install
+   --save-dev --save-exact @moinulmoin/eden`, or `pnpm add -D --save-exact
+   @moinulmoin/eden` in a pnpm project. The first AWS command answers
+   `EVE_AWS_SDK_MISSING` with the same manager's line and the tested
+   versions of the missing packages. Run it as printed in the project. For a
+   package the project already declares in `dependencies`,
+   `optionalDependencies` or `peerDependencies`, do the step it names for
+   that section instead. Then rerun the same command. A global `eden` prints a global line
+   instead; rerun with the global `eden`.
+4. Pass every option explicitly. Keep the env file outside the project:
+
+   ```sh
+   npx -- @moinulmoin/eden preflight --target aws --aws-config aws.json \
+     --project . --env preview --name my-agent --env-file ~/.config/my-agent/aws.env --json
+   npx -- @moinulmoin/eden deploy --target aws --aws-config aws.json \
+     --project . --env preview --name my-agent --env-file ~/.config/my-agent/aws.env --json
+   npx -- @moinulmoin/eden destroy --target aws --aws-config aws.json \
+     --project . --env preview --name my-agent --json
+   ```
+
+5. Deploy prints the origin and a CNAME record. The user adds the CNAME as
+   DNS only. `EVE_AWS_DNS_PENDING` is a warning until the name resolves.
+6. Deploy again to update. The agent is down during an update.
+7. Destroy keeps the EFS file system and the log group and lists them in
+   `retained`. Tell the user they keep billing until they delete them. A
+   later destroy lists storage an earlier destroy kept until a read shows
+   it gone.
+
+`--json` prints exactly one object with `target: "aws"`. Check the exit code
+and `ok`, then `checks`, `warnings` and `error`. See the
+[AWS JSON contract](https://github.com/moinulmoin/eden/blob/main/docs/reference.md#aws-results)
+and the AWS notes under [When something fails](#when-something-fails).
 
 ## The loop
 
@@ -422,7 +467,7 @@ the agent sleeps takes about 10–15 seconds.
   says. For a target's first deploy the remediation also names
   `eden destroy` as the way to remove it instead. Never delete a Worker
   yourself.
-- The AWS target is internal. For an AWS `DEPLOY_INDETERMINATE`, keep the
+- For an AWS `DEPLOY_INDETERMINATE`, keep the
   target state file and run the same command again with the same config and
   selectors: the rerun re-reads the live stack, secret, image and task state
   and continues from whatever the interruption left. Use the steps in
@@ -477,11 +522,11 @@ the agent sleeps takes about 10–15 seconds.
   `DEPLOY_INDETERMINATE` that says the service may still serve and bill
   means Eden could not stop it; run destroy or deploy with the same config
   and selectors soon.
-- Internal AWS destroy keeps proved `destroyed` or `absent` status when
+- AWS destroy keeps proved `destroyed` or `absent` status when
   local cleanup fails. It still reports `ok: false`, exit 1 and
   `CLEANUP_UNVERIFIED`. Recover the exact local artifact or operation lock;
   do not repeat an AWS write to clean it up.
-- The AWS target is in development. AWS v1 accepts only classic public
+- AWS v1 accepts only classic public
   Amazon-issued ACM server certificates on the Amazon Trust Services chain.
   Imported certificates, even publicly trusted ones, private-CA certificates,
   Amazon N2 and unproved metadata are unsupported. For
@@ -491,7 +536,7 @@ the agent sleeps takes about 10–15 seconds.
   Preflight and the pre-quiesce recheck enforce this accepted v1 limit.
   Add no custom roots, trust settings or grants. Explicit destroy remains
   available after this refusal.
-- If internal AWS reports `EVE_AWS_ACCESS_FAILED` and names ambient proxy
+- If AWS reports `EVE_AWS_ACCESS_FAILED` and names ambient proxy
   variables, unset them and rerun preflight with direct AWS access.
   If the read could not complete, retry the same preflight; check service
   availability and the selected credentials if it still fails. Do not
@@ -504,16 +549,16 @@ the agent sleeps takes about 10–15 seconds.
   For `AWS-STS-UNREACHABLE`, check that this host reaches AWS STS over
   HTTPS. For `AWS-STS-REFUSED`, check AWS STS service health for the
   selected region. Then rerun preflight.
-- If internal AWS reports `EVE_ENV_RESERVED_VARIABLE` for a Postgres override
+- If AWS reports `EVE_ENV_RESERVED_VARIABLE` for a Postgres override
   such as `PGAPPNAME` or `PGSSLNEGOTIATION`, remove it from `--env-file` and
   use only `WORKFLOW_POSTGRES_URL` for the database. Remove the wrapper's
   reserved Node.js, trust store and loader settings from that file too.
-- For internal AWS `EVE_AWS_POSTGRES_UNAVAILABLE`, use a direct DNS Postgres
+- For AWS `EVE_AWS_POSTGRES_UNAVAILABLE`, use a direct DNS Postgres
   URL with `sslmode=verify-full`. Give `sslrootcert` as an absolute path or
   omit it. Write `sslmode` and `sslrootcert` in lower case and encode a
   literal `%` as `%25`. Remove `sslnegotiation`, `keepAlive` and
   `keepAliveInitialDelayMillis` URL options, then rerun preflight.
-- For internal AWS `EVE_AWS_PUBLIC_ACCESS_BLOCKED`, VPC Block Public Access
+- For AWS `EVE_AWS_PUBLIC_ACCESS_BLOCKED`, VPC Block Public Access
   blocks or cannot prove internet ingress to the configured VPC or subnets.
   Do not change the block or add an exclusion yourself: the account owner
   decides. Report the message to them, then rerun preflight. Nothing was

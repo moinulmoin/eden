@@ -9,7 +9,7 @@ export const EVE_CLI_COMMANDS = [
 
 export type EveCliCommand = (typeof EVE_CLI_COMMANDS)[number];
 export type EveCliEnvironment = "preview" | "production";
-export type EveCliTarget = "cloudflare" | "docker";
+export type EveCliTarget = "cloudflare" | "docker" | "aws";
 
 export interface EveCliInvocation {
   readonly kind: "invocation";
@@ -30,7 +30,7 @@ export interface EveCliInvocation {
 export interface EveCliHelp {
   readonly kind: "help";
   readonly scope: EveCliCommand;
-  readonly target?: "docker";
+  readonly target?: "docker" | "aws";
 }
 
 export type ParsedEveInvocation = EveCliHelp | EveCliInvocation;
@@ -168,13 +168,57 @@ function eveErrorRemediation(code: string): string {
 
 export const EVE_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 
+const AWS_OPTIONS = `Options:
+  --target aws         Your AWS account (see docs/aws.md)
+  --aws-config <path>  Nonsecret AWS config file (JSON)
+  --project <path>     Eve project root
+  --env <environment>  preview or production
+  --name <name>        Exact target name`;
+
+const AWS_FLAGS = `  --json               Print the machine-readable result object (default: human summary)
+  --help               Show this help`;
+
+const AWS_ENV_FILE = `  --env-file <path>    Runtime environment file with WORKFLOW_POSTGRES_URL
+                      Keep it outside the project. Eden refuses source hard links to it.`;
+
+const AWS_USAGE: Readonly<Record<EveCliCommand, string>> = {
+  preflight: `Usage: eden preflight --target aws --aws-config <path> --project <path> --env <preview|production> --name <name> --env-file <path> [--json]
+
+Build an immutable local Eve candidate and check the AWS account, network, certificate and database settings. Preflight makes no AWS writes.
+Every option except --json is required.
+
+${AWS_OPTIONS}
+${AWS_ENV_FILE}
+${AWS_FLAGS}
+`,
+  deploy: `Usage: eden deploy --target aws --aws-config <path> --project <path> --env <preview|production> --name <name> --env-file <path> [--json]
+
+Deploy the selected Eve project to one exact AWS target: one CloudFormation stack with an ECS service behind a load balancer.
+Deploy again to update. The old task stops before the new one starts, so the agent is down during an update.
+Every option except --json is required.
+
+${AWS_OPTIONS}
+${AWS_ENV_FILE}
+${AWS_FLAGS}
+`,
+  destroy: `Usage: eden destroy --target aws --aws-config <path> --project <path> --env <preview|production> --name <name> [--json]
+
+Destroy only the exact owned AWS target after ownership verification. The EFS file system and the log group are kept
+and listed in retained with the warning EVE_AWS_DATA_RETAINED. Destroy takes no env file.
+Every option except --json is required.
+
+${AWS_OPTIONS}
+${AWS_FLAGS}
+`,
+};
+
 const EVE_COMMAND_USAGE: Readonly<Record<EveCliCommand, (docker: boolean) => string>> = {
   preflight: (docker) => `Usage: eden preflight [--project <path>] [--env <preview|production>] [--name <name>] [--env-file <path>] [--json]
 
 Build and inspect an immutable local Eve candidate. Preflight is read-only toward remote resources.
 
 Options:
-  --target <provider>  cloudflare or docker (default: cloudflare)
+  --target <provider>  cloudflare, docker or aws (default: cloudflare)
   --project <path>     Eve project root (default: current directory)
   --env <environment>  preview or production target (default: preview)
   --name <name>        Exact target name (default: derived from the project's package.json; required for production)
@@ -190,7 +234,7 @@ Deploy again to replace the owned container and keep its loopback origin and con
   : " When the exact target already exists and Eden's immutable record proves it owns it, deploy updates the Worker in place and keeps Durable Object data; a target Eden cannot prove it owns still fails the conflict check."}
 
 Options:
-  --target <provider>  cloudflare or docker (default: cloudflare)
+  --target <provider>  cloudflare, docker or aws (default: cloudflare)
   --project <path>     Eve project root (default: current directory)
   --env <environment>  preview or production target (default: preview)
   --name <name>        Exact target name (default: derived from the project's package.json; required for production)
@@ -218,7 +262,7 @@ Docker removes the owned conversation volume and leaves the supplied Postgres da
 With --json, check ok and the exit code as well as any proved result.
 
 Options:
-  --target <provider>  cloudflare or docker (default: cloudflare)
+  --target <provider>  cloudflare, docker or aws (default: cloudflare)
   --name <name>        Required exact target name
   --project <path>     Eve project root (default: current directory)
   --env <environment>  preview or production target (default: preview)
@@ -330,7 +374,8 @@ Environment:
 `;
 
 export function eveHelpText(scope: EveCliHelp["scope"], target?: EveCliTarget): string {
-  return `${EVE_COMMAND_USAGE[scope](target === "docker").trimEnd()}\n${TELEMETRY_HELP.trimEnd()}`;
+  const usage = target === "aws" ? AWS_USAGE[scope] : EVE_COMMAND_USAGE[scope](target === "docker");
+  return `${usage.trimEnd()}\n${TELEMETRY_HELP.trimEnd()}`;
 }
 
 export function parseEveArguments(
@@ -372,8 +417,8 @@ export function parseEveArguments(
       const { value, nextIndex } = argument === "--target"
         ? parseOptionValue(args, index, "--target")
         : { value: argument.slice("--target=".length), nextIndex: index };
-      if (value !== "cloudflare" && value !== "docker") {
-        throw eveError("EVE_TARGET_INVALID", "The --target option must be cloudflare or docker.");
+      if (value !== "cloudflare" && value !== "docker" && value !== "aws") {
+        throw eveError("EVE_TARGET_INVALID", "The --target option must be cloudflare, docker or aws.");
       }
       target = value;
       index = nextIndex;
@@ -497,7 +542,7 @@ export function parseEveArguments(
   }
 
   if (help) {
-    return { kind: "help", scope: command, ...(target === "docker" ? { target } : {}) };
+    return { kind: "help", scope: command, ...(target === "docker" || target === "aws" ? { target } : {}) };
   }
   const resolvedEnvironment = environment ?? "preview";
   const resolvedProjectRoot = projectRoot ?? ".";

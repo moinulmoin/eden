@@ -673,9 +673,7 @@ settle. It exits with status 1 if shutdown takes longer than 7.5 seconds.
 A replacement starts fenced from validated committed receipts. It does not
 apply or delete staged writes left behind by an interrupted broker.
 
-## AWS transaction (internal)
-
-The AWS target is in development and is not available in a released Eden yet.
+## AWS transaction
 
 Eden pins a birth instance ID in the target state file before it renders or
 sends anything. The instance is what ownership hangs on: the instance-scoped
@@ -1012,9 +1010,7 @@ whose pins were never proved, writes no state.
   horizontal scaling or custom domains yet.
 - **Cloudflare plan:** Containers need the Workers Paid plan.
 
-## AWS container fence (internal)
-
-The AWS target is in development and is not available in a released Eden yet.
+## AWS container fence
 
 The AWS task entry point uses the same verified image as the other targets.
 It runs the installed Eve CLI or World setup with the current Node

@@ -5,7 +5,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
 
 Deploy an existing [Vercel Eve](https://github.com/vercel/eve) agent to your
-own Cloudflare account or a local Docker engine. No rewrite.
+own Cloudflare account, a local Docker engine or your AWS account. No rewrite.
 [eden.ideaplexa.com](https://eden.ideaplexa.com)
 
 ![eden deploy on Eve 0.81.0: live on workers.dev, a real model reply, an in-place update, then eden destroy (real run, sped up)](./docs/assets/eden-deploy.gif)
@@ -161,6 +161,27 @@ npx -- @moinulmoin/eden destroy --target docker --name my-agent --json
 
 See the [Docker reference](./docs/reference.md#docker-target) for details.
 
+### AWS
+
+`--target aws` runs one Eve service on ECS Fargate behind an Application
+Load Balancer in your AWS account, with conversation files on EFS and
+workflows in your own Postgres database. An administrator sets up the
+account once and attaches the documented deploy policy. Install Eden in the
+project with its npm or pnpm (`pnpm add -D --save-exact @moinulmoin/eden`);
+the first AWS command prints the line, for the same manager, that installs
+the tested AWS SDK there. Run it, then rerun the same command. Every option
+is explicit, and the env file stays outside the project:
+
+```sh
+npm install --save-dev --save-exact @moinulmoin/eden
+npx -- @moinulmoin/eden deploy --target aws --aws-config aws.json \
+  --project . --env preview --name my-agent \
+  --env-file ~/.config/my-agent/aws.env --json
+```
+
+[Deploy to AWS](./docs/aws.md) covers the prerequisites, the config file,
+the policy, what destroy keeps, timing and cost.
+
 ## Install
 
 `npx @moinulmoin/eden` needs no install. For a global `eden` command, use npm:
@@ -244,6 +265,7 @@ nothing on Cloudflare.
   the Eve project already needs
 
 For `--target docker`, see the [Docker requirements](./docs/reference.md#docker-target).
+For `--target aws`, see [Deploy to AWS](./docs/aws.md#before-you-start).
 
 Bun project lockfiles and native Windows are not supported yet.
 

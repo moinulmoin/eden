@@ -22,13 +22,14 @@ arguments prints the same usage. An unknown command fails with
 `COMMAND_UNKNOWN`.
 
 `eden <command> --help` prints the options of that command. Add
-`--target docker` for Docker-specific help.
+`--target docker` or `--target aws` for that target's help.
 
 For `preflight`, `deploy`, and `destroy`, omit `--target` or pass
 `--target cloudflare` to use Cloudflare. Both forms use the same behavior
 and JSON fields. The next three command sections describe that default.
-For `--target docker`, see [Docker target](#docker-target). You can also
-write `--target=cloudflare` or `--target=docker`.
+For `--target docker`, see [Docker target](#docker-target). For
+`--target aws`, see [AWS target](#aws-target). You can also write
+`--target=cloudflare`, `--target=docker` or `--target=aws`.
 
 For `preflight`, `deploy`, and `destroy`, every option that takes a value
 accepts both `--option value` and `--option=value` and may be given only once.
@@ -66,7 +67,7 @@ that names exactly one account, so Eden cannot pick between several.
 
 | Flag | Value | Default | Required |
 | --- | --- | --- | --- |
-| `--target <cloudflare\|docker>` | where Eden runs the app | `cloudflare` | never |
+| `--target <cloudflare\|docker\|aws>` | where Eden runs the app | `cloudflare` | never; for `aws` see [AWS target](#aws-target) |
 | `--project <path>` | Eve project root | current directory | never; must be an existing canonical directory that holds `package.json` |
 | `--env <preview\|production>` | environment selector | `preview` | never; `production` also requires `--name` |
 | `--name <name>` | exact target name | derived from the project's `package.json` | for `--env production` |
@@ -141,7 +142,7 @@ versions until that work finishes and Eden stops the old version's schedules.
 
 | Flag | Value | Default | Required |
 | --- | --- | --- | --- |
-| `--target <cloudflare\|docker>` | where Eden runs the app | `cloudflare` | never |
+| `--target <cloudflare\|docker\|aws>` | where Eden runs the app | `cloudflare` | never; for `aws` see [AWS target](#aws-target) |
 | `--project <path>` | Eve project root | current directory | never; must be an existing canonical directory that holds `package.json` |
 | `--env <preview\|production>` | environment selector | `preview` | never; `production` also requires `--name` |
 | `--name <name>` | exact target name | derived from the project's `package.json` | for `--env production` |
@@ -190,7 +191,7 @@ are kept; an external Postgres database is not touched.
 
 | Flag | Value | Default | Required |
 | --- | --- | --- | --- |
-| `--target <cloudflare\|docker>` | where Eden runs the app | `cloudflare` | never |
+| `--target <cloudflare\|docker\|aws>` | where Eden runs the app | `cloudflare` | never; for `aws` see [AWS target](#aws-target) |
 | `--name <name>` | exact target name | none | always |
 | `--project <path>` | Eve project root | current directory | never |
 | `--env <preview\|production>` | environment selector | `preview` | never |
@@ -345,12 +346,46 @@ the app beyond the host, see the [Docker security boundary](./security.md#docker
 See [Docker results](#docker-results) for the JSON shape and
 [Docker troubleshooting](./troubleshooting.md#docker-target) for refusals.
 
-## AWS certificate (internal)
+## AWS target
 
-The AWS target is in development and is not available in a released Eden yet.
+`--target aws` deploys to your AWS account. [Deploy to AWS](./aws.md) covers
+the prerequisites, the account setup, the deploy policy and the config file.
+Every option is explicit; nothing defaults:
+
+```sh
+eden preflight --target aws --aws-config aws.json --project . --env preview --name my-agent --env-file ~/.config/my-agent/aws.env
+eden deploy    --target aws --aws-config aws.json --project . --env preview --name my-agent --env-file ~/.config/my-agent/aws.env
+eden destroy   --target aws --aws-config aws.json --project . --env preview --name my-agent
+```
+
+| Flag | Value | Required |
+| --- | --- | --- |
+| `--target aws` | selects AWS | always |
+| `--aws-config <path>` | the nonsecret AWS config file, relative to the current directory | always |
+| `--project <path>` | Eve project root | always |
+| `--env <preview\|production>` | environment selector | always |
+| `--name <name>` | exact target name | always |
+| `--env-file <path>` | runtime environment file with a direct TLS `WORKFLOW_POSTGRES_URL` | for preflight and deploy; destroy rejects it |
+| `--json` | print exactly one JSON object on stdout | never |
+| `--help`, `-h` | print the AWS help for the command | never |
+
+A missing `--aws-config`, an unreadable or malformed config, or an unknown
+field fails with `EVE_AWS_CONFIG_INVALID`. The config field `cfnRoleArn`
+(a CloudFormation service role) is not supported. Whatever its value, the
+CLI refuses it before checking any other field, with
+`EVE_AWS_CONFIG_INVALID`; the message says to remove the field, since
+CloudFormation always uses the selected credentials. Keep the env file
+outside the project. Preflight makes no AWS writes and does not connect to
+the database. Deploy again with the same selectors to update. A changed
+network, hostname, certificate or database is refused against the target
+state file before any write; to change them, destroy first. See
+[AWS results](#aws-results) for the JSON shape and
+[AWS codes](./troubleshooting.md#aws-codes) for refusals.
+
+## AWS certificate
 
 AWS v1 accepts only a classic public Amazon-issued ACM server certificate
-on the Amazon Trust Services chain. The internal config's `certificateArn`
+on the Amazon Trust Services chain. The AWS config's `certificateArn`
 must name that certificate in the selected account and region. It must be
 issued, valid now and cover the configured hostname.
 
@@ -361,9 +396,7 @@ an accepted v1 limit, checked in preflight and again before quiescing.
 hostname. Eden does not add custom roots, trust settings or IAM grants.
 Explicit destroy remains available without a supported certificate.
 
-## AWS SDK (internal)
-
-The AWS target is in development and is not available in a released Eden yet.
+## AWS SDK
 
 Eden does not install the AWS SDK. The CLI's dependencies are
 `@moinulmoin/eden-runtime-cloudflare` and `cf`; the 12 SDK packages it was
@@ -372,9 +405,17 @@ loads the SDK, Eden reads each package's version where Eden is installed. A
 missing package, an older version or another major version stops the
 command with `EVE_AWS_SDK_MISSING` on the `AWS-ACCESS` check. A newer
 version on the same major runs, and the result's `warnings` carry
-`EVE_AWS_SDK_UNTESTED`, which names how many packages differ. Both name the
-`npm install --global` command with this Eden version and every tested
-version. See [AWS SDK](./install.md#aws-sdk-internal) in the install guide.
+`EVE_AWS_SDK_UNTESTED`, which names how many packages differ. Both name an
+install line with tested versions. When Eden runs
+from the `node_modules` of a project that contains the current directory, the
+line uses the project's manager: `npm install --save-dev --save-exact` with
+`package-lock.json`, `pnpm add -D --save-exact` with `pnpm-lock.yaml`, for
+only the packages that differ. A package the project declares in
+`dependencies`, `optionalDependencies` or `peerDependencies` stays out of the
+line, and a separate sentence names that section and the tested version to
+set there. Otherwise, including a project with another lockfile or more than
+one, the line is `npm install --global` with this Eden version and all 12
+tested versions. See [AWS SDK](./install.md#aws-sdk) in the install guide.
 
 ## Environment file
 
@@ -464,14 +505,14 @@ On Docker, client, shell, and runtime settings such as `HTTP_PROXY`, `PATH`,
 and `NODE_OPTIONS` are also reserved. Remove them from `--env-file` if Eden
 reports `EVE_ENV_RESERVED_VARIABLE`.
 
-The internal AWS target also refuses the fence wrapper's Postgres overrides in
+The AWS target also refuses the fence wrapper's Postgres overrides in
 `--env-file`: `PGHOST`, `PGHOSTADDR`, `PGPORT`, `PGDATABASE`, `PGUSER`,
 `PGPASSWORD`, `PGPASSFILE`, `PGSERVICE`, `PGSERVICEFILE`, names starting
 with `PGSSL` (including `PGSSLNEGOTIATION`), `PGOPTIONS`, `PGREPLICATION`,
 `PGBINARY`, `PGCLIENT_ENCODING`, `PGAPPNAME`, `PGCONNECT_TIMEOUT`, and
 `NODE_PG_FORCE_NATIVE`. Use `WORKFLOW_POSTGRES_URL` instead.
 
-The internal AWS preflight also rejects the URL query options `keepAlive`
+AWS preflight also rejects the URL query options `keepAlive`
 and `keepAliveInitialDelayMillis` before provider access. The fence wrapper
 sets its own keepalives. Use `sslmode=verify-full` without those overrides.
 
@@ -959,10 +1000,47 @@ resolution, unresolved `environment` and `name` are `null`.
 - Destroy includes `status` of `"failed"` or `"indeterminate"`, and
   `retainedImages`, empty if no retained images are known.
 
-## Internal AWS results
+## AWS results
 
-The AWS target is in development and is not available in a released Eden yet.
-Its destroy result keeps `status: "destroyed"` or `"absent"` when native
+With `--target aws --json`, stdout is exactly one object. Success exits 0;
+a refusal or failure exits 1. Every result has `command` and `ok`, and a
+failure has `error`. A refusal before the AWS command starts, such as
+`EVE_NODE_UNSUPPORTED`, prints only those three fields.
+
+Once the AWS command starts, the result also has `target: "aws"`,
+`environment`, `name`, `checks` and `warnings`, even when it fails. When a
+selector could not be read, `environment` and `name` are `null`. Each
+check is `{ id, status, message, remediation? }` with `status` of
+`"passed"`, `"failed"`, `"blocked"` or `"skipped"`. The check IDs are:
+
+- `VAL-SEC-001` (the env file) and `VAL-SEC-002` (reserved runtime names);
+- `AWS-ACCESS`, which also carries AWS config and AWS SDK failures;
+- the build checks Docker shares, such as `VAL-BUILD-005`, `VAL-BUILD-007`
+  and `VAL-CROSS-004`, and `EVE_WORLD_PAIRING`;
+- a failed check named by its failure code when the Eve version or sandbox
+  provider is refused, such as `EVE_VERSION_UNSUPPORTED`;
+- `AWS-WORLD`, `AWS-NETWORK`, `AWS-OWNERSHIP`, `AWS-FENCE` and
+  `AWS-SERVING`.
+
+Read checks by `status`, not by a fixed list. Each warning is
+`{ id, message, remediation? }`.
+
+- Preflight and deploy include `candidate`:
+  `{ generationId, sourceDigest, outputDigest, imageDigest? }`, or `null`
+  if it was not built.
+- Deploy adds `deployment` and `retained` once promotion is proved, even if
+  cleanup failed. `deployment` is `{ status: "deployed", origin, dns,
+  stackId, taskDefinitionArn, taskArn, imageDigest }`. `origin` is
+  `https://<hostname>`. `dns` is `{ status: "verified" | "pending", record:
+  { name, type: "CNAME", value } }`, where `value` is the load balancer's DNS
+  name. `imageDigest` is the digest of the manifest in ECR.
+- Destroy includes `status` (`"destroyed"`, `"absent"`, `"failed"` or
+  `"indeterminate"`) and `retained`, a list of `{ id, reason, createdAt? }`,
+  empty if nothing retained is known.
+- A failure sets `ok: false` and adds `error: { code, message, remediation,
+  source, diagnostics }`.
+
+The destroy result keeps `status: "destroyed"` or `"absent"` when native
 deletion or absence was proved but local cleanup failed. It still returns
 `ok: false`, exit 1 and `CLEANUP_UNVERIFIED`. Check all three; do not repeat
 an AWS write to recover a local operation lock.

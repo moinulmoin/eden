@@ -204,7 +204,8 @@ Commands:
 preflight and deploy default to the current directory, the preview
 environment, and a target name derived from package.json. destroy and
 --env production always require an explicit --name.
-Use --target docker for a local Docker Engine. The default is --target cloudflare.
+Use --target docker for a local Docker Engine, or --target aws with
+--aws-config for your AWS account. The default is --target cloudflare.
 Run eden <preflight|deploy|destroy> --help for command-specific options.
 Run eden --version to print the installed version.
 
@@ -445,6 +446,7 @@ export async function runEdenCli(
   let telemetryCommand: EveCliExecutionRequest["command"] | undefined;
   let resolved: { readonly eveVersion?: string; readonly world?: string } = {};
   let failure: unknown;
+  let awsFailureCode: string | undefined;
   try {
     if (
       args.length === 0 ||
@@ -484,20 +486,39 @@ export async function runEdenCli(
       });
     }
     telemetryCommand = args[0] as EveCliExecutionRequest["command"];
+    const requireNode = (): void => {
+      const node = options.nodeVersion ?? process.versions.node;
+      const [major = 0, minor = 0] = node.split(".").map(Number);
+      if (!((major === 24 && minor >= 22) || (major === 26 && minor >= 12))) {
+        throw new EveCliError({
+          code: "EVE_NODE_UNSUPPORTED",
+          message: `Eden needs Node 24.22.0 or newer on the 24 line, or 26.12.0 or newer on the 26 line, and is running on Node ${node}.`,
+          remediation: "Install Node 24.22.0 or newer on the 24 line (for example: nvm install 24), check it with node --version, then run the command again.",
+        });
+      }
+    };
+    const aws = args.some((argument, index) =>
+      index > 0 && (argument === "--target=aws" || (argument === "--target" && args[index + 1] === "aws")));
+    if (aws && (args.includes("--help") || args.includes("-h"))) {
+      telemetryCommand = undefined;
+      stdout(eveHelpText(args[0] as EveCliExecutionRequest["command"], "aws"));
+      if (json) flushJson();
+      return 0;
+    }
+    if (aws) {
+      requireNode();
+      const { runEveAwsCli } = await import("./eve-aws-cli.js");
+      const code = await runEveAwsCli(args, {}, {
+        stdout: (chunk) => { for (const line of chunk.replace(/\n$/u, "").split("\n")) writeStdout(line); },
+        stderr: (chunk) => { for (const line of chunk.replace(/\n$/u, "").split("\n")) stderr(line); },
+        onFailure: (failureCode) => { awsFailureCode = failureCode; },
+      });
+      return code;
+    }
     let parsed: ParsedEveInvocation;
     try {
       parsed = parseEveArguments(args);
-      if (parsed.kind === "invocation") {
-        const node = options.nodeVersion ?? process.versions.node;
-        const [major = 0, minor = 0] = node.split(".").map(Number);
-        if (!((major === 24 && minor >= 22) || (major === 26 && minor >= 12))) {
-          throw new EveCliError({
-            code: "EVE_NODE_UNSUPPORTED",
-            message: `Eden needs Node 24.22.0 or newer on the 24 line, or 26.12.0 or newer on the 26 line, and is running on Node ${node}.`,
-            remediation: "Install Node 24.22.0 or newer on the 24 line (for example: nvm install 24), check it with node --version, then run the command again.",
-          });
-        }
-      }
+      if (parsed.kind === "invocation") requireNode();
     } catch (error: unknown) {
       if (!(error instanceof EveCliError) || !args.some((argument, index) =>
         index > 0 && (argument === "--target=docker" || (argument === "--target" && args[index + 1] === "docker")),
@@ -551,11 +572,11 @@ export async function runEdenCli(
       await sendTelemetry({
         command: telemetryCommand,
         edenVersion,
-        failureCode: failure === undefined
+        failureCode: awsFailureCode ?? (failure === undefined
           ? undefined
           : failure instanceof EveCliError || failure instanceof EveRuntimeConfigError
             ? failure.code
-            : "EVE_EXECUTION_FAILED",
+            : "EVE_EXECUTION_FAILED"),
         durationMs: Date.now() - startedAt,
         eveVersion: resolved.eveVersion,
         world: resolved.world,

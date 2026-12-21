@@ -25,6 +25,7 @@ export interface AwsCliDependencies {
   provider?: typeof createAwsProvider;
   stdout?: (chunk: string) => void;
   stderr?: (chunk: string) => void;
+  onFailure?: (code: string) => void;
 }
 
 interface AwsSelectors {
@@ -459,6 +460,7 @@ export async function runEveAwsCli(
         stderr(`${[...failedChecks, `${output.error.code}: ${output.error.message}\n  ${output.error.remediation}`, ...diagnostics, ...notices].join("\n")}\n`);
       }
     }
+    if (error !== undefined) deps.onFailure?.(error.code);
     return error === undefined ? 0 : 1;
   } finally {
     runtimeConfig?.dispose();

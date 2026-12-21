@@ -20,7 +20,7 @@ Cloudflare account without rewriting it. Start with
 - [How Eden works](./how-it-works.md): the Worker, Durable Object, and
   Container; what each deploy step does; sleep and wake; schedules; updates;
   where your data lives; limits.
-- [Deploy to AWS](./aws.md): not available yet. Prerequisites, account
+- [Deploy to AWS](./aws.md): prerequisites, account
   setup and deploy policy, what Eden creates and keeps, timing, cost and
   failure codes.
 - [Security](./security.md): how secrets travel, what is public, the sandbox,

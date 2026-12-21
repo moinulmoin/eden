@@ -15,18 +15,38 @@
   both manifest reads confirm the image is gone.
 
 - `eden deploy --target aws` no longer lets the load balancer's health
-  verdict kill a task during start-up. The ECS service now carries
+  verdict stop a task during start-up. The ECS service now carries
   `HealthCheckGracePeriodSeconds: 120`, and the target group needs three
   consecutive unhealthy answers — never two — before a running task is
-  declared unhealthy. A live validation session on 2026-12-21 watched the
-  old configuration kill-loop freshly activated tasks: a task passed its
-  first health checks, then failed them for twenty-plus seconds in its
-  first minute while its own startup work ran, was stopped by ECS inside
-  thirty seconds, and its replacement cold-started the same way. Every
-  such task ended with a graceful shutdown in its own logs, memory far
-  below its limit — never an out-of-memory or application crash. An
-  application whose first minute is slow enough now gets two minutes of
-  room before the verdict may stop it.
+  declared unhealthy. The previous settings let ECS stop tasks in their
+  first minute: a live validation session on 2026-12-21 watched freshly
+  activated tasks pass their first health checks, then fail them for
+  twenty-plus seconds, and be stopped by ECS inside thirty seconds; why
+  those checks failed after passing is not known. Every such task ended
+  with a graceful shutdown in its own logs, memory far below its limit —
+  never an out-of-memory or application crash. A start-to-finish harness
+  run on this change (same day) recorded no task stopped by a health
+  check anywhere, with replacements healthy 11 to 20 seconds after
+  target registration.
+
+### Added
+
+- `eden preflight`, `eden deploy` and `eden destroy` accept `--target aws`
+  with `--aws-config <path>`. Eden deploys one Eve service on ECS Fargate
+  behind an Application Load Balancer in your AWS account, with EFS for
+  conversation files and your own Postgres database. Every option is
+  required, and `--json` prints exactly one object. `eden <command> --target
+  aws --help` prints the AWS options. An AWS config that sets `cfnRoleArn`
+  is refused, whatever the value and before any other field is checked,
+  with `EVE_AWS_CONFIG_INVALID`: a CloudFormation service role is not
+  supported. When the AWS SDK is missing, `EVE_AWS_SDK_MISSING` prints the
+  install line for where Eden runs from. An Eden in the project's
+  `node_modules` gets the project's manager (`npm install --save-dev
+  --save-exact` or `pnpm add -D --save-exact`) for only the packages that
+  need it, and a package the project declares in `dependencies`,
+  `optionalDependencies` or `peerDependencies` stays in that section;
+  otherwise the line is `npm install --global` with all 12. See
+  `docs/aws.md`.
 
 ### Changed
 
