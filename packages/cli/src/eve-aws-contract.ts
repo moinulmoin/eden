@@ -26,12 +26,12 @@ const REMEDIATIONS = {
   EVE_AWS_DATABASE_SHARED: "Give this target its own database or stop the independently proved other target before retrying.",
   EVE_AWS_DATA_RETAINED: "Review the listed file systems, logs and external resources; remove them separately only if no longer needed.",
   EVE_AWS_DNS_PENDING: "Set the returned DNS-only CNAME and verify the hostname.",
-  EVE_AWS_FENCE_FAILED: "Keep the service down. Check the named fence failure, then run deploy to reconcile or destroy with the same AWS config and selectors.",
+  EVE_AWS_FENCE_FAILED: "Keep the service down. Check the named fence failure, then run deploy or destroy again with the same AWS config and selectors.",
   EVE_AWS_FENCE_LOST: "Keep the service down. EDEN_AWS_FENCE_LOST means the wrapper lost proof after acquiring the lock. " +
     "Check the named ECS task and use the direct Postgres endpoint; a transaction pooler can move the holder to a different session. " +
     "A direct retry can report EDEN_AWS_FENCE_BUSY until the pooler closes the old lock-holding session. " +
     "Wait for its configured server lifetime or arrange a safe pooler restart. Do not steal the lock. " +
-    "Run deploy to reconcile or destroy with the same AWS config and selectors.",
+    "Run deploy again or destroy with the same AWS config and selectors.",
   EVE_AWS_FENCE_REFUSED: "Keep the service down. In the named ECS task's wrapper log, " +
     "EDEN_AWS_FENCE_ENV <name> means a Node.js, trust store or loader variable was refused (encoded name only); " +
     "EDEN_AWS_FENCE_CONFIG means the wrapper rejected its task mode, platform, Postgres configuration or installed packages; " +
@@ -42,14 +42,15 @@ const REMEDIATIONS = {
     "EDEN_AWS_FENCE_BUSY means another session held the lock on the last check before the deadline. " +
     "A transaction pooler can end a holder with EDEN_AWS_FENCE_LOST and leave a direct retry BUSY until it closes the old session. " +
     "Wait for its configured server lifetime or arrange a safe pooler restart. " +
-    "Correct the indicated problem. Do not steal the lock. Run deploy to reconcile or destroy with the same AWS config and selectors.",
+    "Correct the indicated problem. Do not steal the lock. Run deploy again or destroy with the same AWS config and selectors.",
   EVE_AWS_NETWORK_INVALID: "Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight.",
-  EVE_AWS_OWNERSHIP_UNPROVEN: "Keep the AWS journal. Use the exact-resource checks in docs/troubleshooting.md to reconcile before retrying.",
+  EVE_AWS_OWNERSHIP_UNPROVEN: "Keep the AWS target state. Use the exact-resource checks in docs/troubleshooting.md, then retry the same command.",
   EVE_AWS_PUBLIC_ACCESS_BLOCKED: "Eden never changes VPC Block Public Access or its exclusions. The account owner decides: turn the region's block off, " +
     "or add an allow-bidirectional exclusion for the configured VPC or both subnets, or choose subnets that already have one. " +
     "Wait for any pending update to finish, then rerun eden preflight --target aws with the same AWS config and selectors.",
   EVE_AWS_POSTGRES_UNAVAILABLE: "Supply a direct TLS Postgres endpoint reachable from both task subnets, then deploy again.",
   EVE_AWS_SCOPE_MISMATCH: "Select the recorded AWS account and region before retrying.",
+  EVE_AWS_TARGET_STATE_INVALID: "The AWS target state file is not one Eden wrote. Inspect .eden/eve-deploy/providers/aws/targets; restore it or remove it only when the live stack is gone, then retry.",
   EVE_AWS_WORLD_REQUIRED: "Configure compiled @workflow/world-postgres paired with Eve and rerun preflight.",
 } as const;
 
@@ -209,6 +210,19 @@ export interface AwsRetainedItem {
   readonly reason: string;
   /** For a retained file system or log group: its creation time as AWS reported it, in ISO 8601 UTC. */
   readonly createdAt?: string;
+}
+
+// One member of the CloudFormation stack's own inventory, or a native resource one: logical id, resource type and
+// physical id. A retained storage member carries its creation time recorded before the stack delete: the name is not
+// identity, and a member re-created under it later is not the member the inventory recorded.
+export interface AwsNativeIdentity {
+  readonly logicalId: string;
+  readonly kind: `AWS::${string}::${string}`;
+  readonly id: string;
+  readonly parentId?: string;
+  readonly birth?: { readonly createdAt: string };
+  /** Output-time annotation, never in target state: the name resolves to a member whose creation time is not the recorded one. */
+  readonly unverifiedName?: true;
 }
 
 interface AwsResultBase {

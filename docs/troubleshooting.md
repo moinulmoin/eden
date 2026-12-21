@@ -2379,27 +2379,28 @@ Docker commands.
 | `EVE_AWS_ACCESS_FAILED` | Restore the selected AWS credentials and local Docker access, then rerun preflight. If Eden names a denied network read, restore permission for that read in the selected account and region. If a network read could not complete, retry `eden preflight --target aws` with the same config and selectors; check AWS service availability and the selected credentials if it still fails. A failed read is not evidence of invalid network configuration. If Eden names proxy variables, unset them and use direct AWS access. For the diagnostic `AWS-CREDENTIALS-REJECTED`, STS refused the selected credentials (for example `ExpiredToken`): refresh the profile's session or keys and allow `sts:GetCallerIdentity`, then rerun preflight. For `AWS-STS-UNREACHABLE`, Eden retried a transient STS failure twice; check that this host reaches AWS STS over HTTPS and rerun preflight. For `AWS-STS-REFUSED`, check AWS STS service health for the selected region and the account's access, then rerun preflight. For `AWS-CREDENTIALS-UNAVAILABLE`, restore the credentials the config selects. With no `profile` in the AWS config, Eden uses only the environment and workload roles and never the `[default]` profile of your AWS files: set `profile` to the profile to use, for example `"default"`, or provide credentials in the environment. The diagnostic names only the error code and HTTP status, never the service's message text. |
 | `EVE_AWS_SDK_MISSING` | Eden does not install the AWS SDK. A package is missing, older than the version Eden was tested with, or on another major version; the message names each one. Run the `npm install --global` command the remediation prints. It names this Eden version and every tested SDK version. Then rerun the same command with the global `eden`; an Eden installed in a project loads that project's AWS SDK. With Bun, run `bun add --global` with the same list. Eden cannot load an SDK added with `pnpm add --global` on pnpm 11 or later; use npm or Bun. |
 | `EVE_AWS_SDK_UNTESTED` | A warning. Some AWS SDK packages are newer than the versions Eden was tested with; the message names them. The command still runs. A newer SDK can return a field Eden does not expect and report `EVE_AWS_OWNERSHIP_UNPROVEN`. To use the tested versions, run the `npm install --global` command the remediation prints. |
-| `EVE_AWS_SCOPE_MISMATCH` | Select the recorded AWS account and region before retrying. Check that the certificate ARN uses that account and region. If destroy already sent the delete, keep `CURRENT` and run destroy with the same config and selectors to reconcile before any further write. |
+| `EVE_AWS_TARGET_STATE_INVALID` | The target state file is not one Eden wrote: it does not parse, does not validate, or belongs to another target. Inspect `.eden/eve-deploy/providers/aws/targets`. Restore the file, or remove it only when the live stack is gone — Eden never operates on a target whose pins it cannot read. |
+| `EVE_AWS_SCOPE_MISMATCH` | Select the account and region the target state file records before retrying. Check that the certificate ARN uses that account and region. If destroy already sent the delete, run destroy with the same config and selectors again: it re-reads the live stack and continues from there. |
 | `EVE_AWS_CERTIFICATE_UNSUPPORTED` | Request a public Amazon-issued ACM certificate for the configured hostname in the selected account and region, set `certificateArn` to that ARN, then rerun `eden preflight --target aws`. AWS v1 accepts only classic public Amazon Trust Services server certificates. Imported certificates, even publicly trusted ones, private-CA certificates, Amazon N2 and unproved metadata are refused. There are no custom roots or trust settings. The same check runs before quiescing; a refusal leaves the serving release and `CURRENT` in place. Explicit destroy remains available. |
 | `EVE_AWS_NETWORK_INVALID` | Correct the VPC, public subnets, client security group or issued certificate, then rerun preflight. The subnets must be in different availability zones. An update rechecks that the certificate is still issued, valid and matched to the hostname before stopping the current service. When ACM answers a structured `ResourceNotFoundException` for the configured ARN, set `certificateArn` to an issued certificate in the selected account and region; a timeout, 5xx or unclassified failure is `EVE_AWS_ACCESS_FAILED` with retry guidance instead. A first create needs each subnet to be a `/27` or larger with at least 8 free IPv4 addresses. AWS recommends this so a load balancer can scale and replace its nodes; Eden refuses to create one without it, at preflight and again from a fresh read just before the first CreateStack, before the deploy's intent is opened; choose other subnets and rerun preflight. An existing stack's load balancer already holds its addresses, so updates skip this check. A route refusal means a subnet's table has no single active IPv4 `0.0.0.0/0` route to one shared internet gateway; correct that route, or choose other subnets, following [AWS routes Eden accepts](#aws-routes-eden-accepts). Eden never changes routes. |
 | `EVE_AWS_WORLD_REQUIRED` | Configure compiled `@workflow/world-postgres` paired with Eve and rerun preflight. |
 | `EVE_AWS_POSTGRES_UNAVAILABLE` | Use a direct DNS hostname, username, password and database in `WORKFLOW_POSTGRES_URL`. Use `sslmode=verify-full` without `sslnegotiation`, `keepAlive` or `keepAliveInitialDelayMillis`. Give `sslrootcert` as an absolute path, or omit it. Write `sslmode` and `sslrootcert` in lower case; node-postgres ignores other cases, so Eden refuses them. Percent-encode non-ASCII characters and write a literal `%` as `%25`; the task wrapper refuses a `%` not followed by two hex digits. Rerun preflight. Check reachability from both task subnets, the certificate and `LISTEN`/`NOTIFY`. A transaction pooler can move the task off the session that holds its lock. |
 | `EVE_AWS_PUBLIC_ACCESS_BLOCKED` | VPC Block Public Access for the selected account and region blocks internet ingress to the configured VPC or subnets, or Eden could not prove it allows it. Preflight reads the block's options and, when a block is on, its exclusions. Ingress is proved only when the block is `off`, or a completed (`create-complete` or `update-complete`) `allow-bidirectional` exclusion covers the VPC or both subnets and the policy allows exclusions. An `allow-egress` exclusion does not allow ingress. An update in progress, an exclusion still changing, or an unknown state is refused until it settles. Eden never changes the block or creates an exclusion. The account owner decides: turn the region's block off, add an `allow-bidirectional` exclusion for the VPC or both subnets, or choose subnets that already have one. Then rerun `eden preflight --target aws`. Nothing was written to AWS. |
 | `EVE_ENV_RESERVED_VARIABLE` | Remove [reserved names](./reference.md#reserved-names), including Postgres overrides and fence controls, from `--env-file`. Configure the database only through `WORKFLOW_POSTGRES_URL`, then rerun preflight. |
-| `EVE_AWS_OWNERSHIP_UNPROVEN` | Keep the journal and follow the exact-resource checks below before retrying. A matching name or tag is not proof. For the diagnostic `AWS-READ-FAILED`, a native read failed and the diagnostic names the read and the error kind with its HTTP status, never the service's message text. A transport error or throttling was retried twice first; a 4xx refusal was not. For a transport or throttling kind, check that this host reaches AWS over HTTPS and AWS service health. For a 4xx, follow the exact-resource checks below for the named read. Then rerun the same command; it reconciles from reads. |
-| `EVE_AWS_UPDATE_ROLLED_BACK` | CloudFormation rolled the update back, and the stack events for Eden's own request token, the stack status, the committed template, the protection, every member, the service's task definition and desired count, and the registered task-definition revisions all agree on the previous committed state. After a candidate update the previous revision stays at desired 0 and is not serving; after the first deploy's candidate the stack is back on its first create and is not serving; after a quiesce the stack is back on its committed state, serving at desired 1 or already quiesced at desired 0; after an activation the new revision stays at desired 0. Run deploy with the same AWS config and selectors to deploy again, or destroy to remove it; the next command reconciles from reads and does not resend. Each diagnostic `AWS-STACK-ROLLED-BACK` names a failed resource by logical id, resource type and status, never the service's message text. Never send `ContinueUpdateRollback`. |
-| `EVE_HEALTH_FAILED` (AWS) | The new task did not become the sole healthy backend behind the load balancer and pass TLS health through it within 300 seconds of the activation. A task counts only when ECS reports both its desired and last status `RUNNING`. Eden quiesced the candidate to desired 0 before answering, so it is not serving or billing for a task; `CURRENT` keeps naming the previous release. The load balancer and storage remain and can still incur charges. Inspect the recorded ECS task, its target health and the configured HTTPS endpoint, then run deploy again or destroy with the same AWS config and selectors. Both still work after ECS expires the stopped tasks: Eden uses the recorded job results and fresh drain reads. Eden returns this code only after the quiesce is proved; if the quiesce fails, the answer is `DEPLOY_INDETERMINATE` and names `EVE_HEALTH_FAILED` in its diagnostics. |
+| `EVE_AWS_OWNERSHIP_UNPROVEN` | Keep the AWS target state and follow the exact-resource checks below before retrying. A matching name or tag is not proof. For the diagnostic `AWS-READ-FAILED`, a native read failed and the diagnostic names the read and the error kind with its HTTP status, never the service's message text. A transport error or throttling was retried twice first; a 4xx refusal was not. For a transport or throttling kind, check that this host reaches AWS over HTTPS and AWS service health. For a 4xx, follow the exact-resource checks below for the named read. Then rerun the same command; it recomputes from live reads. |
+| `EVE_AWS_UPDATE_ROLLED_BACK` | CloudFormation rolled the update back: the events for the request's own client token carry both the update's start and the rollback's completion. The stack is back on its previous committed template. After a candidate update the previous revision stays at desired 0 and is not serving; after the first deploy's candidate the stack is back on its first create and is not serving; after a quiesce the stack is back on its committed state, serving at desired 1 or already quiesced at desired 0; after an activation the new revision stays at desired 0. Run deploy with the same AWS config and selectors to deploy again, or destroy to remove it; the next command reads the live state and continues. Each diagnostic `AWS-STACK-ROLLED-BACK` names a failed resource by logical id, resource type and status, never the service's message text. Never send `ContinueUpdateRollback`. |
+| `EVE_HEALTH_FAILED` (AWS) | The new task did not become the sole healthy backend behind the load balancer and pass TLS health through it within 300 seconds of the activation. A task counts only when ECS reports both its desired and last status `RUNNING`. Eden quiesced the candidate to desired 0 before answering, so it is not serving or billing for a task; the target state file keeps naming the previous serving deployment, when there was one. The load balancer and storage remain and can still incur charges. Inspect the ECS task, its target health and the configured HTTPS endpoint, then run deploy again or destroy with the same AWS config and selectors. Eden returns this code only after the quiesce is proved; if the quiesce fails, the answer is `DEPLOY_INDETERMINATE` and names `EVE_HEALTH_FAILED` in its diagnostics. |
 | `EVE_AWS_CREATE_ROLLED_BACK` | CloudFormation rolled back the first creation, and Eden deleted the empty stack under its ownership proof, proved only by that stack's own `DELETE_COMPLETE` record with the delete request's events. The storage of every rolled-back first create is listed by deploy's result once it is promoted, by destroy and by its rerun, read again each time until a read shows it gone (while the retained log group blocks deploy, destroy gives the fresh listing): a member is listed only when the attempt's own stack inventory recorded its physical id, or CloudFormation's stack-id tag and Eden's identity tags on it name the attempt. Until the operator removes the retained log group, deploy answers `EVE_AWS_CREATE_ROLLED_BACK` again: the new stack's log group cannot be created under the occupied name, CloudFormation's own create rollback is the signal, and the `AWS-STACK-ROLLED-BACK` diagnostic names the LogGroup creation failure. Run deploy with the same AWS config and selectors to create it again. Each diagnostic `AWS-RETAINED` names a member the rollback skipped deleting, by logical id, resource type and physical id, taken from the stack's own inventory; the log group keeps the name the next deploy needs, so remove it first unless its logs should be kept: run destroy to list it with its `createdAt`, then delete it only as [Delete retained storage](./aws.md#delete-retained-storage) shows, after a fresh read matches the account, the name and the creation time. |
-| `EVE_AWS_FENCE_FAILED` | Keep the service down. Inspect the named fence failure and direct Postgres connection, then run deploy to reconcile or destroy. A pooler can hand a task a session that still holds another task's lock. A lock timeout alone does not prove another target owns the database. |
+| `EVE_AWS_FENCE_FAILED` | Keep the service down. Inspect the named fence failure and direct Postgres connection, then run deploy again or destroy. A pooler can hand a task a session that still holds another task's lock. A lock timeout alone does not prove another target owns the database. |
 | `EVE_AWS_FENCE_REFUSED` | The exact serving or migration wrapper stopped with exit 75. For a serving task, Eden quiesced the candidate to desired 0 and proved it drained before answering (diagnostic `AWS-QUIESCED`). Keep the service down and [check the startup marker](#read-an-aws-fence-refusal) in the named task's wrapper log. |
-| `EVE_AWS_FENCE_LOST` | The exact serving or migration wrapper stopped with exit 76 after acquiring the lock. For a serving task, Eden quiesced the candidate to desired 0 and proved it drained before answering (diagnostic `AWS-QUIESCED`). Keep the service down and use the direct Postgres endpoint. A pooler can leave its old session holding the lock, so a direct retry can report `EDEN_AWS_FENCE_BUSY`. Follow the [fence marker checks](#read-an-aws-fence-refusal), then run deploy to reconcile or destroy with the same AWS config and selectors. |
+| `EVE_AWS_FENCE_LOST` | The exact serving or migration wrapper stopped with exit 76 after acquiring the lock. For a serving task, Eden quiesced the candidate to desired 0 and proved it drained before answering (diagnostic `AWS-QUIESCED`). Keep the service down and use the direct Postgres endpoint. A pooler can leave its old session holding the lock, so a direct retry can report `EDEN_AWS_FENCE_BUSY`. Follow the [fence marker checks](#read-an-aws-fence-refusal), then run deploy again or destroy with the same AWS config and selectors. |
 | `EVE_AWS_DATABASE_SHARED` | Give this target its own database or stop the independently proved other target before retrying. |
 | `EVE_AWS_DNS_PENDING` | Set the returned DNS-only CNAME and verify the hostname. Eden proved the load balancer worked, not that the public name worked. |
 | `EVE_AWS_DATA_RETAINED` | Review the listed file systems, logs and external resources. Remove them separately only if no longer needed. Retained AWS resources can still cost money. Destroy's list covers the birth the warning names and every rolled-back first create a fresh read still finds; storage an earlier destroy listed for an earlier birth is not listed again, so keep that earlier output until you remove it. |
-| `DEPLOY_INDETERMINATE` | Keep the latest journal. If preflight reports this, run deploy to reconcile, or destroy, with the same AWS config and selectors. If a mutation reports this, follow the read named in the message before running it again. When the message says the service may still serve and bill, the deploy stopped after its activation was sent and Eden changed nothing more. The message names the case: the activation's outcome was not proved; Eden could not re-prove or quiesce the candidate, and the last state it proved is the activation at desired 1; or recording the promotion failed when the promotion may already name the candidate, so Eden did not quiesce a possibly current service. The diagnostics name the original failure and, when the quiesce was tried, its failure. Run destroy, or deploy, with the same AWS config and selectors soon: either reconciles the recorded activation and quiesces the exact candidate before any other change. If that refuses too, use the [reconciliation steps](#reconcile-an-interrupted-aws-operation); until then the service can serve and incur charges. With the diagnostic `AWS-STACK-STATUS`, CloudFormation left the stack in the named status and the request's outcome is not proved: a rollback that itself failed, was still running at the deadline, or whose events do not carry the request's own token. `AWS-STACK-EVENT` lists the stack events seen for that token and `AWS-STACK-UNPROVEN` names each resource stuck failed or rolling back by logical id, resource type and status. A rolled-back first create whose recorded delete is still running answers the same way with `AWS-STACK-STATUS DELETE_IN_PROGRESS`; the next command reconciles it to absent from reads without resending. With `AWS-WRITE-FAILED`, the named write got no AWS answer; each diagnostic names the action and the failure's kind, never the error text. Two of them mean a stack update got no answer and its one resend under the same request token got none either, or was refused with the named code and status; a refused resend does not show whether the first send lands. Once a write got no AWS answer, any later failure in the same command (its resend's guard, scope or credentials, the resend, or a read) answers `DEPLOY_INDETERMINATE` too: the message says the write may still land and names the later failure's code, the first write's `AWS-WRITE-FAILED` diagnostic is kept, and the remediation gives the later failure's remediation. Follow it, then run the same command again. Check that this host reaches AWS CloudFormation over HTTPS. The next command reads the request's own events: one under the token, a child resource's included, proves it landed; missing events never prove it did not. Run the same command again to reconcile from reads; never send `ContinueUpdateRollback`. |
-| `EVE_DESTROY_ABSENCE_UNPROVEN` or `EVE_DESTROY_POINTER_UNCLEARED` | Keep the delete journal and `CURRENT`. Run destroy with the same config and selectors to recheck the exact deletion and absence. With the diagnostic `AWS-READ-FAILED`, a native read failed after the delete request; the diagnostic names the read and the error kind with its HTTP status, never the service's message text. |
-| `CLEANUP_UNVERIFIED` | Keep the AWS deployment and records. Check the exact local image, probe sidecar, or operation lock named by the error or diagnostic. Leave an unproved path in place. If boot failed first, its error and remediation stay primary; probe and image cleanup failures are appended in text and JSON. A cleanup-only failure remains primary. Destroy keeps proved `destroyed` or `absent` status even with `ok: false` and exit 1. Follow the lock procedure below; don't run another deploy to clean up local files. |
-| `EVE_DEPLOY_BUSY` | Check the exact target lock or stack nonce named in the error. Wait for a running command; never steal its reservation. For a killed process, use the lock procedure below. |
+| `DEPLOY_INDETERMINATE` | AWS did not prove the outcome of what it was sent. Keep the AWS target state and run the same command again with the same config and selectors: the rerun re-reads the live stack, secret, image and task state and continues from whatever the interrupted write left; it never replays a write blindly. When the message says the service may still serve and bill, a deploy stopped after its activation was sent and Eden could not prove the candidate stopped: the activation's outcome was not proved, the quiesce failed, or the drain never settled. The diagnostics name the original failure and, when the quiesce was tried, its failure. Run deploy or destroy with the same config and selectors soon: either quiesces the exact candidate before any other change. If that refuses too, use the [recovery steps](#recover-an-interrupted-aws-operation); until then the service can serve and incur charges. With the diagnostic `AWS-STACK-STATUS`, CloudFormation left the stack in the named status and the request's outcome is not proved: a rollback that itself failed, was still running at the deadline, or whose events do not carry the request's own token. `AWS-STACK-EVENT` lists the stack events seen for that token and `AWS-STACK-UNPROVEN` names each resource stuck failed or rolling back by logical id, resource type and status. With `AWS-WRITE-FAILED`, the named write got no AWS answer; each diagnostic names the action and the failure's kind, never the error text, and the message carries the request's client token in parentheses. An update or secret write that got no answer is resent exactly once under the same token when reads prove the first send did not land; a refused resend does not show whether the first send lands. Once a write got no AWS answer, the message says it may still land. Check that this host reaches AWS CloudFormation over HTTPS, then run the same command again. Never send `ContinueUpdateRollback`. |
+| `EVE_DESTROY_ABSENCE_UNPROVEN` | The exact stack delete was proved, but the retained-storage reads after it failed. Run destroy with the same config and selectors again: the stack is already deleted and the rerun only re-reads the retained listing. With the diagnostic `AWS-READ-FAILED`, a native read failed after the delete request; the diagnostic names the read and the error kind with its HTTP status, never the service's message text. |
+| `CLEANUP_UNVERIFIED` | Keep the AWS deployment and target state. Check the exact local image, probe sidecar, or operation lock named by the error or diagnostic. Leave an unproved path in place. If boot failed first, its error and remediation stay primary; probe and image cleanup failures are appended in text and JSON. A cleanup-only failure remains primary. Destroy keeps proved `destroyed` or `absent` status even with `ok: false` and exit 1. Follow the lock procedure below; don't run another deploy to clean up local files. |
+| `EVE_DEPLOY_BUSY` | Another AWS command for this target is running or stopped without releasing its lock, or the stack itself has an operation in progress. Wait for it; never remove the lock while its command can still run. For a killed process, use the lock procedure below. |
 
 ### AWS routes Eden accepts
 
@@ -2452,88 +2453,87 @@ pooled session may still hold the lock and a direct retry can report
 `EDEN_AWS_FENCE_BUSY`. Wait for the pooler to close the old session at the end
 of its configured server lifetime, or arrange a safe pooler restart.
 
-Keep the service down while correcting the problem. Run deploy to reconcile or
-destroy with the same AWS config and selectors.
+Keep the service down while correcting the problem. Run deploy again or destroy
+with the same AWS config and selectors.
 
-### Reconcile an interrupted AWS operation
+### Recover an interrupted AWS operation
 
 The AWS target is in development and is not available in a released Eden yet.
 
-1. Keep `CURRENT`, the `birth-*.json` files and all generations under
-   `.eden/eve-deploy/providers/aws/targets/<env>-<name>/`. Find the latest
-   `intent.json` and the matching request, response and result in
-   `receipts/`. The intent records the account, region, role, instance and
-   operation nonce. The request records the nonsecret token and exact AWS
-   identities. The response records what AWS said before Eden read back
-   the effect. Do not edit, remove or manufacture evidence.
-2. Restore read access in the recorded account and region. For a stack
-   request, run `aws cloudformation describe-stacks --stack-name <id>`
-   (use the name if the first create didn't return an ID). Run
-   `describe-stack-events --stack-name <id>` on the exact stack ARN and
-   match the root lifecycle events to the request token. Check the
-   `OperationNonce`, `DesiredCount`, and physical IDs from
-   `list-stack-resources`. For other phases, use the reads below.
-3. Rerun deploy or destroy with the same config and selectors when the
-   reads can prove what happened. If a request is still in progress, wait
-   for AWS to finish and check again. For an interrupted ECS job, Eden polls
-   for exact stopped-task evidence and its exit code within the observation
-   window. Eden will not resend an uncertain write, restart the old revision
-   or resume halfway through a migration.
+An interrupted command leaves no local record of what it was doing. Everything
+Eden needs to continue is read back from AWS, plus one file: the target state
+at `.eden/eve-deploy/providers/aws/targets/<env>-<name>/target.json`. It pins
+the account, region and birth instance, the network, subnets, certificate and
+hostname the deployment was created with, the database fingerprint, the live
+stack's id, the retained storage with the creation times recorded before the
+stack delete, and the last proved serving deployment. Do not edit it. If it
+does not parse or does not validate, every AWS command refuses with
+`EVE_AWS_TARGET_STATE_INVALID` before touching AWS: restore the file, or
+remove it only when the live stack is gone.
 
-| Stuck request | Exact read and next action |
-| --- | --- |
-| First `CreateStack` | If the name resolves, check its ARN, nonce, matching create events and exact native members. Rerun Eden when it can read the committed stack. If the name is absent, only a journaled pre-create refusal can be closed. Eden also checks the exact ECR, ECS, IAM, log group, secret, security group and load balancer names and the EFS inventory for this instance. Follow the recorded refusal code below and restore the required reads. If the reply was lost and the name stays absent, take the token and inventory to the account owner or AWS Support; don't create by hand. |
-| Quiesce, candidate or activation `UpdateStack` | Check the stack by name and ARN, its nonce and count, and `describe-stack-events` for the token. Use `get-template` and `list-stack-resources` to compare the last proved phase, then verify the exact native members. For a pending or possibly landed quiesce, use `describe-tasks` on recorded predecessors, `describe-network-interfaces` on the task security group and `describe-target-health` on the exact target group to check the drain. Follow the recorded refusal code below. An eligible recorded refusal uses the current service tasks of the prior committed phase, not expired predecessors of the refused request. Eden still checks that no event uses the refused token before proceeding with a new nonce. If the reply was lost and there is no matching commit, ask the account owner or AWS Support to investigate. Do not scale up the old service. |
-| ECR `PutImage` (the image publication) | The publication is the Docker daemon's push of the pinned image, journaled before it runs. Use `describe-images` on the exact repository with the recorded release tag, and `batch-get-image` for the same tag to compare the manifest's config digest with the recorded image ID. When the tag is present and they match, restore read access, then rerun Eden: it completes the receipt without repushing. When the tag stays absent, Eden cannot prove whether the push landed halfway; take the recorded tag and token to the account owner or AWS Support. Don't push or tag anything into the repository to get past the journal. |
-| Secrets Manager `PutSecretValue` | Run `describe-secret` and `list-secret-version-ids --include-deprecated` on the exact ARN. Compare the recorded version and `AWSCURRENT`; don't fetch the secret value. If they match, restore access and rerun Eden. If the version is missing or different, ask the account owner to check that ARN and version. Don't put a new value to force the proof. |
-| ECS migration `RunTask` | Run `aws ecs list-tasks --cluster <cluster-arn> --started-by <token>` and `aws ecs list-tasks --cluster <cluster-arn> --desired-status STOPPED`. Run `aws ecs describe-tasks --cluster <cluster-arn> --tasks <task-arn> --include TAGS` on the matching task. Check its request token, definition, tags, image digest, `STOPPED` status and exit code. Rerun Eden as soon as this proof is available. If a proved job failed, fix its reported migration error before a new deploy. If ECS no longer describes it, give the task ARN, token and redacted job logs to the account owner; do not rerun the job or infer success from missing tasks. |
-| Stack deletion `DeleteStack` | Use the exact ARN with `describe-stacks` and `describe-stack-events`. Eden needs `DELETE_COMPLETE` for the recorded token, an unused stack name, and exact native absence and retention checks. For a dropped request that never started, use the account-owner procedure below. For `DELETE_FAILED`, a reused name or missing events, have the owner check those exact resources and events before any further write. |
+1. Run the same command again with the same AWS config and selectors. The
+   rerun re-reads the live stack, secret, image and task state and continues
+   from whatever the interruption left. A write AWS proves never landed is
+   sent again; a write whose outcome reads back as landed is never repeated.
+   Nothing is replayed from a local record.
+2. When the stack itself is still working, the rerun answers `EVE_DEPLOY_BUSY`.
+   Wait for the operation to finish, then run the same command again. A delete
+   already in progress is waited out read-only; the command proceeds when the
+   name is free.
+3. A first create that rolled back is deleted under its ownership proof and
+   its retained storage is merged into the target state with the creation
+   times read before the delete. The command then proceeds, or answers
+   `EVE_AWS_CREATE_ROLLED_BACK` when the retained log group still occupies
+   the name the new create needs.
+4. An update that rolled back answers `EVE_AWS_UPDATE_ROLLED_BACK` with the
+   events of the request's own token. The stack is back on its previous
+   committed state; run deploy again, or destroy.
+5. When the rerun answers `DEPLOY_INDETERMINATE` again, the message names
+   what could not be proved: a read that keeps failing, or a write whose
+   outcome no read can show. For a write that got no AWS answer, the message
+   carries the request's client token in parentheses; the token is in
+   CloudTrail as the request's `clientRequestToken` and on the stack's
+   lifecycle events, which is how the account owner or AWS Support can tell
+   whether the write landed. Restore the failing read or connectivity, then
+   run the same command again.
 
-For a recorded CloudFormation refusal, use the code in the response receipt:
-`AccessDenied` or `AccessDeniedException` needs the selected role's permission
-for the exact operation. `InsufficientCapabilities` or
-`InsufficientCapabilitiesException` on first create means CloudFormation did
-not accept the required IAM capability acknowledgement. Check the request for
-`CAPABILITY_NAMED_IAM` with the maintainer. For `ValidationError`, review the
-recorded stack ID or name and request configuration with the account owner.
-None of these codes proves that no write landed. Keep the journal and use the
-native reads above before retrying through Eden.
+A migration the interruption left unproved runs again on the rerun, as a fresh
+task. If it fails the second time with a schema error, inspect the database:
+the first attempt may have half-applied before it stopped.
+
+Eden answers `DEPLOY_INDETERMINATE` with the diagnostic `AWS-STACK-STATUS`
+when CloudFormation leaves the stack in a state it cannot continue or recover:
+a rollback that itself failed or never settled, or a failed delete. Eden
+cannot drive these forward:
+
+- `UPDATE_ROLLBACK_FAILED` needs the account owner: finish the rollback with
+  `ContinueUpdateRollback` or skip the failed resources, exactly as AWS
+  documents. When the stack settles, run the same command again; it reads
+  the settled state and continues.
+- A first create stuck in `ROLLBACK_FAILED` or a stack in `DELETE_FAILED`:
+  the account owner deletes the stack by hand. Its retained file system and
+  log group are not inventoried by Eden then; find them with the tag listing
+  in [Delete retained storage](./aws.md#delete-retained-storage), and delete
+  them as that section shows. When the name is free, run the same command
+  again.
 
 AWS says [DescribeTasks describes stopped tasks for at least one hour](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_DescribeTasks.html).
 The [ECS console documentation](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/resolve-stopped-errors.html)
-lists one hour of visibility. Recover a finished job promptly. Eden cannot
-prove the job's exit or a predecessor's stop once ECS no longer describes
-it, and an hour passing never proves a write did not land.
+lists one hour of visibility. Once ECS no longer describes a stopped task,
+Eden cannot prove how it ended, and an hour passing never proves a write did
+not land.
 
-For a dropped `DeleteStack`, the AWS account owner may complete the
-recorded delete outside Eden. Do this only after the owner confirms AWS
-never started it, the exact stack ARN still has the recorded nonce and
-count zero, its task network is drained, the recorded ECR repository is
-empty, the inventory still agrees, and there is no event for the recorded
-delete token. Do not run this against a reused name or an in-progress or
-failed delete. Use the recorded account, region and profile.
-
-```sh
-aws cloudformation delete-stack --profile "$profile" --region "$region" \
-  --stack-name "$stack_arn" --client-request-token "$delete_request_token"
-```
-
-The [AWS CLI accepts this client request token](https://docs.aws.amazon.com/cli/latest/reference/cloudformation/delete-stack.html#options);
-Eden can then match the delete events and check exact absence and
-retention on the next destroy. Eden does not issue this second request.
-
-A missing name, task, tag or AWS event is not permission to erase the
-journal. If AWS cannot supply the required proof, stop. Give the account
-owner or AWS Support the exact IDs, token and redacted evidence. They
-can investigate and handle any separately verified cleanup; Eden cannot
-continue or clear `CURRENT` without proof.
+A missing name, task, tag or AWS event is not permission to erase the target
+state or remove resources by hand. If AWS cannot supply the required proof,
+stop. Give the account owner or AWS Support the exact ids, the client token
+and what the reads showed.
 
 The exclusive lock is
 `.eden/eve-deploy/providers/aws/locks/<env>-<name>.lock`. Eden does not
 remove it based on a PID check. As with the other providers, wait for a
 running command. Remove only that lock by hand if the account owner has
 confirmed the owning process exited and no other operator is using the
-selector. Leave the journal in place for the next command to reconcile.
+selector. Leave the target state in place for the next command.
 
 ## Before you ask for help
 

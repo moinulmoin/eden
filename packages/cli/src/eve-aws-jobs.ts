@@ -1,6 +1,5 @@
 import { ownership, rows, stringPages, type AwsData, type AwsRead } from "./eve-aws-api.js";
 import { awsResourceNames } from "./eve-aws-contract.js";
-import type { AwsKnownRelease } from "./eve-aws-inspect.js";
 import { readAwsTasksExact } from "./eve-aws-live.js";
 import { proveAwsTask } from "./eve-aws-serving.js";
 import { awsArn } from "./eve-aws-stack.js";
@@ -11,7 +10,7 @@ export const AWS_JOB_OBSERVATION_MS = 6 * 60_000;
 // The one-shot job's outcome: the task RunTask started under this exact client token, STOPPED with its container's
 // exit code. ECS RunTask is idempotent by client token for a day, so the token names at most one task.
 export async function readAwsJobExit(
-  read: AwsRead, input: AwsStackInput, cluster: string, candidate: AwsKnownRelease, role: "migration",
+  read: AwsRead, input: AwsStackInput, cluster: string, expectation: { readonly imageDigest: string; readonly release: string },
   definition: string, token: string, reply: AwsData | undefined,
 ) {
   const prefix = awsArn(input.config, "ecs", `task/${awsResourceNames(input.identity).cluster}/`);
@@ -39,7 +38,7 @@ export async function readAwsJobExit(
   const stoppedOnly = stopped.filter((arn) => !required.has(arn));
   const arns = [...new Set([...required, ...stoppedOnly])];
   if (arns.length === 0) return undefined;
-  const { tasks, expired } = await readAwsTasksExact(read, cluster, arns, new Set(arns));
+  const { tasks, expired } = await readAwsTasksExact(read, cluster, arns, new Set(stoppedOnly));
   if (expired.some((arn) => !stoppedOnly.includes(arn))) ownership("ECS did not return an exact recorded task.");
   if (expired.length !== 0) return undefined;
   if (tasks.some((task) => started.includes(exactArn(task.taskArn)) && task.startedBy !== token)) {
@@ -52,7 +51,7 @@ export async function readAwsJobExit(
   const [task] = matching;
   if (task === undefined) return undefined;
   const proved = proveAwsTask(input, task, cluster, {
-    definition, imageDigest: candidate.imageDigest, release: candidate.generationId, role, token,
+    definition, imageDigest: expectation.imageDigest, release: expectation.release, role: "migration", token,
   });
   return proved.status === "STOPPED" && proved.exitCode !== undefined ? { ...proved, exitCode: proved.exitCode } : undefined;
 }

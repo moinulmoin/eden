@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 
 import { AWS_DIGEST, AWS_GENERATION_ID, AWS_POSTGRES_ENV_OVERRIDES, awsFailure, awsWithCleanupFailure } from "./eve-aws-contract.js";
-import { awsLayout, verifyAwsLayout } from "./eve-aws-state.js";
+import { awsLayout, verifyAwsLayout } from "./eve-aws-target.js";
 import { validateAwsSecretKeys } from "./eve-aws-template.js";
 import {
   DEFAULT_EVE_HOST_REQUIREMENTS, DEFAULT_EVE_NODE_IMAGE, runtimeConfigExclusion,

@@ -7,8 +7,9 @@ import {
   AWS_CHECK, awsFailure, awsProjectId, awsWarning, type AwsCommandResult, type AwsHarnessOptions,
 } from "./eve-aws-contract.js";
 import { awsRetained, destroyAwsTransaction } from "./eve-aws-destroy.js";
-import { awsNeedsRecovery, inspectAwsTarget, readAwsTarget, type AwsTargetInspection } from "./eve-aws-inspect.js";
-import type { AwsNativeIdentity } from "./eve-aws-state.js";
+import { discoverAwsTarget, requireAwsOwned } from "./eve-aws-inspect.js";
+import { requireAwsTargetNetwork, requireAwsTargetScope } from "./eve-aws-target.js";
+import type { AwsNativeIdentity } from "./eve-aws-contract.js";
 import { requireAwsAlbCapacity, verifyAwsNetwork } from "./eve-aws-network.js";
 import { awsServingTransport, type AwsServingTransport } from "./eve-aws-serving.js";
 import { deployAwsTransaction, type AwsRemote } from "./eve-aws-transaction.js";
@@ -23,7 +24,7 @@ export interface AwsAccess {
   readonly engine?: DockerEngine;
 }
 
-export interface AwsInspected extends AwsTargetInspection {
+export interface AwsInspected {
   readonly api: AwsApi;
   readonly databaseFingerprint: string;
 }
@@ -160,28 +161,28 @@ export function createAwsProvider(
         warnings: [],
         async readExact() {
           try {
-            const target = await readAwsTarget(config, request, options);
-            if (awsNeedsRecovery(target.history)) {
-              if (request.command === "preflight") {
-                throw new EveCliError({
-                  code: "DEPLOY_INDETERMINATE", source: "aws",
-                  message: `AWS generation ${target.history.generations[0]!.intent.generationId} needs read-only reconciliation.`,
-                  remediation: "Run deploy to reconcile, or destroy, with the same AWS config and selectors.",
-                });
+            const discovery = await discoverAwsTarget(api.read, config, request, options);
+            requireAwsOwned(discovery);
+            if (discovery.state !== undefined) {
+              requireAwsTargetScope(discovery.state, config);
+              requireAwsTargetNetwork(discovery.state, config);
+              if (discovery.state.databaseFingerprint !== databaseFingerprint) {
+                throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The direct database does not match the recorded AWS target.");
               }
-              return { target: { ...target, api, databaseFingerprint }, publicOrigin: `https://${config.hostname}`, checks: [] };
             }
-            const inspected = await inspectAwsTarget(api.read, target);
-            if (inspected.active === undefined) requireAwsAlbCapacity(capacity);
-            const previous = inspected.active?.chain.find(({ intent }) => intent.operation === "deploy")?.intent;
-            if (previous?.operation === "deploy" && previous.databaseFingerprint !== databaseFingerprint) {
-              throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The direct database does not match the recorded AWS target.");
+            if (discovery.live !== undefined && discovery.live.status.endsWith("_IN_PROGRESS")) {
+              throw new EveCliError({
+                code: "EVE_DEPLOY_BUSY", source: "aws",
+                message: "The exact AWS stack has an operation in progress.",
+                remediation: "Wait for the AWS operation to finish, then rerun the same command with the same config and selectors.",
+              });
             }
+            if (discovery.live === undefined) requireAwsAlbCapacity(capacity);
             return {
-              target: { ...inspected, api, databaseFingerprint },
+              target: { api, databaseFingerprint },
               publicOrigin: `https://${config.hostname}`,
-              checks: [check(AWS_CHECK.ownership, "passed", inspected.active === undefined
-                ? "The exact AWS names are free." : "The AWS stack and native members match the recorded promotion.")],
+              checks: [check(AWS_CHECK.ownership, "passed", discovery.live === undefined
+                ? "The exact AWS names are free." : "The AWS stack carries this target's pinned identity.")],
             };
           } catch (error: unknown) {
             if (!(error instanceof AwsRequestFailure)) throw error;
@@ -192,8 +193,7 @@ export function createAwsProvider(
     },
     async apply(request, _options, { target, verified, result, onPromotion }) {
       if (request.command !== "deploy" || result.command !== "eden preflight" || !result.ok ||
-          target.input.identity.projectId !== verified.projectId || target.layout.selector.projectRoot !== request.projectRoot ||
-          target.input.identity.name !== request.name || target.input.identity.environment !== request.environment ||
+          verified.projectId !== awsProjectId(request.projectRoot) ||
           verified.runtimeConfig === undefined || verified.workflowWorld !== "@workflow/world-postgres") {
         ownership("The AWS apply input does not match the selected and verified candidate.");
       }
@@ -206,14 +206,14 @@ export function createAwsProvider(
       const entry = await (deps.entry ?? installedEntry)();
       let outcome: AwsCommandResult | undefined;
       try {
-        await deployAwsTransaction(remote(target.api), target, runtime, runtimeConfig, result.candidate, configuration, entry, ({ promotion, retained }) => {
+        await deployAwsTransaction(remote(target.api), config, request, options, runtime, runtimeConfig, result.candidate, configuration, entry, ({ deployment, retained }) => {
           const warnings = [...result.warnings, ...retainedWarnings(retained)];
-          if (promotion.deployment.dns.status === "pending") {
+          if (deployment.dns.status === "pending") {
             warnings.push(awsWarning("EVE_AWS_DNS_PENDING", "ALB serving is proved. The public hostname's CNAME or health is not yet verified."));
           }
           outcome = {
-            ...result, command: "eden deploy", candidate: { ...result.candidate, imageDigest: promotion.deployment.imageDigest },
-            deployment: promotion.deployment, retained: awsRetained(config, retained, undefined, "deploy"), warnings,
+            ...result, command: "eden deploy", candidate: { ...result.candidate, imageDigest: deployment.imageDigest },
+            deployment, retained: awsRetained(config, retained, undefined, "deploy"), warnings,
             checks: [...result.checks,
               check(AWS_CHECK.fence, "passed", "The exact fenced migration job finished successfully before serving."),
               check(AWS_CHECK.serving, "passed", "The exact task is the sole healthy backend and passed TLS health through the ALB.")],
@@ -241,8 +241,7 @@ export function createAwsProvider(
             status, retained, checks, warnings: [
             ...sdkWarnings,
             awsWarning("EVE_AWS_DATA_RETAINED", "Eden retained storage, logs, metadata and external resources. " +
-              `The retained list covers birth ${birth} and every rolled-back first create a fresh read still finds; ` +
-              "storage an earlier destroy listed for an earlier birth is not listed again."),
+              `The retained list covers what fresh reads still find for birth ${birth} and every earlier interrupted or rolled-back create.`),
           ]});
         });
       } catch (error: unknown) {

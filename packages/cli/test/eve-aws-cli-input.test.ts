@@ -1,4 +1,4 @@
-import { link, mkdir, mkdtemp, readFile, readlink, realpath, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -273,7 +273,7 @@ test.each([
 test("a relative sslrootcert stops an update before AWS drains the serving release", async () => {
   const txn = await transaction();
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  const serving = await readlink(txn.current);
+  const serving = (await txn.targetState())?.lastDeployment;
   const writes = txn.aws.writes.length;
   await writeFile(join(txn.root, "runtime.input"), `WORKFLOW_POSTGRES_URL=${dbUrl.replace("%2Fworkspace%2Frds-roots.crt", "rds-roots.crt")}\n`);
   const outcome = await txn.invoke("deploy");
@@ -281,7 +281,7 @@ test("a relative sslrootcert stops an update before AWS drains the serving relea
   expect(outcome.result).toMatchObject({ ok: false, error: { code: "EVE_AWS_POSTGRES_UNAVAILABLE", remediation: expect.stringContaining("sslrootcert") } });
   expect(txn.aws.writes).toHaveLength(writes);
   expect(txn.aws.desired).toBe(1);
-  expect(await readlink(txn.current)).toBe(serving);
+  expect((await txn.targetState())?.lastDeployment).toEqual(serving);
 });
 
 test.each([
@@ -292,7 +292,7 @@ test.each([
 ] as const)("%s on an update (accepted: %s)", async (_case, url, accepted) => {
   const txn = await transaction();
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  const serving = await readlink(txn.current);
+  const serving = (await txn.targetState())?.lastDeployment;
   const writes = txn.aws.writes.length;
   await writeFile(join(txn.root, "runtime.input"), `WORKFLOW_POSTGRES_URL=${url}\n`);
   const outcome = await txn.invoke("deploy");
@@ -307,7 +307,7 @@ test.each([
   } });
   expect(txn.aws.writes).toHaveLength(writes);
   expect(txn.aws.desired).toBe(1);
-  expect(await readlink(txn.current)).toBe(serving);
+  expect((await txn.targetState())?.lastDeployment).toEqual(serving);
 });
 
 test("preflight matches the task wrapper's exported refused keys and Postgres predicate", async () => {

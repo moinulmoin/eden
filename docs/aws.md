@@ -132,7 +132,7 @@ eden destroy --target aws --project . --aws-config aws.json --env preview --name
 ```
 
 Run them in the project directory. `--project`, `--env` and `--name` are
-required; Eden keeps the target's journal under the project, so destroy
+required; Eden keeps the target's state file under the project, so destroy
 must name the same project.
 
 The env file must set `WORKFLOW_POSTGRES_URL`. Eden stores the whole file as
@@ -148,6 +148,26 @@ deployment still works through the load balancer.
 Deploy again to update. An update stops the running release before it starts
 the new one, so the agent is down during the update. Destroy needs the same
 `--project`, `--env` and `--name`, and no env file.
+
+### The target state file
+
+Eden keeps one file per target at
+`.eden/eve-deploy/providers/aws/targets/<env>-<name>/target.json`, written
+atomically and validated on every command. It pins what live AWS reads cannot
+prove on their own: the birth instance the resource names embed, the network,
+certificate and hostname the deployment was created with, the database
+fingerprint, the live stack's id, the retained storage with its creation
+times, and the last proved serving deployment. It is the only local state:
+there is no journal of in-flight writes. A command interrupted at any point —
+network loss, a killed process, a write AWS never answered — is continued by
+running the same command again, which re-reads the live AWS state and picks
+up from what it finds. Keep the file. A file that does not parse or does not
+validate stops every AWS command with `EVE_AWS_TARGET_STATE_INVALID` before
+anything touches AWS. A changed network, hostname, certificate or database
+in the config is refused against the pins before any write; to change them,
+destroy first. [Recover an interrupted AWS
+operation](./troubleshooting.md#recover-an-interrupted-aws-operation) has the
+recovery steps.
 
 ## Permissions
 
@@ -393,25 +413,24 @@ No live run covered these cases either. In each one Eden refuses or stays
   task's image digest and container exit code; a stopped task without them
   is refused or left indeterminate, never promoted.
 - **ECS forgetting a stopped task.** No run saw ECS answer `MISSING` for a
-  task it had listed. Eden accepts that answer only for a stopped job task
-  it does not need, in destroy for a recorded stopped task once it has
-  proved the cluster gone, and for a job whose recorded result already
-  proved it stopped with its exit code. A stack at desired 0 must still read
-  drained; a stack left at desired 1 is quiesced and drained from fresh reads
-  before any other write. Anywhere else it refuses.
+  task it had listed. Eden accepts that answer only for a task the stopped
+  inventory itself listed. A stack at desired 0 must still read drained; a
+  stack left at desired 1 is quiesced and drained from fresh reads before
+  any other write. Anywhere else it refuses.
 - **How long a stopped task stays readable.** AWS documents at least one
-  hour; no run measured it. Once a task Eden recorded can no longer be read,
-  the command that needs it stays `DEPLOY_INDETERMINATE`, except for a
-  finished job as above. After `EVE_HEALTH_FAILED`, whether its quiesce
-  succeeded or was refused, deploy and destroy still proceed once the
-  stopped tasks expire (offline tests). A job still pending when ECS forgets it stays indeterminate; Eden
-  never infers that it succeeded.
+  hour; no run measured it. Once a task can no longer be read, the command
+  that needs it stays `DEPLOY_INDETERMINATE`. A job still pending when ECS
+  forgets it stays indeterminate; Eden never infers that it succeeded. A
+  migration the interruption left unproved runs again on the rerun, as a
+  fresh task.
 - **How long stack events stay readable.** Eden needs the events of its own
-  request to prove an update or a delete. Without them it stays
-  indeterminate; it never decides from missing events that a request did not
-  land.
-- **AWS refusing Eden's own request.** None did in a live run. Eden treats a
-  refused write as not landed only after its reads show nothing changed.
+  request to report a rollback or an unproved one. Without them the answer
+  stays indeterminate; it never decides from missing events that a request
+  did not land.
+- **AWS refusing Eden's own request.** None did in a live run. A structured
+  CloudFormation refusal — access denied, validation, missing capabilities —
+  answers before the request could land, yet still reports
+  `DEPLOY_INDETERMINATE`; the rerun re-reads the live state either way.
 - **How IAM, EC2 and the load balancer return a refusal.** These services
   use the AWS query protocol, which can omit the request ID header. Eden
   reads such a refusal as unknown until its reads prove no effect.
@@ -602,19 +621,20 @@ details.
 | `EVE_AWS_SDK_UNTESTED` | A warning: an SDK package is newer than tested. The command runs; a newer SDK can lead to `EVE_AWS_OWNERSHIP_UNPROVEN`. To use the tested versions, run the printed install command. |
 | `EVE_AWS_CONFIG_INVALID` | Correct the named field in the AWS config and retry. |
 | `EVE_AWS_ACCESS_FAILED` | Restore the selected AWS credentials and local Docker access, then rerun preflight. Unset any proxy variables Eden names. |
-| `EVE_AWS_SCOPE_MISMATCH` | Select the recorded AWS account, region and role before retrying. |
+| `EVE_AWS_TARGET_STATE_INVALID` | The target state file is not one Eden wrote. Restore it, or remove it only when the live stack is gone. |
+| `EVE_AWS_SCOPE_MISMATCH` | Select the account and region the target state file records before retrying. |
 | `EVE_AWS_CERTIFICATE_UNSUPPORTED` | Request a public Amazon-issued ACM certificate for the hostname in the same account and region, set `certificateArn`, and rerun preflight. |
 | `EVE_AWS_NETWORK_INVALID` | Correct the VPC, public subnets, client security group or certificate, then rerun preflight. |
 | `EVE_AWS_PUBLIC_ACCESS_BLOCKED` | VPC Block Public Access blocks internet ingress to the VPC or subnets. Eden never changes it. The account owner turns the region's block off or adds an `allow-bidirectional` exclusion for the VPC or both subnets; then rerun preflight. |
 | `EVE_AWS_WORLD_REQUIRED` | Configure the compiled `@workflow/world-postgres` paired with Eve and rerun preflight. |
 | `EVE_AWS_POSTGRES_UNAVAILABLE` | Supply a direct TLS Postgres URL reachable from both subnets, then deploy again. |
-| `EVE_AWS_OWNERSHIP_UNPROVEN` | Keep the AWS journal and follow the exact-resource checks in the troubleshooting guide before retrying. |
+| `EVE_AWS_OWNERSHIP_UNPROVEN` | Keep the AWS target state and follow the exact-resource checks in the troubleshooting guide before retrying. |
 | `EVE_AWS_UPDATE_ROLLED_BACK` | CloudFormation rolled the update back. Deploy again, or destroy. |
 | `EVE_AWS_CREATE_ROLLED_BACK` | CloudFormation rolled the first create back and kept the file system and log group. Delete a retained resource only when it holds a name the next deploy needs. The log group does: unless you want its logs, run destroy to list it with its `createdAt`, then delete it as [Delete retained storage](#delete-retained-storage) shows; until then deploy answers `EVE_AWS_CREATE_ROLLED_BACK` for the occupied name. The file system holds the agent's sandbox data and has no name; do not delete it as a step to deploy again. Then deploy again. |
 | `EVE_AWS_FENCE_FAILED`, `EVE_AWS_FENCE_REFUSED`, `EVE_AWS_FENCE_LOST` | The task could not hold its database lock. For a serving task, Eden quiesced the candidate to desired 0 before answering (diagnostic `AWS-QUIESCED`). Keep the service down, check the named task and the direct Postgres endpoint, then deploy or destroy. |
 | `EVE_AWS_DATABASE_SHARED` | Give this target its own database. |
-| `EVE_HEALTH_FAILED` | The new task did not become the healthy backend in time, or ECS no longer meant to keep it running. Eden stopped it (desired 0) before answering, so it is not serving; `CURRENT` keeps the previous release. The load balancer and storage remain and can still cost money. Check the ECS task, target health and the HTTPS endpoint, then deploy again or destroy. |
-| `DEPLOY_INDETERMINATE` | AWS did not prove the outcome. Keep the journal and run the same command again; it reconciles from reads. When the message says the service may still serve and bill, a deploy stopped after its activation was sent and Eden could not prove the new task stopped: the activation's outcome was not proved, the quiesce failed, or the promotion may already name the task. Run destroy, or deploy, with the same config and selectors soon; either stops the exact candidate first. |
+| `EVE_HEALTH_FAILED` | The new task did not become the healthy backend in time, or ECS no longer meant to keep it running. Eden stopped it (desired 0) before answering, so it is not serving; the target state file keeps naming the previous serving deployment, when there was one. The load balancer and storage remain and can still cost money. Check the ECS task, target health and the HTTPS endpoint, then deploy again or destroy. |
+| `DEPLOY_INDETERMINATE` | AWS did not prove the outcome. Keep the target state and run the same command again; the rerun re-reads the live state and continues. When the message says the service may still serve and bill, a deploy stopped after its activation was sent and Eden could not prove the new task stopped: the activation's outcome was not proved, the quiesce failed, or the drain never settled. Run deploy, or destroy, with the same config and selectors soon; either stops the exact candidate first. |
 | `EVE_DEPLOY_BUSY` | Another command holds the target. Wait for it; never remove its lock while it runs. |
 | `EVE_AWS_DNS_PENDING` (warning) | Add the returned DNS-only CNAME and check the hostname. |
 | `EVE_AWS_DATA_RETAINED` (warning) | Review the listed file system, logs and external resources; remove them separately when no longer needed. |

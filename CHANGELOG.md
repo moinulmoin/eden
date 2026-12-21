@@ -4,6 +4,32 @@
 
 ### Changed
 
+- The internal AWS target replaces its journal with a single target state
+  file. `.eden/eve-deploy/providers/aws/targets/<env>-<name>/target.json`
+  is the only local record: it pins the account, region and birth instance,
+  the network, certificate and hostname the deployment was created with,
+  the database fingerprint, the live stack's id, the retained storage with
+  the creation times recorded before the stack delete, and the last proved
+  serving deployment. Every write is atomic — a temporary sibling, fsync,
+  rename, fsync the directory — and every read validates the whole document;
+  a file that does not parse or validate refuses the command with the new
+  `EVE_AWS_TARGET_STATE_INVALID` before anything touches AWS. The intent,
+  request, response and result receipts under `receipts/`, the per-attempt
+  birth records and the `CURRENT` pointer are gone: nothing a command sends
+  is recorded locally, because the proof of what landed is
+  always read back from AWS. A command interrupted at any point is continued
+  by running the same command again, which recomputes each step's
+  preconditions from the live stack: a create, update or rollback in
+  progress answers `EVE_DEPLOY_BUSY`, a delete in progress is waited out
+  read-only, a rolled-back first create is deleted under its ownership
+  proof, and a stable stack proceeds. A write AWS never answered is
+  observed from reads; an update or secret write may be resent exactly once
+  under the same client token only when reads prove the first send did not
+  land, and the indeterminate message carries the token for CloudTrail. A
+  migration whose outcome the interruption left unproved runs again on the
+  rerun as a fresh task. A config whose network, hostname, certificate or
+  database no longer matches the recorded deployment is refused before any
+  write; to change them, destroy first.
 - The internal AWS target drops `cfnRoleArn`. AWS v1 passes no
   CloudFormation service role, so the accepted config no longer carries the
   field: a `cfnRoleArn` in the AWS config now fails fast with
@@ -23,10 +49,9 @@
   actions the policy already granted, and the provider reads the pushed
   manifest back through `ecr:BatchGetImage` to prove its config is the
   verified local image before it pins the digest. `EVE_AWS_IMAGE_TOO_LARGE` and the
-  `AWS-IMAGE` check are gone: the journal no longer records one mutation
-  per upload part, so no image-size count is needed. An interrupted
-  publication is completed from the read-back manifest digest when the
-  immutable tag landed and otherwise stays `DEPLOY_INDETERMINATE`. Network
+  `AWS-IMAGE` check are gone with the chunked uploader. An interrupted
+  publication is never repushed or reconciled: the rerun publishes under a
+  fresh release tag. Network
   preflight now checks only that each subnet's table has exactly one active
   IPv4 `0.0.0.0/0` route to one shared internet gateway; other routes and
   edge route tables are no longer analyzed, and the troubleshooting guide
@@ -52,13 +77,13 @@
 
 
 - The internal AWS target drops its per-resource proof layer. The
-  CloudFormation member inventory and the journal are the proof of what a
-  stack holds; the separate template, policy, task-definition, IAM-role,
+  CloudFormation member inventory and the target state are the proof of what
+  a stack holds; the separate template, policy, task-definition, IAM-role,
   repository-policy, security-group, load-balancer and network-interface
   drift readers are deleted, and `EVE_AWS_DRIFT` and the
   `EVE_AWS_FOREIGN_OCCUPANT` warning go with them. A name or tag alone is
-  no longer evidence either way: what the journal recorded and the exact
-  stack's own inventory show is what is listed. Retained storage is
+  no longer evidence either way: what the target state recorded and the
+  exact stack's own inventory show is what is listed. Retained storage is
   verified by a fresh read before it is listed, so a resource the operator
   already removed stops being named, and one the operator re-created under
   the same name is not listed as the original attempt's. The deployer

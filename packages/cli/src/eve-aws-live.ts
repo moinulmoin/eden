@@ -1,16 +1,37 @@
 import { AwsRequestFailure, ownership, pages, rows, stringPages, type AwsData, type AwsRead } from "./eve-aws-api.js";
-import { awsResourceNames } from "./eve-aws-contract.js";
+import { awsResourceNames, type AwsNativeIdentity } from "./eve-aws-contract.js";
 import { awsArn, type AwsStack, proveStackOwner } from "./eve-aws-stack.js";
-import type { AwsNativeIdentity } from "./eve-aws-state.js";
-import { type AwsTaskExpectation, proveAwsTask, type AwsTaskProof } from "./eve-aws-serving.js";
 import type { AwsStackInput } from "./eve-aws-template.js";
 
 // What a deploy or destroy needs to know about the live AWS state, read directly: the CloudFormation stack's own
 // inventory of its members (logical id, type, physical id), the ECS service and task posture, the target group's
 // registered endpoints and the runtime secret's version labels. CloudFormation owns every member's configuration;
-// these reads observe outcomes, they do not verify one.
+// these reads observe outcomes, they do not verify one. Nothing here is corroborated against local records: the
+// live read is the state, and each command step recomputes its preconditions from it.
 
-export type AwsTaskResolver = (task: AwsData, definitions: Readonly<Record<string, string>>) => AwsTaskExpectation | undefined;
+export interface AwsLiveService {
+  readonly serviceArn: string;
+  readonly status: string;
+  readonly desiredCount: number;
+  readonly runningCount: number;
+  readonly pendingCount: number;
+  readonly deployments: readonly AwsData[];
+  readonly stable: boolean;
+  readonly drained: boolean;
+}
+
+export interface AwsLiveSecret {
+  readonly resource: AwsNativeIdentity;
+  readonly versions: ReadonlyMap<string, readonly string[]>;
+  readonly current?: string;
+}
+
+export interface AwsClusterTask {
+  readonly arn: string;
+  readonly status: string;
+  readonly desired: string;
+  readonly raw: AwsData;
+}
 
 const taskStatuses = new Set(["PROVISIONING", "PENDING", "ACTIVATING", "RUNNING", "DEACTIVATING", "STOPPING", "DEPROVISIONING", "STOPPED"]);
 
@@ -49,10 +70,10 @@ async function listTaskArns(read: AwsRead, clusterArn: string, desiredStatus: "R
   return arns;
 }
 
-// `agedOut` names tasks a durable receipt already proved STOPPED: ECS expires stopped tasks after about an hour,
-// and only those may be missing from DescribeTasks.
+// DescribeTasks for exact ARNs. ECS expires a stopped task from DescribeTasks with reason MISSING after about an hour,
+// while its inventory entry stays listed; an arn in `tolerateMissing` may expire that way, any other miss is unexplainable.
 export async function readAwsTasksExact(
-  read: AwsRead, clusterArn: string, arns: readonly string[], agedOut: ReadonlySet<string> = new Set(),
+  read: AwsRead, clusterArn: string, arns: readonly string[], tolerateMissing: ReadonlySet<string> = new Set(),
 ): Promise<{ readonly tasks: readonly AwsData[]; readonly expired: readonly string[] }> {
   const tasks: AwsData[] = [];
   const expired: string[] = [];
@@ -67,32 +88,13 @@ export async function readAwsTasksExact(
       const task = found.get(arn);
       if (task !== undefined) { tasks.push(task); continue; }
       const failure = missing.find((entry) => entry.arn === arn);
-      // ECS expires a stopped task from DescribeTasks with reason MISSING after about an hour, while its inventory
-      // entry stays listed. Any other reason for an inventoried arn is not an expiry: the read cannot be explained.
-      if (failure === undefined || failure.reason !== "MISSING" || !agedOut.has(arn)) {
+      if (failure === undefined || failure.reason !== "MISSING" || !tolerateMissing.has(arn)) {
         ownership("ECS did not return an exact recorded task.");
       }
       expired.push(arn);
     }
   }
   return { tasks, expired };
-}
-
-export interface AwsLiveService {
-  readonly serviceArn: string;
-  readonly status: string;
-  readonly desiredCount: number;
-  readonly runningCount: number;
-  readonly pendingCount: number;
-  readonly deployments: readonly AwsData[];
-  readonly stable: boolean;
-  readonly drained: boolean;
-}
-
-export interface AwsLiveSecret {
-  readonly resource: AwsNativeIdentity;
-  readonly versions: ReadonlyMap<string, readonly string[]>;
-  readonly current?: string;
 }
 
 async function readSecretVersions(read: AwsRead, arn: string): Promise<ReadonlyMap<string, readonly string[]>> {
@@ -107,10 +109,19 @@ async function readSecretVersions(read: AwsRead, arn: string): Promise<ReadonlyM
   return versions;
 }
 
-export async function inspectAwsNative(
-  input: AwsStackInput, stack: AwsStack, digest: string, read: AwsRead, taskExpectation: AwsTaskResolver,
-  exactTaskArns: readonly string[] = [], agedOut: ReadonlySet<string> = new Set(),
-) {
+function exactTask(raw: AwsData, clusterArn: string): AwsClusterTask {
+  const stem = `${clusterArn.replace(":cluster/", ":task/")}/`;
+  const { taskArn: arn, lastStatus: status, desiredStatus: desired } = raw;
+  if (typeof arn !== "string" || !arn.startsWith(stem) || !/^[a-f0-9]{32}$/u.test(arn.slice(stem.length)) ||
+      typeof status !== "string" || !taskStatuses.has(status) ||
+      (desired !== "RUNNING" && desired !== "STOPPED") || (status === "STOPPED" && desired !== "STOPPED") ||
+      raw.clusterArn !== clusterArn) {
+    ownership("ECS returned a task outside the exact cluster, lifecycle and desired state.");
+  }
+  return { arn, status, desired, raw };
+}
+
+export async function inspectAwsNative(input: AwsStackInput, stack: AwsStack, read: AwsRead) {
   proveStackOwner(stack, input);
   const members = await readAwsMembers(read, stack.id);
   const resources = Object.values(members).sort((a, b) => a.logicalId.localeCompare(b.logicalId));
@@ -164,6 +175,7 @@ export async function inspectAwsNative(
         observed.serviceArn !== serviceArn || observed.clusterArn !== clusterArn || observed.status !== "ACTIVE") {
       ownership("ECS did not return the exact active service.");
     }
+    const desiredCount = count(observed.desiredCount);
     const runningCount = count(observed.runningCount);
     const pendingCount = count(observed.pendingCount);
     const deployments = rows(observed.deployments);
@@ -180,29 +192,23 @@ export async function inspectAwsNative(
     const [primary] = primaries;
     const definition = definitions.ServiceDefinition;
     const stable = deployments.length === 1 && primary !== undefined && primary.rolloutState === "COMPLETED" &&
-      primary.taskDefinition === definition && count(primary.runningCount) === stack.desired && count(primary.pendingCount) === 0 &&
-      runningCount === stack.desired && pendingCount === 0;
-    const drained = stack.desired === 0 && runningCount === 0 && pendingCount === 0 &&
-      deployments.every((deployment) => deployment.rolloutState !== "IN_PROGRESS" &&
+      primary.taskDefinition === definition && count(primary.runningCount) === desiredCount && count(primary.pendingCount) === 0 &&
+      desiredCount === stack.desired && runningCount === desiredCount && pendingCount === 0;
+    // Drained is what ECS reports, not what the parameter asked for: a deployment that still wants a task is not
+    // drained even when nothing runs or pends right now, since ECS can start one at any moment.
+    const drained = stack.desired === 0 && desiredCount === 0 && runningCount === 0 && pendingCount === 0 &&
+      deployments.every((deployment) => deployment.rolloutState !== "IN_PROGRESS" && count(deployment.desiredCount) === 0 &&
         (deployment.runningCount as number ?? 0) === 0 && (deployment.pendingCount as number ?? 0) === 0);
-    service = { serviceArn, status: "ACTIVE", desiredCount: stack.desired, runningCount, pendingCount, deployments, stable, drained };
+    service = { serviceArn, status: "ACTIVE", desiredCount, runningCount, pendingCount, deployments, stable, drained };
   }
   const [runningArns, stoppedArns] = await Promise.all([
     listTaskArns(read, clusterArn, "RUNNING"),
     listTaskArns(read, clusterArn, "STOPPED"),
   ]);
-  const allArns = [...new Set([...runningArns, ...stoppedArns, ...exactTaskArns])].sort();
-  const { tasks: described, expired } = await readAwsTasksExact(read, clusterArn, allArns, agedOut);
-  const tasks: AwsTaskProof[] = [];
-  const foreign: AwsData[] = [];
-  for (const task of described) {
-    const expectation = taskExpectation(task, definitions);
-    if (expectation === undefined) { foreign.push(task); continue; }
-    if (typeof task.lastStatus !== "string" || !taskStatuses.has(task.lastStatus)) {
-      ownership("ECS returned a task in an unknown lifecycle status.");
-    }
-    tasks.push(proveAwsTask(input, task, clusterArn, expectation));
-  }
+  const arns = [...new Set([...runningArns, ...stoppedArns])].sort();
+  // Only tasks the stopped inventory listed may expire from DescribeTasks; a running-listing miss is unexplainable.
+  const described = arns.length === 0 ? [] : (await readAwsTasksExact(read, clusterArn, arns, new Set(stoppedArns))).tasks;
+  const tasks = described.map((task) => exactTask(task, clusterArn));
   const albDnsName = outputs.AlbDnsName;
   if (typeof albDnsName !== "string" || albDnsName.length === 0) ownership("The exact stack does not output its load balancer's DNS name.");
   const targetGroupArn = outputs.TargetGroupArn;
@@ -212,18 +218,18 @@ export async function inspectAwsNative(
     targets.push(...rows(reply.TargetHealthDescriptions, true));
   }
   return {
-    stack, digest, resources, members, repository, secret, targets,
+    stack, resources, members, repository, secret, targets,
     ecs: { clusterArn, serviceArn, definitions, service },
-    tasks, foreignTasks: foreign, expiredTasks: expired,
+    tasks,
     albDnsName,
   };
 }
 
 export type AwsNative = Awaited<ReturnType<typeof inspectAwsNative>>;
 
-// Whether a recorded retained storage member is still there billing, by one exact read: the journal says what to look
-// for and the read says whether it is still there, so an operator-removed member is no longer listed. A log group is a
-// name: a group the name now resolves to is Eden's own only when its creation time matches the time the inventory
+// Whether a recorded retained storage member is still there billing, by one exact read: the target state says what to
+// look for and the read says whether it is still there, so an operator-removed member is no longer listed. A log group
+// is a name: a group the name now resolves to is Eden's own only when its creation time matches the time the inventory
 // recorded before the stack deleted, and a group whose creation time the inventory never recorded cannot be told from
 // a same-name replacement at all — both are still listed, marked unverified, since something with the exact name is
 // there either way. The file system is read by its physical id, which a replacement never repeats, so it needs no
@@ -266,6 +272,7 @@ export async function verifyAwsRetained(read: AwsRead, retained: readonly AwsNat
   return present;
 }
 
+// The retained-list entries stopped tasks leave behind: ECS task metadata is not purged when the stack deletes.
 export function awsTaskReceipt(native: AwsNative): readonly AwsNativeIdentity[] {
   return native.tasks.map((task) => ({
     logicalId: `Task${task.arn.split("/").at(-1)!}`, kind: "AWS::ECS::Task" as const,
@@ -273,10 +280,11 @@ export function awsTaskReceipt(native: AwsNative): readonly AwsNativeIdentity[] 
   }));
 }
 
+// The network is safe to write secrets over or delete when the service is quiesced, every deployment wants no task,
+// every task in the cluster is stopped, and the target group is empty.
 export function isAwsDrained(native: AwsNative): boolean {
   const service = native.ecs.service;
   return native.stack.desired === 0 && (service === undefined || service.drained) &&
     native.tasks.every((task) => task.status === "STOPPED") &&
-    native.foreignTasks.every((task) => task.lastStatus === "STOPPED") &&
     native.targets.length === 0;
 }

@@ -2,34 +2,35 @@ import { randomUUID } from "node:crypto";
 
 import { type AwsApi, type AwsClock, type AwsData, beforeDeadline, ownership } from "./eve-aws-api.js";
 import { type AwsPreparedRuntime } from "./eve-aws-build.js";
-import { AWS_GENERATION_ID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags, awsWithCleanupFailure } from "./eve-aws-contract.js";
+import type { AwsConfig } from "./eve-aws-config.js";
 import {
-  type AwsKnownRelease, type AwsTargetInspection, awsKnownImages, awsLatestVersion, awsTaskResolver,
-  inspectAwsTarget, readAwsTarget, requireAwsVersions,
-} from "./eve-aws-inspect.js";
-import { type AwsJournal, awsBusy, awsCleanup, awsIndeterminate, awsMutations, isAwsRefusedWrite } from "./eve-aws-mutation.js";
-import {
-  type AwsNative, type AwsTaskResolver, awsTaskReceipt, inspectAwsNative, isAwsDrained, verifyAwsRetained,
-} from "./eve-aws-live.js";
+  AWS_GENERATION_ID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags, awsWithCleanupFailure,
+  type AwsHarnessOptions, type AwsNativeIdentity, type AwsSelector,
+} from "./eve-aws-contract.js";
+import { discoverAwsTarget, requireAwsOwned } from "./eve-aws-inspect.js";
+import { awsBusy, awsCleanup, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
+import { type AwsNative, inspectAwsNative, isAwsDrained, verifyAwsRetained } from "./eve-aws-live.js";
 import { readAwsSubnetCapacity, requireAwsAlbCapacity, verifyAwsCertificate } from "./eve-aws-network.js";
-import { deleteAwsRolledBackCreate, reconcileAwsTarget } from "./eve-aws-reconcile.js";
-import { publishAwsImage, readAwsImages, type AwsMutation } from "./eve-aws-registry.js";
+import { publishAwsImage } from "./eve-aws-registry.js";
 import {
-  type AwsServingTransport, awsCandidateNotQuiesced, awsCandidateQuiesced, awsPublicDns, awsServingFailed, awsServingTarget, rejectAwsFenceExit,
+  type AwsServingTransport, awsCandidateNotQuiesced, awsCandidateQuiesced, awsPublicDns, awsServingFailed, awsServingTarget,
+  proveAwsTask, rejectAwsFenceExit,
 } from "./eve-aws-serving.js";
 import {
-  type AwsRequestEvents, type AwsStack, awsRolledBackDiagnostics, awsRollbackProof, awsStackOutcome, awsUnprovedDiagnostics,
-  isStableAwsStack, proveStackOwner, readAwsCommitEvents, readAwsRequestEvents, readAwsStack,
+  type AwsStack, awsRolledBackDiagnostics, awsRollbackProof, awsUnprovedDiagnostics, isStableAwsStack,
+  readAwsRequestEvents, readAwsRetainedMembers, readAwsStack,
 } from "./eve-aws-stack.js";
 import {
-  type AwsIntent, type AwsNativeIdentity, type AwsPromotion, type AwsReceiptFields, acquireAwsTargetLock, openAwsJournal, readAwsCurrent, releaseAwsTargetLock,
-} from "./eve-aws-state.js";
-import { type AwsStackChange, type AwsStackInput, awsTemplateDigest, renderAwsStackPhase } from "./eve-aws-template.js";
+  type AwsRetainedEntry, type AwsTargetState, acquireAwsTargetLock, awsLayout, awsTargetNetwork, awsTargetStackId,
+  releaseAwsTargetLock, requireAwsTargetNetwork, requireAwsTargetScope, writeAwsTargetState,
+} from "./eve-aws-target.js";
+import { renderAwsStackPhase, type AwsStackInput } from "./eve-aws-template.js";
 import type { EveRuntimeConfig } from "./eve-runtime-config.js";
-import { type EveCliDiagnostic, EveCliError } from "./eve.js";
+import { EveCliError } from "./eve.js";
 import { AWS_JOB_OBSERVATION_MS, readAwsJobExit } from "./eve-aws-jobs.js";
 
 const STACK_TIMEOUT = 15 * 60_000;
+const DRAIN_TIMEOUT = 10 * 60_000;
 // How long the activated service has to prove its sole healthy task through the load balancer, from the activation's return.
 // Live starts measured 150 to 227 seconds from the image pull's end to the first admitted request (run 11), so the deadline
 // sits above that range; a slower one fails as EVE_HEALTH_FAILED, whose remediation names the task, target and endpoint.
@@ -48,7 +49,7 @@ export interface AwsRemote {
 }
 
 export async function withAwsLock<T>(
-  layout: AwsTargetInspection["layout"], operation: AwsIntent["operation"], nonce: string, run: () => Promise<T>,
+  layout: ReturnType<typeof awsLayout>, operation: "deploy" | "destroy", nonce: string, run: () => Promise<T>,
 ): Promise<T> {
   const lock = await acquireAwsTargetLock(layout, operation, nonce);
   const settled = await Promise.resolve().then(run).then(
@@ -67,166 +68,117 @@ export async function withAwsLock<T>(
   return settled.value;
 }
 
-export function awsIntentBase(
-  inspected: AwsTargetInspection, generationId: string, nonce: string, templateDigest: string,
-): Omit<AwsIntent, "operation"> {
+export function retainedEntry(member: AwsNativeIdentity): AwsRetainedEntry {
   return {
-    ...inspected.input.identity, ...inspected.pins,
-    schemaVersion: 1 as const, target: "aws" as const, generationId, operationNonce: nonce,
-    priorGenerationId: inspected.history.generations[0]?.intent.generationId ?? null, stackName: awsResourceNames(inspected.input.identity).stack,
-    stackId: inspected.active?.native.stack.id ?? null, templateDigest,
+    logicalId: member.logicalId, kind: member.kind, id: member.id,
+    ...(member.birth !== undefined && "createdAt" in member.birth ? { createdAt: member.birth.createdAt } : {}),
   };
 }
 
-export function awsStackOperation(
-  remote: AwsRemote, input: AwsStackInput, journal: AwsJournal, intent: AwsIntent, pointer: string | undefined,
-) {
-  const { api, clock } = remote;
-  const mutate = awsMutations(api, clock, journal, intent);
-  const names = awsResourceNames(input.identity);
-  const read = api.read;
-  const requireLive = async (prior: AwsNative): Promise<AwsStack> => {
-    const live = await readAwsStack(read, input.config, input.identity, prior.stack.id);
-    if (live === undefined || live.id !== prior.stack.id) ownership("The exact recorded CloudFormation stack is missing.");
-    proveStackOwner(live, input);
-    if (live.nonce !== prior.stack.nonce) throw awsBusy();
-    if (!isStableAwsStack(live.status) || live.status !== prior.stack.status || live.desired !== prior.stack.desired) {
-      ownership("The exact stack no longer has its proved committed phase.");
-    }
-    return live;
+export function entryIdentity(entry: AwsRetainedEntry): AwsNativeIdentity {
+  return {
+    logicalId: entry.logicalId, kind: entry.kind, id: entry.id,
+    ...(entry.createdAt === undefined ? {} : { birth: { createdAt: entry.createdAt } }),
   };
-  const refresh = async (prior: AwsNative, tasks: AwsTaskResolver, exactTasks: readonly string[] = []): Promise<AwsNative> =>
-    inspectAwsNative(input, await requireLive(prior), prior.digest, read, tasks, exactTasks);
-  const change = async (
-    change: AwsStackChange, prior: AwsNative | undefined, taskResolver: AwsTaskResolver,
-    guard: () => Promise<readonly string[] | void>, drain = false,
-  ): Promise<AwsNative> => {
-    const create = change.phase === "foundation";
-    const identifier = prior?.stack.id ?? names.stack;
-    if (create === (prior !== undefined)) ownership("The stack request does not match its recorded create or update phase.");
-    const template = "template" in change ? { TemplateBody: JSON.stringify(change.template) } : { UsePreviousTemplate: true };
-    const digest = "template" in change ? awsTemplateDigest(change.template) : prior!.digest;
-    const wanted: 0 | 1 = change.phase === "activate" ? 1 : 0;
-    const exactTasks = new Set(prior?.tasks.filter((task) => task.status !== "STOPPED").map((task) => task.arn));
-    const fields: AwsReceiptFields = {
-      ...(prior === undefined ? {} : { stackId: prior.stack.id }), templateDigest: digest, desiredCount: wanted,
-    };
-    let rollingBack: readonly EveCliDiagnostic[] | undefined;
-    const send = () => mutate({
-      phase: change.phase, action: create ? "CreateStack" : "UpdateStack", timeout: STACK_TIMEOUT,
-      guard: async () => {
-        const predecessors = await guard();
-        if (drain && predecessors !== undefined) for (const arn of predecessors) exactTasks.add(arn);
-        if (change.phase === "quiesce") return { predecessorTaskArns: [...exactTasks].sort() };
-      },
-      fields,
-      send: (token) => api.write(create ? "CreateStack" : "UpdateStack", {
-        StackName: identifier, ClientRequestToken: token, Parameters: change.parameters, ...template,
-        ...(create ? { Tags: change.tags } : {}),
-        ...("stackPolicy" in change ? { StackPolicyBody: JSON.stringify(change.stackPolicy) } : {}),
-        Capabilities: ["CAPABILITY_NAMED_IAM"],
-      }),
-      // An update with no AWS answer may be resent once when the stack is still settled on the prior committed state and no
-      // event of the stack carries the token. A first create has no stack to read, so it is never resent.
-      ...(prior === undefined ? {} : { resendable: async (token: string) => {
-        const live = await readAwsStack(read, input.config, input.identity, prior.stack.id);
-        if (live === undefined || live.id !== prior.stack.id || live.nonce !== prior.stack.nonce || !isStableAwsStack(live.status) ||
-            live.status !== prior.stack.status || live.desired !== prior.stack.desired) return false;
-        return !(await readAwsRequestEvents(read, live.id, token)).matched;
-      } }),
-      observe: async (reply, token) => {
-        const stack = await readAwsStack(read, input.config, input.identity, identifier);
-        if (stack === undefined) return undefined;
-        if ((reply !== undefined && reply.StackId !== stack.id) || (prior !== undefined && stack.id !== prior.stack.id)) {
-          ownership("CloudFormation acknowledged a different native stack.");
-        }
-        proveStackOwner(stack, input);
-        if (stack.nonce !== intent.operationNonce && stack.nonce !== prior?.stack.nonce) throw awsBusy();
-        const outcome = awsStackOutcome(stack.status, create);
-        if (outcome !== undefined) {
-          const events = await readAwsRequestEvents(read, stack.id, token);
-          if (outcome === "rolled-back") {
-            return { failed: await awsRolledBack(stack, events, token, fields, change.phase, prior!, taskResolver, drain ? [...exactTasks] : []) };
-          }
-          const diagnostics = awsUnprovedDiagnostics(stack.status, events);
-          if (outcome === "failed") throw awsIndeterminate(undefined, diagnostics);
-          rollingBack = diagnostics;
-          return undefined;
-        }
-        const commit = create ? "CREATE_COMPLETE" : "UPDATE_COMPLETE";
-        if (stack.nonce !== intent.operationNonce || stack.status !== commit || stack.desired !== wanted ||
-            !await readAwsCommitEvents(read, stack.id, token, commit)) return undefined;
-        const result = await inspectAwsNative(input, stack, digest, read, taskResolver, drain ? [...exactTasks] : []);
-        if (result === undefined) return undefined;
-        if (drain) {
-          for (const task of result.tasks) if (task.status !== "STOPPED") exactTasks.add(task.arn);
-          if (!isAwsDrained(result)) return undefined;
-        }
-        return { result, fields: { stackId: stack.id, resources: drain ? [...result.resources, ...awsTaskReceipt(result)] : result.resources } };
-      },
-    });
-    try {
-      return await send();
-    } catch (error) {
-      if (rollingBack === undefined || !(error instanceof EveCliError) || error.code !== "DEPLOY_INDETERMINATE") throw error;
-      throw new EveCliError({ code: error.code, source: "aws", message: error.message, remediation: error.remediation,
-        diagnostics: [...error.diagnostics, ...rollingBack] });
-    }
-  };
-  // CloudFormation rolled the request back, by its own events for this request's token. A first create is deleted under
-  // the ownership proof; an update is proved back on the previous committed state and its generation recorded as not
-  // landed. Both answer a definite code; anything short of that proof stays indeterminate.
-  const awsRolledBack = async (
-    stack: AwsStack, events: AwsRequestEvents, token: string, fields: AwsReceiptFields, phase: AwsStackChange["phase"],
-    prior: AwsNative, taskResolver: AwsTaskResolver, exactTasks: readonly string[],
-  ): Promise<EveCliError> => {
-    const proof = awsRollbackProof(events, fields.stackId === undefined);
-    if (proof.kind !== "rolled-back") throw awsIndeterminate("AWS did not prove that this request rolled back.", awsUnprovedDiagnostics(stack.status, events));
-    const diagnostics = awsRolledBackDiagnostics(proof, stack.status);
-    if (fields.stackId === undefined) {
-      const retained = await deleteAwsRolledBackCreate(api, clock, input, journal, intent, stack, {
-        phase: "foundation", action: "CreateStack", sequence: 1, requestToken: token, fields,
-      });
-      await journal.rolledBack(pointer, retained);
-      return awsFailure("EVE_AWS_CREATE_ROLLED_BACK",
-        "CloudFormation rolled back the first stack creation and Eden deleted the rolled-back stack under its ownership proof.",
-        [...diagnostics, ...retained.map((member) => ({ code: "AWS-RETAINED", source: "aws" as const,
-          message: `${member.logicalId} ${member.kind} ${member.id}` }))]);
-    }
-    // The rollback returned the stack to the prior committed phase: the live inventory must still match its snapshot.
-    const recovered = await inspectAwsNative(input, stack, prior.digest, read, taskResolver, exactTasks);
-    if (recovered.stack.desired !== prior.stack.desired) ownership("The rolled-back stack is not at its committed desired count.");
-    await journal.markNotLanded(pointer);
-    const message = phase === "candidate" ? (prior.stack.status === "CREATE_COMPLETE" ? ROLLED_BACK.first : ROLLED_BACK.candidate)
-      : phase === "activate" ? ROLLED_BACK.activate
-        : `CloudFormation rolled back the quiesce. The stack is back on its committed state at desired ${prior.stack.desired}.`;
-    return awsFailure("EVE_AWS_UPDATE_ROLLED_BACK", message, diagnostics);
-  };
-  const registryMutation = (phase: "image", guard: (action: string) => Promise<void>): AwsMutation =>
-    (action, request, fields, evidence, send) => mutate({
-      phase, action: action as "PutImage", fields, timeout: 25_000, guard: () => guard(action),
-      send: send ?? (() => api.write(action, request)),
-      observe: async (reply) => {
-        const result = await evidence(reply);
-        return result === undefined ? undefined : { result, fields: result };
-      },
-    });
-  return { mutate, refresh, requireLive, change, registryMutation };
+}
+
+// Retained entries merge by resource identity; a newer creation time for the same name replaces an older one, since
+// the group under the name now is the newer birth.
+export function mergeAwsRetained(
+  existing: readonly AwsRetainedEntry[], added: readonly AwsRetainedEntry[],
+): readonly AwsRetainedEntry[] {
+  const merged = new Map<string, AwsRetainedEntry>();
+  for (const entry of [...existing, ...added]) {
+    const key = `${entry.kind}:${entry.id}`;
+    const earlier = merged.get(key);
+    if (earlier === undefined || (entry.createdAt ?? "") >= (earlier.createdAt ?? "")) merged.set(key, entry);
+  }
+  return [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+// A rolled-back first create is deleted under the ownership proof already established for it, and the members
+// CloudFormation skipped deleting — with their creation times stamped before the delete — are the retained entries
+// the caller merges into the target state. The delete's own interruption is indeterminate like any write's: the next
+// command finds the same rolled-back stack and does this again.
+export async function deleteAwsRolledBackCreate(
+  remote: Pick<AwsRemote, "api" | "clock">, input: AwsStackInput, stack: AwsStack,
+): Promise<readonly AwsRetainedEntry[]> {
+  const retained = (await readAwsRetainedMembers(remote.api.read, stack.id)).map(retainedEntry);
+  const mutate = awsMutations(remote.api, remote.clock);
+  await mutate({
+    action: "DeleteStack", timeout: STACK_TIMEOUT,
+    guard: async () => {},
+    send: (token) => remote.api.write("DeleteStack", { StackName: stack.id, ClientRequestToken: token }),
+    observe: async () => {
+      const gone = await readAwsStack(remote.api.read, input.config, input.identity, stack.id);
+      if (gone === undefined || gone.status === "DELETE_COMPLETE") return { result: true };
+      if (gone.status === "DELETE_IN_PROGRESS") return undefined;
+      ownership("The rolled-back stack delete did not settle.");
+    },
+  });
+  return retained;
+}
+
+// The events a rolled-back update or create left for this request's token, as diagnostics; an unproved rollback
+// answers indeterminate instead, since the stack's state cannot be named.
+async function awsRolledBackFailure(
+  remote: Pick<AwsRemote, "api">, stack: AwsStack, token: string, create: boolean,
+  message: string, code: "EVE_AWS_CREATE_ROLLED_BACK" | "EVE_AWS_UPDATE_ROLLED_BACK",
+): Promise<EveCliError> {
+  const events = await readAwsRequestEvents(remote.api.read, stack.id, token);
+  const proof = awsRollbackProof(events, create);
+  if (proof.kind !== "rolled-back") {
+    throw awsIndeterminate("AWS did not prove that this request rolled back.", awsUnprovedDiagnostics(stack.status, events));
+  }
+  return awsFailure(code, message, awsRolledBackDiagnostics(proof, stack.status));
 }
 
 export interface AwsDeployProof {
-  readonly promotion: AwsPromotion;
-  /** The storage earlier rolled-back first creates retained, read before the promotion. */
+  readonly deployment: AwsDeployment;
   readonly retained: readonly AwsNativeIdentity[];
 }
 
+// The target state as a command writes it: the pins it started from, the live stack id when one is proved, the
+// retained entries merged so far, and the deployment when serving is proved.
+function targetStateOf(attempt: {
+  readonly input: AwsStackInput;
+  readonly databaseFingerprint: string;
+  readonly network: AwsTargetState["network"];
+  readonly retained: readonly AwsRetainedEntry[];
+  readonly stackId: string | null;
+  readonly lastDeployment?: AwsDeployment;
+}): AwsTargetState {
+  return {
+    schemaVersion: 1, account: attempt.input.config.account, region: attempt.input.config.region,
+    instance: attempt.input.identity.instance, stackName: awsResourceNames(attempt.input.identity).stack,
+    stackId: attempt.stackId, network: attempt.network, databaseFingerprint: attempt.databaseFingerprint,
+    retained: attempt.retained,
+    ...(attempt.lastDeployment === undefined ? {} : { lastDeployment: attempt.lastDeployment }),
+  };
+}
+
+// The update parameters of any phase, with the operation nonce set explicitly instead of carried over: the live
+// nonce is what ties a committed update to this command.
+export function updateParameters(parameters: readonly ({ readonly ParameterKey: string; readonly ParameterValue: string } |
+  { readonly ParameterKey: string; readonly UsePreviousValue: true })[], nonce: string) {
+  return parameters.map((parameter) =>
+    "UsePreviousValue" in parameter && parameter.ParameterKey === "OperationNonce"
+      ? { ParameterKey: "OperationNonce", ParameterValue: nonce } : parameter);
+}
+
 export async function deployAwsTransaction(
-  remote: AwsRemote, target: AwsTargetInspection, ready: AwsPreparedRuntime, runtimeConfig: EveRuntimeConfig,
-  summary: AwsCandidateSummary, configuration: { readonly databaseFingerprint: string; readonly secretKeys: readonly string[] },
-  entrySource: string, onPromotion: (proof: AwsDeployProof) => void,
+  remote: AwsRemote,
+  config: AwsConfig,
+  selector: AwsSelector,
+  harness: AwsHarnessOptions,
+  ready: AwsPreparedRuntime,
+  runtimeConfig: EveRuntimeConfig,
+  summary: AwsCandidateSummary,
+  configuration: { readonly databaseFingerprint: string; readonly secretKeys: readonly string[] },
+  entrySource: string,
+  onPromotion: (proof: AwsDeployProof) => void,
 ): Promise<AwsDeployProof> {
   const { api, clock, serving } = remote;
-  const { layout } = target;
   const { generationId } = summary;
   const nonce = randomUUID();
   const secretVersion = randomUUID();
@@ -235,162 +187,290 @@ export async function deployAwsTransaction(
   }
   await ready.revalidate();
   await runtimeConfig.revalidate();
+  const layout = awsLayout(selector);
   return withAwsLock(layout, "deploy", nonce, async () => {
     await api.assertScope();
-    const locked = await readAwsTarget(target.input.config, layout.selector, target.input);
-    if (JSON.stringify(locked.history) !== JSON.stringify(target.history) ||
-        locked.input.identity.instance !== target.input.identity.instance) throw awsBusy();
-    const reconciled = await reconcileAwsTarget(api, clock, locked);
-    const inspected = reconciled.active === undefined ? await inspectAwsTarget(api.read, reconciled) : reconciled;
-    const { input, active } = inspected;
-    const chain = active?.chain ?? [];
-    const previous = chain.find(({ intent }) => intent.operation === "deploy")?.intent;
-    if (previous?.operation === "deploy" && previous.databaseFingerprint !== configuration.databaseFingerprint) {
-      throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The direct database fingerprint does not match the recorded AWS target.");
+    const discovery = await discoverAwsTarget(api.read, config, selector, harness);
+    requireAwsOwned(discovery);
+    let { input } = discovery;
+    // A completed destroy is the only start on a fresh instance: the state file still names the deployment it served,
+    // and its stack is gone. Everything else — a create that never landed, an externally deleted stack — keeps the
+    // recorded instance, so the retained log group of the same birth still collides and names what the operator removes.
+    const freshInstance = discovery.live === undefined && discovery.state?.lastDeployment !== undefined &&
+      discovery.state.stackId === null;
+    if (freshInstance) {
+      input = { ...input, identity: { ...input.identity, instance: randomUUID() } };
     }
-    const first = active === undefined
-      ? renderAwsStackPhase(input, { phase: "foundation", nonce })
-      : renderAwsStackPhase(input, { phase: "quiesce", nonce });
-    const digest = first.phase === "foundation" ? awsTemplateDigest(first.template) : active!.native.digest;
-    const intent: AwsIntent = {
-      ...awsIntentBase(inspected, generationId, nonce, digest), operation: "deploy",
-      candidate: { sourceDigest: summary.sourceDigest, outputDigest: summary.outputDigest, imageId: ready.imageId },
-      databaseFingerprint: configuration.databaseFingerprint, secretVersion, secretKeys: configuration.secretKeys,
-    };
-    // Every path to a first CreateStack passes here, a reconciled-empty target and a refused create proved not landed too,
-    // before the intent is opened, so a refusal leaves no intent that would pin the refused subnets. Reconciliation above may
-    // already have sent the owned recovery DeleteStack of a rolled-back first create; that delete is accepted before this
-    // refusal, which only keeps a new create from being sent.
-    if (active === undefined) requireAwsAlbCapacity(await readAwsSubnetCapacity(input.config, api.read));
-    const journal = await openAwsJournal(layout, intent, "start");
-    const operation = awsStackOperation(remote, input, journal, intent, inspected.history.current?.pointer);
-    const jobs = new Map<string, string>();
-    const known = awsKnownImages(chain);
-    const oldSecret = awsLatestVersion(chain);
-    const oldResolver = awsTaskResolver(chain);
-    let native = await operation.change(first, active?.native, oldResolver, async () => {
-      await ready.revalidate();
-      await runtimeConfig.revalidate();
-      if (active === undefined) {
-        if (await readAwsStack(api.read, input.config, input.identity, intent.stackName) !== undefined) {
-          ownership("The stack name is no longer free.");
-        }
-      } else {
-        const current = await operation.refresh(active.native, oldResolver, active.taskArns);
-        requireAwsVersions(current, chain, oldSecret);
-        await readAwsImages(api.read, current.repository, known);
-        await verifyAwsCertificate(input.config, api.read, () => clock.now());
-        return current.tasks.filter((task) => task.status !== "STOPPED" || active.taskArns.includes(task.arn))
-          .map((task) => task.arn);
+    if (discovery.state !== undefined) {
+      requireAwsTargetScope(discovery.state, input.config);
+      requireAwsTargetNetwork(discovery.state, input.config);
+      if (discovery.state.databaseFingerprint !== configuration.databaseFingerprint) {
+        throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The direct database fingerprint does not match the recorded AWS target.");
       }
-    }, true);
-    requireAwsVersions(native, chain, oldSecret);
-    await readAwsImages(api.read, native.repository, known);
-    const imageDigest = await publishAwsImage(api.read, operation.registryMutation("image", async () => {
-      await operation.requireLive(native);
-      await readAwsImages(api.read, native.repository, known);
-    }), native.repository, generationId, ready.imageId, ready.pushImage, layout.selector.projectRoot);
-    const candidate: AwsKnownRelease = { generationId, imageDigest };
-    known.set(generationId, { digest: imageDigest, configDigest: ready.imageId });
-    const candidateResolver = awsTaskResolver(chain, candidate, jobs);
-    const build = renderAwsStackPhase(input, { phase: "candidate", candidate: {
-      release: generationId, imageDigest, secretVersion,
-      secretKeys: configuration.secretKeys, entrySource,
-    } });
-    if (build.phase !== "candidate") ownership("The exact candidate stack template could not be rendered.");
-    await operation.mutate({
-      phase: "secret", action: "PutSecretValue", timeout: 45_000, token: secretVersion,
-      fields: { stackId: native.stack.id, secretArn: native.secret.resource.id, secretVersion },
+    }
+    let live = discovery.live;
+    if (live !== undefined && live.status.endsWith("_IN_PROGRESS") && live.status !== "DELETE_IN_PROGRESS") {
+      // An update, create, rollback or rollback-cleanup in progress is still settling either way; nothing may write
+      // until it ends.
+      throw awsBusy();
+    }
+    if (live !== undefined && live.status === "DELETE_IN_PROGRESS") {
+      // A delete settles on its own once started. Waiting it out is read-only; afterwards the name is free.
+      const gone = await beforeDeadline(clock, STACK_TIMEOUT, async () => {
+        const observed = await readAwsStack(api.read, input.config, input.identity, live!.id).catch(() => undefined);
+        return observed === undefined || observed.status === "DELETE_COMPLETE" ? true : undefined;
+      });
+      if (gone === undefined) throw awsIndeterminate("The exact stack's delete did not settle within the deadline.");
+      live = undefined;
+    }
+    if (live !== undefined && !isStableAwsStack(live.status) && live.status !== "ROLLBACK_COMPLETE") {
+      throw awsIndeterminate(`The exact stack is in ${live.status}, which Eden cannot continue or recover.`,
+        [{ code: "AWS-STACK-STATUS", source: "aws", message: live.status }]);
+    }
+    let retained: readonly AwsRetainedEntry[] = discovery.state?.retained ?? [];
+    if (live !== undefined && live.status === "ROLLBACK_COMPLETE") {
+      // A rolled-back first create from an earlier interrupted command: it has no service, it cannot be updated, and
+      // its storage is what the fresh create collides with. Delete it under the ownership proof and proceed.
+      const left = await deleteAwsRolledBackCreate(remote, input, live);
+      retained = mergeAwsRetained(retained, left);
+      live = undefined;
+    }
+    if (live === undefined) requireAwsAlbCapacity(await readAwsSubnetCapacity(input.config, api.read));
+    const mutate = awsMutations(api, clock);
+    const base = { input, databaseFingerprint: configuration.databaseFingerprint, network: awsTargetNetwork(input.config) };
+    // The state file is written before the first CreateStack so an interruption never leaves a stack the file does
+    // not know; it is corrected again as soon as the stack's id or the deployment is proved.
+    const writeState = async (stackId: string | null, lastDeployment?: AwsDeployment) => {
+      await writeAwsTargetState(layout, targetStateOf({
+        ...base, retained, stackId,
+        // A birth starting over drops the previous deployment record: only a fully proved serving deployment may be
+        // recorded, and until this birth proves one there is none.
+        ...(lastDeployment === undefined ? {} : { lastDeployment }),
+      }));
+    };
+    const names = awsResourceNames(input.identity);
+    let native: AwsNative;
+    if (live !== undefined) {
+      // An owned stable stack: the update path. The state file is corrected when missing or stale before any write.
+      native = await inspectAwsNative(input, live, api.read);
+      if (discovery.adopted || discovery.state === undefined || awsTargetStackId(discovery.state) !== live.id) {
+        await writeAwsTargetState(layout, targetStateOf({
+          ...base, retained, stackId: live.id,
+          ...(discovery.state?.lastDeployment === undefined ? {} : { lastDeployment: discovery.state.lastDeployment }),
+        }));
+      }
+    } else {
+      await writeState(null);
+      const foundation = renderAwsStackPhase(input, { phase: "foundation", nonce });
+      if (foundation.phase !== "foundation") ownership("The exact foundation template could not be rendered.");
+      const created = await mutate({
+        action: "CreateStack", timeout: STACK_TIMEOUT,
+        guard: async () => {
+          await ready.revalidate();
+          await runtimeConfig.revalidate();
+          if (await readAwsStack(api.read, input.config, input.identity, names.stack) !== undefined) {
+            ownership("The stack name is no longer free.");
+          }
+        },
+        send: (token) => api.write("CreateStack", {
+          StackName: names.stack, ClientRequestToken: token, Parameters: foundation.parameters,
+          TemplateBody: JSON.stringify(foundation.template), Tags: foundation.tags,
+          StackPolicyBody: JSON.stringify(foundation.stackPolicy), Capabilities: ["CAPABILITY_NAMED_IAM"],
+        }),
+        observe: async (_reply, token) => {
+          const stack = await readAwsStack(api.read, input.config, input.identity, names.stack);
+          if (stack === undefined) return undefined;
+          if (stack.status === "CREATE_IN_PROGRESS" || stack.status === "ROLLBACK_IN_PROGRESS") return undefined;
+          if (stack.status === "ROLLBACK_COMPLETE") {
+            const left = await deleteAwsRolledBackCreate(remote, input, stack);
+            retained = mergeAwsRetained(retained, left);
+            await writeState(null);
+            const failure = await awsRolledBackFailure(remote, stack, token, true,
+              "CloudFormation rolled back the first stack creation and Eden deleted the rolled-back stack under its ownership proof.",
+              "EVE_AWS_CREATE_ROLLED_BACK");
+            return { failed: new EveCliError({ code: failure.code, source: "aws", message: failure.message, remediation: failure.remediation,
+              diagnostics: [...failure.diagnostics, ...left.map((member) => ({ code: "AWS-RETAINED", source: "aws" as const,
+                message: `${member.logicalId} ${member.kind} ${member.id}` }))] }) };
+          }
+          if (!isStableAwsStack(stack.status)) {
+            throw awsIndeterminate(`The exact stack is in ${stack.status}, which Eden cannot continue or recover.`,
+              [{ code: "AWS-STACK-STATUS", source: "aws", message: stack.status }]);
+          }
+          // Only UPDATE_COMPLETE is ambiguous; a first create reads CREATE_COMPLETE until its own update commits.
+          if (stack.status !== "CREATE_COMPLETE" || stack.nonce !== nonce || stack.desired !== 0) return undefined;
+          return { result: stack };
+        },
+      });
+      await writeState(created.id);
+      native = await inspectAwsNative(input, created, api.read);
+    }
+
+    const refreshNative = async (): Promise<AwsNative> => {
+      const stack = await readAwsStack(api.read, input.config, input.identity, native.stack.id);
+      if (stack === undefined || !isStableAwsStack(stack.status)) ownership("The exact stack changed under the deploy.");
+      return inspectAwsNative(input, stack, api.read);
+    };
+
+    // The image and the runtime secret publish before the quiesce: neither touches the serving service, and the
+    // candidate update they feed is the one update that both quiesces and replaces the task definitions.
+    const imageDigest = await publishAwsImage(api.read, native.repository, generationId, ready.imageId, ready.pushImage, selector.projectRoot);
+    await mutate({
+      action: "PutSecretValue", timeout: 45_000, token: secretVersion,
       guard: async () => {
         await runtimeConfig.revalidate();
-        const current = await operation.refresh(native, oldResolver);
-        requireAwsVersions(current, chain, oldSecret);
-        if (!isAwsDrained(current)) ownership("The task network has not drained before writing the runtime secret.");
       },
       send: () => runtimeConfig.withProtectedValues((values) => api.write("PutSecretValue", {
         SecretId: native.secret.resource.id, ClientRequestToken: secretVersion, VersionStages: ["AWSCURRENT"], SecretString: JSON.stringify(values),
       })),
+      resendable: async () => {
+        const current = await refreshNative();
+        return current.secret.current !== secretVersion && !current.secret.versions.has(secretVersion);
+      },
       observe: async (reply) => {
         if (reply !== undefined && (reply.ARN !== native.secret.resource.id || reply.VersionId !== secretVersion)) {
           ownership("Secrets Manager acknowledged a different resource or version.");
         }
-        const current = await operation.refresh(native, oldResolver);
-        if (current.secret.current !== secretVersion || !current.secret.versions.has(secretVersion)) return undefined;
-        requireAwsVersions(current, chain, secretVersion);
-        return { result: current.secret };
+        const current = await refreshNative();
+        return current.secret.current === secretVersion && current.secret.versions.has(secretVersion) ? { result: true } : undefined;
       },
     });
-    const guardedZero = async (resolver: AwsTaskResolver) => {
-      const current = await operation.refresh(native, resolver);
-      requireAwsVersions(current, chain, secretVersion);
-      if (!isAwsDrained(current)) ownership("The exact task network is not proved stopped and drained.");
-      await readAwsImages(api.read, current.repository, known);
-    };
-    native = await operation.change(build, native, candidateResolver, () => guardedZero(oldResolver), true);
-    for (const [phase, logicalId] of [["migration", "MigrationDefinition"]] as const) {
-      const definition = native.ecs.definitions[logicalId];
-      const taskGroup = native.members.TaskSecurityGroup?.id;
-      if (definition === undefined || taskGroup === undefined) ownership("The exact stack job or task network is missing.");
-      const task = await operation.mutate({
-        phase, action: "RunTask", timeout: AWS_JOB_OBSERVATION_MS,
-        fields: { stackId: native.stack.id, taskDefinitionArn: definition, imageDigest: candidate.imageDigest },
-        guard: () => guardedZero(candidateResolver),
-        send: (token) => {
-          jobs.set(phase, token);
-          return api.write("RunTask", {
-            cluster: native.ecs.clusterArn, taskDefinition: definition, startedBy: token, clientToken: token,
-            group: `eden-${token}`, count: 1, launchType: "FARGATE", platformVersion: "1.4.0", enableExecuteCommand: false,
-            tags: Object.entries(awsTags(input.identity, phase, generationId, input.harnessTags)).map(([key, value]) => ({ key, value })),
-            networkConfiguration: { awsvpcConfiguration: { assignPublicIp: "ENABLED", subnets: [...input.config.subnets],
-              securityGroups: [taskGroup, ...(input.config.dbSecurityGroup === undefined ? [] : [input.config.dbSecurityGroup])] } },
-          });
-        },
-        observe: async (reply, token) => {
-          await operation.requireLive(native);
-          const task = await readAwsJobExit(api.read, input, native.ecs.clusterArn, candidate, phase, definition, token, reply);
-          if (task === undefined) return undefined;
-          return { result: task, fields: { taskArn: task.arn, startedBy: token, exitCode: task.exitCode,
-            ...(task.interfaceId === undefined ? {} : { eniId: task.interfaceId }) } };
-        },
-      });
-      if (phase === "migration") rejectAwsFenceExit(task, "migration");
-      if (task.exitCode !== 0) {
-        throw awsFailure("EVE_AWS_FENCE_FAILED", "The exact migration task did not succeed. Serving was not started.");
-      }
-      const drained = await beforeDeadline(clock, 120_000, async () => {
-        const refreshed = await operation.refresh(native, candidateResolver, [task.arn]);
-        return isAwsDrained(refreshed) ? refreshed : undefined;
-      });
-      if (drained === undefined) ownership("The completed job's task network has not drained.");
-      native = drained;
-    }
-    // From the activation's send until its promotion is recorded, every exit answers for the candidate. Once the activation
-    // is proved and nothing can name the candidate, it is re-proved, quiesced and drained before the original error
-    // returns; when the activation is unproved, the cleanup fails, or the promotion may already name it, nothing more is
-    // changed and the answer says it may still serve and bill.
-    let stage: "unsent" | "sent" | "activated" | "promoting" = "unsent";
-    let recording: AwsPromotion | undefined;
-    const promote = async () => {
-      native = await operation.change(renderAwsStackPhase(input, { phase: "activate" }), native, candidateResolver, async () => {
+
+    await verifyAwsCertificate(input.config, api.read, () => clock.now());
+    const candidate = renderAwsStackPhase(input, { phase: "candidate", candidate: {
+      release: generationId, imageDigest, secretVersion,
+      secretKeys: configuration.secretKeys, entrySource,
+    } });
+    if (candidate.phase !== "candidate") ownership("The exact candidate stack template could not be rendered.");
+    // The one update that quiesces and replaces: DesiredCount 0 with the candidate template. A redriven deploy sends
+    // it again with a fresh secret version, so the update never no-ops and the live state machine needs no memory of
+    // which attempt landed.
+    native = await mutate({
+      action: "UpdateStack", timeout: STACK_TIMEOUT,
+      guard: async () => {
         await ready.revalidate();
         await runtimeConfig.revalidate();
-        await guardedZero(candidateResolver);
-        stage = "sent";
+      },
+      send: (token) => api.write("UpdateStack", {
+        StackName: native.stack.id, ClientRequestToken: token, Parameters: updateParameters(candidate.parameters, nonce),
+        TemplateBody: JSON.stringify(candidate.template), Capabilities: ["CAPABILITY_NAMED_IAM"],
+      }),
+      resendable: async () => {
+        const stack = await readAwsStack(api.read, input.config, input.identity, native.stack.id);
+        return stack !== undefined && isStableAwsStack(stack.status) && stack.nonce !== nonce;
+      },
+      observe: async (_reply, token) => {
+        const stack = await readAwsStack(api.read, input.config, input.identity, native.stack.id);
+        if (stack === undefined) ownership("The exact CloudFormation stack is missing.");
+        if (stack.status === "UPDATE_IN_PROGRESS" || stack.status === "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS" ||
+            stack.status === "UPDATE_ROLLBACK_IN_PROGRESS" || stack.status === "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS") return undefined;
+        if (stack.status === "UPDATE_ROLLBACK_COMPLETE") {
+          return { failed: await awsRolledBackFailure(remote, stack, token, false,
+            native.ecs.serviceArn === undefined ? ROLLED_BACK.first : ROLLED_BACK.candidate, "EVE_AWS_UPDATE_ROLLED_BACK") };
+        }
+        if (!isStableAwsStack(stack.status)) {
+          throw awsIndeterminate(`The exact stack is in ${stack.status}, which Eden cannot continue or recover.`,
+            [{ code: "AWS-STACK-STATUS", source: "aws", message: stack.status }]);
+        }
+        // The commit proof: the update committed, on this command's nonce, at the quiesced count. The foundation's
+        // own nonce equals this command's, so CREATE_COMPLETE can never stand in for the candidate update.
+        if (stack.status !== "UPDATE_COMPLETE" || stack.nonce !== nonce || stack.desired !== 0) return undefined;
+        return { result: await inspectAwsNative(input, stack, api.read) };
+      },
+    });
+
+    // Nothing may run while the migration does: every deployment wants no task, every task stopped, the target group
+    // empty. What ECS reports decides, not what the parameter asked for.
+    const drained = await beforeDeadline(clock, DRAIN_TIMEOUT, async () => {
+      const current = await refreshNative();
+      return isAwsDrained(current) ? current : undefined;
+    });
+    if (drained === undefined) {
+      throw awsIndeterminate("The exact task network did not drain within the deadline: a deployment still wants a task, a task is not stopped, or the target group is not empty.");
+    }
+    native = drained;
+
+    const migrationDefinition = native.ecs.definitions.MigrationDefinition;
+    const taskGroup = native.members.TaskSecurityGroup?.id;
+    if (migrationDefinition === undefined || taskGroup === undefined) ownership("The exact stack migration definition or task network is missing.");
+    const migration = await mutate({
+      action: "RunTask", timeout: AWS_JOB_OBSERVATION_MS,
+      guard: async () => {
+        const current = await refreshNative();
+        if (!isAwsDrained(current)) ownership("The exact task network is not proved stopped and drained before the migration task.");
+      },
+      send: (token) => api.write("RunTask", {
+        cluster: native.ecs.clusterArn, taskDefinition: migrationDefinition, startedBy: token, clientToken: token,
+        group: `eden-${token}`, count: 1, launchType: "FARGATE", platformVersion: "1.4.0", enableExecuteCommand: false,
+        tags: Object.entries(awsTags(input.identity, "migration", generationId, input.harnessTags)).map(([key, value]) => ({ key, value })),
+        networkConfiguration: { awsvpcConfiguration: { assignPublicIp: "ENABLED", subnets: [...input.config.subnets],
+          securityGroups: [taskGroup, ...(input.config.dbSecurityGroup === undefined ? [] : [input.config.dbSecurityGroup])] } },
+      }),
+      observe: async (reply, token) => {
+        const task = await readAwsJobExit(api.read, input, native.ecs.clusterArn,
+          { imageDigest, release: generationId }, migrationDefinition, token, reply);
+        return task === undefined ? undefined : { result: task };
+      },
+    });
+    rejectAwsFenceExit(migration, "migration");
+    if (migration.exitCode !== 0) {
+      throw awsFailure("EVE_AWS_FENCE_FAILED", "The exact migration task did not succeed. Serving was not started.");
+    }
+    const settled = await beforeDeadline(clock, 120_000, async () => {
+      const current = await refreshNative();
+      return isAwsDrained(current) ? current : undefined;
+    });
+    if (settled === undefined) throw awsIndeterminate("The completed migration's task network did not drain within the deadline.");
+    native = settled;
+
+    // From the activation's guard until the deployment is recorded, every exit answers for the candidate. Once it is
+    // proved quiesced and drained the original error returns; when the activation is unproved or the quiesce fails,
+    // nothing more is changed and the answer says it may still serve and bill.
+    let stage: "unsent" | "sent" | "activated" = "unsent";
+    let activatedNative: AwsNative | undefined;
+    const promote = async (): Promise<AwsDeployProof> => {
+      native = await mutate({
+        action: "UpdateStack", timeout: STACK_TIMEOUT,
+        guard: async () => {
+          await ready.revalidate();
+          await runtimeConfig.revalidate();
+          const current = await refreshNative();
+          if (!isAwsDrained(current)) ownership("The exact task network is not proved stopped and drained before activation.");
+          stage = "sent";
+        },
+        send: (token) => {
+          const activate = renderAwsStackPhase(input, { phase: "activate" });
+          return api.write("UpdateStack", {
+            StackName: native.stack.id, ClientRequestToken: token,
+            Parameters: updateParameters(activate.parameters, nonce), UsePreviousTemplate: true,
+            Capabilities: ["CAPABILITY_NAMED_IAM"],
+          });
+        },
+        resendable: async () => {
+          const stack = await readAwsStack(api.read, input.config, input.identity, native.stack.id);
+          return stack !== undefined && isStableAwsStack(stack.status) && stack.nonce !== nonce;
+        },
+        observe: async (_reply, token) => {
+          const stack = await readAwsStack(api.read, input.config, input.identity, native.stack.id);
+          if (stack === undefined) ownership("The exact CloudFormation stack is missing.");
+          if (stack.status === "UPDATE_IN_PROGRESS" || stack.status === "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS" ||
+              stack.status === "UPDATE_ROLLBACK_IN_PROGRESS" || stack.status === "UPDATE_ROLLBACK_COMPLETE_CLEANUP_IN_PROGRESS") return undefined;
+          if (stack.status === "UPDATE_ROLLBACK_COMPLETE") {
+            return { failed: await awsRolledBackFailure(remote, stack, token, false, ROLLED_BACK.activate, "EVE_AWS_UPDATE_ROLLED_BACK") };
+          }
+          if (!isStableAwsStack(stack.status)) {
+            throw awsIndeterminate(`The exact stack is in ${stack.status}, which Eden cannot continue or recover.`,
+              [{ code: "AWS-STACK-STATUS", source: "aws", message: stack.status }]);
+          }
+          if (stack.status !== "UPDATE_COMPLETE" || stack.nonce !== nonce || stack.desired !== 1) return undefined;
+          return { result: await inspectAwsNative(input, stack, api.read) };
+        },
       });
+      activatedNative = native;
       stage = "activated";
       const serviceDefinition = native.ecs.definitions.ServiceDefinition;
-      const securityGroup = native.members.TaskSecurityGroup?.id;
-      if (serviceDefinition === undefined || securityGroup === undefined) ownership("The activated stack has no exact service definition or task network.");
-      const checkServingFence = (tasks: AwsNative["tasks"]) => {
-        for (const task of tasks) {
-          if (task.service && task.definition === serviceDefinition) rejectAwsFenceExit(task, "serving");
-        }
-      };
-      checkServingFence(native.tasks);
-      const servingProof = async (exactTasks: readonly string[] = []) => {
-        const current = await operation.refresh(native, candidateResolver, exactTasks);
-        requireAwsVersions(current, chain, secretVersion);
-        checkServingFence(current.tasks);
+      if (serviceDefinition === undefined) ownership("The activated stack has no exact service definition.");
+      const servingProof = async () => {
+        const current = await refreshNative();
         const service = current.ecs.service;
         const [primary] = Array.isArray(service?.deployments) ? service.deployments as AwsData[] : [];
         const tasks = current.tasks.filter((task) => task.status !== "STOPPED");
@@ -398,9 +478,15 @@ export async function deployAwsTransaction(
         if (current.stack.desired !== 1 || service?.stable !== true || service.desiredCount !== 1 || service.runningCount !== 1 || service.pendingCount !== 0 ||
             !Array.isArray(service.deployments) || service.deployments.length !== 1 || primary?.status !== "PRIMARY" ||
             primary.rolloutState !== "COMPLETED" || primary.taskDefinition !== serviceDefinition ||
-            tasks.length !== 1 || task?.definition !== serviceDefinition || task.status !== "RUNNING" || task.desired !== "RUNNING") return undefined;
-        void securityGroup;
-        return awsServingTarget(task, current.targets) ? { current, task, eniId: task.interfaceId ?? "" } : undefined;
+            tasks.length !== 1 || task === undefined) return undefined;
+        if (task.raw.taskDefinitionArn !== serviceDefinition) {
+          ownership("A task outside the exact service definition is not stopped after activation.");
+        }
+        const proved = proveAwsTask(input, task.raw, current.ecs.clusterArn, {
+          definition: serviceDefinition, imageDigest, release: generationId, role: "service",
+        });
+        if (proved.status !== "RUNNING" || proved.desired !== "RUNNING") return undefined;
+        return awsServingTarget(proved, current.targets) ? { current, task: proved } : undefined;
       };
       const proved = await beforeDeadline(clock, SERVING_DEADLINE, async () => {
         const found = await servingProof();
@@ -411,57 +497,60 @@ export async function deployAwsTransaction(
       await ready.revalidate();
       await runtimeConfig.revalidate();
       await api.assertScope();
-      const verified = await servingProof([proved.task.arn]);
-      if (verified === undefined || verified.task.arn !== proved.task.arn || verified.eniId !== proved.eniId ||
+      const verified = await servingProof();
+      if (verified === undefined || verified.task.arn !== proved.task.arn ||
           verified.current.albDnsName !== proved.current.albDnsName ||
           !await serving.healthy(proved.current.albDnsName, input.config.hostname)) throw awsServingFailed();
-      await readAwsImages(api.read, verified.current.repository, known);
-      // Earlier rolled-back first creates keep their retained storage, as each delete's own inventory recorded it.
-      const recordedRetained = new Map<string, AwsNativeIdentity>();
-      for (const attempt of inspected.history.rolledBackCreates) {
-        for (const member of attempt.retained ?? []) {
-          const key = member.kind + ":" + member.id;
-          const earlier = recordedRetained.get(key);
-          const created = (item: AwsNativeIdentity) => item.birth !== undefined && "createdAt" in item.birth ? item.birth.createdAt : undefined;
-          if (earlier === undefined || (created(member) ?? "") >= (created(earlier) ?? "")) recordedRetained.set(key, member);
-        }
-      }
-      const retainedReads = { retained: await verifyAwsRetained(api.read, [...recordedRetained.values()]) };      const deployment: AwsDeployment = {
+      const deployment: AwsDeployment = {
         status: "deployed", origin: `https://${input.config.hostname}`, dns, stackId: verified.current.stack.id,
-        taskDefinitionArn: serviceDefinition, taskArn: proved.task.arn, imageDigest: candidate.imageDigest,
+        taskDefinitionArn: serviceDefinition, taskArn: proved.task.arn, imageDigest,
       };
-      const promotion: AwsPromotion = {
-        deployment, templateDigest: native.digest, secretArn: verified.current.secret.resource.id,
-        imageTag: generationId, eniId: proved.eniId, resources: verified.current.resources,
-      };
-      stage = "promoting";
-      recording = promotion;
-      await journal.promote(promotion, inspected.history.current?.pointer);
-      return { promotion, retainedReads };
+      // The deployment is recorded only now: serving is proved, so the target state may name it. A failure of this
+      // write is an activated-candidate failure and quiesces like one.
+      await writeState(verified.current.stack.id, deployment);
+      const present = await verifyAwsRetained(api.read, retained.map(entryIdentity));
+      return { deployment, retained: present };
     };
-    const activated = () => native;
-    const promotionState = async (): Promise<"unpromoted" | "uncertain"> => {
-      const evidence = await journal.promotionRecorded(recording!).catch(() => undefined);
-      const current = await readAwsCurrent(layout).then((pointer) => pointer?.generationId ?? null, () => undefined);
-      return evidence === false && current !== undefined && current !== generationId ? "unpromoted" : "uncertain";
-    };
-    const { promotion, retainedReads } = await promote().catch(async (error: unknown) => {
-      if (stage === "unsent" || (stage === "sent" && (isAwsRefusedWrite(error) ||
-          (error instanceof EveCliError && error.code === "EVE_AWS_UPDATE_ROLLED_BACK")))) throw error;
+    const proof = await promote().catch(async (error: unknown) => {
+      // CloudFormation's own rollback already put the candidate back at desired 0: nothing more is owed.
+      if (error instanceof EveCliError && error.code === "EVE_AWS_UPDATE_ROLLED_BACK") throw error;
+      // Already shaped by an inner classification.
+      if (error instanceof EveCliError && error.code === "DEPLOY_INDETERMINATE" &&
+          error.message.includes("may still serve and bill")) throw error;
+      if (stage === "unsent") throw error;
       if (stage === "sent") throw awsCandidateNotQuiesced(error, "activation-unproved");
-      if (stage === "promoting" && await promotionState() === "uncertain") throw awsCandidateNotQuiesced(error, "promotion-uncertain");
-      const candidateNative = activated();
+      const candidateNative = activatedNative;
+      if (candidateNative === undefined) throw error;
       try {
-        await operation.change(renderAwsStackPhase(input, { phase: "quiesce", nonce }), candidateNative, candidateResolver, async () => {
-          const current = await operation.refresh(candidateNative, candidateResolver);
-          return current.tasks.filter((task) => task.status !== "STOPPED").map((task) => task.arn);
-        }, true);
+        const current = await readAwsStack(api.read, input.config, input.identity, candidateNative.stack.id);
+        if (current === undefined || !isStableAwsStack(current.status)) {
+          throw awsIndeterminate("The candidate could not be quiesced while the stack is absent or still settling.");
+        }
+        if (current.desired === 1) {
+          await mutate({
+            action: "UpdateStack", timeout: STACK_TIMEOUT,
+            guard: async () => {},
+            send: (token) => {
+              const quiesce = renderAwsStackPhase(input, { phase: "quiesce", nonce });
+              return api.write("UpdateStack", {
+                StackName: candidateNative.stack.id, ClientRequestToken: token,
+                Parameters: updateParameters(quiesce.parameters, nonce), UsePreviousTemplate: true,
+                Capabilities: ["CAPABILITY_NAMED_IAM"],
+              });
+            },
+            observe: async () => {
+              const stack = await readAwsStack(api.read, input.config, input.identity, candidateNative.stack.id);
+              if (stack === undefined || !isStableAwsStack(stack.status) || stack.desired !== 0) return undefined;
+              const inspected = await inspectAwsNative(input, stack, api.read);
+              return isAwsDrained(inspected) ? { result: true } : undefined;
+            },
+          });
+        }
       } catch (cleanup: unknown) {
         throw awsCandidateNotQuiesced(error, "activated", cleanup);
       }
       throw awsCandidateQuiesced(error);
     });
-    const proof: AwsDeployProof = { promotion, ...retainedReads };
     onPromotion(proof);
     return proof;
   });

@@ -677,106 +677,176 @@ apply or delete staged writes left behind by an interrupted broker.
 
 The AWS target is in development and is not available in a released Eden yet.
 
-Eden pins a local instance ID before it renders grants or checks the target's
-AWS names. An attempt that sends nothing keeps that ID. Eden records each
-request before sending it once. It records the AWS reply separately from
-the result: an acknowledgement or an error code is not proof of the effect.
-`CURRENT` points to the last proved serving release; it is not a claim that
-the service is still up after an interrupted update.
+Eden pins a birth instance ID in the target state file before it renders or
+sends anything. The instance is what ownership hangs on: the instance-scoped
+resource names embed it and the stack's identity tags carry it, so a live
+stack whose tags name the recorded instance is this target's own birth, and
+one whose tags do not is foreign to it whatever its name says. With no state
+file, a live stack whose identity tags are complete is adopted as the target;
+one that is missing them, or whose tags do not match, is foreign and the
+command refuses before any write. With neither file nor stack, the command
+mints a fresh instance.
 
-Before a new deploy or destroy can write to AWS, the provider checks the
-interrupted attempt under the target lock. It uses the exact stack ID,
-nonce, request events and native resource evidence. Eden closes a no-send
-attempt locally. It closes a refused stack write as not landed only when
-native reads also prove the new birth absent or the prior stack unchanged.
-Query-protocol errors can carry the request ID only in XML, which the
-pinned SDK does not copy into response metadata. Eden accepts a structured
-error with matching HTTP status, service code and fault as a refusal without
-requiring the request-ID header. It does not use raw error text as proof.
-Earlier proved writes stay in the journal, including any quiesce or jobs
-that finished at count zero. Before quiescing an existing service, deploy
-rechecks the exact ACM certificate's status, validity, hostname match and
-accepted public-server trust metadata. If that check fails, Eden leaves
-the current pointer in place and does not
-quiesce the service. A fresh deploy quiesces under a new nonce, verifies that
-the tasks and network drained, then runs and activates the new candidate. It
-never starts an old revision to recover. The drain check needs zero tasks,
-no ECS deployment in progress and no registered target left in the target
-group; a deployment that failed earlier does not block it. Destroy then
-deletes the stack while
-CloudFormation retries the security group deletion until the stopped tasks'
-interfaces are gone. If it outlasts the delete observation deadline, destroy reports
-`DEPLOY_INDETERMINATE` and the next run reconciles exact absence. A read
-that fails on a transport error or throttling is retried twice, never once
-the observation deadline has passed. A write is never retried, with one
-exception: a stack update that gets no AWS answer. Eden then reads the
-stack and its events in the same command. Any event carrying the request's
-token, a child resource's included, means the update landed, and Eden
-observes it as usual. A stack still settled on its previous committed
-state, under the same nonce and desired count, with no event under the
-token, allows exactly one resend under the same token, which
-[UpdateStack](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_UpdateStack.html)
-deduplicates. The full original guard (native refresh,
-images and certificate) runs again first and must find the state the
-request recorded, or nothing is sent and the command ends
-`DEPLOY_INDETERMINATE`, naming the guard's refusal and saying the first
-write may still land. If the resend also gets no answer, or AWS refuses it,
-the command ends `DEPLOY_INDETERMINATE` with one `AWS-WRITE-FAILED`
-diagnostic per attempt, naming the action and the failure's kind from a
-fixed list (for example `TimeoutError`) or the service code and HTTP status,
-never the error text; a refused resend does not show whether the first
-send lands. Any other failure after a write that got no AWS answer, before
-reads prove its outcome (a credential failure on the resend, a refused
-scope check, a failing read), also ends the command `DEPLOY_INDETERMINATE`:
-the message says the write may still land and names the later failure's
-code, and the first send's diagnostic is kept. The journal keeps the first
-send's kind with the resend's answer, or the resend's acknowledgement.
-Missing events and quiet
-time are never proof that a write did not land: the next command reads
-again and stays indeterminate until a read proves the outcome. A first
-create is never resent: there is no stack to read. Activation
-still needs a successful deployment, so a failed one is never promoted. Once
-the activation's stack update returns, Eden gives the new task up to 300
-seconds to be the sole healthy backend behind the load balancer and to pass
-TLS health through it; a slower start fails as `EVE_HEALTH_FAILED`, whose
-remediation names the task, target health and endpoint to inspect. A task
-counts as serving only when ECS reports both its desired and last status
-`RUNNING`; a task ECS means to stop is not promoted. Any failure after the
-activation returns and before promotion, `EVE_HEALTH_FAILED`, a serving
-fence exit, a changed env file or any other, first re-proves the exact
-candidate, quiesces it to desired 0 and proves its task network drained.
-Then Eden returns the original code with the diagnostic `AWS-QUIESCED`, so a
-revision that was never promoted does not keep serving. The load balancer
-and storage remain until the next deploy or destroy. If Eden cannot
-re-prove the candidate, or its quiesce fails, it changes nothing more and
-answers `DEPLOY_INDETERMINATE`: the message says the service may still serve
-and bill, names the last state it proved (the activation at desired 1), and
-the diagnostics name the original failure. Eden says the candidate was
-quiesced only after the quiesce is proved. An activation whose outcome is
-not proved answers the same way; an activation AWS refused keeps its
-`AWS refused` answer, since the service stays at desired 0. A failure while recording the promotion
-is quiesced only when this deploy wrote no promotion record and `CURRENT`
-does not name the candidate; once the promotion may name it, Eden does not quiesce a
-possibly current service and answers `DEPLOY_INDETERMINATE`. Live runs
-measured 150 to 227 seconds from the image pull's end to the first admitted
-request at 512 MiB and 1 GiB alike. The serving task runs on 0.25 vCPU with
-1 GiB of memory; at 512 MiB a live run measured 82% and 85% of the limit
-(Eve plus the Fargate EFS supervisor), at 1 GiB 35%. The migration job runs
-on 0.25 vCPU with 512 MiB. If an outcome is unknown, Eden
-keeps the journal and stops; preflight reports the
-interruption instead of taking the lock. If a read finishes after the
-observation deadline, Eden leaves that request pending for the next
-command to reconcile. These deadlines bound how long Eden waits for proof,
-not the command's total time: a read already in flight finishes within its
-own request timeout.
+### The target state file
+
+The only local state is one JSON document per target at
+`.eden/eve-deploy/providers/aws/targets/<env>-<name>/target.json`. Every
+write is atomic: the whole document to a temporary sibling, fsync, rename,
+fsync the directory, so a reader sees the old state or the new one, never a
+part of either. Every read validates the whole document against the schema,
+the selector and the pinned formats; a file that does not parse or validate
+refuses the command with `EVE_AWS_TARGET_STATE_INVALID` before anything
+touches AWS, and Eden never operates on pins it cannot read.
+
+The file pins what live AWS reads cannot prove on their own:
+
+- the account, region and birth instance;
+- the network the deployment was created with — VPC, subnets, hostname,
+  certificate and database client security group — so a config that no longer
+  matches the deployment it would change is refused before any write, since
+  the live stack embeds the birth network and an update must never silently
+  migrate it;
+- the database fingerprint, checked the same way;
+- the live stack's id, or null once its delete is proved;
+- the retained storage — file system, log group, task metadata — with the
+  creation times recorded before the stack delete, so a same-name replacement
+  reads as a different group, never as Eden's own;
+- the last proved serving deployment. It is kept after destroy: it is what
+  tells a completed destroy apart from a create that never landed, and only
+  the former starts the next deploy on a fresh instance. A retry of a
+  rolled-back create keeps the recorded instance, so the retained log group
+  of that birth still occupies its name and the collision is what surfaces
+  for the operator.
+
+There is no journal of in-flight writes. Nothing a command sent is recorded
+locally, because the proof of what landed is always read back from AWS. An
+interrupted command — network loss, a killed process, a write AWS never
+answered — is continued by running the same command again, which recomputes
+each step's preconditions from the live stack.
+
+### The live state machine
+
+Before any write, deploy and destroy read the live stack the target name
+resolves to:
+
+- A create, update, rollback or rollback-cleanup in progress is still
+  settling either way: the command answers `EVE_DEPLOY_BUSY` and writes
+  nothing. A delete in progress settles on its own once started, so the
+  command waits it out read-only and proceeds when the name is free.
+- A rolled-back first create has no service and cannot be updated. The
+  command deletes it under its ownership proof — creation times of the
+  retained members read before the delete — merges the retained entries into
+  the target state and proceeds.
+- A stable stack proceeds.
+- A rollback that itself failed, a failed delete, or any other failed-stable
+  status is `DEPLOY_INDETERMINATE` with the diagnostic `AWS-STACK-STATUS`:
+  Eden cannot drive CloudFormation out of it, and the troubleshooting guide
+  names the account owner's part.
+
+Every AWS write follows one shape: a guard that re-reads the preconditions,
+one send under a fresh client request token, then reads until they prove the
+outcome or the deadline passes. A token never repeats inside one command. A
+send whose answer never arrived may be resent exactly once under the same
+token — which CloudFormation and Secrets Manager deduplicate — and only when
+reads prove the first one did not land: for an update, the stack still
+settled on a nonce and desired count that are not this command's; for the
+secret write, the version still absent. A first create and the migration run
+are never resent. A write whose outcome no read can show ends the command
+`DEPLOY_INDETERMINATE`, and the message carries the request's client token:
+it is in CloudTrail and on the stack's lifecycle events, so the account owner
+or AWS Support can tell whether it landed. Missing events and quiet time are
+never proof that a write did not land.
+
+A read that fails on a transport error or throttling is retried twice, never
+once the observation deadline has passed. The deadlines — 15 minutes for a
+stack operation, 10 minutes for a drain, 300 seconds for the serving proof —
+bound how long Eden waits for proof, not the command's total time: a read
+already in flight finishes within its own request timeout.
+
+### The deploy sequence
+
+The state file is written before the first create, so an interruption never
+leaves a stack the file does not know; it is corrected again as soon as the
+stack's id is proved. The image publication and the runtime secret publish
+before the quiesce: neither touches the serving service, and the candidate
+update they feed is the one update that both quiesces and replaces the task
+definitions.
+
+1. Create or reuse the foundation. A fresh birth creates the stack with the
+   service absent. A create that rolls back is deleted under its ownership
+   proof, its retained members are merged into the state, and the command
+   answers `EVE_AWS_CREATE_ROLLED_BACK` with the rollback events of the
+   request's own token.
+2. Publish the image. The exact pinned local image is pushed by the Docker
+   daemon the build already used, through a disposable Docker configuration;
+   the proof is the manifest read back from ECR, whose config must be the
+   verified local image.
+3. Put the secret value, under a fresh random version id. Tasks read the
+   version their task definition names, so staging it changes nothing live.
+4. Recheck the exact ACM certificate's status, validity, hostname match and
+   accepted public-server trust metadata. A refusal here leaves the serving
+   release untouched: nothing after it has run.
+5. Quiesce and replace in one update: the candidate template at desired
+   count 0. The commit proof is the update committed on this command's
+   operation nonce at the quiesced count. A rollback answers
+   `EVE_AWS_UPDATE_ROLLED_BACK` with the events of the request's token, and
+   the previous committed state stands.
+6. Wait for the drain: no deployment wanting a task, every task stopped, the
+   target group empty. What ECS reports decides, not what the parameter asked
+   for; a drain that never settles within the deadline is
+   `DEPLOY_INDETERMINATE`, and nothing runs while the network is not empty.
+7. Run the migration as one task under its own client token, once, and read
+   its exit. A failure is `EVE_AWS_FENCE_FAILED` or the wrapper's fence exit,
+   and serving never starts.
+8. Activate: the same template at desired count 1. Give the new task up to
+   300 seconds to be the sole healthy backend behind the load balancer and
+   pass TLS health through it. A task counts as serving only when ECS
+   reports both its desired and last status `RUNNING`; a slower start fails
+   as `EVE_HEALTH_FAILED`.
+9. Record the deployment in the target state — only now, when serving is
+   proved, may the file name it.
+
+Every step's write is fresh per command: the release tag, the secret version
+and the operation nonce are new random values each time, so a redriven update
+is never a no-op and needs no memory of which earlier attempt landed. A
+migration whose outcome the interruption left unproved runs again on the
+rerun, as a fresh task; Eden never infers success from a task ECS no longer
+describes. A serving-but-unpromoted candidate is never adopted: the rerun
+quiesces everything and goes through the full sequence again. If a proved
+migration or current serving task stops with a wrapper fence exit, Eden names
+the task and exit and directs the operator to the wrapper's startup markers
+for exit 75 without reading the task log.
+
+### Failure after the activation
+
+From the activation's send until the deployment is recorded, every exit
+answers for the candidate. Any failure — `EVE_HEALTH_FAILED`, a serving
+fence exit, a changed env file or any other — first re-proves the exact
+candidate, quiesces it to desired 0 and proves its task network drained, then
+returns the original code with the diagnostic `AWS-QUIESCED`, so a revision
+that was never promoted does not keep serving. The load balancer and storage
+remain until the next deploy or destroy. If Eden cannot re-prove the
+candidate, or its quiesce fails, it changes nothing more and answers
+`DEPLOY_INDETERMINATE`: the message says the service may still serve and
+bill, names the last state it proved, and the diagnostics name the original
+failure. Eden says the candidate was quiesced only after the quiesce is
+proved. A failure CloudFormation already rolled back owes nothing more: the
+candidate is back at desired 0 by the service's own proof.
+
+Live runs measured 150 to 227 seconds from the image pull's end to the first
+admitted request at 512 MiB and 1 GiB alike. The serving task runs on 0.25
+vCPU with 1 GiB of memory; at 512 MiB a live run measured 82% and 85% of the
+limit (Eve plus the Fargate EFS supervisor), at 1 GiB 35%. The migration job
+runs on 0.25 vCPU with 512 MiB.
+
+### Retained storage
 
 Storage that a rolled-back first create retained stays listed until a read
 shows it gone: deploy's result once it is promoted, destroy and its rerun
 read every file system and log group again and list a member only when the
-attempt's own
-stack inventory recorded its physical id and a fresh read still finds it.
-A resource the name resolves to with a different creation time is not the
-member the inventory recorded and is not listed.
+target state recorded it and a fresh read still finds it. A resource the
+name resolves to with a different creation time is not the member the state
+recorded: it is listed as unverified, with no creation time.
 
 Destroy's retained list covers one birth: the one it destroys (or, on a
 rerun, the one it destroyed), plus every rolled-back first create a fresh
@@ -791,20 +861,15 @@ does not delete the database.
 The first CreateStack of a birth is preceded by a fresh `DescribeSubnets`
 read: each configured subnet must be a /27 or larger with at least 8 free
 IPv4 addresses, as AWS asks for a load balancer, or Eden answers
-`EVE_AWS_NETWORK_INVALID`. The check runs on every path to that create,
-including a target reconciled to empty and a refused create proved not
-landed, before the deploy's intent is opened, so a refusal leaves nothing
-that pins the refused subnets: choose other subnets and run preflight and
-deploy again. The refusal sends no CreateStack. One write can come before
-it: when the target held a rolled-back first create, reconciliation first
-sends its owned recovery DeleteStack.
+`EVE_AWS_NETWORK_INVALID`. An existing stack skips that check: its load
+balancer already holds its addresses. The refusal sends no CreateStack. One
+write can come before it: when the target held a rolled-back first create,
+its owned recovery DeleteStack goes first.
 
 Eden sends each stack phase as an inline CloudFormation template and
 refuses one over CloudFormation's 51,200-byte limit before any write. The
 template carries the task entry once, in a mapping that the serving and
-migration entry points reference. After an update, Eden resolves the
-mapping from the live template and compares the result with each
-registered task definition.
+migration entry points reference.
 
 Native ownership reads use each service's tag shape. ECR returns its
 `tags` list with `Key` and `Value` members. ECS uses `key` and `value`;
@@ -813,27 +878,16 @@ Eden treats ECS's `resourceManagementType: CUSTOMER` and circuit-breaker
 threshold `{type: BOUNDED_PERCENT, value: 50}` as the defaults for its
 ordinary rolling service. Other values still fail the configuration proof.
 
-For a positive CloudFormation commit, Eden reads back to the exact root
-in-progress event for the request. For a recorded refusal on an existing
-stack, it checks for conflicting events back to the last proved stack
-operation's terminal event. The refused request was sent after that event
-was proved. Neither check scans older operations.
-
-During deploy and recovery, Eden polls for the exact ECS job to stop with
-an exit code. It refreshes the task lists if a task found only in the
-stopped list reads as exactly missing. This does not replace proof for a
-task returned by RunTask or listed for its request token. Eden does not
-resend the job.
+During deploy, Eden polls for the exact migration task to stop with an exit
+code. A task the stopped inventory itself listed may expire from
+`DescribeTasks` with reason `MISSING`; any other miss is unexplainable and
+refuses. AWS documents stopped tasks as readable for at least one hour.
 
 AWS preflight requires a direct Postgres URL with a DNS hostname, nonempty
 credentials and `sslmode=verify-full`. It rejects raw non-ASCII characters,
 a `%` not followed by two hex digits, `sslmode` or `sslrootcert` keys in any
 case but lower case, and SSL negotiation or keepalive URL overrides. It also rejects the fence wrapper's Postgres,
-Node.js, trust store and loader environment overrides. If a proved migration
-or current serving task stops with a wrapper fence exit, Eden names the task
-and exit.
-It directs the operator to the wrapper's startup markers for exit 75 without
-reading the task log.
+Node.js, trust store and loader environment overrides.
 
 A failed network read names the AWS action and asks the operator to retry.
 It is not reported as evidence of invalid network configuration.
@@ -848,11 +902,7 @@ must have exactly one active IPv4 `0.0.0.0/0` route, to the same internet
 gateway for both subnets. Every other route is outside what preflight proves
 — Eden never changes routes — and edge route tables are not analyzed at all;
 [the troubleshooting guide](./troubleshooting.md#aws-routes-eden-accepts)
-lists exactly what is and is not checked. When the exact AWS names are
-proved free, so the deploy
-would create the load balancer, each subnet must be a `/27` or larger with at
-least 8 free IPv4 addresses, as AWS recommends for a load balancer to scale and
-replace its nodes. An existing stack skips that check. A
+lists exactly what is and is not checked. A
 structured ACM `ResourceNotFoundException` for the configured certificate
 asks for a corrected `certificateArn`; other certificate read failures keep
 the retry guidance.
@@ -870,43 +920,25 @@ must include `TLS_WEB_SERVER_AUTHENTICATION` with OID
 Eden adds no custom roots, trust settings or IAM grants for this check.
 Explicit destroy does not require an accepted certificate.
 
-For a settled release, Eden inspects the service's current tasks. An old
-serving task can disappear from ECS after the service replaces it. This
-does not waive proof of the exact predecessors in a pending quiesce.
-A corroborated eligible quiesce refusal uses the unchanged committed
-phase's current service tasks. Its recorded predecessor may have expired;
-Eden still requires the refused-token event check before closing it.
-A migration job whose recorded result proved it stopped
-with its exit code may also expire. A stopped task never runs again, so Eden
-accepts its absence. A stack at desired 0 must still read drained. A stack
-left at desired 1, as after a refused quiesce, is quiesced and drained from
-fresh reads before deploy or destroy writes anything else. A job without a recorded result is
-read again by its request token; if ECS has forgotten it, the command stays
-`DEPLOY_INDETERMINATE`.
-Before promotion the candidate's image digest identifies the local image.
-After promotion the candidate and deployment both report the ECR manifest
-digest.
-
 Eden publishes the exact pinned local image by asking the Docker daemon it
 already trusts for the build to push it: `docker image tag` onto the release
 reference, then `docker push`. The only credential is ECR's own authorization
 token, written into a `config.json` inside a fresh temporary `DOCKER_CONFIG`
 directory that deploy removes whether the push lands, fails, or stays
 unproved. The user's own Docker configuration is never read or written, no
-`docker login` runs, and the token never reaches the output. The journal
-records the publication as its `image` mutation with the repository, release
-tag and the local image ID; the manifest digest the push produced is only
-known afterwards, from ECR's `DescribeImages` read-back, and completes the
-receipt. Before the digest is pinned, the manifest itself is read back
-through `BatchGetImage` and its config must be the verified local image; a
-manifest whose config is anything else is not the image preflight proved,
-and the publication is refused. The temporary `DOCKER_CONFIG` never sits
-inside the project — when the system temporary directory resolves inside
-it, the directory goes to the user cache instead — and it is removed even
-when a signal interrupts the push; a removal that fails is a cleanup
-failure, never silent. The repository's tags are immutable: a tag that
-already exists is never reused, and an interrupted publication is completed
-from the read-back digest or stays `DEPLOY_INDETERMINATE`, never repushed.
+`docker login` runs, and the token never reaches the output. The manifest
+digest the push produced is only known afterwards, from ECR's
+`DescribeImages` read-back. Before the digest is pinned, the manifest itself
+is read back through `BatchGetImage` and its config must be the verified
+local image; a manifest whose config is anything else is not the image
+preflight proved, and the publication is refused. The temporary
+`DOCKER_CONFIG` never sits inside the project — when the system temporary
+directory resolves inside it, the directory goes to the user cache instead —
+and it is removed even when a signal interrupts the push; a removal that
+fails is a cleanup failure, never silent. The repository's tags are
+immutable: a tag that already exists is never reused, and an interrupted
+publication is never repushed or reconciled — the rerun publishes under a
+fresh release tag, because the tag is a fresh random value per command.
 
 If probe cleanup and image cleanup both fail, it keeps the probe recovery
 instructions and adds the image cleanup diagnostic.
@@ -916,12 +948,22 @@ after successful boot remains the primary error.
 After a proved destroy, a local lock cleanup failure keeps the terminal
 `destroyed` or `absent` status, but reports `ok: false` and exits 1.
 
-Destroy clears `CURRENT` only after it proves the exact deletion and
-records what remains. The same environment and name can then be deployed
-again with a newly pinned instance. The new instance has a distinct log
-group, ECS cluster, service and task families. The former log group and
-file system are retained, not adopted by the new stack. Destroy checks
-the retained log group's identity, not its current log retention setting.
+Destroy quiesces the service if it still wants a task, proves the network
+drained, reads the creation times of the file system and log group while they
+are still the exact stack members, inventories the retained members — the
+storage and the stopped-task records — and deletes the stack. CloudFormation
+retries the security group deletion until the stopped tasks' interfaces are
+gone. The delete is proved by the stack's own `DELETE_COMPLETE`: the service
+reports it only after every resource handler confirmed its deletion, and the
+retained members are in the tombstone list, not claimed gone. The tombstone
+write to the target state comes before the verification reads: once the
+delete is proved the state already says the stack is gone, so a failure
+afterwards never repeats the delete. Then the retained listing is read back
+and emitted. The same environment and name can then be deployed again with a
+newly pinned instance: a fresh file system and log group, not the retained
+ones. Destroy checks the retained log group's identity, not its current log
+retention setting. A destroy of a target adopted from its identity tags,
+whose pins were never proved, writes no state.
 
 ## Limits
 

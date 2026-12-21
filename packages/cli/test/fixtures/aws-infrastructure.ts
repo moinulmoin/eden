@@ -1,7 +1,7 @@
 import type { AwsData, AwsRead } from "../../src/eve-aws-api.js";
 import { awsResourceNames, awsTags } from "../../src/eve-aws-contract.js";
 import { awsArn, type AwsStack } from "../../src/eve-aws-stack.js";
-import type { AwsNativeIdentity } from "../../src/eve-aws-state.js";
+import type { AwsNativeIdentity } from "../../src/eve-aws-contract.js";
 import { renderAwsStackPhase, type AwsStackInput } from "../../src/eve-aws-template.js";
 
 export function awsInfrastructureFixture(

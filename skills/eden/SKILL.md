@@ -419,21 +419,20 @@ the agent sleeps takes about 10–15 seconds.
   `eden destroy` as the way to remove it instead. Never delete a Worker
   yourself.
 - The AWS target is internal. For an AWS `DEPLOY_INDETERMINATE`, keep the
-  birth record, journal and `CURRENT`. Use the exact reads and next action
-  in [AWS troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#reconcile-an-interrupted-aws-operation).
-  A recorded stack refusal still needs native proof. A lost reply is not
-  a refusal. A corroborated quiesce refusal checks the prior phase's current
-  service tasks; a pending or possibly landed quiesce still needs its exact
-  predecessors and drain proof. Do not replay the request or start the old task. Only the AWS
-  account owner can handle a dropped delete outside Eden as documented. For the
+  target state file and run the same command again with the same config and
+  selectors: the rerun re-reads the live stack, secret, image and task state
+  and continues from whatever the interruption left. Use the steps in
+  [AWS troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#recover-an-interrupted-aws-operation).
+  A lost reply is not a refusal. Do not replay a request yourself or start
+  the old task. For the
   diagnostic `AWS-READ-FAILED`, a native read failed; the diagnostic names
   the read and the error kind with its HTTP status. A transport error or
   throttling was retried twice first; a 4xx refusal was not. Check the
   host's reachability to AWS for the former and the exact-resource checks
   for the latter, then rerun the same command.
-- `EVE_AWS_UPDATE_ROLLED_BACK` means CloudFormation rolled the update back
-  and the stack events for Eden's request token, the status, the template
-  and the native state all agree on the previous committed
+- `EVE_AWS_UPDATE_ROLLED_BACK` means CloudFormation rolled the update back:
+  the events for the request's own token carry both the update's start and
+  the rollback's completion, and the stack is back on its previous committed
   state: after a candidate update the service is down at desired 0, after
   the first deploy's candidate the stack is back on its first create, after
   a quiesce it is back on its committed state, after an activation the new
@@ -449,17 +448,20 @@ the agent sleeps takes about 10–15 seconds.
   For `DEPLOY_INDETERMINATE` with
   `AWS-STACK-STATUS`, the rollback failed, was still running, or its events
   do not carry the request's token (`AWS-STACK-EVENT` lists what was seen);
-  run the same command again and keep the journal.
+  run the same command again and keep the target state.
 - An AWS `DEPLOY_INDETERMINATE` with `AWS-WRITE-FAILED` means an AWS write
-  got no AWS answer; the diagnostic names the action and the failure's kind.
-  Eden resends only an `UpdateStack`, at most once under the same token. If
+  got no AWS answer; the diagnostic names the action and the failure's kind,
+  and the message carries the request's client token in parentheses.
+  Eden resends only an `UpdateStack` or `PutSecretValue`, at most once under
+  the same token, and only when reads prove the first send did not land. If
   the message names a later failure's code (a refused guard, credentials, a
   failing read), fix that as its remediation says; the write may still land.
-  Keep the journal and run the same command again; it reads the write's own
-  result (a stack's events, a job's task), never assumes it did not land.
+  Keep the target state and run the same command again; it reads the live
+  state and never assumes a write did not land.
   For other actions, follow that action's row in docs/troubleshooting.md.
 - An AWS `EVE_HEALTH_FAILED` quiesces the candidate to desired 0 before it
-  answers; `CURRENT` keeps the previous release. Inspect the named task and
+  answers; the target state keeps naming the previous serving deployment,
+  when there was one. Inspect the named task and
   target health, then deploy again or destroy. Any other failure after
   activation also quiesces first and adds `AWS-QUIESCED`. A
   `DEPLOY_INDETERMINATE` that says the service may still serve and bill
@@ -512,5 +514,5 @@ the agent sleeps takes about 10–15 seconds.
   can end a holder with lost-fence exit 76 and keep its old session locked;
   a direct retry can then report busy until that session closes. Wait for
   its configured server lifetime or arrange a safe pooler restart. Then run
-  deploy to reconcile or destroy with the same selectors. Do not steal the lock.
+  deploy again or destroy with the same selectors. Do not steal the lock.
 - Look up any other code in `docs/troubleshooting.md`.

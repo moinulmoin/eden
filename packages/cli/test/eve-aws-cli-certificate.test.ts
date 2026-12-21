@@ -1,8 +1,8 @@
-import { lstat, readlink } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import { expect, test } from "vitest";
 
 import type { AwsData } from "../src/eve-aws-api.js";
-import { canary, invoke, prepareAwsRuntime, transaction } from "./fixtures/aws-cli.js";
+import { canary, invoke, phases, prepareAwsRuntime, transaction } from "./fixtures/aws-cli.js";
 
 const unsupported: ReadonlyArray<readonly [string, AwsData]> = [
   ["an imported public certificate", { Type: "IMPORTED" }],
@@ -41,7 +41,7 @@ test.each(unsupported.flatMap(([label, metadata]) => (["preflight", "deploy"] as
     });
     expect(txn.aws.writes).toEqual([]);
     expect(prepareAwsRuntime).not.toHaveBeenCalled();
-    await expect(lstat(txn.current)).rejects.toHaveProperty("code", "ENOENT");
+    await expect(lstat(txn.targetFile)).rejects.toHaveProperty("code", "ENOENT");
   },
 );
 
@@ -73,7 +73,7 @@ test.each([
   const txn = await transaction();
   const { aws } = txn;
   expect((await txn.invoke("deploy")).result.ok).toBe(true);
-  const current = await readlink(txn.current);
+  const recorded = (await txn.targetState())?.lastDeployment;
   const nonce = aws.nonce;
   const start = aws.writes.length;
   let descriptions = 0;
@@ -89,10 +89,12 @@ test.each([
       remediation: expect.stringContaining("Request a public Amazon-issued ACM certificate for the configured hostname") },
   });
   expect(descriptions).toBe(2);
-  expect(aws.writes).toHaveLength(start);
+  // The recheck stops the update before any stack change: the image publication and secret staging precede the
+  // quiesce by design, so only the staged secret version is new, and the serving release is never touched.
+  expect(phases(txn).slice(start)).toEqual(["PutSecretValue"]);
   expect(aws.nonce).toBe(nonce);
   expect(aws.desired).toBe(1);
-  expect(await readlink(txn.current)).toBe(current);
+  expect((await txn.targetState())?.lastDeployment).toEqual(recorded);
   expect((await txn.invoke("destroy")).result).toMatchObject({ ok: true, status: "destroyed" });
   expect(descriptions).toBe(2);
 });

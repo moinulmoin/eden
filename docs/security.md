@@ -833,18 +833,18 @@ This guards against accidental misconfiguration. It doesn't protect against
 code that already ran before the wrapper. Eden does not read task logs to
 classify fence exits.
 
-Reconciliation reads secret version metadata, not the values. The journal
-records AWS error codes and HTTP outcome metadata, not response text or
-bodies. Eden does not adopt resources from a matching name or tag alone,
+Recovery reads secret version metadata, never the values. Diagnostics and
+errors record AWS error codes and HTTP outcome metadata, not response text
+or bodies. Eden does not adopt resources from a matching name or tag alone,
 resend an unproved request, or restart an older task revision. The one
-exception is a stack update that got no AWS answer: when the stack is
-settled on its previous committed state, no event carries the request's
-token and the full original guard passes again, Eden resends it once under
-the same token, which CloudFormation deduplicates. The journal and the
-`AWS-WRITE-FAILED` diagnostic record only the failure's kind from a fixed
-list, never its text. Keep the
-local journal even when a stack is no longer serving; it records what a
-later operation may change.
+exception is a stack update or secret write that got no AWS answer: when the
+reads prove the first send did not land — the stack still settled on a nonce
+and count that are not this command's, or the secret version still absent —
+Eden resends it once under the same token, which CloudFormation and Secrets
+Manager deduplicate. The `AWS-WRITE-FAILED` diagnostic records only the
+failure's kind from a fixed list, never its text. Keep the
+target state file even when a stack is no longer serving; it pins what a
+later command needs to read the live state safely.
 
 ## What Eden changes in Eve
 
