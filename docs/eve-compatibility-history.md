@@ -11,11 +11,17 @@ a run row that fails its schema during startup recovery instead of failing
 `start()`, and adds migration `0038_repair_ended_runs_marked_active`, which
 restores the terminal status of runs a race before `5.1.0` set back to
 `running`. Eve `1.21.0` declares the peer range `@workflow/world-postgres`
-`>=5.5.0 <5.9.0`, written before `5.9.0` was released; installing `5.9.0`
-prints one unmet-peer warning and nothing enforces the range, because Eve's
-runtime World check reads the World's `@workflow/world` line. The latest
-fixture moved from Postgres World `5.8.1` to `5.9.0`; Eve stays `1.21.0`
-with `ai` `7.1.4` and `just-bash` `3.6.5`.
+`>=5.5.0 <5.9.0`, written before `5.9.0` was released. The range is install
+metadata: `npm` enforces it and refuses the pair with `ERESOLVE` on Eve
+`1.21.0` (verified once on this machine: exit 1, while
+`@workflow/world-postgres@5.8.1` installed cleanly), `pnpm` warns and
+installs, and nothing enforces it at runtime, because Eve's runtime World
+check reads the World's `@workflow/world` line. The gate installs with
+pnpm, so it passes on this pair. Eve `1.22.0`, published the same day,
+widens the range to `>=5.5.0 <5.10.0`. The latest fixture moved from
+Postgres World `5.8.1` to `5.9.0`; Eve stays `1.21.0` with `ai` `7.1.4` and
+`just-bash` `3.6.5`, and the documented fresh-project install stays
+`5.8.1`.
 
 On 2026-12-21, on the Linux x86_64 cloud machine of the thread that made
 this change (Node `24.22.3`, pnpm `11.21.0`, Docker Engine `29.10.2`), the

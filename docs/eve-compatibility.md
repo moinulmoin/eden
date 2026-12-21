@@ -52,10 +52,18 @@ migration `0038`, which restores the terminal status of runs an upstream
 race before `5.1.0` set back to `running`; upgrading a database migrated by
 `5.8.1` applies it with `bootstrap`.
 Eve `1.21.0` declares the peer range `@workflow/world-postgres`
-`>=5.5.0 <5.9.0`, written before `5.9.0` was released, so installing `5.9.0`
-prints one unmet-peer warning. Nothing enforces the range: Eve's runtime
-World check reads the World's `@workflow/world` line, and the gate's build
-and boot pass on this pair.
+`>=5.5.0 <5.9.0`, written before `5.9.0` was released. `npm` enforces peer
+ranges, so in an Eve `1.21.0` project `npm install
+@workflow/world-postgres@5.9.0` fails with `ERESOLVE` and exits 1; `pnpm`
+warns and installs. Nothing enforces the range at runtime — Eve's runtime
+World check reads the World's `@workflow/world` line — and the gate passes
+on this pair because its fixtures install with pnpm. An existing project
+that wants `5.9.0` on Eve `1.21.0` installs it with pnpm, or with npm's
+`--legacy-peer-deps`; a fresh project installs `5.8.1` as the
+[fresh-project steps](../README.md#starting-from-a-fresh-eve-project) say.
+Eve `1.22.0`, published after `1.21.0`, widens the range to
+`>=5.5.0 <5.10.0`; it is newer than the latest tested Eve, so Eden accepts
+it only with the `EVE_VERSION_UNTESTED` warning until the gate moves.
 
 An Eve newer than `1.21.0` is accepted with one `EVE_VERSION_UNTESTED`
 warning. Eve publishes several releases a week, so Eden refuses a version

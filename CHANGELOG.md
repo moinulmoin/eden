@@ -8,7 +8,10 @@
   connection the server drops instead of crashing, skips and logs a run row
   that fails its schema during startup recovery, and adds migration `0038`,
   which restores the terminal status of runs an upstream race before `5.1.0`
-  set back to `running`. The docs, README and skill name the new pair.
+  set back to `running`. Eve `1.21.0`'s peer range stops below `5.9.0`, so
+  npm refuses the pair with `ERESOLVE` and the documented fresh-project
+  install stays `5.8.1`; the compatibility docs say what an existing
+  project that wants `5.9.0` does.
 
 - `eden deploy --target aws` no longer leaves the pushed release reference
   on the local verified image. The end-of-deploy discard now removes

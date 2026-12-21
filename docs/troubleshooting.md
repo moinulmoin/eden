@@ -611,7 +611,9 @@ Postgres-World sessions; read
 [session_stranded](#old-sessions-return-session_stranded-after-an-eve-upgrade)
 before upgrading.
 
-The latest tested pair is Eve `1.21.0` with Postgres World `5.9.0`. Eve
+The latest tested pair is Eve `1.21.0` with Postgres World `5.9.0` — though
+Eve `1.21.0`'s peer range stops below `5.9.0`, so npm refuses that install
+with `ERESOLVE` and a fresh project installs `5.8.1`. Eve
 `1.8.0` to `1.20.0` are accepted; the CI gate tests only the floor and
 latest. See the [compatibility table](./eve-compatibility.md#supported-versions)
 for the Postgres World each accepted Eve needs.
