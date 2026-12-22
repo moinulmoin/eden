@@ -128,16 +128,16 @@ See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/t
    for the prerequisites: the 12 AWS SDK packages next to Eden, Docker, the
    compiled Postgres World paired with Eve, a direct TLS Postgres database
    for this target alone, a VPC with two public subnets, and a classic public
-   ACM certificate that Amazon issued for the hostname. An administrator
-   does the one-time account
-   setup and attaches the deploy policy; ask the user, never do it yourself.
+   ACM certificate that Amazon issued for the hostname. An administrator does
+   the one-time account setup and attaches the deploy policy; ask the user,
+   never do it yourself.
    For the project itself, follow the shared setup in
    [Project setup](#project-setup): the Node and lockfile rules, the
    `JustBashSandbox` module, a real Eve authenticator, the model key, and
    the Postgres World the guide pairs with the project's Eve version. The
-   scaffold-auth warning preflight prints is Cloudflare-specific, so AWS
-   preflight does not catch generated auth; make the real-authenticator edit
-   and keep the auth token in the env file.
+   `EVE_AUTH_SCAFFOLD` warning is Cloudflare-specific: AWS preflight does
+   not catch generated auth, so make the real-authenticator edit and keep
+   the auth token in the env file.
 2. Write the nonsecret AWS config file the user gives you. Do not add
    `cfnRoleArn`: Eden refuses it, whatever the value, with
    `EVE_AWS_CONFIG_INVALID`; remove it.
@@ -175,18 +175,25 @@ See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/t
        -d '{"message":"Reply with one word: ready"}'
    ```
 
-   Set `SESSION_ID` to the returned `sessionId`, then read the reply the
-   same way and stop at `turn.settled`; see [Verify](#verify) for the stream
-   format.
+   Set `SESSION_ID` to the returned `sessionId`, then read the reply with
+   the token on stdin again, and stop at `turn.settled`:
+
+   ```sh
+   printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+     curl -sSN "$ORIGIN/eve/v1/session/$SESSION_ID/stream" -H @-
+   ```
+
+   See [Verify](#verify) for the stream format.
 6. Deploy again to update. The agent is down during an update. An Eve
    version upgrade strands existing Postgres-World sessions: they return
    HTTP 409 `session_stranded` and users start new ones. Tell the user
    before upgrading.
-7. Destroy is its own step, only on the user's explicit go-ahead. It deletes
-   the agent immediately, keeps the EFS file system and the log group, and
-   lists them in `retained`. Tell the user they keep billing until they
-   delete them. A later destroy lists storage an earlier destroy kept until
-   a read shows it gone:
+7. Destroy is its own step, only on the user's explicit go-ahead. It
+   deletes the agent immediately and every image in its ECR repository,
+   keeps the EFS file system and the log group, and lists them in
+   `retained`. Tell the user they keep billing until they delete them. A
+   later destroy lists storage an earlier destroy kept until a read shows
+   it gone:
 
    ```sh
    npx -- @moinulmoin/eden destroy --target aws --aws-config aws.json \
@@ -496,7 +503,9 @@ On AWS:
   certificate issued by ACM works; Amazon N2, imported and private-CA
   certificates are not supported.
 - Destroy keeps the EFS file system and the log group; they keep billing
-  until the user deletes them.
+  until the user deletes them. It deletes every image in the ECR
+  repository, including images other writers pushed, so that repository is
+  for Eden alone.
 
 ## When something fails
 
