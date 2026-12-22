@@ -146,10 +146,11 @@ Ship a change by running the same deploy again. Eden updates the target it
 owns in place: same Worker and URL, the new code, and every conversation's
 sandbox files carried into the new Container.
 
-Remove exactly that deployment when finished:
+Remove exactly that deployment when finished, with the same environment
+and name:
 
 ```sh
-eden destroy --name my-eve-preview
+eden destroy --env preview --name my-eve-preview
 ```
 
 Destroy always requires an explicit `--name`. It verifies Eden's ownership
@@ -180,7 +181,7 @@ volume stay. To remove the target and its conversation volume, run the
 command below. It takes no env file and leaves Postgres alone:
 
 ```sh
-npx -- @moinulmoin/eden destroy --target docker --name my-agent --json
+npx -- @moinulmoin/eden destroy --target docker --env preview --name my-agent --json
 ```
 
 [Deploy to Docker](https://github.com/moinulmoin/eden/blob/main/docs/docker.md)

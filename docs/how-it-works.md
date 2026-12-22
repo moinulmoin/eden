@@ -393,7 +393,7 @@ For durable state across updates, use the
 
 ## Destroy
 
-`eden destroy --name <target>` reads Eden's record for that exact target,
+`eden destroy --env <env> --name <target>` reads Eden's record for that exact target,
 checks that the live Worker and Container application still match it, deletes
 them and every retained container instance the records prove Eden owns.
 It cleans up their registry repositories, except for

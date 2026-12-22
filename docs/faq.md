@@ -193,19 +193,31 @@ If it is lost, see
 
 The command differs per target. Without `--target` it selects Cloudflare:
 the plain form never removes a Docker or AWS target, and removes a same-named
-Cloudflare deployment instead. Run the form for your target from the project
-root that holds the `.eden/` folder, with the same `--project`, `--env` and
-`--name` the deploy used:
+Cloudflare deployment instead.
+
+Destroy selects a target by project, environment and name, and another
+environment or name is another target. Set all three from the target's
+deployment record, and confirm them, before you run anything. Without
+`--env` the command means `preview`:
+
+```sh
+PROJECT_ROOT=/path/to/my-agent   # the folder that holds the target's .eden/
+ENVIRONMENT=preview              # preview or production, as deployed
+TARGET_NAME=my-agent             # the exact name deploy printed
+```
+
+Destroy stops any session still running, and on AWS it also deletes every
+image in the target's ECR repository. Run the form for your target:
 
 ```sh
 # Cloudflare
-eden destroy --name <target>
+eden destroy --project "$PROJECT_ROOT" --env "$ENVIRONMENT" --name "$TARGET_NAME"
 
 # Docker
-eden destroy --target docker --name <target>
+eden destroy --target docker --project "$PROJECT_ROOT" --env "$ENVIRONMENT" --name "$TARGET_NAME"
 
-# AWS
-eden destroy --target aws --aws-config aws.json --project . --env preview --name <target>
+# AWS: run it from the folder that holds the config file deploy used
+eden destroy --target aws --aws-config aws.json --project "$PROJECT_ROOT" --env "$ENVIRONMENT" --name "$TARGET_NAME"
 ```
 
 On Cloudflare it deletes only the Worker, Container application, retained
@@ -213,10 +225,8 @@ instances, and registry objects for that target, including legacy
 deployments. It checks what remains and reports any
 [`EVE_REGISTRY_OBJECTS_KEPT`](./troubleshooting.md#eve_registry_objects_kept).
 Docker removes the owned container and conversation volume. AWS deletes the
-stack with every image in its ECR repository, including images other writers
-pushed, and keeps the EFS file system and log group, which destroy lists for
-you to delete. Destroy also removes sessions still running. Your Postgres
-database, if you use one, is not touched.
+stack and keeps the EFS file system and log group, which destroy lists for
+you to delete. Your Postgres database, if you use one, is not touched.
 
 Cloudflare's registry keeps some objects after that. It refuses to delete
 container snapshots, which still hold the agent's files, and documents that

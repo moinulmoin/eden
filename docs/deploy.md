@@ -152,7 +152,10 @@ Reserved host variables such as `HOST`, `PORT`, `NITRO_*`, `NODE_ENV`,
 ### Optional preflight
 
 `deploy` runs every required check inline. Preflight is useful when diagnosing a
-project before you deploy:
+project before you deploy. It builds and inspects the candidate but does not
+publish Cloudflare resources. With the Postgres World it does run the World's
+idempotent schema migration against the database in your env file, exactly as
+deploy does, so back the database up first:
 
 ```sh
 eden preflight \
@@ -163,10 +166,6 @@ eden preflight \
 ```
 
 Omit `--env-file` when the project needs no additional runtime values.
-Preflight builds and inspects the candidate but does not publish Cloudflare
-resources. With the Postgres World it does run the World's idempotent schema
-migration against the database in your env file, exactly as deploy does, so
-back the database up first.
 
 ### Deploy
 
@@ -294,7 +293,8 @@ and also `destroy`.
 
 ## Exact cleanup
 
-Destroy with the same project, environment, and Worker name:
+Destroy with the same project, environment, and Worker name. It is not a
+drain: it removes retained deployments even if sessions still need them:
 
 ```sh
 eden destroy \
@@ -312,8 +312,7 @@ Destroy requires Eden's immutable ownership record, checks the current remote
 identity, removes only that Worker and Container application and **every
 retained container instance**, verifies bounded absence, and only then clears
 the target's `CURRENT` pointer. It never deletes by prefix or broad account
-search. Destroy is not a drain: it removes retained deployments even if
-sessions still need them.
+search.
 
 The record's Container name must match Eden's exact derived name. A live
 Worker must also match the recorded identities through authenticated

@@ -45,7 +45,8 @@ target accepts `--target=value` as well as `--target value`.
    container; its `127.0.0.1` is not the Docker host. Use a fixed Postgres
    address and port: a randomly published port changed after an OrbStack
    restart and the agent kept trying the old port. Do not rely on shell
-   variables or `DATABASE_URL`. Pass the file on both commands:
+   variables or `DATABASE_URL`. Get the user's confirmation before a
+   production deploy, then pass the file on both commands:
 
    ```sh
    npx -- @moinulmoin/eden preflight --target docker --name my-agent \
@@ -56,8 +57,7 @@ target accepts `--target=value` as well as `--target value`.
 
    Fix failed checks using their `remediation`. Preflight boots against
    disposable Postgres and checks the supplied database separately. It
-   does not deploy or migrate the supplied database. Confirm with the user
-   before a production deploy.
+   does not deploy or migrate the supplied database.
 4. Set `ORIGIN` to the exact `deployment.origin` from a successful deploy
    (`http://127.0.0.1:<port>`). Load the channel's bearer token into
    `AGENT_AUTH_TOKEN` without printing it. Check health and send a message:
@@ -85,17 +85,17 @@ target accepts `--target=value` as well as `--target value`.
    return HTTP 409 `session_stranded`. Read the
    [troubleshooting section](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade)
    before upgrading.
-5. Get the user's go-ahead before destroy. It deletes the exact conversation
-   volume and leaves Postgres alone. It rejects `--env-file`:
+5. Get the user's go-ahead before destroy. Use the same project,
+   environment, and name as deploy: without `--env` the command means
+   `preview`, so add `--env production` for a production target, and add
+   `--project <dir>` when outside its project. It deletes the exact
+   conversation volume and leaves Postgres alone. It rejects `--env-file`:
 
    ```sh
-   npx -- @moinulmoin/eden destroy --target docker --name my-agent --json
+   npx -- @moinulmoin/eden destroy --target docker --env preview --name my-agent --json
    ```
 
-   Use the same project, environment, and name as deploy. Add
-   `--env production` for a production target and `--project <dir>` when
-   outside its project. A second destroy reports `status: "absent"` after
-   verified removal.
+   A second destroy reports `status: "absent"` after verified removal.
 
 There is no idle sleep. The service uses Docker's `unless-stopped` restart
 policy. There is no Worker secret store or route filtering. Docker
@@ -150,7 +150,9 @@ See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/t
    `optionalDependencies` or `peerDependencies`, do the step it names for
    that section instead. Then rerun the same command. A global `eden` prints a global line
    instead; rerun with the global `eden`.
-4. Pass every option explicitly. Keep the env file outside the project:
+4. Pass every option explicitly. Keep the env file outside the project.
+   Get the user's explicit go-ahead before a production deploy. Preflight
+   makes no AWS change and no connection to the database:
 
    ```sh
    npx -- @moinulmoin/eden preflight --target aws --aws-config aws.json \
@@ -159,8 +161,6 @@ See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/t
      --project . --env preview --name my-agent --env-file ~/.config/my-agent/aws.env --json
    ```
 
-   Get the user's explicit go-ahead before a production deploy. Preflight
-   makes no AWS change and no connection to the database.
 5. Deploy prints the origin and a CNAME record. The user adds the CNAME as
    DNS only. `EVE_AWS_DNS_PENDING` is a warning until the name resolves.
    Then prove the agent works with a real authenticated message over the
@@ -188,12 +188,15 @@ See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/t
    version upgrade strands existing Postgres-World sessions: they return
    HTTP 409 `session_stranded` and users start new ones. Tell the user
    before upgrading.
-7. Destroy is its own step, only on the user's explicit go-ahead. It
-   deletes the agent immediately and every image in its ECR repository,
-   keeps the EFS file system and the log group, and lists them in
-   `retained`. Tell the user they keep billing until they delete them. A
-   later destroy lists storage an earlier destroy kept until a read shows
-   it gone:
+7. Destroy is its own step, only on the user's explicit go-ahead. Use the
+   same `--project`, `--env` and `--name` as the deploy that created the
+   target, taken from its record, and confirm the three with the user:
+   without `--env` the command means `preview`, and another environment or
+   name is another target. It deletes the agent immediately and every
+   image in its ECR repository, keeps the EFS file system and the log
+   group, and lists them in `retained`. Tell the user they keep billing
+   until they delete them. A later destroy lists storage an earlier
+   destroy kept until a read shows it gone:
 
    ```sh
    npx -- @moinulmoin/eden destroy --target aws --aws-config aws.json \
@@ -209,16 +212,16 @@ and the AWS notes under [When something fails](#when-something-fails).
 
 1. Check the machine and account (below).
 2. Write the env file (below).
-3. Run preflight and read the JSON:
+3. Run preflight and read the JSON. It changes nothing on Cloudflare, but
+   with the Postgres World it runs the World's schema migration on the
+   supplied database, so have the user back the database up first:
 
    ```sh
    npx @moinulmoin/eden preflight --env-file ~/.config/<agent>/preview.env --json
    ```
 
-   Preflight builds and boots the agent locally and checks Cloudflare access.
-   It changes nothing on Cloudflare. With the Postgres World it also runs
-   the World's schema migration on the supplied database, so have the user
-   back the database up first. Before it builds, it reports every
+   Preflight builds and boots the agent locally and checks Cloudflare
+   access. Before it builds, it reports every
    setup problem it can see (env file, Eve version, sandbox, Cloudflare
    login, and the warnings) in one run. It prints one JSON object:
    `ok`, `checks[]` (`id`, `status`, `message`, `remediation`) and
@@ -262,6 +265,8 @@ AWS install `@workflow/world-postgres` at the version paired with the Eve
 version instead), then make the
 sandbox, channel auth, and durable state edits below.
 
+- **Node.** Node `^24.22.0 || ^26.12.0` on macOS or Linux, on every target;
+  any other stops with `EVE_NODE_UNSUPPORTED`.
 - **Eve floor.** `preflight` and `deploy` require Eve `>=0.91.0`; older
   projects fail with `EVE_VERSION_UNSUPPORTED`. Existing deployments keep
   running, and `destroy` still works. To redeploy an older project unchanged,
@@ -373,7 +378,11 @@ sandbox, channel auth, and durable state edits below.
 
 ## Commands
 
-These examples use the default Cloudflare target.
+These examples use the default Cloudflare target. Get the user's explicit
+go-ahead before any `destroy` or production deploy; a request that already
+says to tear the agent down counts. Destroy deletes the agent immediately,
+even mid-conversation, and with the Cloudflare World also its stored
+sessions. An external Postgres database is not touched.
 
 ```sh
 # deploy to preview; the name is derived from package.json plus a short
@@ -386,9 +395,9 @@ npx @moinulmoin/eden deploy --env-file ~/.config/<agent>/preview.env --json
 # production always needs an explicit --name
 npx @moinulmoin/eden deploy --env production --name <name> --env-file <file> --json
 
-# remove one target (always needs the exact --name deploy printed;
-# add --env production for a production target)
-npx @moinulmoin/eden destroy --name <name> --json
+# remove one target: the exact --name deploy printed and the --env it was
+# deployed with (preview here; without --env the command means preview)
+npx @moinulmoin/eden destroy --env preview --name <name> --json
 ```
 
 - `--project <dir>` selects a project other than the current directory.
@@ -404,10 +413,6 @@ npx @moinulmoin/eden destroy --name <name> --json
   that holds it, or select that root with `--project`. If it is lost, follow
   "The `.eden/` folder is lost" in
   `docs/troubleshooting.md`.
-- Get the user's explicit go-ahead before any `destroy` or production deploy;
-  a request that already says to tear the agent down counts. Destroy deletes
-  the agent immediately, even mid-conversation, and with the Cloudflare World
-  also its stored sessions. An external Postgres database is not touched.
 - A successful `destroy` may carry `warnings` with
   [`EVE_REGISTRY_OBJECTS_KEPT`](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#eve_registry_objects_kept).
   Cloudflare's registry keeps some objects

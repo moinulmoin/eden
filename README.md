@@ -35,7 +35,10 @@ downtime, and where your data lives:
 
 ### Cloudflare
 
-From inside an npm or pnpm Eve project, with Docker running:
+From inside an npm or pnpm Eve project, with Docker running. `preflight`
+publishes nothing and reports the setup problems it can detect before
+building. With the Postgres World it also runs the World's schema migration
+on the database in your env file, so back that database up first:
 
 ```sh
 npx cf@1.0.0-rc.9 auth login
@@ -46,9 +49,6 @@ npx @moinulmoin/eden deploy --env-file ~/.config/my-agent/preview.env
 A project straight from `eve init` needs setup before it can serve requests
 on Cloudflare. Follow
 [Starting from a fresh Eve project](#starting-from-a-fresh-eve-project).
-`preflight` publishes nothing and reports the setup problems it can detect
-before building. With the Postgres World it also runs the World's schema
-migration on your database, so back the database up first.
 
 The env file holds your model key and auth secrets and lives outside the
 project. Deploy prints the live URL. Run the same command again to ship a
@@ -57,8 +57,10 @@ change.
 ### Docker
 
 `--target docker` runs your Eve server as one always-on container on a local
-Docker engine — no Cloudflare login, no AWS credentials, nothing metered. It
-listens on loopback, so remote access is a reverse proxy you run.
+Docker engine — no Cloudflare login and no AWS credentials. Eden adds no
+separate hosting fee; the machine, database, model or API use, and network
+can incur charges. It listens on loopback, so remote access is a reverse
+proxy you run.
 
 The full guide is [Deploy to Docker](./docs/docker.md): setting up the
 project with the Postgres World, the database, the env file, deploy, verify,
@@ -131,10 +133,10 @@ Or install it into the agent's skills folder:
 npx skills add moinulmoin/eden
 ```
 
+Preflight publishes nothing; with the Postgres World it also runs the
+World's schema migration on your database, so back the database up first.
 The skill's core loop is `eden preflight --json`: fix each check and warning
-by its `remediation`, repeat until clean, then deploy. Preflight publishes
-nothing; with the Postgres World it also runs the World's schema migration on
-your database, so back the database up first.
+by its `remediation`, repeat until clean, then deploy.
 
 ## Requirements
 
@@ -336,10 +338,10 @@ owns in place: same Worker and URL, the new code, and every conversation's
 sandbox files carried into the new Container. A target Eden does not own fails
 with `VAL-CLI-007-TARGET-CONFLICT` instead of being overwritten.
 
-**Remove it** when finished:
+**Remove it** when finished, with the same environment and name:
 
 ```sh
-eden destroy --name my-eve-preview
+eden destroy --env preview --name my-eve-preview
 ```
 
 Destroy always requires an explicit `--name` and Eden's ownership record. It

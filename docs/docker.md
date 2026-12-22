@@ -117,11 +117,12 @@ first turn, and read its pre-update file.
 The update can interrupt service; the downtime of a Docker update was not
 measured.
 
-To remove the target and its conversation volume, run the command below.
-It takes no env file and leaves Postgres alone.
+To remove the target and its conversation volume, run the command below
+with the environment and name it was deployed with (without `--env` the
+command means `preview`). It takes no env file and leaves Postgres alone.
 
 ```sh
-npx -- @moinulmoin/eden destroy --target docker --name my-agent --json
+npx -- @moinulmoin/eden destroy --target docker --env preview --name my-agent --json
 ```
 
 ## More

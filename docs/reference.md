@@ -350,7 +350,8 @@ See [Docker results](#docker-results) for the JSON shape and
 
 `--target aws` deploys to your AWS account. [Deploy to AWS](./aws.md) covers
 the prerequisites, the account setup, the deploy policy and the config file.
-Every option is explicit; nothing defaults:
+Every option is explicit; nothing defaults. Destroy deletes every image in
+the ECR repository, so use that repository for Eden alone:
 
 ```sh
 eden preflight --target aws --aws-config aws.json --project . --env preview --name my-agent --env-file ~/.config/my-agent/aws.env

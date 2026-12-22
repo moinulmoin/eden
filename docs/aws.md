@@ -121,7 +121,6 @@ the selected credentials.
 ```sh
 eden preflight --target aws --project . --aws-config aws.json --env-file ~/.config/my-agent/aws.env --env preview --name my-agent
 eden deploy --target aws --project . --aws-config aws.json --env-file ~/.config/my-agent/aws.env --env preview --name my-agent
-eden destroy --target aws --project . --aws-config aws.json --env preview --name my-agent
 ```
 
 Run them in the project directory, with a global `eden` or with
@@ -145,15 +144,24 @@ the new one: the agent is offline for minutes during an update or a secrets
 change (see [How long it takes](#how-long-it-takes)), and every stream it
 serves ends — clients reconnect when the new task is serving. An Eve version
 upgrade strands existing sessions: they return HTTP 409 `session_stranded`,
-and users start new ones. Destroy needs
-the same `--project`, `--env` and `--name`, and no env file. Destroy deletes
-every image in the ECR repository, including images other writers pushed —
-use the repository for Eden alone.
+and users start new ones.
 
 Run one deploy at a time per target. The lock serializes commands in one
 project folder, not across machines or checkouts; a deploy that detects a
 newer one mid-flight stops without writing and answers `EVE_AWS_SUPERSEDED`,
 but the small gap between its check and its write is not closable without it.
+
+### Destroy
+
+Use the image repository only for Eden. Destroy deletes every image in it,
+including images other writers pushed.
+
+Destroy needs the same `--project`, `--env` and `--name` as the deploy, and
+no env file. Run it from the project directory, like the two above:
+
+```sh
+eden destroy --target aws --project . --aws-config aws.json --env preview --name my-agent
+```
 
 ### The target state file
 
@@ -279,7 +287,12 @@ for a while.
 
 Each command below checks the account, reads the resource again, compares
 its creation time with the `createdAt` destroy printed, and deletes only if
-both match. Set `id` or `name` and `created` from the destroy output:
+both match. The check and the delete are two requests. AWS deletes a log
+group by name only, so a writer that deletes the log group and creates it
+again between them loses the new one. Run these only while you are the only
+writer of Eden's resources in the account, the same rule as for the
+[image repository](./aws-permissions.md#what-was-not-checked-on-aws). Set
+`id` or `name` and `created` from the destroy output:
 
 ```sh
 id=fs-0123456789abcdef0
@@ -303,12 +316,6 @@ Stop if a command deletes nothing. Then the account, the ID or the creation
 time did not match, or AWS could not be read; that resource is not proved
 to be the one destroy listed. If destroy printed no `createdAt` for it,
 identity cannot be proved this way; do not delete it.
-
-The check and the delete are two requests. AWS deletes a log group by name
-only, so a writer that deletes the log group and creates it again between
-them loses the new one. Run this only while you are the only writer of
-Eden's resources in the account, the same rule as for the
-[image repository](./aws-permissions.md#what-was-not-checked-on-aws).
 
 A later deploy with the same `--env` and `--name` creates a new file system
 and log group; it does not reuse these.

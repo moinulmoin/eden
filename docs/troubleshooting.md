@@ -2551,7 +2551,9 @@ selector. Leave the target state in place for the next command.
 
 ## Before you ask for help
 
-Keep the output of `eden --version` and the preflight for your target:
+Keep the output of `eden --version` and the preflight for your target. With
+the Postgres World, the Cloudflare preflight runs the World's schema
+migration on the database in your env file, so back that database up first:
 
 ```sh
 eden preflight --json                                      # Cloudflare
