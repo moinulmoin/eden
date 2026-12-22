@@ -73,6 +73,42 @@ build proof run
 [51060094996](https://github.com/moinulmoin/eden/actions/runs/51060094996)
 passed. Neither was rerun.
 
+On 2026-12-22 the unmodified live check on Cloudflare ran once on commit
+`0904f1d7aed12b00e0e143dc030f6dbe2c6d3e2a` with `pnpm run check:live`,
+target `eden-live-20261222-9b4e43d5`, from `13:50:47Z` to `14:10:53Z`,
+exit 0. Every step passed:
+
+| Step | Seconds | Result |
+| --- | ---: | --- |
+| Build the local CLI | 1.5 | Passed |
+| Create a fresh project on Eve 0.91.0 | 39.0 | Passed; Cloudflare World packed from this workspace, pnpm project, just-bash 3.6.5 |
+| `eden preflight` | 200.6 | 14 checks passed, no warnings |
+| `eden deploy` (fresh, cf deploy interrupted after its upload) | 206.9 | cf exited 1 after 6 refused reads of the uploaded version; Eden then ran `containers applications create` and `workers triggers deploy`, both exit 0 |
+| Unauthenticated session is refused | 0.2 | HTTP 401 |
+| Workflow queue routes are closed to the internet | 0.4 | POST `/.well-known/workflow/v1/flow` and `/step` with the bearer token: HTTP 404 |
+| Session runs bash and writes a file | 5.9 | Passed on Eve 0.91.0 |
+| `eden deploy` (update in place, same Eve) | 173.3 | Passed; `EVE_UPDATE_IN_FLIGHT`; superseded image deleted by tag (`VAL-LIFE-007`) |
+| Same session continues after the update | 4.9 | Earlier turn and file intact |
+| New session starts after the update | 3.8 | Bash ran on Eve 0.91.0 |
+| Upgrade the project to Eve 1.24.0 | 3.4 | Passed |
+| `eden deploy` (Eve upgrade) | 288.2 | Passed; `EVE_UPDATE_IN_FLIGHT` |
+| Same session continues after the Eve upgrade | 9.2 | Earlier turns and file intact |
+| New session starts on Eve 1.24.0 | 3.4 | Bash ran on Eve 1.24.0 |
+| Eve logged no queueAuthMode warning | 3.6 | Passed; server output watched from 19.2 s after start had no `queueAuthMode` line |
+| Sleep and wake | 175.3 | 165 s idle with a 90 s window; first health after wake took 3 s; the server process restarted; session and file intact |
+| `eden destroy` | 76.4 | Passed |
+| Nothing of the target remains | 5.4 | Public URL returned 404 after 0.2 s; no Worker, secrets, or Container application; nothing in the registry listing |
+
+After the run, the account readback showed no `eden-live` Worker among the
+same 25 workers as before, no containers, and no registry images. Nothing
+created by the check was left behind. The run was not repeated.
+
+[Docker live validation 51073893661](https://github.com/moinulmoin/eden/actions/runs/51073893661)
+passed on the same commit. The latest fixture passed all 17 steps and
+cleanup, and the separate real-engine suite passed all seven tests. The
+`docker-live-latest` job ran from `13:49:20Z` to `14:20:18Z`. It was not
+rerun.
+
 
 
 ## Eve 1.22.0 as the latest tested Eve (2026-12-21)

@@ -246,6 +246,24 @@
   `@aws-sdk/client-application-auto-scaling` packages are no longer
   needed.
 
+### Docs
+
+- `docs/aws.md` and `docs/how-it-works.md` now carry the measurements of
+  the final pre-release harness run on 2026-12-22 — one small application,
+  through the public CLI, us-east-1 — replacing the 2026-12-21 figures: a
+  first deploy takes 567 seconds end to end; an update takes 406 seconds
+  with the agent down for 203 of them; a secrets change takes 379 seconds
+  with the agent down for 208 of them; a destroy takes 277 seconds and a
+  repeated destroy answers `absent` in 3 seconds. A first deploy's task
+  answered 408 seconds after the load balancer appeared — 259 seconds of
+  DNS propagation, then 149 seconds of 503 and 502 answers until the
+  registered target passed health — and every task in the run became
+  healthy 20 seconds after its registration.
+- `docs/eve-compatibility.md` and `docs/eve-compatibility-history.md`
+  record the passed Cloudflare live check of 2026-12-22: all 18 steps on
+  commit `0904f1d7aed12b00e0e143dc030f6dbe2c6d3e2a`, upgrading Eve `0.91.0`
+  to `1.24.0`, and the Docker live validation run on the same commit.
+
 ### Fixed
 
 - `eden deploy --target aws` no longer rejects live ECS deployment states

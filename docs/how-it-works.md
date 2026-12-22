@@ -821,16 +821,14 @@ definitions.
 9. Record the deployment in the target state — only now, when serving is
    proved, may the file name it.
 
-Measured on 2026-12-21 (one small application, warm image cache): two full
-updates ran end to end in 628 seconds and 394 seconds, with the agent down
-for 214 seconds and 190 seconds of them. A secrets change — the same
-sequence with a new secret version — measured 893 seconds end to end, 227
-seconds to the new task's first answer and 652 seconds until serving was
-stable; it was measured before the health-check fix, on slower start-ups.
-The outage an update causes is inherent to the sequence: serving stops when
-the service quiesces for the migration and resumes when the replacement
-task passes health, so every stream the agent serves ends at an update —
-clients reconnect when the new task is serving.
+Measured on 2026-12-22, one small application, through the public CLI: a
+full update ran end to end in 406 seconds, with the agent down for 203
+seconds of it. A secrets change — the same sequence with a new secret
+version — measured 379 seconds end to end, with the agent down for 208
+seconds of it. The outage an update causes is inherent to the sequence:
+serving stops when the service quiesces for the migration and resumes when
+the replacement task passes health, so every stream the agent serves ends
+at an update — clients reconnect when the new task is serving.
 
 Every step's write is fresh per command: the release tag, the secret version
 and the operation nonces are new random values each time, so a redriven update

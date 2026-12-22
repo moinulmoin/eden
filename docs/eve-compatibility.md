@@ -230,7 +230,11 @@ all three.
   repository, runs bash in a session, updates in place, upgrades Eve, lets
   the container sleep and wakes it, then destroys the target. It needs the
   maintainer's `cf` sign-in or `CLOUDFLARE_API_TOKEN`, so it does not run in CI.
-  See [validation](./validation.md#live-check-on-cloudflare).
+  See [validation](./validation.md#live-check-on-cloudflare). On 2026-12-22
+  it passed all 18 steps on commit
+  `0904f1d7aed12b00e0e143dc030f6dbe2c6d3e2a`, upgrading its project from
+  Eve `0.91.0` to Eve `1.24.0`; see
+  [compatibility history](./eve-compatibility-history.md).
 
 ## Session behavior across Eve upgrades
 
