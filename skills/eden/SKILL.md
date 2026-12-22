@@ -15,22 +15,25 @@ Docs: https://github.com/moinulmoin/eden (failure and warning codes:
 
 Pick the section for the target before reading anything else:
 
-- **Docker**: [Docker target](#docker-target), then its steps only.
-- **AWS**: [AWS target](#aws-target), then its steps only.
+- **Docker**: [Docker target](#docker-target).
+- **AWS**: [AWS target](#aws-target).
 - **Cloudflare** (the default, omit `--target` or pass `--target cloudflare`):
   start at [The loop](#the-loop), then read
   [Project setup](#project-setup), then
   [Machine and account](#machine-and-account).
 
-The three sections do not share steps. Every target accepts `--target=value`
-as well as `--target value`.
+The three sections share no commands. Each names the shared sections its
+target needs. [Env file and secrets](#env-file-and-secrets) and
+[When something fails](#when-something-fails) apply on every target. Every
+target accepts `--target=value` as well as `--target value`.
 
 ## Docker target
 
 1. Use one trusted local Docker Engine (stable 28 or later) via a Unix socket, with
-   Linux/amd64 support. Use the Node, lockfile, and `JustBashSandbox` setup in
-   [Project setup](#project-setup). There is no Cloudflare login or `cf`
-   version check.
+   Linux/amd64 support. Use the Node, lockfile, `JustBashSandbox`, real
+   authenticator and model-key setup in [Project setup](#project-setup); its
+   setup warnings print on Cloudflare only, so make those edits yourself.
+   There is no Cloudflare login or `cf` version check.
 2. Install the [Postgres World paired with Eve](https://github.com/moinulmoin/eden/blob/main/docs/deploy.md#durable-state-postgres-world)
    and set `experimental.workflow.world` to `"@workflow/world-postgres"` in
    the project before building. Give each target its own database. The
@@ -61,17 +64,17 @@ as well as `--target value`.
 
    ```sh
    curl -sS "$ORIGIN/eve/v1/health"   # expect "status":"ready"
-   curl -sS -X POST "$ORIGIN/eve/v1/session" \
-     -H "Authorization: Bearer $AGENT_AUTH_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"message":"Reply with one word: ready"}'
+   printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+     curl -sS "$ORIGIN/eve/v1/session" -H @- \
+       -H 'Content-Type: application/json' \
+       -d '{"message":"Reply with one word: ready"}'
    ```
 
    Set `SESSION_ID` to the returned `sessionId`, then read the reply:
 
    ```sh
-   curl -sS -N "$ORIGIN/eve/v1/session/$SESSION_ID/stream" \
-     -H "Authorization: Bearer $AGENT_AUTH_TOKEN"
+   printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+     curl -sSN "$ORIGIN/eve/v1/session/$SESSION_ID/stream" -H @-
    ```
 
    Stop at `turn.settled`. See [Verify](#verify) for the stream format.
@@ -124,9 +127,17 @@ See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/t
 1. Follow [Deploy to AWS](https://github.com/moinulmoin/eden/blob/main/docs/aws.md)
    for the prerequisites: the 12 AWS SDK packages next to Eden, Docker, the
    compiled Postgres World paired with Eve, a direct TLS Postgres database
-   for this target alone, a VPC with two public subnets, and an issued ACM
-   certificate for the hostname. An administrator does the one-time account
+   for this target alone, a VPC with two public subnets, and a classic public
+   ACM certificate that Amazon issued for the hostname. An administrator
+   does the one-time account
    setup and attaches the deploy policy; ask the user, never do it yourself.
+   For the project itself, follow the shared setup in
+   [Project setup](#project-setup): the Node and lockfile rules, the
+   `JustBashSandbox` module, a real Eve authenticator, the model key, and
+   the Postgres World the guide pairs with the project's Eve version. The
+   scaffold-auth warning preflight prints is Cloudflare-specific, so AWS
+   preflight does not catch generated auth; make the real-authenticator edit
+   and keep the auth token in the env file.
 2. Write the nonsecret AWS config file the user gives you. Do not add
    `cfnRoleArn`: Eden refuses it, whatever the value, with
    `EVE_AWS_CONFIG_INVALID`; remove it.
@@ -146,17 +157,41 @@ See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/t
      --project . --env preview --name my-agent --env-file ~/.config/my-agent/aws.env --json
    npx -- @moinulmoin/eden deploy --target aws --aws-config aws.json \
      --project . --env preview --name my-agent --env-file ~/.config/my-agent/aws.env --json
+   ```
+
+   Get the user's explicit go-ahead before a production deploy. Preflight
+   makes no AWS change and no connection to the database.
+5. Deploy prints the origin and a CNAME record. The user adds the CNAME as
+   DNS only. `EVE_AWS_DNS_PENDING` is a warning until the name resolves.
+   Then prove the agent works with a real authenticated message over the
+   origin. Load the channel's bearer token without printing it:
+
+   ```sh
+   ORIGIN="https://<hostname>"
+   curl -sS "$ORIGIN/eve/v1/health"   # expect "status":"ready"
+   printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+     curl -sS "$ORIGIN/eve/v1/session" -H @- \
+       -H 'Content-Type: application/json' \
+       -d '{"message":"Reply with one word: ready"}'
+   ```
+
+   Set `SESSION_ID` to the returned `sessionId`, then read the reply the
+   same way and stop at `turn.settled`; see [Verify](#verify) for the stream
+   format.
+6. Deploy again to update. The agent is down during an update. An Eve
+   version upgrade strands existing Postgres-World sessions: they return
+   HTTP 409 `session_stranded` and users start new ones. Tell the user
+   before upgrading.
+7. Destroy is its own step, only on the user's explicit go-ahead. It deletes
+   the agent immediately, keeps the EFS file system and the log group, and
+   lists them in `retained`. Tell the user they keep billing until they
+   delete them. A later destroy lists storage an earlier destroy kept until
+   a read shows it gone:
+
+   ```sh
    npx -- @moinulmoin/eden destroy --target aws --aws-config aws.json \
      --project . --env preview --name my-agent --json
    ```
-
-5. Deploy prints the origin and a CNAME record. The user adds the CNAME as
-   DNS only. `EVE_AWS_DNS_PENDING` is a warning until the name resolves.
-6. Deploy again to update. The agent is down during an update.
-7. Destroy keeps the EFS file system and the log group and lists them in
-   `retained`. Tell the user they keep billing until they delete them. A
-   later destroy lists storage an earlier destroy kept until a read shows
-   it gone.
 
 `--json` prints exactly one object with `target: "aws"`. Check the exit code
 and `ok`, then `checks`, `warnings` and `error`. See the
@@ -210,7 +245,10 @@ and the AWS notes under [When something fails](#when-something-fails).
 
 ## Project setup
 
-These are what preflight checks most often. Fix them before the first run to
+These are what preflight checks most often. The warnings named below
+(`EVE_AUTH_SCAFFOLD`, `EVE_AI_GATEWAY_KEY_MISSING`, `EVE_VERCEL_CONNECT`,
+`EVE_WORLD_LOCAL`) are printed by Cloudflare preflight only, so on Docker and
+AWS make those edits yourself. Fix them before the first run to
 save a build. For a fresh `eve init` project, run
 `npm install just-bash@3.6.5 @moinulmoin/eden-world-cloudflare` (on Docker or
 AWS install `@workflow/world-postgres` at the version paired with the Eve
@@ -255,7 +293,8 @@ sandbox, channel auth, and durable state edits below.
   Vercel Sandbox and Docker are not supported as sandbox providers.
 - **Channel auth (`EVE_AUTH_SCAFFOLD`).** The `eve init` auth in
   `agent/channels/eve.ts` (`vercelOidc()`, `localDev()`, `placeholderAuth()`)
-  rejects every Cloudflare caller with 401. Replace it with a real
+  is not authentication for a deployed agent: it rejects every Cloudflare
+  caller with 401. Replace it with a real
   authenticator, for example a bearer token read from the env file. Keep
   `localDev()` so `eve dev` still works locally. Never set `EVE_DEV`,
   `VERCEL`, `VERCEL_ENV`, or `VERCEL_TARGET_ENV` in the deployment env file:
@@ -284,12 +323,14 @@ sandbox, channel auth, and durable state edits below.
 
 - **Model key (`EVE_AI_GATEWAY_KEY_MISSING`).** A string model such as
   `"openai/gpt-5"` goes through Vercel AI Gateway. On Vercel that
-  authenticates automatically; on Cloudflare it needs `AI_GATEWAY_API_KEY` in
-  the env file. A direct provider such as `openai("…")` from `@ai-sdk/openai`
+  authenticates automatically; on every Eden target it needs
+  `AI_GATEWAY_API_KEY` in the env file. A direct provider such as
+  `openai("…")` from `@ai-sdk/openai`
   needs that provider's key instead.
 - **Vercel Connect (`EVE_VERCEL_CONNECT`).** `connect()` from
   `@vercel/connect/eve` gets credentials using an identity only Vercel
-  provides, so those connections fail on Cloudflare. Put the service's own key
+  provides, so those connections fail on every Eden target. Put the
+  service's own key
   or bot token in the env file and replace `connect(...)` in the connection
   with `auth: { getToken: async () => ({ token: process.env.SERVICE_TOKEN! }) }`.
   For per-user sign-in, use `defineInteractiveAuthorization` from
@@ -395,14 +436,17 @@ the shell without printing it:
 
 ```sh
 AGENT_AUTH_TOKEN="$(sed -n 's/^AGENT_AUTH_TOKEN=//p' ~/.config/<agent>/preview.env)"
-curl -s -X POST https://<url>/eve/v1/session \
-  -H "Authorization: Bearer $AGENT_AUTH_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"message":"Reply with one word: ready"}'
+printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+  curl -s https://<url>/eve/v1/session -H @- \
+    -H "Content-Type: application/json" \
+    -d '{"message":"Reply with one word: ready"}'
 # {"ok":true,"sessionId":"wrun_…"}; then read the reply:
-curl -s -N https://<url>/eve/v1/session/<sessionId>/stream \
-  -H "Authorization: Bearer $AGENT_AUTH_TOKEN"
+printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+  curl -sN https://<url>/eve/v1/session/<sessionId>/stream -H @-
 ```
+
+The token goes on stdin (`-H @-`), never as a command argument: arguments
+are visible in process listings.
 
 The stream is one JSON event per line. The answer is the
 `content.completed` event whose `data` has `"phase":"reply"`; its `value` is
