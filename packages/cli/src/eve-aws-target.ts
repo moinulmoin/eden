@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
 import { constants } from "node:fs";
 import { lstat, mkdir, readFile, realpath, rename, rm } from "node:fs/promises";
@@ -43,7 +44,9 @@ export interface AwsTargetState {
   readonly stackName: string;
   /** The live stack's ARN, or null after a proved destroy. */
   readonly stackId: string | null;
-  readonly network: AwsTargetNetwork;
+  /** The network the birth was built with, or absent when nothing recorded one — an adopted target's destroy
+   *  never saves the config's values for a deployment they were not read back from. */
+  readonly network?: AwsTargetNetwork;
   /** The database the deployment was configured with. Empty when the state was written by a destroy that never
    *  read one — an adopted target has no proved fingerprint — and such a state can never match a deploy's own. */
   readonly databaseFingerprint: string;
@@ -52,6 +55,11 @@ export interface AwsTargetState {
    *  completed destroy apart from a create that never landed, and only the former starts the next deploy on a
    *  fresh instance. */
   readonly destroyed?: true;
+  /** Written before a first CreateStack is sent and cleared only when the create's exact stack id is pinned.
+   *  While it stands with no pinned id, the create's answer is unresolved and never ages into certainty:
+   *  no amount of time or name misses certifies absence — only a pinned id, an owner- and nonce-verified read,
+   *  or the operator reconciling by hand ends it. */
+  readonly createPending?: string;
   /** The last proved serving deployment. */
   readonly lastDeployment?: AwsDeployment;
 }
@@ -187,7 +195,7 @@ export function parseAwsTargetState(value: unknown, selector: AwsSelector): AwsT
   if (value === null || typeof value !== "object" || Array.isArray(value)) invalid("The AWS target state is not a JSON object.");
   const state = value as AwsTargetState;
   if (!exactKeys(state, ["schemaVersion", "account", "region", "instance", "stackName", "stackId", "network",
-    "databaseFingerprint", "retained", "destroyed", "lastDeployment"])) {
+    "databaseFingerprint", "retained", "destroyed", "createPending", "lastDeployment"])) {
     invalid("The AWS target state carries unknown or incomplete fields.");
   }
   if (state.schemaVersion !== 1) invalid("The AWS target state schema version is not one Eden writes.");
@@ -196,7 +204,8 @@ export function parseAwsTargetState(value: unknown, selector: AwsSelector): AwsT
       (state.stackId !== null && typeof state.stackId !== "string") ||
       typeof state.databaseFingerprint !== "string" ||
       (state.destroyed !== undefined && state.destroyed !== true) ||
-      !validNetwork(state.network) || !validRetained(state.retained) ||
+      (state.createPending !== undefined && !isoDate(state.createPending)) ||
+      (state.network !== undefined && !validNetwork(state.network)) || !validRetained(state.retained) ||
       (state.lastDeployment !== undefined && !validDeployment(state.lastDeployment))) {
     invalid("The AWS target state does not match this project, selector and schema.");
   }
@@ -260,9 +269,20 @@ export function awsTargetNetwork(config: AwsConfig): AwsTargetNetwork {
   return { vpc, subnets: [...subnets], hostname, certificateArn, ...(dbSecurityGroup === undefined ? {} : { dbSecurityGroup }) };
 }
 
+// The network the birth was built on, as one fixed string the stack itself can carry as a tag: subnets sorted,
+// no secret-bearing field. Compared against the live stack when there is no state file, so an ephemeral checkout
+// cannot adopt a foreign database or network by accident.
+export function awsNetworkFingerprint(config: AwsConfig): string {
+  const network = awsTargetNetwork(config);
+  return createHash("sha256").update(JSON.stringify({ ...network, subnets: [...network.subnets].sort() })).digest("hex");
+}
+
 export function requireAwsTargetNetwork(state: AwsTargetState, config: AwsConfig): void {
+  // Nothing recorded means nothing to match against: an adopted target's state never saved the config's values,
+  // and the empty database fingerprint refuses the deploy on its own.
+  if (state.network === undefined) return;
   const wanted = awsTargetNetwork(config);
-  if (JSON.stringify({ ...state.network, subnets: [...state.network.subnets].sort() }) !==
+  if (JSON.stringify({ ...state.network, subnets: [...(state.network.subnets ?? [])].sort() }) !==
       JSON.stringify({ ...wanted, subnets: [...wanted.subnets].sort() })) {
     throw awsFailure("EVE_AWS_CONFIG_INVALID", "The AWS config does not match the network, certificate and hostname the recorded deployment pins.");
   }

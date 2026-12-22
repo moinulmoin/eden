@@ -4,11 +4,12 @@ import { AwsRequestFailure, awsReadDiagnostic, beforeDeadline, ownership } from 
 import type { AwsConfig } from "./eve-aws-config.js";
 import { awsResourceNames, type AwsHarnessOptions, type AwsNativeIdentity, type AwsRetainedItem, type AwsSelector } from "./eve-aws-contract.js";
 import { discoverAwsTarget, requireAwsOwned } from "./eve-aws-inspect.js";
-import { awsBusy, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
+import { awsBusy, awsIndeterminate, awsMutations, awsUnrecoverableStack } from "./eve-aws-mutation.js";
 import { awsTaskReceipt, inspectAwsNative, isAwsDrained, verifyAwsRetained } from "./eve-aws-live.js";
 import { isStableAwsStack, proveStackOwner, readAwsRetainedMembers, readAwsStack } from "./eve-aws-stack.js";
 import {
-  awsLayout, awsTargetNetwork, requireAwsTargetScope, writeAwsTargetState, type AwsRetainedEntry,
+  awsLayout, requireAwsTargetScope, writeAwsTargetState,
+  type AwsRetainedEntry, type AwsTargetNetwork,
 } from "./eve-aws-target.js";
 import {
   AWS_RETAINED_KINDS, deleteAwsRolledBackCreate, entryIdentity, mergeAwsRetained, retainedEntry, updateParameters, withAwsLock,
@@ -21,7 +22,7 @@ const STACK_TIMEOUT = 15 * 60_000;
 const DRAIN_TIMEOUT = 10 * 60_000;
 
 export function awsRetained(
-  config: AwsConfig, resources: readonly AwsNativeIdentity[], databaseFingerprint: string | undefined, command: "deploy" | "destroy",
+  network: AwsTargetNetwork | undefined, resources: readonly AwsNativeIdentity[], databaseFingerprint: string | undefined, command: "deploy" | "destroy",
 ): readonly AwsRetainedItem[] {
   return [
     ...resources.map((item) => ({
@@ -33,11 +34,15 @@ export function awsRetained(
       ...((item.kind === "AWS::EFS::FileSystem" || item.kind === "AWS::Logs::LogGroup") &&
           item.unverifiedName !== true && item.birth !== undefined && "createdAt" in item.birth ? { createdAt: item.birth.createdAt } : {}),
     })),
-    { id: config.vpc, reason: "External VPC was not modified." },
-    ...config.subnets.map((id) => ({ id, reason: "External subnet was not modified." })),
-    ...(config.dbSecurityGroup === undefined ? [] : [{ id: config.dbSecurityGroup, reason: "External database client security group was not modified." }]),
-    { id: config.certificateArn, reason: "External certificate was not modified." },
-    { id: `dns:${config.hostname}`, reason: "External DNS was not modified." },
+    // The network entries exist only where the state file recorded them: nothing is ever filled in from the
+    // config, so a destroy without local state never receipts values the deployment was not proved to use.
+    ...(network === undefined ? [] : [
+      { id: network.vpc, reason: "External VPC was not modified." },
+      ...network.subnets.map((id) => ({ id, reason: "External subnet was not modified." })),
+      ...(network.dbSecurityGroup === undefined ? [] : [{ id: network.dbSecurityGroup, reason: "External database client security group was not modified." }]),
+      { id: network.certificateArn, reason: "External certificate was not modified." },
+      { id: `dns:${network.hostname}`, reason: "External DNS was not modified." },
+    ]),
     { id: databaseFingerprint === undefined ? "postgres:external" : `postgres:${databaseFingerprint}`, reason: command === "deploy"
       ? "Deploy ran the World schema setup on the external PostgreSQL database. Eden does not delete it."
       : "Eden does not delete the external PostgreSQL database." },
@@ -62,10 +67,30 @@ export async function destroyAwsTransaction(
     requireAwsOwned(discovery);
     const { input, state } = discovery;
     if (state !== undefined) requireAwsTargetScope(state, config);
+    // Ownership is proved in full before anything mutates: the identity pins and the harness exclusion together,
+    // never a subset now and the rest after a write. Nothing in the destroy path validates the certificate — an
+    // expired one never blocks cleanup.
+    if (discovery.live !== undefined) proveStackOwner(discovery.live, input);
+    // The interrupted first create's own stack, found again: its exact ARN is pinned before anything can exit —
+    // the pending mark ends with the uncertainty, and once pinned the id is never unpinned.
+    if (state !== undefined && state.createPending !== undefined && discovery.live !== undefined) {
+      await writeAwsTargetState(layout, {
+        schemaVersion: 1, account: input.config.account, region: input.config.region,
+        instance: input.identity.instance, stackName: awsResourceNames(input.identity).stack,
+        stackId: discovery.live.id,
+        ...(state.network === undefined ? {} : { network: state.network }),
+        databaseFingerprint: state.databaseFingerprint,
+        retained: state.retained,
+        ...(state.lastDeployment === undefined ? {} : { lastDeployment: state.lastDeployment }),
+      });
+    }
     let live = discovery.live;
     if (live !== undefined && live.status.endsWith("_IN_PROGRESS") && live.status !== "DELETE_IN_PROGRESS") {
       throw awsBusy();
     }
+    // True when this command itself waited out a delete already in flight and the exact read proved it: the proof
+    // is this run's own, and the tombstone it writes must say the destroy completed, not merely that nothing resolves.
+    let deleteProved = false;
     if (live !== undefined && live.status === "DELETE_IN_PROGRESS") {
       // Only the read's own not-found or an observed DELETE_COMPLETE ends the wait as gone. Any other failure of the
       // read retries until the deadline and fails indeterminate: a throttled or refused read is not the stack's absence.
@@ -81,6 +106,7 @@ export async function destroyAwsTransaction(
       if (gone === undefined) {
         throw awsIndeterminate("The exact stack's delete could not be proved within the deadline: its reads did not settle.");
       }
+      deleteProved = true;
       live = undefined;
     }
     const mutate = awsMutations(api, clock);
@@ -91,32 +117,52 @@ export async function destroyAwsTransaction(
       await writeAwsTargetState(layout, {
         schemaVersion: 1, account: input.config.account, region: input.config.region,
         instance: input.identity.instance, stackName: awsResourceNames(input.identity).stack,
-        stackId, network: state?.network ?? awsTargetNetwork(input.config),
+        stackId,
+        // The recorded network or nothing: an adopted target has no proved one, and the config's values are never
+        // saved for a deployment they were not read back from.
+        ...(state?.network === undefined ? {} : { network: state.network }),
         databaseFingerprint: state?.databaseFingerprint ?? "",
         retained: entries,
         ...(destroyed === undefined ? {} : { destroyed }),
         ...(state?.lastDeployment === undefined ? {} : { lastDeployment: state.lastDeployment }),
       });
     };
+    // The receipt names what the deployment was built on, which only the state file can pin: a config edited or
+    // adopted never substitutes for the network the destroyed service actually answered on, and without a recorded
+    // one the external entries are left out rather than guessed.
+    const receiptNetwork = state?.network;
     if (live === undefined) {
       // Nothing the pin or the name resolves to: either nothing was ever created, or the delete already completed.
       // The retained list is what the fresh reads still find. A target nothing was ever deployed to has nothing to
       // record; anything else is written back, and a pin whose exact read proved it gone records the destroy.
+      // While the create-pending mark stands with no pinned id, the first create's answer is unresolved and never
+      // ages into certainty: the name read alone can miss a stack CloudFormation has already created, and no number
+      // of misses over any time certifies absence. Both ways out are printed: the deploy rerun reconciles and pins,
+      // or the operator checks by hand and removes the file.
+      if (state?.createPending !== undefined) {
+        const describe = `aws cloudformation describe-stacks --stack-name ${awsResourceNames(input.identity).stack} --region ${input.config.region}`;
+        throw new EveCliError({
+          code: "DEPLOY_INDETERMINATE", source: "aws",
+          message: "The target's first create was interrupted with its outcome unresolved: the stack may exist without the name read seeing it, so absence cannot be certified.",
+          remediation: "Run eden deploy --target aws with the same AWS config and selectors: it finds or creates the stack and pins its id. " +
+            `Or check with \`${describe}\` and, if the stack is not there, remove ${layout.targetRoot}/target.json and run destroy again.`,
+        });
+      }
       const verified = await verifyAwsRetained(api.read, (state?.retained ?? []).map(entryIdentity));
       const entries: readonly AwsRetainedEntry[] = verified.map((item) => ({
         logicalId: item.logicalId, kind: item.kind, id: item.id,
         ...(item.birth !== undefined && "createdAt" in item.birth ? { createdAt: item.birth.createdAt } : {}),
       }));
       if (state !== undefined) {
-        await writeState(entries, null, discovery.pinProvedGone || state.destroyed === true ? true : undefined);
+        await writeState(entries, null,
+          discovery.pinProvedGone || deleteProved || state.destroyed === true ? true : undefined);
       }
       emit({ status: "absent",
-        retained: awsRetained(config, verified, state?.databaseFingerprint, "destroy") });
+        retained: awsRetained(receiptNetwork, verified, state?.databaseFingerprint, "destroy") });
       return;
     }
     if (!isStableAwsStack(live.status) && live.status !== "ROLLBACK_COMPLETE") {
-      throw awsIndeterminate(`The exact stack is in ${live.status}, which Eden cannot continue or recover.`,
-        [{ code: "AWS-STACK-STATUS", source: "aws", message: live.status }]);
+      throw awsUnrecoverableStack(live.status);
     }
     let retained: readonly AwsRetainedEntry[] = state?.retained ?? [];
     if (live.status === "ROLLBACK_COMPLETE") {
@@ -212,6 +258,6 @@ export async function destroyAwsTransaction(
       throw error;
     });
     emit({ status: "destroyed",
-      retained: awsRetained(config, verified, state?.databaseFingerprint, "destroy") });
+      retained: awsRetained(receiptNetwork, verified, state?.databaseFingerprint, "destroy") });
   });
 }

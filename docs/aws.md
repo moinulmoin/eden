@@ -161,6 +161,11 @@ change (see [How long it takes](#how-long-it-takes)), and every stream it
 serves ends — clients reconnect when the new task is serving. Destroy needs
 the same `--project`, `--env` and `--name`, and no env file.
 
+Run one deploy at a time per target. The lock serializes commands in one
+project folder, not across machines or checkouts; a deploy that detects a
+newer one mid-flight stops without writing and answers `EVE_AWS_SUPERSEDED`,
+but the small gap between its check and its write is not closable without it.
+
 ### The target state file
 
 Eden keeps one file per target at
@@ -169,8 +174,17 @@ atomically and validated on every command. It pins what live AWS reads cannot
 prove on their own: the birth instance the resource names embed, the network,
 certificate and hostname the deployment was created with, the database
 fingerprint, the live stack's id, the retained storage with its creation
-times, and the last proved serving deployment. It is the only local state:
-there is no journal of in-flight writes. A command interrupted at any point —
+times, and the last proved serving deployment. There is no journal of
+in-flight writes; the one exception is a first create whose answer never
+arrived, which the file marks pending. The mark never expires: age is no
+proof a create did not land. While it stands, destroy never certifies
+absence — it refuses with `DEPLOY_INDETERMINATE` and names the two ways
+out. Run deploy again: it finds or creates the stack and pins its ARN at
+the first read, whatever phase the create is in, after which destroy works
+on the pinned identity. Or check the stack yourself with the
+`aws cloudformation describe-stacks` command the refusal prints, and when
+the stack is genuinely not there, remove the target file the refusal
+names. A command interrupted at any point —
 network loss, a killed process, a write AWS never answered — is continued by
 running the same command again, which re-reads the live AWS state and picks
 up from what it finds. Keep the file. A file that does not parse or does not
@@ -462,10 +476,10 @@ No live run covered these cases either. In each one Eden refuses or stays
 - **How IAM, EC2 and the load balancer return a refusal.** These services
   use the AWS query protocol, which can omit the request ID header. Eden
   reads such a refusal as unknown until its reads prove no effect.
-- **A second writer in the image repository.** Destroy relies on the
-  repository's `EmptyOnDelete` behavior: CloudFormation deletes every image
-  in it when the stack goes, images another writer pushed included. Keep one
-  writer per repository.
+- **A second writer in the image repository.** Eden's ECR repository is for
+  Eden alone — treat exclusive use as a hard prerequisite. Destroy relies on
+  the repository's `EmptyOnDelete` behavior: CloudFormation deletes every
+  image in it when the stack goes, images another writer pushed included.
 
 A permission denial fails with `EVE_AWS_ACCESS_DENIED`, which names the
 denied action. The documented deploy policy grants every action Eden calls;
@@ -603,9 +617,11 @@ validation session and a start-to-finish harness run of one small
 application (warm image cache, both runs including the local build and the
 image upload):
 
-- An update took 628 and 394 seconds end to end. The agent was down for 214
-  and 190 seconds of them, from the running task's drain to the replacement
-  serving again.
+- An update after the health-check fix took 394 seconds end to end, and the
+  agent was down for 190 seconds of it, from the running task's drain to the
+  replacement serving again. The earlier 628-second update was measured
+  before the health-check fix: the replacement answered first at 214
+  seconds — a first answer, not downtime — and served stably at 350.
 - A secrets change — the same sequence with a new secret version — took 893
   seconds end to end: 227 seconds to the new task's first answer and 652
   seconds until serving was stable. It was measured before the health-check

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,8 +10,11 @@ import {
   AWS_CHECK, awsFailure, awsProjectId, awsWarning, type AwsCommandResult, type AwsHarnessOptions,
 } from "./eve-aws-contract.js";
 import { awsRetained, destroyAwsTransaction } from "./eve-aws-destroy.js";
-import { discoverAwsTarget, requireAwsOwned } from "./eve-aws-inspect.js";
-import { requireAwsTargetNetwork, requireAwsTargetScope } from "./eve-aws-target.js";
+import { discoverAwsTarget, requireAwsOwned, requireAwsRemotePins } from "./eve-aws-inspect.js";
+import { awsUnrecoverableStack } from "./eve-aws-mutation.js";
+import { isStableAwsStack } from "./eve-aws-stack.js";
+import { awsNetworkFingerprint, awsTargetNetwork, requireAwsTargetNetwork, requireAwsTargetScope } from "./eve-aws-target.js";
+import { renderAwsStackPhase } from "./eve-aws-template.js";
 import type { AwsNativeIdentity } from "./eve-aws-contract.js";
 import { requireAwsAlbCapacity, verifyAwsNetwork } from "./eve-aws-network.js";
 import { awsServingTransport, type AwsServingTransport } from "./eve-aws-serving.js";
@@ -222,7 +226,7 @@ export function createAwsProvider(
       }
       if (input.projectId !== awsProjectId(request.projectRoot)) ownership("The candidate's project digest does not match the AWS selector.");
       if (input.runtimeConfig === undefined) throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The explicit runtime environment is required.");
-      const { databaseFingerprint } = await validateAwsRuntimeConfig(input.runtimeConfig);
+      const { databaseFingerprint, secretKeys } = await validateAwsRuntimeConfig(input.runtimeConfig);
       const { api } = input.scope;
       await api.assertScope();
       const capacity = await verifyAwsNetwork(config, api.read, () => clock.now());
@@ -252,6 +256,26 @@ export function createAwsProvider(
                 remediation: "Wait for the AWS operation to finish, then rerun the same command with the same config and selectors.",
               });
             }
+            // The exact status check the deploy itself applies: a stack Eden cannot continue or recover is not
+            // ready, whatever its reads otherwise say, and the failure names the status. A rolled-back first create
+            // stays the one recoverable path, deleted by the deploy itself.
+            if (discovery.live !== undefined && !isStableAwsStack(discovery.live.status) &&
+                discovery.live.status !== "ROLLBACK_COMPLETE") {
+              throw awsUnrecoverableStack(discovery.live.status);
+            }
+            // Without a state file the live stack's own fingerprint tags are the only proof it was built for this
+            // database and network; the deploy refuses the same targets for the same reason.
+            requireAwsRemotePins(discovery, databaseFingerprint, awsNetworkFingerprint(config));
+            // The candidate's inline template is size-proved here, before any write deploy would do: every field of
+            // fixed width stands in for the exact values only the deploy itself can know, while the entry source and
+            // the secret keys — the fields whose length the operator controls — are the real ones. If it does not fit
+            // now it cannot fit later, so the deploy never creates a paid stack for a candidate it cannot send.
+            renderAwsStackPhase(discovery.input,
+              { phase: "candidate", candidate: {
+                release: `aws-${randomUUID()}`,
+                imageDigest: `sha256:${"0".repeat(64)}`,
+                secretVersion: randomUUID(), secretKeys, entrySource: await (deps.entry ?? installedEntry)(),
+              } });
             if (discovery.live === undefined) requireAwsAlbCapacity(capacity);
             return {
               target: { api, databaseFingerprint },
@@ -288,7 +312,7 @@ export function createAwsProvider(
           }
           outcome = {
             ...result, command: "eden deploy", candidate: { ...result.candidate, imageDigest: deployment.imageDigest },
-            deployment, retained: awsRetained(config, retained, undefined, "deploy"), warnings,
+            deployment, retained: awsRetained(awsTargetNetwork(config), retained, undefined, "deploy"), warnings,
             checks: [...result.checks,
               check(AWS_CHECK.fence, "passed", "The exact fenced migration job finished successfully before serving."),
               check(AWS_CHECK.serving, "passed", "The exact task is the sole healthy backend and passed TLS health through the ALB.")],

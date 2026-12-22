@@ -791,7 +791,8 @@ A deployer can indirectly access runtime secrets by replacing
 application code. AWS administrators can read or change resources they already
 control. Application stdout and stderr are outside Eden's redaction.
 
-Eden owns the target's ECR repository and is its only writer. Do not let
+Eden's ECR repository is for Eden alone: it owns the target's repository
+and is its only writer, and exclusive use is a hard prerequisite. Do not let
 another tool publish or delete images there. Destroy relies on the
 repository's `EmptyOnDelete` behavior: CloudFormation empties the
 repository when the stack goes, so a foreign image another writer pushed

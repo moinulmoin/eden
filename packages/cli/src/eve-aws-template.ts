@@ -23,6 +23,9 @@ export interface AwsCfnTemplate {
 export interface AwsStackInput extends AwsHarnessOptions {
   readonly config: AwsConfig;
   readonly identity: AwsTargetIdentity;
+  /** One-way fingerprints of the birth's database and network, stamped on the stack at creation so a command
+   *  without a state file can still refuse to adopt a stack built for another database or network. */
+  readonly fingerprints?: { readonly database: string; readonly network: string };
 }
 
 export interface AwsCandidateInput {
@@ -420,10 +423,14 @@ export function renderAwsStackPhase(input: AwsStackInput, phase: AwsStackPhase):
   }
   const base = foundation(input);
   if (phase.phase === "foundation") {
+    const fingerprintTags = input.fingerprints === undefined ? [] : [
+      { Key: "dev.eden.database", Value: input.fingerprints.database },
+      { Key: "dev.eden.network", Value: input.fingerprints.network },
+    ];
     return {
       phase: "foundation",
       parameters: changeParameters,
-      tags: cfnTags(input, "stack"),
+      tags: [...cfnTags(input, "stack"), ...fingerprintTags],
       stackPolicy: AWS_STACK_POLICY,
       template: inline({
         AWSTemplateFormatVersion: "2010-09-09",

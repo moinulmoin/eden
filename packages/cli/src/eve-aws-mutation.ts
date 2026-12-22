@@ -27,6 +27,13 @@ export function awsBusy(): EveCliError {
   });
 }
 
+// The one answer for a stack whose status neither command can continue or recover, shared by preflight, deploy
+// and destroy so they never disagree about readiness: the failed status is named in the message and diagnostics.
+export function awsUnrecoverableStack(status: string): EveCliError {
+  return awsIndeterminate(`The exact stack is in ${status}, which Eden cannot continue or recover.`,
+    [{ code: "AWS-STACK-STATUS", source: "aws", message: status }]);
+}
+
 export function awsCleanup(): EveCliError {
   return new EveCliError({
     code: "CLEANUP_UNVERIFIED", message: "Cleanup of this AWS operation could not be verified.", source: "aws",
