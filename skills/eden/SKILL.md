@@ -13,16 +13,24 @@ rewrites the project; use preflight to find any changes it needs. The notes
 Docs: https://github.com/moinulmoin/eden (failure and warning codes:
 `docs/troubleshooting.md`).
 
-Omit `--target` or use `--target cloudflare` for the default. The Cloudflare
-instructions start at [The loop](#the-loop). For Docker or AWS, use the
-steps below instead. Every target accepts `--target=value` as well as
-`--target value`.
+Pick the section for the target before reading anything else:
+
+- **Docker**: [Docker target](#docker-target), then its steps only.
+- **AWS**: [AWS target](#aws-target), then its steps only.
+- **Cloudflare** (the default, omit `--target` or pass `--target cloudflare`):
+  start at [The loop](#the-loop), then read
+  [Project setup](#project-setup), then
+  [Machine and account](#machine-and-account).
+
+The three sections do not share steps. Every target accepts `--target=value`
+as well as `--target value`.
 
 ## Docker target
 
 1. Use one trusted local Docker Engine (stable 28 or later) via a Unix socket, with
-   Linux/amd64 support. Use the Node, lockfile, and `JustBashSandbox` setup
-   below. There is no Cloudflare login or `cf` version check.
+   Linux/amd64 support. Use the Node, lockfile, and `JustBashSandbox` setup in
+   [Project setup](#project-setup). There is no Cloudflare login or `cf`
+   version check.
 2. Install the [Postgres World paired with Eve](https://github.com/moinulmoin/eden/blob/main/docs/deploy.md#durable-state-postgres-world)
    and set `experimental.workflow.world` to `"@workflow/world-postgres"` in
    the project before building. Give each target its own database. The
@@ -198,11 +206,13 @@ and the AWS notes under [When something fails](#when-something-fails).
   wants it off, set `EDEN_TELEMETRY=0` or `DO_NOT_TRACK=1`. The README's
   Telemetry section lists every field.
 
-## Project setup Cloudflare needs
+## Project setup
 
 These are what preflight checks most often. Fix them before the first run to
 save a build. For a fresh `eve init` project, run
-`npm install just-bash@3.6.5 @moinulmoin/eden-world-cloudflare`, then make the
+`npm install just-bash@3.6.5 @moinulmoin/eden-world-cloudflare` (on Docker or
+AWS install `@workflow/world-postgres` at the version paired with the Eve
+version instead), then make the
 sandbox, channel auth, and durable state edits below.
 
 - **Eve floor.** `preflight` and `deploy` require Eve `>=0.91.0`; older
@@ -284,16 +294,18 @@ sandbox, channel auth, and durable state edits below.
   `eve/connections` with your own OAuth app. Having `@vercel/connect` in
   `package.json` without importing it is fine.
 - **Durable state (`EVE_WORLD_LOCAL`).** The default local Workflow World loses
-  sessions and pending approvals on every update. Use one of:
-  - `@moinulmoin/eden-world-cloudflare`: no database; sessions also survive Eve
-    upgrades. Add it as a production dependency and set in `agent/agent.ts`:
+  sessions and pending approvals on every update. Docker and AWS targets
+  require the Postgres World. Use one of:
+  - `@moinulmoin/eden-world-cloudflare` (Cloudflare only): no database;
+    sessions also survive Eve upgrades. Add it as a production dependency and
+    set in `agent/agent.ts`:
 
     ```ts
     experimental: { workflow: { world: "@moinulmoin/eden-world-cloudflare" } },
     ```
 
   - `@workflow/world-postgres` with a direct, unpooled Postgres URL in the env
-    file.
+    file (required on Docker and AWS).
 
 ## Env file and secrets
 
@@ -408,13 +420,35 @@ the agent sleeps takes about 10–15 seconds.
 
 ## Limits to tell the user
 
-- The sandbox is `just-bash`, a simulated shell: files, grep, sed, jq,
-  sqlite3, and curl work; python, git, and npm do not.
+On every target: the sandbox is `just-bash`, a simulated shell — files, grep,
+sed, jq, sqlite3, and curl work; python, git, and npm do not.
+
+On Cloudflare:
+
 - One container per kept version, `workers.dev` URL only, no custom domains yet.
 - The container sleeps after 1 hour idle and wakes on the next request.
   Standard 5-field cron schedules in UTC still fire while it sleeps; other
   cron forms and schedules with a time zone other than UTC (or a name for it,
   such as `Etc/UTC`) only fire while it is awake (`EVE_SCHEDULE_UNSUPPORTED`).
+
+On Docker:
+
+- The URL is loopback, `http://127.0.0.1:<port>`: remote access needs a
+  reverse proxy the user runs. There is no idle sleep.
+- An update replaces the container and can interrupt service; its downtime
+  was not measured.
+- After an Eve upgrade, existing sessions return HTTP 409 `session_stranded`;
+  users start new ones.
+
+On AWS:
+
+- The agent never sleeps, but an update or secrets change takes it offline
+  for minutes — measured about 3.5 minutes down — and ends every stream it
+  serves. Clients reconnect.
+- The deploy identity is equivalent to an administrator of the AWS account;
+  use a dedicated account. Only Amazon-issued public ACM certificates work.
+- Destroy keeps the EFS file system and the log group; they keep billing
+  until the user deletes them.
 
 ## When something fails
 

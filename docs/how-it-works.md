@@ -2,16 +2,19 @@
 
 Eve is built to run on Vercel. An Eve app is a long-running Node server
 (`eve start`), a sandbox where the agent runs shell commands, and a Workflow
-World that stores sessions, runs, and steps. A Cloudflare Worker cannot run a
-long-running Node server, but a Cloudflare Container can. Eden runs your real
-Eve server, unchanged, inside a Cloudflare Container on your own account, and
-puts a small Worker in front of it.
+World that stores sessions, runs, and steps. Eden runs your real Eve server,
+unchanged, on one of three targets:
 
-Cloudflare is the default. With `--target docker`, Eden runs Eve directly on
-a local Docker engine instead. See [Docker target](#docker-target) for that
-host. The Worker and Container sections describe Cloudflare. For commands
+- **Cloudflare** (the default): inside a Cloudflare Container on your own
+  account, with a small Worker in front of it.
+- **Docker**: as one container on a local Docker engine; see
+  [Docker target](#docker-target).
+- **AWS**: as one ECS Fargate service behind a load balancer in your AWS
+  account; see [AWS transaction](#aws-transaction).
+
+The Worker and Container sections describe Cloudflare. For commands
 and flags see the [reference](./reference.md). For a walkthrough see
-[Deploy an existing Eve project](./deploy.md).
+[Deploy to Cloudflare](./deploy.md).
 
 ## The pieces
 
@@ -1011,6 +1014,12 @@ database fingerprint.
   agent without affinity), up to 10 versions; `workers.dev` URL only. No
   horizontal scaling or custom domains yet.
 - **Cloudflare plan:** Containers need the Workers Paid plan.
+- **Docker:** loopback only, one host, no idle sleep. No public URL or route
+  filtering without your own reverse proxy; see the
+  [Docker security boundary](./security.md#docker-security-boundary).
+- **AWS:** Amazon-issued public ACM certificates only, one task per service,
+  no horizontal scaling. The deploy identity is equivalent to an account
+  administrator; see [AWS permissions](./aws-permissions.md).
 
 ## AWS container fence
 

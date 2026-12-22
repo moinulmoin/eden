@@ -8,24 +8,28 @@ Deploy an existing [Vercel Eve](https://github.com/vercel/eve) agent to your
 own Cloudflare account, a local Docker engine or your AWS account. No rewrite.
 [eden.ideaplexa.com](https://eden.ideaplexa.com)
 
-![eden deploy on Eve 0.81.0: live on workers.dev, a real model reply, an in-place update, then eden destroy (real run, sped up)](./docs/assets/eden-deploy.gif)
+![eden deploy: live on workers.dev, a real model reply, an in-place update, then eden destroy — a real run, sped up, recorded on Eve 0.81.0, which is below the 0.91.0 Eden now requires](./docs/assets/eden-deploy.gif)
 
 Eden installs from the project's npm or pinned pnpm lockfile, runs its project-local Eve
-executable, and packages the real Node/Nitro server.
-Cloudflare is the default target: Eden runs the app in a Cloudflare
-Container behind a Worker. Your Eve project stays as you wrote it: Eden
-never rewrites it or swaps out its providers and services.
+executable, and packages the real Node/Nitro server. Your Eve project stays
+as you wrote it: Eden never rewrites it or swaps out its providers and
+services.
 
-What you get on your Cloudflare account:
+## Choose a target
 
-- your Eve server in a Cloudflare Container, with a Worker and a `workers.dev`
-  URL in front
-- `eden deploy` again updates in place: same URL, new code, every
-  conversation's files kept
-- the container sleeps when idle and wakes on the next request; standard cron
-  schedules still fire while it sleeps
-- `eden destroy` removes only what Eden created; Cloudflare may keep some
-  [registry objects](./docs/troubleshooting.md#eve_registry_objects_kept)
+One command, three places to run it. Pick by cost, idle behavior, update
+downtime, and where your data lives:
+
+- **Cloudflare** (the default): a public `workers.dev` URL with no server to
+  run. It sleeps after an idle hour and wakes in about 10–15 seconds.
+  $5/month plus metered container time while awake.
+- **Docker**: one always-on machine you own. Nothing sleeps and nothing is
+  metered, but the URL is loopback.
+- **AWS**: a public HTTPS endpoint inside your own AWS account for about
+  $39/month before the database. An update takes the agent offline for
+  minutes, and the deploy identity is equivalent to an account administrator.
+
+[Choose a target](./docs/targets.md) has the full comparison table.
 
 ## Quick start
 
@@ -51,115 +55,13 @@ change.
 
 ### Docker
 
-Use a trusted local Docker Engine (stable 28 or later) with a Unix socket and
-Linux/amd64 support. No Cloudflare login or `cf` is needed.
+`--target docker` runs your Eve server as one always-on container on a local
+Docker engine — no Cloudflare login, no AWS credentials, nothing metered. It
+listens on loopback, so remote access is a reverse proxy you run.
 
-For a fresh project, scaffold Eve and install the paired Postgres World:
-
-```sh
-npx eve@1.24.0 init my-agent --non-interactive
-cd my-agent
-npm pkg set dependencies.eve="1.24.0"
-npm install just-bash@3.6.5 @workflow/world-postgres@5.9.0
-```
-
-Copy the sandbox and channel auth examples (steps 1 and 2 of the
-[fresh-project setup](#starting-from-a-fresh-eve-project)).
-In `agent/agent.ts`, set `experimental.workflow.world` to
-`"@workflow/world-postgres"`.
-Keep `package-lock.json` and add `.eden/` to `.gitignore`.
-If you already have a project, use the
-[Postgres World paired with your Eve version](./docs/deploy.md#durable-state-postgres-world).
-
-Give this target its own database. Use a fixed address and port: on OrbStack,
-a randomly published Postgres port changed after an engine restart, leaving
-the agent trying the old port. For local Postgres on OrbStack, put
-`POSTGRES_PASSWORD=<your database password>` in a private
-`~/.config/my-agent/postgres.env` file and start Postgres 16 on a fixed
-loopback port:
-
-```sh
-docker run -d --name my-agent-postgres \
-  --env-file ~/.config/my-agent/postgres.env \
-  --restart unless-stopped \
-  --stop-signal SIGTERM --stop-timeout 60 \
-  --volume my-agent-pgdata:/var/lib/postgresql/data \
-  --publish 127.0.0.1:32797:5432 postgres:16
-```
-
-`--stop-signal SIGTERM` makes Postgres wait for the agent to disconnect when
-the Docker engine stops, so the agent can release its open session first.
-
-In a private `~/.config/my-agent/docker.env` file outside the project, set
-these values for the OrbStack example with a Vercel AI Gateway model:
-
-```text
-WORKFLOW_POSTGRES_URL=postgres://postgres:<url-encoded-password>@host.docker.internal:32797/postgres
-AI_GATEWAY_API_KEY=<your key>
-AGENT_AUTH_TOKEN=<a long random string>
-```
-
-Use a direct, unpooled database URL and verify it from a container, where
-`127.0.0.1` is not the Docker host. In a test on OrbStack, the agent
-container retried on its own and was ready about a minute after Postgres
-was reachable again at the original address and port.
-Set Docker to start at login: after a host reboot, the agent can come back
-only once the Docker engine is running and Postgres is reachable.
-
-From the Eve project root, run preflight and deploy with Eden from npm:
-
-```sh
-npx -- @moinulmoin/eden preflight --target docker --name my-agent \
-  --env-file ~/.config/my-agent/docker.env --json
-npx -- @moinulmoin/eden deploy --target docker --name my-agent \
-  --env-file ~/.config/my-agent/docker.env --json
-```
-
-Set `ORIGIN` to the loopback URL in `deployment.origin` and load the env
-file's bearer token into `AGENT_AUTH_TOKEN` without printing it. Send a first
-message:
-
-```sh
-printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
-  curl -sS -i "$ORIGIN/eve/v1/session" -H @- \
-    -H 'Content-Type: application/json' \
-    -d '{"message":"Reply with one word: ready"}'
-```
-
-Expect HTTP 202. Set `SESSION_ID` to the returned `sessionId` and read the
-reply from the stream:
-
-```sh
-printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
-  curl -sSN "$ORIGIN/eve/v1/session/$SESSION_ID/stream" -H @-
-```
-
-Stop the stream after `turn.settled`.
-
-Deploy again with the same options and database to keep the URL, the conversation volume, and
-replayable session history. After an Eve version upgrade, new messages to
-existing sessions on Docker's Postgres World return
-[HTTP 409 `session_stranded`](./docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade),
-so start new sessions.
-
-On Docker, a one-line change to `agent/instructions.md` and redeploy with
-Eden `0.17.1`, Eve `1.7.0`, and Postgres World `5.5.2` replaced the image
-and container but kept the URL, network, and conversation volume. The same
-session replayed its history, accepted a new turn (HTTP 202), recalled its
-first turn, and read its pre-update file.
-
-The update can interrupt service. To expose the app beyond the host,
-bring your own
-[reverse proxy](./docs/security.md#docker-security-boundary).
-
-To remove the target and its conversation volume, run the command below.
-It takes no env file and leaves Postgres alone.
-
-```sh
-npx -- @moinulmoin/eden destroy --target docker --name my-agent --json
-```
-
-See the [Docker reference](./docs/reference.md#docker-target) for details.
+The full guide is [Deploy to Docker](./docs/docker.md): setting up the
+project with the Postgres World, the database, the env file, deploy, verify,
+update and destroy.
 
 ### AWS
 
@@ -215,8 +117,8 @@ the Eden runtime, so do not force the CLI through `bunx --bun`.
 ### With a coding agent
 
 Eden ships a skill for coding agents (Claude Code, Codex, Cursor, and others):
-how to get an Eve project ready for Cloudflare or Docker, then deploy, update,
-and remove it. Point the agent at the copy that matches your installed CLI:
+how to get an Eve project ready for Cloudflare, Docker or AWS, then deploy,
+update, and remove it. Point the agent at the copy that matches your installed CLI:
 
 ```sh
 npx @moinulmoin/eden skill
@@ -280,9 +182,10 @@ installs that require project `.npmrc` configuration are not supported.
 
 ### Starting from a fresh Eve project
 
-These steps set up a Cloudflare target. For Docker, use the
-[Postgres World](./docs/deploy.md#durable-state-postgres-world) instead of the
-Cloudflare World.
+These steps are the same for all three targets. Only the Workflow World in
+step 3 differs: the Cloudflare World on Cloudflare, the
+[Postgres World](./docs/deploy.md#durable-state-postgres-world) on Docker
+and AWS.
 
 Eden needs Eve `0.91.0` or later; see [Eve compatibility](./docs/eve-compatibility.md)
 for the tested versions, the World each one needs, and how to redeploy an
@@ -396,6 +299,9 @@ holds it, or select that root with `--project`. If it is lost, see
 
 ## Deploy
 
+This section is the Cloudflare default. Docker has its own
+[guide](./docs/docker.md) and AWS its own [page](./docs/aws.md).
+
 For Cloudflare (the default target), run this from inside the Eve project:
 
 ```sh
@@ -460,9 +366,12 @@ Eden deploys; your Eve project still owns its:
 
 ## Limits
 
-The sandbox limits apply to both targets. The state, schedule, and scale
-details below are for Cloudflare. See [Docker target](./docs/reference.md#docker-target)
-for the Docker limits.
+The sandbox limits apply to all three targets. The state, schedule, and scale
+details below are for Cloudflare. Docker is loopback-only and never sleeps —
+see [Deploy to Docker](./docs/docker.md) and the
+[Docker reference](./docs/reference.md#docker-target).
+AWS never sleeps, serves your own hostname, and its deploy identity is
+equivalent to an account administrator — see [Deploy to AWS](./docs/aws.md).
 
 - **Sandbox:** the agent's shell is `just-bash`, a simulated shell, not a real
   Linux VM like Vercel Sandbox. Files, `grep`/`sed`/`jq`/`sqlite3`, and `curl`
@@ -526,8 +435,8 @@ Things that differ from Vercel, and what Eden does about each:
 | `eden preflight` | Build and check an Eve project without publishing it |
 | `eden skill` | Print the coding-agent skill for this CLI version |
 
-`preflight`, `deploy`, and `destroy` accept `--target docker`. Omit
-`--target` or use `--target cloudflare` for Cloudflare.
+`preflight`, `deploy`, and `destroy` accept `--target docker` and
+`--target aws`. Omit `--target` or use `--target cloudflare` for Cloudflare.
 
 Run `eden <command> --help` for options and `eden --version` for the installed
 version.
@@ -618,10 +527,15 @@ The landing page at eden.ideaplexa.com lives in `site/` (Astro). Run it with
 ## Documentation
 
 - [Documentation index](./docs/README.md): every guide
-- [Installation](./docs/install.md): Node, npm/pnpm/Bun, Cloudflare, containers,
-  updates, uninstallation, and PATH problems
-- [Deploy](./docs/deploy.md): preview deployment, verification, exact cleanup,
-  durability, and current limits
+- [Installation](./docs/install.md): Node, npm/pnpm/Bun, per-target account
+  setup, containers, updates, uninstallation, and PATH problems
+- [Choose a target](./docs/targets.md): Cloudflare, Docker and AWS compared
+- [Deploy to Cloudflare](./docs/deploy.md): preview deployment, verification,
+  exact cleanup, durability, and current limits
+- [Deploy to Docker](./docs/docker.md): the database, deploy, verify, update
+  and destroy on a local Docker engine
+- [Deploy to AWS](./docs/aws.md): prerequisites, config, deploy, timing, cost
+  and failure codes
 - [How Eden works](./docs/how-it-works.md): the Worker, Durable Object, and
   Container, deploy steps, sleep and wake, updates, and where data lives
 - [Security](./docs/security.md): secrets, what is public, the sandbox,

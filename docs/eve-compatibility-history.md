@@ -2697,7 +2697,7 @@ channel address stayed the same, and the stream kept the earlier history. A
 local `eve build` + `eve start` run on Eve `0.91.0` and `1.0.0-rc.3` against the
 updated World also ran bash. Eve `0.68.0`–`0.82.0` were not run against it.
 This run proved compaction handoff on one Eve version, not a move between
-Eve versions. See [session behavior across Eve upgrades](#session-behavior-across-eve-upgrades).
+Eve versions. See [session behavior across Eve upgrades](./eve-compatibility.md#session-behavior-across-eve-upgrades).
 
 ## Eve 1.0.0-rc.6 atomic start Hooks (2026-11-06)
 

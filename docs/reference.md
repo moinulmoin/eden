@@ -2,7 +2,7 @@
 
 This page lists every Eden command, flag, default, file format, environment
 variable, and resource name. The Cloudflare walkthrough is in
-[Deploy an existing Eve project](./deploy.md); installation is in
+[Deploy to Cloudflare](./deploy.md); installation is in
 [Install Eden](./install.md).
 
 ## Commands
@@ -272,7 +272,7 @@ asks for an explicit `--name`.
 ### Preview and production
 
 `--env` accepts `preview` or `production`; anything else fails with
-`EVE_ENV_INVALID`. Both targets keep separate local ownership records for
+`EVE_ENV_INVALID`. All three targets keep separate local ownership records for
 each environment. For Cloudflare the environment is also part of the
 registry repository name.
 

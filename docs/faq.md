@@ -3,14 +3,33 @@
 Short answers to the questions people ask most. Each links to the page with
 the details.
 
+## Choosing a target
+
+### Which target should I use?
+
+- **A public URL without running a server:** Cloudflare, the default. It
+  sleeps when idle and wakes in about 10–15 seconds.
+- **A machine you own that stays on:** Docker. Nothing sleeps and nothing is
+  metered, but the URL is loopback; remote access is your own reverse proxy.
+- **Your own AWS account:** AWS. It never sleeps and serves your own hostname
+  over HTTPS. It costs the most, an update takes the agent offline for
+  minutes, and the deploy identity is equivalent to an account administrator,
+  so use a dedicated account.
+
+[Choose a target](./targets.md) compares the three on cost, what you need
+first, idle behavior, updates, where data lives, and limits.
+
 ## Plans and cost
 
 ### Does it run on the Cloudflare free plan?
 
-No. Cloudflare Containers need the Workers Paid plan ($5/month). That is the
-only plan requirement.
+No. On Cloudflare, Containers need the Workers Paid plan ($5/month). That is
+the only plan requirement. The Docker and AWS targets use no Cloudflare plan:
+Docker runs on your machine, and AWS bills its own services (about $39 a
+month at list prices before the database; see
+[What it costs](./aws.md#what-it-costs)).
 
-### What does it cost to run?
+### What does it cost to run on Cloudflare?
 
 The Workers Paid plan, plus Cloudflare's usage pricing for the container while
 it is awake. Eden runs a `standard-1` container (1/2 vCPU, 4 GiB) per
@@ -36,7 +55,7 @@ Not your agent code. The project does need:
 - an explicit `JustBashSandbox` module; the production
   default has no provider in Eden's builder and does not fall back to `just-bash`
 - a real [Eve authenticator](https://eve.dev/docs/guides/auth-and-route-protection);
-  the generated Vercel and localhost ones do not grant access on Cloudflare
+  the generated Vercel and localhost ones do not grant access on a public URL
 
 The README's
 [fresh project steps](../README.md#starting-from-a-fresh-eve-project) cover
@@ -78,18 +97,28 @@ an environment variable when it starts. See [Security](./security.md).
 
 ### Who can reach my agent?
 
-Anyone with the `workers.dev` URL can send requests, so your Eve
-authenticator is what protects it. Eden blocks Eve's internal queue routes
-from the outside. See [What is public](./security.md#what-is-public).
+On Cloudflare, anyone with the `workers.dev` URL can send requests, and on
+AWS anyone who reaches your hostname; your Eve authenticator is what protects
+the agent. On Cloudflare, Eden blocks Eve's internal queue routes from the
+outside; on AWS the load balancer forwards only `/eve/v1/*`. Docker listens
+on loopback, so only the host can reach it unless you add a reverse proxy.
+See [What is public](./security.md#what-is-public).
 
 ## Running it
 
 ### How long does a deploy take?
 
-In the 2026-10-19 live run (Eve `0.81.0`, a fresh project): first deploy 215
-seconds, an update 194 seconds, destroy 31 seconds. Most of a deploy is
-building the Linux/amd64 image. `eden preflight` on Eve `0.82.0` took 74
-seconds.
+Most of a deploy is building the Linux/amd64 image. Measured end-to-end runs,
+each including the local build:
+
+- **Cloudflare**, the 2026-12-03 release check: first deploy 245 seconds,
+  updates 255–295 seconds, destroy 44 seconds.
+- **Docker**, the GitHub-runner harness: deploy 148–191 seconds, update
+  100–138 seconds, destroy 15–18 seconds.
+- **AWS**, the 2026-12-22 validation: first deploy 567 seconds, update 406
+  seconds, destroy 277 seconds. The agent is down for about half of an AWS
+  update; Cloudflare and Docker update downtime was not measured.
+
 
 ### How fast does a sleeping agent wake up?
 
@@ -117,9 +146,11 @@ See [Where your data lives](./how-it-works.md#where-your-data-lives).
 
 ### How do I ship a change?
 
-Run the same `eden deploy` again, with the same `--env-file`. The public URL
-stays the same. The same Eve version updates in place, so running work uses
-the new code. Keep code and state backward-compatible.
+Run the same `eden deploy` again, with the same `--env-file`. On Cloudflare
+the public URL stays the same; the same Eve version updates in place, so
+running work uses the new code. Docker replaces the container at the same
+loopback origin, and AWS replaces the task with minutes of downtime. Keep
+code and state backward-compatible.
 
 With a World declaring `deploymentAffinity`, a new Eve version keeps the old
 one running. Existing sessions move on their next message; idle sessions
@@ -139,8 +170,10 @@ blocking versions and live session counts. There is no override flag.
 
 ### Can I deploy from CI or another machine?
 
-`--json` gives scripts a machine-readable result, and any machine with Docker,
-Node, and a `cf` sign-in or `CLOUDFLARE_API_TOKEN` can deploy. Updating or destroying an existing
+`--json` gives scripts a machine-readable result. Any machine with Docker,
+Node, and the target's credential can deploy: a `cf` sign-in or
+`CLOUDFLARE_API_TOKEN` for Cloudflare, nothing extra for Docker, the AWS
+SDK packages and configured AWS credentials for AWS. Updating or destroying an existing
 target needs the `.eden/` folder Eden wrote. Run from the project root that
 holds it, or select that root with `--project`. Keep the folder out of git.
 If it is lost, see
@@ -152,12 +185,14 @@ If it is lost, see
 eden destroy --name <target>
 ```
 
-It deletes only the Worker, Container application, retained instances, and
-registry objects for that target, including legacy deployments. It checks
-what remains and reports any
+On Cloudflare it deletes only the Worker, Container application, retained
+instances, and registry objects for that target, including legacy
+deployments. It checks what remains and reports any
 [`EVE_REGISTRY_OBJECTS_KEPT`](./troubleshooting.md#eve_registry_objects_kept).
-Destroy also removes sessions still running. Your Postgres database, if you
-use one, is not touched.
+Docker removes the owned container and conversation volume, and AWS deletes
+the stack while keeping the EFS file system and log group, which destroy
+lists for you to delete. Destroy also removes sessions still running. Your
+Postgres database, if you use one, is not touched.
 
 Cloudflare's registry keeps some objects after that. It refuses to delete
 container snapshots, which still hold the agent's files, and documents that
@@ -199,8 +234,10 @@ It is the same Eve app, built by your own `eve build`. The differences:
 
 ### Why not just run `eve start` on a server?
 
-You can; Eve supports self-hosting. Eden is the Cloudflare part: building and
-publishing the container, sleep and wake with disk snapshots, carrying
-conversations across updates, waking for schedules, and exact cleanup.
+You can; Eve supports self-hosting. Eden adds the target part: building and
+publishing the container, and on Cloudflare sleep and wake with disk
+snapshots, carrying conversations across updates, and waking for schedules,
+plus exact cleanup on every target. The Docker target is close to `eve start`
+on your machine, with preflight, updates, and ownership-checked cleanup.
 
 Return to the [documentation index](./README.md).

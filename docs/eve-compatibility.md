@@ -26,6 +26,10 @@ and booted once on a local Postgres World, in every Postgres World its row
 names, with a health check and a session request; `1.8.0` and `1.9.0` were
 not. No fixture builds an accepted version.
 
+The Postgres World column is for every target; Docker and AWS require it.
+The Cloudflare World column is for the Cloudflare target only, and the
+kept-version behavior in this page is Cloudflare's.
+
 | Eve | Postgres World | Cloudflare World | Status |
 | --- | --- | --- | --- |
 | `0.91.0`, the oldest supported | `@workflow/world-postgres` `5.0.5` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Tested: CI and Publish build the pinned Postgres World and the workspace Cloudflare World |

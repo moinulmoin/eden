@@ -1,4 +1,9 @@
-# Deploy an existing Eve project
+# Deploy to Cloudflare
+
+This page is the Cloudflare target, Eden's default. For Docker, follow
+[Deploy to Docker](./docker.md); for AWS, follow
+[Deploy to AWS](./aws.md); to compare the three first, read
+[Choose a target](./targets.md).
 
 Eden Deploy takes an existing Eve project directory and runs the real Eve
 application on Cloudflare. It does not rewrite the project or replace Eve's
@@ -588,6 +593,9 @@ fails the deploy with `EVE-WORLD_MIGRATION_FAILED`.
 eden deploy --project "$PROJECT_ROOT" --env preview \
   --name "$WORKER_NAME" --env-file "$ENV_FILE"
 ```
+
+The same Postgres World pairs with the Docker and AWS targets; on those it is
+required, not optional.
 
 Verify durability, not just health:
 
