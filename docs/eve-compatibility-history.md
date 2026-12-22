@@ -1,5 +1,80 @@
 # Eve compatibility history
 
+## Eve 1.24.0 as the latest tested Eve (2026-12-22)
+
+Eve `1.24.0` compiles the same shape Eden reads. Its embedded compiled
+artifacts are key-identical in shape to `1.22.0`'s — every leaf path in
+`agentEntryData`, `metadata` and `sandboxPreparedArtifacts` matches, with
+`bundleFormatVersion` 1 and compile version 7 unchanged; the only
+differences are the project's own directory paths and the model catalog's
+data rows — and it bundles Workflow core `5.13.2` with `@workflow/world`
+`5.5.3`, the same pair `1.22.0` and `1.23.0` bundle. The peer range
+`>=5.5.0 <5.10.0` is unchanged since `1.22.0`, so Postgres World `5.9.0`
+still installs without a flag. The latest fixture moved from Eve `1.22.0`
+to `1.24.0`; Postgres World stays `5.9.0` with `ai` `7.1.4` and
+`just-bash` `3.6.5`. Eve `1.23.0` shares the pair `1.22.0` already held:
+it was built and booted once on Postgres World `5.9.0` (healthy, 401
+unauthenticated, session `wrun_01MAEVG123PWXR9AWQV9860JQ3`), and both now
+sit in the accepted rows.
+
+On 2026-12-22, on the Linux x86_64 cloud machine of the thread that made
+this change (Node `24.22.3`, npm `11.19.1`, pnpm `11.21.0`, bun `1.4.4`,
+Docker Engine `29.10.2`), each proof ran once. The fresh-project steps the
+READMEs document were run exactly as written — `npx eve@1.24.0 init
+my-agent --non-interactive`, `npm pkg set dependencies.eve="1.24.0"`, then
+the install — in npm, pnpm and bun projects. `npm install` exited 0 and
+`eve build` passed in the npm project; the pnpm project installed Eve
+`1.24.0` with `@workflow/world-postgres` `5.9.0` and `eve build` passed
+there too, though `pnpm install` itself exits 1 on a fresh Eve project —
+on `1.22.0` exactly as on `1.24.0` — because pnpm 11 fails ignored build
+scripts and `eve init` writes `allowBuilds` placeholders instead of
+booleans; `bun install` exited 0 (154 packages) and `eve build` passed in
+the bun project. The upgrade from a project on Eve `1.22.0` ran once: a
+copy of the fixture pinned to `1.22.0` was built and booted on a fresh
+`postgres:16` database (`bootstrap` applied 39 migrations, 0000 to 0038),
+a session was admitted (`wrun_01MAEVGXX66FAPGSEKEPXJTA25`) and ended over
+HTTP, and the project was rebuilt on `1.24.0` against the same database:
+
+- `pnpm exec bootstrap` printed `No migrations to apply`: the schema was
+  already current, because the Postgres World stayed `5.9.0` across the
+  Eve upgrade.
+- `eve start` on `1.24.0` reported healthy on the same database.
+  `POST /eve/v1/session` answered 401 without a bearer token and admitted
+  `wrun_01MAEVHH81AJW6TZZDQ0C2GTQB` with one, and a message to the ended
+  pre-upgrade session answered 404, the same answer Eve `1.22.0` gave
+  before the upgrade. The server log carried no errors. No model key was
+  present, so no session was kept in flight across the upgrade;
+  live-session continuity is untested here, and the docs claim nothing
+  about it.
+
+`WORKFLOW_POSTGRES_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres
+pnpm run compat:eve:local` passed, exit 0 in 383 seconds, with both
+fixtures and both legs: the floor's Eve `0.91.0` and the latest fixture's
+Eve `1.24.0`, each built and booted on the pinned Postgres World (`5.0.5`
+and `5.9.0`) and then through `eden preflight` and Eden's own linux/amd64
+image on the workspace Cloudflare World. The latest fixture passed
+`VAL-BUILD-001` to `007`, `EVE-WORLD`, `EVE-SCHEDULES` and
+`EVE_WORLD_PAIRING`, and admitted a session `wrun_01MAEVYVNKV13TKTT2HB29AY5E`;
+its Postgres leg admitted `wrun_01MAEVSZY5V1H1GH6SD1G6AQPA`. The floor
+passed the same checks without `EVE-SCHEDULES` and admitted
+`wrun_01MAEVSJ26D852K5MTD26XNFDF` and `wrun_01MAEVKW9BBCHA23Q3CC381J9W`.
+Only the two `VAL-CLI-007` Cloudflare checks did not pass, as the gate
+documents for a machine without Cloudflare access. No model key was
+present, so the eval runner was skipped. `pnpm run typecheck` and
+`pnpm run lint` passed, and the test suite passed 1270 tests with 25 skipped and none failed.
+
+CI built both fixtures on commit
+`92137fdc7261867d1b36621028fa262656f26271`: CI run
+[51060094970](https://github.com/moinulmoin/eden/actions/runs/51060094970)
+passed `eden-compat (latest)` from `12:41:53Z` to `12:44:24Z`,
+`eden-compat (floor)` from `12:41:56Z` to `12:44:07Z`, and `gate`, which
+runs both Postgres legs, from `12:41:41Z` to `12:46:58Z`. Docker sandbox
+build proof run
+[51060094996](https://github.com/moinulmoin/eden/actions/runs/51060094996)
+passed. Neither was rerun.
+
+
+
 ## Eve 1.22.0 as the latest tested Eve (2026-12-21)
 
 Eve `1.22.0` compiles the same shape Eden reads. Its `agentEntryData`

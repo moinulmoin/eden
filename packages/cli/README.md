@@ -144,9 +144,9 @@ Linux/amd64 support. No Cloudflare login or `cf` is needed.
 For a fresh project, scaffold Eve and install the paired Postgres World:
 
 ```sh
-npx eve@1.22.0 init my-agent --non-interactive
+npx eve@1.24.0 init my-agent --non-interactive
 cd my-agent
-npm pkg set dependencies.eve="1.22.0"
+npm pkg set dependencies.eve="1.24.0"
 npm install just-bash@3.6.5 @workflow/world-postgres@5.9.0
 ```
 
