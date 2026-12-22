@@ -9,12 +9,12 @@ the details.
 
 - **A public URL without running a server:** Cloudflare, the default. It
   sleeps when idle and wakes in about 10–15 seconds.
-- **A machine you own that stays on:** Docker. Nothing sleeps and nothing is
-  metered, but the URL is loopback; remote access is your own reverse proxy.
+- **A machine you own that stays on:** Docker. Eden adds no hosting fee, but
+  the URL is loopback; remote access is your own reverse proxy.
 - **Your own AWS account:** AWS. It never sleeps and serves your own hostname
-  over HTTPS. It costs the most, an update takes the agent offline for
-  minutes, and the deploy identity is equivalent to an account administrator,
-  so use a dedicated account.
+  over HTTPS. An update takes the agent offline for minutes, and the deploy
+  identity is equivalent to an account administrator, so use a dedicated
+  account.
 
 [Choose a target](./targets.md) compares the three on cost, what you need
 first, idle behavior, updates, where data lives, and limits.
@@ -25,14 +25,15 @@ first, idle behavior, updates, where data lives, and limits.
 
 No. On Cloudflare, Containers need the Workers Paid plan ($5/month). That is
 the only plan requirement. The Docker and AWS targets use no Cloudflare plan:
-Docker runs on your machine, and AWS bills its own services (about $39 a
-month at list prices before the database; see
+Docker runs on your machine, and AWS bills its own services (see
 [What it costs](./aws.md#what-it-costs)).
 
 ### What does it cost to run on Cloudflare?
 
 The Workers Paid plan, plus Cloudflare's usage pricing for the container while
-it is awake. Eden runs a `standard-1` container (1/2 vCPU, 4 GiB) per
+it is awake. The plan includes usage allowances; beyond them the Workers,
+Durable Objects and network traffic an agent uses can also be billed. Eden
+runs a `standard-1` container (1/2 vCPU, 4 GiB) per
 deployment and puts each instance to sleep independently after 1 hour without
 requests, never during an in-flight delivery or transfer. A sleeping container
 is not billed. Affinity can retain several images and instances until old
@@ -92,8 +93,11 @@ project `.npmrc` configuration are not supported.
 
 No. The image is built without them, and your env file, any `.env*` file, and
 credential files such as `.npmrc` and `*.pem` are left out of the project
-copy. Each value is uploaded as a Worker secret and handed to the container as
-an environment variable when it starts. See [Security](./security.md).
+copy. Cloudflare uploads the values as Worker secrets and hands them to the
+container as environment variables when it starts. Docker passes the values
+into its container without a secret store. AWS stores the env file as one
+Secrets Manager secret, and the tasks read it from there. See
+[Security](./security.md).
 
 ### Who can reach my agent?
 
@@ -108,16 +112,22 @@ See [What is public](./security.md#what-is-public).
 
 ### How long does a deploy take?
 
-Most of a deploy is building the Linux/amd64 image. Measured end-to-end runs,
-each including the local build:
+Deploy and update timings include the local build; destroy does not. Measured
+runs:
 
-- **Cloudflare**, the 2026-12-03 release check: first deploy 245 seconds,
-  updates 255–295 seconds, destroy 44 seconds.
-- **Docker**, the GitHub-runner harness: deploy 148–191 seconds, update
-  100–138 seconds, destroy 15–18 seconds.
+- **Cloudflare**, the 2026-12-03 release check: updates 255–295 seconds,
+  destroy 44 seconds.
+- **Docker**, the GitHub-runner harness: deploy 148–191 seconds.
 - **AWS**, the 2026-12-22 validation: first deploy 567 seconds, update 406
-  seconds, destroy 277 seconds. The agent is down for about half of an AWS
-  update; Cloudflare and Docker update downtime was not measured.
+  seconds, destroy 277 seconds. In one code update the agent was down for
+  203 of the 406 seconds.
+
+Cloudflare and Docker update downtime was not measured. The step-by-step
+times, with what each run included, are in the
+[Cloudflare](./eve-compatibility-history.md#cloudflare-check-for-release-0171-2026-12-03)
+and [Docker](./eve-compatibility-history.md#eve-1200-in-the-latest-fixture-2026-12-18)
+validation records and in
+[How long it takes](./aws.md#how-long-it-takes).
 
 
 ### How fast does a sleeping agent wake up?
@@ -181,18 +191,32 @@ If it is lost, see
 
 ### How do I remove everything?
 
+The command differs per target. Without `--target` it selects Cloudflare:
+the plain form never removes a Docker or AWS target, and removes a same-named
+Cloudflare deployment instead. Run the form for your target from the project
+root that holds the `.eden/` folder, with the same `--project`, `--env` and
+`--name` the deploy used:
+
 ```sh
+# Cloudflare
 eden destroy --name <target>
+
+# Docker
+eden destroy --target docker --name <target>
+
+# AWS
+eden destroy --target aws --aws-config aws.json --project . --env preview --name <target>
 ```
 
 On Cloudflare it deletes only the Worker, Container application, retained
 instances, and registry objects for that target, including legacy
 deployments. It checks what remains and reports any
 [`EVE_REGISTRY_OBJECTS_KEPT`](./troubleshooting.md#eve_registry_objects_kept).
-Docker removes the owned container and conversation volume, and AWS deletes
-the stack while keeping the EFS file system and log group, which destroy
-lists for you to delete. Destroy also removes sessions still running. Your
-Postgres database, if you use one, is not touched.
+Docker removes the owned container and conversation volume. AWS deletes the
+stack with every image in its ECR repository, including images other writers
+pushed, and keeps the EFS file system and log group, which destroy lists for
+you to delete. Destroy also removes sessions still running. Your Postgres
+database, if you use one, is not touched.
 
 Cloudflare's registry keeps some objects after that. It refuses to delete
 container snapshots, which still hold the agent's files, and documents that
