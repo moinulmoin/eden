@@ -3,6 +3,7 @@ import CopyCommand from "./CopyCommand.astro";
 import CloudflareLogo from "./logos/CloudflareLogo.astro";
 import DockerLogo from "./logos/DockerLogo.astro";
 import AwsLogo from "./logos/AwsLogo.astro";
+import PlotPlant from "./PlotPlant.astro";
 import { targets } from "../targets";
 
 const logos = { cloudflare: CloudflareLogo, docker: DockerLogo, aws: AwsLogo } as const;
@@ -11,6 +12,16 @@ const first = targets[0]!;
 
 <section class="hero">
   <div class="wrap">
+    <svg class="hero__sun" viewBox="0 0 80 80" shape-rendering="crispEdges" aria-hidden="true">
+      <defs>
+        <pattern id="eden-sun-dither" width="4" height="4" patternUnits="userSpaceOnUse">
+          <path fill="var(--accent)" d="M0 0h1v1H0zm2 2h1v1H2z" />
+        </pattern>
+      </defs>
+      <path fill="url(#eden-sun-dither)" d="M25 3h30v4h10v6h6v8h5v9h4v19h-4v10h-5v7h-6v6H55v5H25v-5H15v-6H9v-7H4V49H0V30h4v-9h5v-8h6V7h10z" />
+      <path fill="var(--accent)" d="M30 13h20v3h8v4h6v6h4v7h3v13h-3v5H12v-5H9V33h3v-7h4v-6h6v-4h8zM15 54h50v4H15zm7 7h36v3H22zm9 6h18v2H31z" />
+      <path fill="var(--paper)" d="M17 35h2v2h-2zm5-7h2v2h-2zm6-6h2v2h-2zm7-3h2v2h-2zm11-1h2v2h-2zm11 5h2v2h-2zm6 9h2v2h-2zm-4 13h2v2h-2zm-40 1h2v2h-2z" />
+    </svg>
     <p class="hero__eyebrow mono">Open-source CLI for Vercel Eve</p>
     <div class="hero__title-wrap">
       <h1 class="hero__title">
@@ -43,14 +54,32 @@ const first = targets[0]!;
   <canvas
     class="garden__canvas"
     data-garden
-    data-sun-x="0.82"
-    data-sun-y="0.42"
-    data-sun-r="0.26"
+    data-sun-x="0.73"
+    data-sun-y="0.77"
+    data-sun-r="0.09"
     data-pixel="6"
-    data-mobile-sun-x="0.68"
-    data-mobile-sun-y="0.52"
-    data-mobile-sun-r="0.17"
     aria-hidden="true"></canvas>
+
+  <svg class="garden__terrain" viewBox="0 0 1440 144" preserveAspectRatio="none" shape-rendering="crispEdges" aria-hidden="true">
+    <defs>
+      <pattern id="eden-soil-fleck" width="12" height="12" patternUnits="userSpaceOnUse">
+        <path fill="var(--ink)" d="M0 0h4v4H0zm6 6h4v4H6z" />
+      </pattern>
+      <pattern id="eden-soil-dither" width="12" height="12" patternUnits="userSpaceOnUse">
+        <path fill="var(--ink)" d="M0 0h6v6H0zm6 6h6v6H6z" />
+      </pattern>
+      <pattern id="eden-soil-heavy" width="12" height="12" patternUnits="userSpaceOnUse">
+        <path fill="var(--ink)" d="M0 0h12v12H0z" />
+        <path fill="var(--paper)" d="M6 0h4v4H6z" />
+      </pattern>
+    </defs>
+    <path fill="url(#eden-soil-fleck)" d="M0 13h48V7h54V1h72v6h48v12h48v6h66v6h180v-6h60v-6h84v6h60v6h102v-6h72v-6h102v6h72v6h138v-6h36v-6h54V7h48V1h96v143H0z" />
+    <path fill="var(--paper)" d="M0 26h42v-6h72v-6h54v6h60v12h54v6h54v6h222v-6h42v-6h78v6h60v6h84v-6h84v-6h78v6h84v6h144v-6h48v-6h60V20h48v-6h72v130H0z" />
+    <path fill="url(#eden-soil-dither)" d="M0 26h42v-6h72v-6h54v6h60v12h54v6h54v6h222v-6h42v-6h78v6h60v6h84v-6h84v-6h78v6h84v6h144v-6h48v-6h60V20h48v-6h72v130H0z" />
+    <path fill="url(#eden-soil-heavy)" d="M0 45h48v-6h144v6h60v12h42v6h216v-6h78v-6h96v6h54v6h102v-6h54v-6h156v6h42v6h96v-6h66v-6h72V39h114v105H0z" />
+    <path fill="var(--ink)" d="M0 74h54v-6h42v-6h102v6h84v12h48v-6h60v6h126v-6h60v-6h72v6h60v6h150v-6h54v-6h144v6h60v6h90v-6h72v-6h66v-6h96v82H0z" />
+    <path fill="var(--accent)" d="M64 60h6v6h-6zm114 28h6v6h-6zm1110-18h6v6h-6zm-78 25h6v6h-6zm-621 19h6v6h-6zm281-7h6v6h-6zm-435 12h6v6h-6z" />
+  </svg>
 
   <p class="garden__caption mono" data-plot-caption>
     {first.caption} → {first.urlShape}
@@ -78,20 +107,8 @@ const first = targets[0]!;
               </span>
               <span class="plot__post" aria-hidden="true"></span>
             </span>
-            <span class="plot__sprout" aria-hidden="true">
-              <svg class="sprout" viewBox="0 0 20 40" shape-rendering="crispEdges" focusable="false">
-                {/* stem */}
-                <rect class="sprout__stem" x="8" y="6" width="4" height="34" />
-                {/* leaves */}
-                <rect class="sprout__leaf sprout__leaf--l" x="2" y="28" width="6" height="4" />
-                <rect class="sprout__leaf sprout__leaf--r" x="12" y="20" width="6" height="4" />
-                {/* bloom: square petals around an ink center */}
-                <rect class="sprout__petal" x="6" y="0" width="4" height="4" />
-                <rect class="sprout__petal" x="2" y="4" width="4" height="4" />
-                <rect class="sprout__petal" x="10" y="4" width="4" height="4" />
-                <rect class="sprout__petal" x="6" y="8" width="4" height="4" />
-                <rect class="sprout__core" x="6" y="4" width="4" height="4" />
-              </svg>
+            <span class="plot__plant" aria-hidden="true">
+              <PlotPlant target={target.id} />
             </span>
             <span class="plot__soil" aria-hidden="true"></span>
             <span class="plot__name mono" aria-hidden="true">
@@ -106,7 +123,19 @@ const first = targets[0]!;
 
 <style>
   .hero {
-    padding: 64px 0 48px;
+    padding: 50px 0 28px;
+  }
+
+  .hero .wrap {
+    position: relative;
+  }
+
+  .hero__sun {
+    position: absolute;
+    pointer-events: none;
+    top: 2px;
+    right: 103px;
+    width: clamp(170px, 19vw, 270px);
   }
 
   .hero__eyebrow {
@@ -133,13 +162,14 @@ const first = targets[0]!;
   .sticker {
     position: absolute;
     right: 0;
-    top: 0.5em;
+    top: 2.21em;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    width: 1.5em;
-    height: 1.5em;
+    width: 1.66em;
+    height: 1.66em;
+    padding: 0.18em;
     border: 2px solid var(--ink);
     border-radius: 50%;
     background: var(--accent);
@@ -150,14 +180,14 @@ const first = targets[0]!;
 
   .sticker__top {
     font-family: var(--pixel);
-    font-size: 0.24em;
+    font-size: 0.19em;
     font-weight: 600;
     line-height: 1;
   }
 
   .sticker__main {
     font-family: var(--pixel);
-    font-size: 0.26em;
+    font-size: 0.21em;
     font-weight: 700;
     line-height: 1.15;
   }
@@ -166,8 +196,8 @@ const first = targets[0]!;
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 24px;
-    margin-top: 34px;
+    gap: 20px;
+    margin-top: 28px;
   }
 
   .hero__sub {
@@ -198,30 +228,28 @@ const first = targets[0]!;
     padding-left: 6px;
   }
 
-  /* Garden band with the three plots */
-
   .garden {
     position: relative;
-    height: 560px;
+    height: 326px;
     overflow: hidden;
-    background:
-      radial-gradient(circle at 82% 42%, var(--accent) 0 118px, transparent 119px),
-      linear-gradient(to top, var(--ink) 0 21%, transparent 21%);
+    background: var(--paper);
   }
 
   .garden__canvas {
+    display: none;
+  }
+
+  .garden__terrain {
     position: absolute;
-    inset: 0;
+    inset: auto 0 0;
     width: 100%;
-    height: 100%;
-    display: block;
-    image-rendering: pixelated;
+    height: 144px;
   }
 
   .garden__caption {
     position: absolute;
     z-index: 2;
-    top: 20px;
+    top: 12px;
     left: max(var(--gutter), calc((100% - var(--max)) / 2));
     margin: 0;
     padding: 4px 12px;
@@ -236,13 +264,12 @@ const first = targets[0]!;
   .plots {
     position: absolute;
     z-index: 1;
-    inset: auto 0 0 0;
+    inset: auto 0 26px;
     display: flex;
     align-items: flex-end;
     justify-content: center;
-    gap: clamp(40px, 7vw, 120px);
-    padding: 0 20px 21%;
-    height: 100%;
+    gap: clamp(18px, 4vw, 78px);
+    padding: 0 20px;
     pointer-events: none;
   }
 
@@ -252,8 +279,8 @@ const first = targets[0]!;
     display: flex;
     flex-direction: column;
     align-items: center;
-    width: 150px;
-    height: 220px;
+    width: 264px;
+    height: 248px;
     margin-top: auto;
     padding: 0;
     border: 0;
@@ -267,15 +294,14 @@ const first = targets[0]!;
   }
 
   .plot:focus-visible .plot__board {
-    outline: 2px solid var(--accent);
+    outline: 3px solid var(--ink);
     outline-offset: 3px;
   }
 
-  /* signpost */
   .plot__sign {
     position: absolute;
-    bottom: 56px;
-    left: calc(50% - 68px);
+    bottom: 80px;
+    left: 8px;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -292,9 +318,9 @@ const first = targets[0]!;
   .plot__board {
     display: grid;
     place-items: center;
-    width: 86px;
-    height: 56px;
-    padding: 6px;
+    width: 109px;
+    height: 72px;
+    padding: 8px;
     border: 2px solid var(--ink);
     border-radius: 10px;
     background: var(--paper);
@@ -302,12 +328,12 @@ const first = targets[0]!;
   }
 
   .plot__post {
-    width: 6px;
-    height: 30px;
+    width: 8px;
+    height: 41px;
     background: var(--ink);
   }
 
-  .plot__logo {
+  .plot__board :global(svg) {
     max-width: 100%;
     max-height: 100%;
     width: auto;
@@ -315,132 +341,44 @@ const first = targets[0]!;
     display: block;
   }
 
-  /* Wide marks sit inside the same board */
-  .plot[data-plot="cloudflare"] .plot__logo {
+  .plot[data-plot="cloudflare"] .plot__board :global(svg) {
+    width: 77px;
+  }
+
+  .plot[data-plot="docker"] .plot__board :global(svg) {
+    width: 68px;
+  }
+
+  .plot[data-plot="aws"] .plot__board :global(svg) {
     width: 62px;
   }
 
-  .plot[data-plot="docker"] .plot__logo {
-    width: 46px;
-  }
-
-  .plot[data-plot="aws"] .plot__logo {
-    width: 42px;
-  }
-
-  /* sprout: rooted in the soil mound, right of the signpost */
-  .plot__sprout {
+  .plot__plant {
     position: absolute;
-    bottom: 34px;
-    left: calc(50% + 24px);
+    bottom: 77px;
+    right: 0;
     z-index: 1;
-    width: 34px;
-    height: 66px;
+    width: 138px;
   }
 
-  .sprout {
+  .plot__plant :global(svg) {
+    display: block;
     width: 100%;
-    height: 100%;
     overflow: visible;
   }
 
-  /* stem and leaves are ink: the plant must read against the paper sky */
-  .sprout__stem,
-  .sprout__leaf {
-    fill: var(--ink);
-    transform-box: fill-box;
-    transform-origin: bottom center;
-  }
-
-  .sprout__stem {
-    transform: scaleY(0.28);
-  }
-
-  .sprout__leaf {
-    opacity: 0;
-  }
-
-  .sprout__petal,
-  .sprout__core {
-    opacity: 0;
-    transform-box: fill-box;
-    transform-origin: center;
-    transform: scale(0);
-  }
-
-  .sprout__petal {
-    fill: var(--accent);
-  }
-
-  .sprout__core {
-    fill: var(--ink);
-  }
-
-  .plot[aria-checked="true"] .sprout__stem {
-    animation: stem-grow 0.5s steps(3) 0s forwards;
-  }
-
-  .plot[aria-checked="true"] .sprout__leaf--l {
-    animation: leaf-pop 0.01s linear 0.32s forwards;
-  }
-
-  .plot[aria-checked="true"] .sprout__leaf--r {
-    animation: leaf-pop 0.01s linear 0.44s forwards;
-  }
-
-  .plot[aria-checked="true"] .sprout__petal {
-    animation: petal-in 0.2s steps(2) 0.68s forwards;
-  }
-
-  .plot[aria-checked="true"] .sprout__core {
-    animation: petal-in 0.2s steps(2) 0.78s forwards;
-  }
-
-  @keyframes stem-grow {
-    to {
-      transform: scaleY(1);
-    }
-  }
-
-  @keyframes leaf-pop {
-    to {
-      opacity: 1;
-    }
-  }
-
-  @keyframes petal-in {
-    0% {
-      opacity: 0;
-      transform: scale(0);
-    }
-    100% {
-      opacity: 1;
-      transform: scale(1);
-    }
-  }
-
-  /* soil mound + name */
   .plot__soil {
     position: absolute;
-    bottom: 30px;
+    bottom: 48px;
     left: 50%;
     transform: translateX(-50%);
-    width: 136px;
-    height: 28px;
-    border-radius: 50% 50% 0 0 / 100% 100% 0 0;
-    image-rendering: pixelated;
-    /* pixel-stepped ink-and-paper mound */
-    border-top: 2px solid var(--ink);
+    width: 248px;
+    height: 45px;
+    border: 2px solid var(--ink);
+    border-radius: 50% 50% 14% 14% / 66% 66% 34% 34%;
     background:
-      repeating-conic-gradient(#8a887f 0% 25%, #d4d3cc 0% 50%) 0 0 / 6px 6px,
-      linear-gradient(var(--paper), var(--paper));
-    transition: width 0.3s var(--spring);
-  }
-
-  .plot:hover .plot__soil,
-  .plot:focus-visible .plot__soil,
-  .plot[aria-checked="true"] .plot__soil {
-    width: 148px;
+      repeating-conic-gradient(#77766e 0% 25%, #deddd5 0% 50%) 0 0 / 8px 8px,
+      var(--paper);
   }
 
   .plot[aria-checked="true"] .plot__soil {
@@ -450,14 +388,14 @@ const first = targets[0]!;
 
   .plot__name {
     position: absolute;
-    bottom: 3px;
+    bottom: 10px;
     left: 50%;
     transform: translateX(-50%);
     border: 1px solid var(--ink);
     border-radius: 999px;
-    padding: 2px 8px;
+    padding: 4px 12px;
     background: var(--paper);
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--ink);
     white-space: nowrap;
@@ -470,6 +408,28 @@ const first = targets[0]!;
   @media (max-width: 1100px) {
     .hero__title-wrap {
       font-size: 68px;
+    }
+
+    .hero__sun {
+      right: 45px;
+      width: clamp(144px, 17vw, 185px);
+    }
+
+    .plot {
+      width: 228px;
+    }
+
+    .plot__board {
+      width: 94px;
+      height: 64px;
+    }
+
+    .plot__plant {
+      width: 114px;
+    }
+
+    .plot__soil {
+      width: 214px;
     }
   }
 
@@ -491,7 +451,9 @@ const first = targets[0]!;
       display: none;
     }
 
-    .sticker {
+    .sticker,
+    .hero__sun,
+    .garden__terrain {
       display: none;
     }
 
@@ -518,8 +480,17 @@ const first = targets[0]!;
     .garden {
       height: 360px;
       background:
-        radial-gradient(circle at 68% 48%, var(--accent) 0 76px, transparent 77px),
+        radial-gradient(circle at 73% 23%, var(--accent) 0 32px, transparent 33px),
         linear-gradient(to top, var(--ink) 0 22%, transparent 22%);
+    }
+
+    .garden__canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+      image-rendering: pixelated;
     }
 
     .garden__caption {
@@ -533,7 +504,8 @@ const first = targets[0]!;
     .plots {
       gap: clamp(0px, 6vw - 20px, 48px);
       justify-content: center;
-      padding: 0 8px 102px;
+      bottom: 102px;
+      padding: 0 8px;
     }
 
     .plot {
@@ -543,40 +515,46 @@ const first = targets[0]!;
 
     .plot__sign {
       bottom: 50px;
-      left: calc(50% - 52px);
+      left: 4px;
     }
 
     .plot__board {
       width: 64px;
       height: 44px;
+      padding: 4px;
     }
 
     .plot__post {
+      width: 6px;
       height: 24px;
     }
 
-    .plot[data-plot="cloudflare"] .plot__logo {
+    .plot[data-plot="cloudflare"] .plot__board :global(svg) {
       width: 46px;
     }
 
-    .plot[data-plot="docker"] .plot__logo {
-      width: 34px;
+    .plot[data-plot="docker"] .plot__board :global(svg) {
+      width: 46px;
     }
 
-    .plot[data-plot="aws"] .plot__logo {
+    .plot[data-plot="aws"] .plot__board :global(svg) {
       width: 38px;
     }
 
-    .plot__sprout {
+    .plot__plant {
       bottom: 30px;
-      left: calc(50% + 15px);
-      width: 26px;
-      height: 50px;
+      right: 4px;
+      width: 47px;
     }
 
     .plot__soil {
       width: 100px;
+      height: 28px;
       bottom: 26px;
+      border: 0;
+      border-top: 2px solid var(--ink);
+      border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+      background-size: 6px 6px;
     }
 
     .plot:hover .plot__soil,
@@ -586,6 +564,8 @@ const first = targets[0]!;
     }
 
     .plot__name {
+      bottom: 3px;
+      padding: 2px 8px;
       font-size: 11px;
     }
 
@@ -600,15 +580,6 @@ const first = targets[0]!;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .plot[aria-checked="true"] .sprout__stem,
-    .plot[aria-checked="true"] .sprout__leaf,
-    .plot[aria-checked="true"] .sprout__petal,
-    .plot[aria-checked="true"] .sprout__core {
-      opacity: 1;
-      transform: none;
-      animation: none;
-    }
-
     .plot:hover .plot__sign,
     .plot:focus-visible .plot__sign,
     .plot[aria-checked="true"] .plot__sign {
