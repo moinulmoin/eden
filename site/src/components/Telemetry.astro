@@ -28,16 +28,20 @@ import { links } from "../links";
           <h3>The event</h3>
           <span class="mono">exactly {fields.length} fields</span>
         </div>
-        <dl class="tel__fields">
-          {
-            fields.map(({ name, holds }) => (
-              <div class="tel__field">
-                <dt class="mono">{name}</dt>
-                <dd set:html={holds} />
-              </div>
-            ))
-          }
-        </dl>
+        <p class="tel__names mono">{fields.map(({ name }) => name).join(", ")}</p>
+        <details class="tel__schema">
+          <summary>Every field, spelled out</summary>
+          <dl class="tel__fields">
+            {
+              fields.map(({ name, holds }) => (
+                <div class="tel__field">
+                  <dt class="mono">{name}</dt>
+                  <dd set:html={holds} />
+                </div>
+              ))
+            }
+          </dl>
+        </details>
       </div>
 
       <div class="tel__panel tel__panel--side card" data-reveal style="--i:1">
@@ -117,6 +121,29 @@ import { links } from "../links";
   .tel__head .mono {
     font-size: 12px;
     color: var(--text-3);
+  }
+
+  .tel__names {
+    margin: 0 0 8px;
+    font-size: 12.5px;
+    line-height: 1.8;
+    color: var(--text-3);
+  }
+
+  .tel__schema summary {
+    cursor: pointer;
+    padding: 4px 0 8px;
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--accent-ink, var(--ink));
+    text-decoration: underline;
+    text-decoration-color: var(--accent);
+    text-underline-offset: 4px;
+  }
+
+  .tel__schema summary:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
   }
 
   .tel__fields {

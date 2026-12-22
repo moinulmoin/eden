@@ -109,23 +109,19 @@ if (plots) {
   const caption = plots.querySelector<HTMLElement>("[data-plot-caption]");
 
   const select = (button: HTMLButtonElement, { focus = false, animate = true } = {}) => {
-    const wasChecked = button.getAttribute("aria-checked") === "true";
     for (const item of buttons) {
       const active = item === button;
       item.setAttribute("aria-checked", String(active));
       item.tabIndex = active ? 0 : -1;
     }
-    if (!wasChecked) {
-      // Re-trigger the stepped growth animation on the newly chosen plot.
-      button.classList.remove("is-growing");
-      void button.offsetWidth;
-      button.classList.add("is-growing");
-    }
     if (focus) button.focus();
     const command = button.dataset.command!;
     const text = button.dataset.caption!;
     const apply = () => {
-      if (cmdText) cmdText.textContent = command;
+      if (cmdText) {
+        cmdText.textContent = command;
+        cmdText.classList.remove("is-swapping");
+      }
       if (copyButton) copyButton.dataset.copy = command;
       if (caption) {
         caption.textContent = text;

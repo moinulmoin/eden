@@ -43,12 +43,12 @@ const first = targets[0]!;
   <canvas
     class="garden__canvas"
     data-garden
-    data-sun-x="0.85"
-    data-sun-y="0.6"
+    data-sun-x="0.82"
+    data-sun-y="0.42"
     data-sun-r="0.26"
     data-pixel="6"
-    data-mobile-sun-x="0.74"
-    data-mobile-sun-y="0.5"
+    data-mobile-sun-x="0.68"
+    data-mobile-sun-y="0.52"
     data-mobile-sun-r="0.17"
     aria-hidden="true"></canvas>
 
@@ -78,22 +78,18 @@ const first = targets[0]!;
               <span class="plot__post" aria-hidden="true"></span>
             </span>
             <span class="plot__sprout" aria-hidden="true">
-              <svg class="sprout" viewBox="0 0 24 44" shape-rendering="crispEdges" focusable="false">
+              <svg class="sprout" viewBox="0 0 20 40" shape-rendering="crispEdges" focusable="false">
                 {/* stem */}
-                <rect class="sprout__stem" x="10" y="8" width="4" height="32" />
+                <rect class="sprout__stem" x="8" y="6" width="4" height="34" />
                 {/* leaves */}
-                <rect class="sprout__leaf sprout__leaf--l" x="2" y="26" width="8" height="4" />
-                <rect class="sprout__leaf sprout__leaf--l2" x="4" y="22" width="6" height="4" />
-                <rect class="sprout__leaf sprout__leaf--r" x="14" y="18" width="8" height="4" />
-                <rect class="sprout__leaf sprout__leaf--r2" x="14" y="14" width="6" height="4" />
-                {/* bloom: square petals around a paper center */}
+                <rect class="sprout__leaf sprout__leaf--l" x="2" y="28" width="6" height="4" />
+                <rect class="sprout__leaf sprout__leaf--r" x="12" y="20" width="6" height="4" />
+                {/* bloom: square petals around an ink center */}
                 <rect class="sprout__petal" x="6" y="0" width="4" height="4" />
-                <rect class="sprout__petal" x="14" y="0" width="4" height="4" />
                 <rect class="sprout__petal" x="2" y="4" width="4" height="4" />
-                <rect class="sprout__petal" x="18" y="4" width="4" height="4" />
+                <rect class="sprout__petal" x="10" y="4" width="4" height="4" />
                 <rect class="sprout__petal" x="6" y="8" width="4" height="4" />
-                <rect class="sprout__petal" x="14" y="8" width="4" height="4" />
-                <rect class="sprout__core" x="10" y="4" width="4" height="4" />
+                <rect class="sprout__core" x="6" y="4" width="4" height="4" />
               </svg>
             </span>
             <span class="plot__soil" aria-hidden="true"></span>
@@ -172,14 +168,14 @@ const first = targets[0]!;
 
   .hero__row {
     display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 48px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 24px;
     margin-top: 34px;
   }
 
   .hero__sub {
-    max-width: 620px;
+    max-width: 560px;
     margin: 0;
     font-size: 19px;
     line-height: 1.5;
@@ -191,8 +187,7 @@ const first = targets[0]!;
     flex-direction: column;
     align-items: stretch;
     gap: 16px;
-    flex: none;
-    width: 460px;
+    width: 560px;
     max-width: 100%;
   }
 
@@ -214,7 +209,7 @@ const first = targets[0]!;
     height: 560px;
     overflow: hidden;
     background:
-      radial-gradient(circle at 85% 60%, var(--accent) 0 118px, transparent 119px),
+      radial-gradient(circle at 82% 42%, var(--accent) 0 118px, transparent 119px),
       linear-gradient(to top, var(--ink) 0 21%, transparent 21%);
   }
 
@@ -257,7 +252,7 @@ const first = targets[0]!;
     display: flex;
     align-items: flex-end;
     justify-content: center;
-    gap: clamp(48px, 9vw, 170px);
+    gap: clamp(40px, 7vw, 120px);
     padding: 0 20px 21%;
     height: 100%;
     pointer-events: none;
@@ -292,7 +287,7 @@ const first = targets[0]!;
   .plot__sign {
     position: absolute;
     bottom: 56px;
-    left: calc(50% - 62px);
+    left: calc(50% - 68px);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -345,14 +340,14 @@ const first = targets[0]!;
     width: 42px;
   }
 
-  /* sprout */
+  /* sprout: rooted in the soil mound, right of the signpost */
   .plot__sprout {
     position: absolute;
-    bottom: 56px;
-    left: calc(50% + 6px);
+    bottom: 34px;
+    left: calc(50% + 24px);
     z-index: 1;
-    width: 44px;
-    height: 78px;
+    width: 34px;
+    height: 66px;
   }
 
   .sprout {
@@ -361,9 +356,10 @@ const first = targets[0]!;
     overflow: visible;
   }
 
+  /* stem and leaves are ink: the plant must read against the paper sky */
   .sprout__stem,
   .sprout__leaf {
-    fill: var(--paper);
+    fill: var(--ink);
     transform-box: fill-box;
     transform-origin: bottom center;
   }
@@ -389,82 +385,39 @@ const first = targets[0]!;
   }
 
   .sprout__core {
-    fill: var(--paper);
+    fill: var(--ink);
   }
 
-  /* growth is stepped, like the pixel garden itself */
+  /* growth is stepped, like the pixel garden itself. One keyframe animation
+     per part, delay inside the shorthand: comma-separated animation-delay
+     lists do not reach the second animation in Chrome. The end state also
+     persists through forwards fill, so a plot stays grown. */
   .plot:hover .sprout__stem,
   .plot:focus-visible .sprout__stem,
-  .plot.is-growing .sprout__stem {
-    animation: stem-grow 0.5s steps(3) forwards;
-  }
-
-  .plot:hover .sprout__leaf,
-  .plot:focus-visible .sprout__leaf,
-  .plot.is-growing .sprout__leaf {
-    animation: pop-in 0.001s steps(1) forwards;
+  .plot[aria-checked="true"] .sprout__stem {
+    animation: stem-grow 0.5s steps(3) 0s forwards;
   }
 
   .plot:hover .sprout__leaf--l,
   .plot:focus-visible .sprout__leaf--l,
-  .plot.is-growing .sprout__leaf--l {
-    animation-delay: 0.32s;
-  }
-
-  .plot:hover .sprout__leaf--l2,
-  .plot:focus-visible .sprout__leaf--l2,
-  .plot.is-growing .sprout__leaf--l2 {
-    animation-delay: 0.4s;
+  .plot[aria-checked="true"] .sprout__leaf--l {
+    animation: leaf-pop 0.01s linear 0.32s forwards;
   }
 
   .plot:hover .sprout__leaf--r,
   .plot:focus-visible .sprout__leaf--r,
-  .plot.is-growing .sprout__leaf--r {
-    animation-delay: 0.48s;
+  .plot[aria-checked="true"] .sprout__leaf--r {
+    animation: leaf-pop 0.01s linear 0.44s forwards;
   }
 
-  .plot:hover .sprout__leaf--r2,
-  .plot:focus-visible .sprout__leaf--r2,
-  .plot.is-growing .sprout__leaf--r2 {
-    animation-delay: 0.56s;
+  /* the bloom is the reward for picking a plot: hover teases stem and
+     leaves, only a chosen plot flowers */
+  .plot[aria-checked="true"] .sprout__petal {
+    animation: petal-in 0.2s steps(2) 0.68s forwards;
   }
 
-  .plot:hover .sprout__petal,
-  .plot:hover .sprout__core,
-  .plot:focus-visible .sprout__petal,
-  .plot:focus-visible .sprout__core,
-  .plot.is-growing .sprout__petal,
-  .plot.is-growing .sprout__core {
-    animation: pop-in 0.001s steps(1) forwards, petal-in 0.18s steps(2) forwards;
-  }
-
-  .plot:hover .sprout__petal,
-  .plot:focus-visible .sprout__petal,
-  .plot.is-growing .sprout__petal {
-    animation-delay: 0.68s, 0.68s;
-  }
-
-  .plot:hover .sprout__core,
-  .plot:focus-visible .sprout__core,
-  .plot.is-growing .sprout__core {
-    animation-delay: 0.78s, 0.78s;
-  }
-
-  /* a selected plot keeps its bloom and sways gently */
-  .plot[aria-checked="true"] .sprout {
-    animation: sway 3.2s steps(4) 1.2s infinite;
-    transform-origin: bottom center;
-  }
-
-  .plot[aria-checked="true"]:not(.is-growing) .sprout__stem {
-    transform: scaleY(1);
-  }
-
-  .plot[aria-checked="true"]:not(.is-growing) .sprout__leaf,
-  .plot[aria-checked="true"]:not(.is-growing) .sprout__petal,
-  .plot[aria-checked="true"]:not(.is-growing) .sprout__core {
-    opacity: 1;
-    transform: scale(1);
+  .plot[aria-checked="true"] .sprout__core {
+    animation: petal-in 0.2s steps(2) 0.78s forwards;
   }
 
   @keyframes stem-grow {
@@ -473,7 +426,7 @@ const first = targets[0]!;
     }
   }
 
-  @keyframes pop-in {
+  @keyframes leaf-pop {
     to {
       opacity: 1;
     }
@@ -481,11 +434,19 @@ const first = targets[0]!;
 
   @keyframes petal-in {
     0% {
+      opacity: 0;
       transform: scale(0);
     }
     100% {
+      opacity: 1;
       transform: scale(1);
     }
+  }
+
+  /* a selected plot keeps its bloom and sways gently */
+  .plot[aria-checked="true"] .sprout {
+    animation: sway 3.2s steps(4) 1.2s infinite;
+    transform-origin: bottom center;
   }
 
   @keyframes sway {
@@ -511,9 +472,10 @@ const first = targets[0]!;
     height: 28px;
     border-radius: 50% 50% 0 0 / 100% 100% 0 0;
     image-rendering: pixelated;
-    /* pixel-stepped paper mound */
+    /* pixel-stepped ink-and-paper mound */
+    border-top: 2px solid var(--ink);
     background:
-      repeating-conic-gradient(#d9d8d2 0% 25%, var(--paper) 0% 50%) 0 0 / 8px 8px,
+      repeating-conic-gradient(#8a887f 0% 25%, #d4d3cc 0% 50%) 0 0 / 6px 6px,
       linear-gradient(var(--paper), var(--paper));
     transition: width 0.3s var(--spring);
   }
@@ -606,7 +568,7 @@ const first = targets[0]!;
     .garden {
       height: 470px;
       background:
-        radial-gradient(circle at 74% 42%, var(--accent) 0 72px, transparent 73px),
+        radial-gradient(circle at 68% 48%, var(--accent) 0 76px, transparent 77px),
         linear-gradient(to top, var(--ink) 0 22%, transparent 22%);
     }
 
@@ -631,7 +593,7 @@ const first = targets[0]!;
 
     .plot__sign {
       bottom: 50px;
-      left: calc(50% - 50px);
+      left: calc(50% - 52px);
     }
 
     .plot__board {
@@ -656,10 +618,10 @@ const first = targets[0]!;
     }
 
     .plot__sprout {
-      bottom: 50px;
-      left: calc(50% + 8px);
-      width: 32px;
-      height: 56px;
+      bottom: 30px;
+      left: calc(50% + 15px);
+      width: 26px;
+      height: 50px;
     }
 
     .plot__soil {
@@ -687,23 +649,15 @@ const first = targets[0]!;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .plot__sprout {
-      display: none;
-    }
-
-    .plot[aria-checked="true"] .plot__sprout {
-      display: block;
-    }
-
-    .plot[aria-checked="true"] .sprout__stem {
-      transform: none;
-    }
-
-    .plot[aria-checked="true"] .sprout__leaf,
-    .plot[aria-checked="true"] .sprout__petal,
-    .plot[aria-checked="true"] .sprout__core {
-      opacity: 1;
-      transform: none;
+    /* no staged growth, no sway: a nub stays a nub, and a chosen plot's
+       bloom simply appears */
+    .sprout,
+    .sprout__stem,
+    .sprout__leaf,
+    .sprout__petal,
+    .sprout__core {
+      animation-duration: 0.01ms;
+      animation-delay: 0s;
     }
 
     .plot[aria-checked="true"] .sprout {

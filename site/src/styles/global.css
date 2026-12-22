@@ -396,12 +396,21 @@ button {
 [data-reveal] {
   opacity: 0;
   translate: 0 14px;
-  transition:
-    opacity 0.6s var(--ease-out) calc(var(--i, 0) * 80ms),
-    translate 0.6s var(--ease-out) calc(var(--i, 0) * 80ms);
 }
 
-[data-reveal].is-in,
+/* keyframes, not a transition: forwards fill keeps the end state without
+   needing the class change to animate through it */
+[data-reveal].is-in {
+  animation: reveal-in 0.6s var(--ease-out) calc(var(--i, 0) * 80ms) forwards;
+}
+
+@keyframes reveal-in {
+  to {
+    opacity: 1;
+    translate: none;
+  }
+}
+
 .no-js [data-reveal] {
   opacity: 1;
   translate: none;
