@@ -98,7 +98,7 @@ const plots = document.querySelector<HTMLElement>("[data-plots]");
 if (plots) {
   const buttons = [...plots.querySelectorAll<HTMLButtonElement>("[data-plot]")];
   const heroCmd = document.querySelector<HTMLElement>("[data-hero-cmd]");
-  const cmdText = heroCmd?.querySelector<HTMLElement>("[data-cmd-text]") ?? null;
+  const variants = heroCmd ? [...heroCmd.querySelectorAll<HTMLElement>("[data-cmd-variant]")] : [];
   const copyButton = heroCmd?.querySelector<HTMLElement>("[data-copy]") ?? null;
   const caption = plots.querySelector<HTMLElement>("[data-plot-caption]");
   const proofLink = document.querySelector<HTMLElement>("[data-hero-proof]");
@@ -112,9 +112,13 @@ if (plots) {
       item.tabIndex = active ? 0 : -1;
     }
     const command = button.dataset.command!;
-    if (cmdText) cmdText.textContent = button.dataset.shortCommand!;
+    for (const variant of variants) {
+      if (variant.dataset.cmdVariant === button.dataset.plot) variant.setAttribute("data-is-active", "");
+      else variant.removeAttribute("data-is-active");
+    }
     if (copyButton) {
       copyButton.dataset.copy = command;
+      copyButton.setAttribute("aria-label", `Copy the ${button.getAttribute("aria-label")} deploy command`);
       resetCopy(copyButton);
     }
     if (caption) caption.textContent = button.dataset.caption!;

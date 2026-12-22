@@ -30,8 +30,8 @@ const deploy = String.raw`npx -- @moinulmoin/eden deploy --target docker --name 
         state. Put its direct, unpooled <code>WORKFLOW_POSTGRES_URL</code> and any required app secrets
         in a private env file. The URL must be reachable from the container. Run these from your Eve project:
       </p>
-      <CopyCommand command={preflight} label="Copy Docker preflight command" scrollable />
-      <CopyCommand command={deploy} label="Copy Docker deploy command" scrollable />
+      <CopyCommand command={preflight} label="Copy Docker preflight command" />
+      <CopyCommand command={deploy} label="Copy Docker deploy command" />
       <p>
         Read <code>deployment.origin</code> for the localhost URL. To expose it beyond
         the host, <a href={links.dockerSecurity}>set up your own reverse proxy</a>.
@@ -39,7 +39,7 @@ const deploy = String.raw`npx -- @moinulmoin/eden deploy --target docker --name 
         Updates can interrupt service.
       </p>
       <p>To remove the container and its chat volume, run destroy. It leaves Postgres alone.</p>
-      <CopyCommand command="npx -- @moinulmoin/eden destroy --target docker --name my-agent --json" label="Copy Docker destroy command" scrollable />
+      <CopyCommand command="npx -- @moinulmoin/eden destroy --target docker --name my-agent --json" label="Copy Docker destroy command" />
     </div>
   </div>
 </section>

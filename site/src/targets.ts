@@ -3,12 +3,16 @@ export type TargetId = "cloudflare" | "docker" | "aws";
 export type Target = {
   id: TargetId;
   name: string;
+  /** Full deploy command exactly as copied and shown. */
   command: string;
-  shortCommand: string;
   destroyCommand: string;
   destroyDetail: string;
   caption: string;
   urlShape: string;
+  /** Monthly price shown large on the card. */
+  price: string;
+  /** One short line under the price: what the figure leaves out. */
+  priceNote: string;
   bestFor: string;
   firstNeed: string;
   cost: string;
@@ -17,22 +21,22 @@ export type Target = {
   sleep: string;
 };
 
-const targetName = "--env preview --name my-agent";
-const selectors = `--project . ${targetName}`;
-const awsSelectors = `--target aws --project . --aws-config aws.json ${targetName}`;
+export const cloudflarePreflight = "npx @moinulmoin/eden preflight";
 
-export const cloudflarePreflight = `eden preflight ${selectors}`;
-
+// Cloudflare and Docker omit --project . and --env preview: they are the
+// CLI's defaults for every target. AWS deploy requires every option (CLI
+// help), so it spells them all out.
 export const targets = [
   {
     id: "cloudflare",
     name: "Cloudflare",
-    command: `npx @moinulmoin/eden deploy ${selectors}`,
-    shortCommand: "npx @moinulmoin/eden deploy …",
-    destroyCommand: `eden destroy ${selectors}`,
+    command: "npx @moinulmoin/eden deploy --name my-agent",
+    destroyCommand: "npx @moinulmoin/eden destroy --name my-agent",
     destroyDetail: "Deletes the Worker, containers and Cloudflare World state. Keeps your Postgres and local records.",
     caption: "Naps when idle. Wakes on request.",
     urlShape: "https://<name>.<you>.workers.dev",
+    price: "$5/mo",
+    priceNote: "plus usage",
     bestFor: "A public URL with no server to run.",
     firstNeed: "Workers Paid ($5/month) and a cf sign-in or CLOUDFLARE_API_TOKEN.",
     cost: "$5 a month plus usage",
@@ -43,12 +47,13 @@ export const targets = [
   {
     id: "docker",
     name: "Docker",
-    command: `npx @moinulmoin/eden deploy --target docker ${selectors} --env-file ~/.config/my-agent/docker.env`,
-    shortCommand: "npx @moinulmoin/eden deploy --target docker …",
-    destroyCommand: `eden destroy --target docker ${selectors}`,
+    command: "npx @moinulmoin/eden deploy --target docker --name my-agent --env-file ~/.config/eden.env",
+    destroyCommand: "npx @moinulmoin/eden destroy --target docker --name my-agent",
     destroyDetail: "Deletes the container and its conversation volume. Your Postgres is not touched.",
     caption: "A container on your machine.",
     urlShape: "http://127.0.0.1:<port>",
+    price: "No Eden fee",
+    priceNote: "you pay for your machine and database",
     bestFor: "One always-on machine you own: a laptop, a homelab box, a VPS.",
     firstNeed: "Docker Engine 28 or later, and a Postgres database for the target alone.",
     cost: "Your machine and your database; Eden adds no hosting fee.",
@@ -57,14 +62,17 @@ export const targets = [
     sleep: "Never sleeps. Restarts with Docker's unless-stopped policy.",
   },
   {
+    // AWS price, needs and update facts live here together so one edit
+    // changes them everywhere (hero, cards, table and mobile stacks).
     id: "aws",
     name: "AWS",
-    command: `eden deploy ${awsSelectors} --env-file ~/.config/my-agent/aws.env`,
-    shortCommand: "eden deploy --target aws …",
-    destroyCommand: `eden destroy ${awsSelectors}`,
+    command: "eden deploy --target aws --project . --aws-config aws.json --env preview --name my-agent --env-file ~/.config/aws.env",
+    destroyCommand: "eden destroy --target aws --project . --aws-config aws.json --env preview --name my-agent",
     destroyDetail: "Deletes the stack and every image in its ECR repository. Keeps EFS, the log group and your Postgres — destroy lists them.",
     caption: "Set it up once. No idle sleep.",
     urlShape: "https://<hostname you control>",
+    price: "About $39/mo",
+    priceNote: "list prices, before the database",
     bestFor: "A public HTTPS hostname in your own AWS account.",
     firstNeed: "AWS SDKs beside Eden, one-time account setup, two public subnets, a classic public Amazon-issued ACM certificate, TLS Postgres.",
     cost: "About $39 a month at list prices, before the database.",

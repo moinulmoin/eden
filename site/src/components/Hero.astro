@@ -1,10 +1,12 @@
 ---
-import CopyCommand from "./CopyCommand.astro";
+import Copy from "@lucide/astro/icons/copy";
+import Check from "@lucide/astro/icons/check";
 import CloudflareLogo from "./logos/CloudflareLogo.astro";
 import DockerLogo from "./logos/DockerLogo.astro";
 import AwsLogo from "./logos/AwsLogo.astro";
 import PlotPlant from "./PlotPlant.astro";
 import { targets } from "../targets";
+import { commandUnits } from "../commands";
 import { links } from "../links";
 
 const logos = { cloudflare: CloudflareLogo, docker: DockerLogo, aws: AwsLogo } as const;
@@ -39,8 +41,19 @@ const first = targets[0]!;
         Pick a plot to get its command. No watering required.
       </p>
       <div class="hero__actions">
-        <div data-hero-cmd>
-          <CopyCommand command={first.command} display={first.shortCommand} label="Copy the full deploy command" class="hero-cmd" />
+        <div class="cmd hero-cmd" data-cmd data-hero-cmd>
+          <span class="hero-cmd__variants">
+            {targets.map((target, index) => (
+              <code class="cmd__text hero-cmd__variant" data-cmd-variant={target.id} data-is-active={index === 0 ? "" : undefined}>{
+                commandUnits(target.command).map((unit, i) => <><span class="cmd__u">{i === 0 && <span class="cmd__prompt" aria-hidden="true">$ </span>}{unit}</span>{" "}</>)
+              }</code>
+            ))}
+          </span>
+          <button class="copy-btn" type="button" data-copy={first.command} aria-label="Copy the Cloudflare deploy command">
+            <Copy class="icon icon-copy" size={15} aria-hidden="true" />
+            <Check class="icon icon-done" size={15} aria-hidden="true" />
+            <span class="copy-btn__label" data-copy-label>Copy</span>
+          </button>
         </div>
         <div class="hero__links">
           <a class="link-arrow" href="#targets">Compare the three targets <span aria-hidden="true">→</span></a>
@@ -101,7 +114,6 @@ const first = targets[0]!;
             tabindex={index === 0 ? 0 : -1}
             data-plot={target.id}
             data-command={target.command}
-            data-short-command={target.shortCommand}
             data-caption={`${target.caption} → ${target.urlShape}`}
           >
             <span class="plot__sign">
@@ -220,8 +232,27 @@ const first = targets[0]!;
     max-width: 100%;
   }
 
-  .hero__actions :global(.hero-cmd) {
+  .hero-cmd {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
     box-shadow: 0 4px 0 var(--accent);
+  }
+
+  .hero-cmd__variants {
+    display: grid;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .hero-cmd__variant {
+    grid-area: 1 / 1;
+    min-width: 0;
+    visibility: hidden;
+  }
+
+  .hero-cmd__variant[data-is-active] {
+    visibility: visible;
   }
 
   .hero__links {

@@ -248,15 +248,16 @@ button {
 
 .cmd {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 56px;
-  padding: 0 6px 0 18px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  column-gap: 1ch;
+  padding: 12px 10px 10px 18px;
   border-radius: 14px;
   background: var(--ink);
   box-shadow: 0 4px 0 var(--accent);
   font-family: var(--mono);
   font-size: 15px;
+  line-height: 1.6;
   color: var(--console-text);
   min-width: 0;
 }
@@ -266,12 +267,16 @@ button {
 }
 
 .cmd__text {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  padding-left: 1.6ch;
+  text-indent: -1.6ch;
+  overflow-wrap: normal;
   transition: opacity 0.18s;
+}
+
+.cmd__u {
+  white-space: nowrap;
 }
 
 .cmd__text.is-swapping {
@@ -468,10 +473,9 @@ button {
   }
 
   .cmd {
-    height: 52px;
-    padding: 0 5px 0 14px;
-    font-size: 13px;
-    gap: 8px;
+    padding: 10px 8px 8px 14px;
+    font-size: 12px;
+    gap: 6px 8px;
   }
 
   .copy-btn {
