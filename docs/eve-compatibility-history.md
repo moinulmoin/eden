@@ -63,6 +63,16 @@ documents for a machine without Cloudflare access. No model key was
 present, so the eval runner was skipped. `pnpm run typecheck` and
 `pnpm run lint` passed, and the test suite passed 1270 tests with 25 skipped and none failed.
 
+CI built both fixtures on commit
+`92137fdc7261867d1b36621028fa262656f26271`: CI run
+[51060094970](https://github.com/moinulmoin/eden/actions/runs/51060094970)
+passed `eden-compat (latest)` from `12:41:53Z` to `12:44:24Z`,
+`eden-compat (floor)` from `12:41:56Z` to `12:44:07Z`, and `gate`, which
+runs both Postgres legs, from `12:41:41Z` to `12:46:58Z`. Docker sandbox
+build proof run
+[51060094996](https://github.com/moinulmoin/eden/actions/runs/51060094996)
+passed. Neither was rerun.
+
 
 
 ## Eve 1.22.0 as the latest tested Eve (2026-12-21)
