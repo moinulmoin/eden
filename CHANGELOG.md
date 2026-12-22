@@ -17,7 +17,7 @@ window on Cloudflare updates.
   you start: an update or a secrets change takes the agent offline for
   about 3.5 minutes, and every stream it serves ends, so clients reconnect.
   The always-on parts cost about $39 a month plus the database, an estimate
-  from AWS's price lists, not a measured bill. These figures were measured
+  from AWS's price lists, not a measured bill. The downtime was measured
   with one small application in one account and one region. The deploy
   identity is equivalent to an account administrator: use the AWS target
   only in an AWS account dedicated to Eden. Eden does not install the 12
@@ -55,11 +55,8 @@ window on Cloudflare updates.
 
 ### Internal
 
-- The internal AWS target iterated toward its live release proof: recovery
-  from interrupted deploys without replaying writes, adoption of an exact
-  stack, per-phase operation nonces, `docker push` publication, a 15-second
-  drain, and fixes for failures the live runs surfaced. None of this was in
-  a public release before.
+- The internal AWS target iterated through its pre-release live runs;
+  none of it was public before this release.
 
 ## 0.17.4 — 2026-12-20
 

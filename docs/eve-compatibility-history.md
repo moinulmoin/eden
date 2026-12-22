@@ -116,8 +116,8 @@ rerun.
 ## AWS validation of 0.18.0 (2026-12-22)
 
 The AWS target of the release was validated once on 2026-12-22 on commit
-`0904f1d7aed12b00e0e143dc030f6dbe2c6d3e2a`, in account `473670609200`
-us-east-1, through the public CLI exactly as a user runs it: the packed CLI
+`0904f1d7aed12b00e0e143dc030f6dbe2c6d3e2a`, in the maintainer's test
+account, us-east-1, through the public CLI exactly as a user runs it: the packed CLI
 tarball installed globally with npm plus the 12 AWS SDK packages
 `docs/install.md` names. The run window was about `14:01Z` to `14:59Z`.
 Every step passed:
