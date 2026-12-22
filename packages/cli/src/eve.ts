@@ -215,7 +215,7 @@ ${AWS_FLAGS}
 const EVE_COMMAND_USAGE: Readonly<Record<EveCliCommand, (docker: boolean) => string>> = {
   preflight: (docker) => `Usage: eden preflight [--project <path>] [--env <preview|production>] [--name <name>] [--env-file <path>] [--json]
 
-Build and inspect an immutable local Eve candidate. Preflight is read-only toward remote resources.
+Build and inspect an immutable local Eve candidate. Preflight publishes nothing.${docker ? "" : " With the Postgres World it runs the World's schema migration on the supplied database, so back the database up first."}
 
 Options:
   --target <provider>  cloudflare, docker or aws (default: cloudflare)

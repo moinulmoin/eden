@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- The `eden` help no longer calls preflight read-only toward remote
+  resources. With the Postgres World, the Cloudflare preflight runs the
+  World's schema migration on the supplied database; the help now says so
+  and says to back the database up first. The command's behavior is
+  unchanged.
+
 ## 0.18.0 — 2026-12-22
 
 `eden deploy --target aws`, Eve 1.24.0 compatibility, and a longer registry
