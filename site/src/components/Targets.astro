@@ -23,18 +23,18 @@ const guides: Record<string, { label: string; href: string }[]> = {
     { label: "Install", href: links.install },
   ],
   docker: [
-    { label: "Docker target in the reference", href: links.dockerReference },
+    { label: "Deploy to Docker", href: links.dockerGuide },
     { label: "Security boundary before exposing it", href: links.dockerSecurity },
   ],
   aws: [
     { label: "Deploy to AWS", href: links.awsGuide },
-    { label: "The AWS SDK packages", href: links.awsSdk },
+    { label: "AWS permissions and setup", href: links.awsPermissions },
   ],
 };
 
 const needs: Record<string, string[]> = {
   cloudflare: [
-    "Workers Paid ($5 a month), a cf login or CLOUDFLARE_API_TOKEN",
+    "Workers Paid ($5/month), a cf sign-in or CLOUDFLARE_API_TOKEN",
     "Docker or OrbStack on your machine for the linux/amd64 build",
   ],
   docker: [
@@ -43,7 +43,7 @@ const needs: Record<string, string[]> = {
   ],
   aws: [
     "The 12 AWS SDK packages next to Eden, plus Docker for the build",
-    "A VPC with two public subnets and a TLS Postgres database",
+    "A one-time account setup, a VPC with two public subnets and a TLS Postgres database",
   ],
 };
 ---
@@ -57,6 +57,7 @@ const needs: Record<string, string[]> = {
       </div>
       <p class="section-intro">
         Compare what each host costs, what you need, and what happens when you ship an update.
+        <a href={links.targetsChooser}>The same comparison lives in docs</a>.
       </p>
     </div>
 
@@ -102,8 +103,8 @@ const needs: Record<string, string[]> = {
     </div>
 
     <p class="table-note mono">
-      Details: <a href={`${links.faq}#what-does-it-cost-to-run`}>Cloudflare pricing</a>,
-      <a href={links.dockerReference}>Docker setup</a>,
+      Details: <a href={`${links.faq}#what-does-it-cost-to-run-on-cloudflare`}>Cloudflare pricing</a>,
+      <a href={links.dockerGuide}>Deploy to Docker</a>,
       <a href={`${links.awsGuide}#what-it-costs`}>AWS pricing (us-east-1)</a>.
     </p>
 
