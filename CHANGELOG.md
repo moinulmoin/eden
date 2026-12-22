@@ -29,6 +29,61 @@
   check anywhere, with replacements healthy 11 to 20 seconds after
   target registration.
 
+- `eden preflight --target aws` now size-proves the candidate template
+  before any write, using fixed-width stand-ins for the values only the
+  deploy itself mints and the real entry source and secret keys. A
+  candidate too large for CloudFormation's inline limit — the shipped
+  entry plus about 150 ordinary short settings is enough — is refused at
+  preflight with `EVE_RUNTIME_INJECTION_INVALID` instead of after the
+  stack's first create. Independently, once a first create has or may
+  have landed, every deploy failure until deletion is proved carries the
+  diagnostic `AWS-PAID-STACK`: the stack's identity, that it can incur
+  charges while it stands, and the exact destroy command.
+
+- The first CreateStack's acknowledged ARN is pinned into the target
+  state at the first observation, before polling continues, and every
+  later read resolves the exact ARN. A create whose reply was lost
+  instead leaves a pending-create mark in the state file: while it is
+  fresh — half an hour — destroy never certifies absence on a lone name
+  miss, since the stack may exist without the read seeing it; after the
+  mark ages out the reads are final again.
+
+- An AWS deploy that detects a newer deploy mid-flight now stops without
+  writing. Before activation, the write guard re-reads the exact stack
+  and refuses with `EVE_AWS_SUPERSEDED` when the phase nonce or the
+  service task definition is no longer this command's own. After an
+  activation failure, the same check gates the cleanup: a newer
+  revision's stack is never quiesced or written, and the answer carries
+  the `AWS-SUPERSEDED` diagnostic instead of claiming the candidate
+  quiesced. The small gap between the check and the write is accepted;
+  run one deploy at a time per target, as `docs/aws.md` says.
+
+- An AWS deploy without the target state file no longer adopts a stack
+  built for another database or network. The stack now carries database
+  and network fingerprint tags from its creation; without the file, a
+  mismatch refuses before any write — a different database with
+  `EVE_AWS_POSTGRES_UNAVAILABLE` — and a stack without the stamps is
+  refused outright. Destroy is unaffected: it works on the identity tags
+  alone and needs no fingerprint.
+
+- An AWS destroy proves full ownership — identity pins and the harness
+  exclusion together — before its first write, so a harness-tagged stack
+  is refused before the quiesce instead of after it. Its receipt now
+  names the network, hostname and certificate the state file records for
+  the deployment it destroyed, never a changed config's unrelated new
+  values; an expired certificate never blocks destroy.
+
+- An AWS destroy that waits out a delete already in flight now carries
+  the positive delete proof into the tombstone: the state file says the
+  destroy completed, and the next deploy starts fresh instead of
+  colliding with `EVE_AWS_CREATE_ROLLED_BACK` on the retained log group.
+
+- `eden preflight --target aws` shares the exact stack status check the
+  deploy applies: a stack CloudFormation left in a state Eden cannot
+  continue or recover — `UPDATE_ROLLBACK_FAILED`, for example — fails
+  preflight with the status named instead of answering ready for a
+  deploy that cannot start.
+
 ### Added
 
 - `eden preflight`, `eden deploy` and `eden destroy` accept `--target aws`
@@ -238,11 +293,15 @@
   deployment, so a failed push, a destroy and a changed database deploy
   fresh instead of reusing the old instance and rolling back on its
   retained log group.
-- An AWS permission denial surfaces as the new `EVE_AWS_ACCESS_DENIED`,
-  naming the denied action — `ecr:DescribeImages`, for example — with a
-  remediation pointing at the documented deploy policy, on reads and
-  writes alike. It is never retried and never collapses into
-  `EVE_AWS_OWNERSHIP_UNPROVEN` or `DEPLOY_INDETERMINATE`.
+- An AWS permission denial before any write of the command was sent, or
+  the denial of the write itself, surfaces as the new
+  `EVE_AWS_ACCESS_DENIED`, naming the denied action —
+  `ecr:DescribeImages`, for example — with a remediation pointing at the
+  documented deploy policy. It is never retried and never collapses into
+  `EVE_AWS_OWNERSHIP_UNPROVEN`. A denial after a write was already sent
+  stays `DEPLOY_INDETERMINATE`, because that write may already have
+  changed the deployment; the answer carries the write's and the denial's
+  records.
 - The internal AWS target deletes a rolled-back first create only under
   the identity-tag ownership proof. A rolled-back create the observer
   reads back after the write — the discovery path had never tagged it as

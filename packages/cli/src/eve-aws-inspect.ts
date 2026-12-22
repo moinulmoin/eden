@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { ownership, type AwsRead } from "./eve-aws-api.js";
 import type { AwsConfig } from "./eve-aws-config.js";
-import { AWS_UUID, awsStackName, awsTags, type AwsHarnessOptions, type AwsSelector } from "./eve-aws-contract.js";
+import { AWS_UUID, awsFailure, awsStackName, awsTags, type AwsHarnessOptions, type AwsSelector } from "./eve-aws-contract.js";
 import { readAwsStack, sameTags, type AwsStack } from "./eve-aws-stack.js";
 import {
   type AwsTargetState, awsLayout, awsTargetIdentity, awsTargetStackId, readAwsTargetState,
@@ -85,5 +85,24 @@ export async function discoverAwsTarget(
 export function requireAwsOwned(discovery: AwsDiscovery): void {
   if (discovery.ownership === "foreign") {
     ownership("The AWS stack name is held by a stack without this target's pinned identity; nothing was written.");
+  }
+}
+
+// The fingerprints the stack itself carries, compared when there is no state file to pin them: a deploy without
+// local state must never adopt a stack built for another database or network. A stack without the stamps is
+// unprovable and refused outright — nothing has shipped without them, so no adoption path exists. Destroy never
+// calls this: it does not write a database or network, and its ownership proof is the identity tags alone.
+export function requireAwsRemotePins(
+  discovery: AwsDiscovery, databaseFingerprint: string, networkFingerprint: string,
+): void {
+  if (discovery.state !== undefined || discovery.live === undefined) return;
+  if (discovery.live.tags["dev.eden.database"] === undefined || discovery.live.tags["dev.eden.network"] === undefined) {
+    ownership("The exact AWS stack carries no database or network fingerprint; without a state file its birth cannot be proved.");
+  }
+  if (discovery.live.tags["dev.eden.database"] !== databaseFingerprint) {
+    throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The direct database does not match the fingerprint the exact AWS stack carries.");
+  }
+  if (discovery.live.tags["dev.eden.network"] !== networkFingerprint) {
+    throw awsFailure("EVE_AWS_CONFIG_INVALID", "The AWS config does not match the network fingerprint the exact AWS stack carries.");
   }
 }

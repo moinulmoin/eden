@@ -4,11 +4,11 @@ import { type AwsApi, type AwsClock, type AwsData, beforeDeadline, ownership } f
 import { type AwsPreparedRuntime } from "./eve-aws-build.js";
 import type { AwsConfig } from "./eve-aws-config.js";
 import {
-  AWS_GENERATION_ID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags, awsWithCleanupFailure,
+  AWS_GENERATION_ID, AWS_UUID, type AwsCandidateSummary, type AwsDeployment, awsFailure, awsResourceNames, awsTags, awsWithCleanupFailure,
   type AwsHarnessOptions, type AwsNativeIdentity, type AwsSelector,
 } from "./eve-aws-contract.js";
-import { discoverAwsTarget, requireAwsOwned } from "./eve-aws-inspect.js";
-import { awsBusy, awsCleanup, awsIndeterminate, awsMutations } from "./eve-aws-mutation.js";
+import { discoverAwsTarget, requireAwsOwned, requireAwsRemotePins } from "./eve-aws-inspect.js";
+import { awsBusy, awsCleanup, awsIndeterminate, awsMutations, awsUnrecoverableStack } from "./eve-aws-mutation.js";
 import { type AwsNative, inspectAwsNative, isAwsDrained, verifyAwsRetained } from "./eve-aws-live.js";
 import { readAwsSubnetCapacity, requireAwsAlbCapacity, verifyAwsCertificate } from "./eve-aws-network.js";
 import { publishAwsImage } from "./eve-aws-registry.js";
@@ -17,11 +17,11 @@ import {
   proveAwsTask, rejectAwsFenceExit,
 } from "./eve-aws-serving.js";
 import {
-  type AwsStack, awsRolledBackDiagnostics, awsRollbackProof, awsUnprovedDiagnostics, isStableAwsStack,
+  type AwsStack, awsArn, awsRolledBackDiagnostics, awsRollbackProof, awsUnprovedDiagnostics, isStableAwsStack,
   proveStackOwner, readAwsRequestEvents, readAwsRetainedMembers, readAwsStack,
 } from "./eve-aws-stack.js";
 import {
-  type AwsRetainedEntry, type AwsTargetState, acquireAwsTargetLock, awsLayout, awsTargetNetwork, awsTargetStackId,
+  type AwsRetainedEntry, type AwsTargetState, acquireAwsTargetLock, awsLayout, awsNetworkFingerprint, awsTargetNetwork, awsTargetStackId,
   releaseAwsTargetLock, requireAwsTargetNetwork, requireAwsTargetScope, writeAwsTargetState,
 } from "./eve-aws-target.js";
 import { renderAwsStackPhase, type AwsStackInput } from "./eve-aws-template.js";
@@ -189,6 +189,7 @@ function targetStateOf(attempt: {
   readonly network: AwsTargetState["network"];
   readonly retained: readonly AwsRetainedEntry[];
   readonly stackId: string | null;
+  readonly createPending?: string;
   readonly lastDeployment?: AwsDeployment;
 }): AwsTargetState {
   return {
@@ -196,8 +197,28 @@ function targetStateOf(attempt: {
     instance: attempt.input.identity.instance, stackName: awsResourceNames(attempt.input.identity).stack,
     stackId: attempt.stackId, network: attempt.network, databaseFingerprint: attempt.databaseFingerprint,
     retained: attempt.retained,
+    ...(attempt.createPending === undefined ? {} : { createPending: attempt.createPending }),
     ...(attempt.lastDeployment === undefined ? {} : { lastDeployment: attempt.lastDeployment }),
   };
+}
+
+// A copy of the failure with more diagnostics, for the messages a failure gains from what the command already
+// knows — the paid stack it may have left behind — without changing the failure's code or text.
+function awsWithDiagnostics(error: EveCliError, added: readonly { code: string; source: "aws"; message: string }[]): EveCliError {
+  return new EveCliError({ code: error.code, message: error.message,
+    ...(error.source === undefined ? {} : { source: error.source }),
+    ...(error.remediation === undefined ? {} : { remediation: error.remediation }),
+    diagnostics: [...error.diagnostics, ...added] });
+}
+
+// Once a first create has or may have landed, every failure carries this on every exit until deletion is proved:
+// the stack exists, it can cost money even at desired 0 (load balancer, public addresses, storage), and destroy
+// is the way out. Eden never deletes it for the operator.
+function awsPaidStackNote(stack: string): { code: string; source: "aws"; message: string } {
+  return { code: "AWS-PAID-STACK", source: "aws",
+    message: `The AWS stack ${stack} exists or may exist and can incur charges while it stands. ` +
+      "Destroy it with eden destroy --target aws, the same --aws-config, and the same --project, --env and --name; " +
+      "until the deletion is proved, the load balancer, its public addresses and the storage can bill the account." };
 }
 
 // The update parameters of any phase, with the operation nonce set explicitly instead of carried over: the live
@@ -236,11 +257,21 @@ export async function deployAwsTransaction(
   await ready.revalidate();
   await runtimeConfig.revalidate();
   const layout = awsLayout(selector);
-  return withAwsLock(layout, "deploy", nonce, async () => {
+  // The stack this command can leave billing, as seen from outside the lock so every failure the transaction
+  // throws can say it: the live one the update writes, or the name — then the exact ARN — a first create may
+  // have landed under.
+  const risk: { stack?: string } = {};
+  const deploy = async (): Promise<AwsDeployProof> => {
     await api.assertScope();
     const discovery = await discoverAwsTarget(api.read, config, selector, harness);
     requireAwsOwned(discovery);
-    let { input } = discovery;
+    // No state file means the live stack itself is the only record of the birth's database and network; both are
+    // refused here — before any write — when the fingerprints the stack carries do not match this command's.
+    requireAwsRemotePins(discovery, configuration.databaseFingerprint, awsNetworkFingerprint(config));
+    let input = {
+      ...discovery.input,
+      fingerprints: { database: configuration.databaseFingerprint, network: awsNetworkFingerprint(config) },
+    };
     // A completed destroy — recorded explicitly when the delete was proved — is the only start on a fresh instance.
     // Everything else — a create that never landed, an externally deleted stack — keeps the recorded instance, so
     // the retained log group of the same birth still collides and names what the operator removes.
@@ -284,17 +315,23 @@ export async function deployAwsTransaction(
       live = undefined;
     }
     if (live !== undefined && !isStableAwsStack(live.status) && live.status !== "ROLLBACK_COMPLETE") {
-      throw awsIndeterminate(`The exact stack is in ${live.status}, which Eden cannot continue or recover.`,
-        [{ code: "AWS-STACK-STATUS", source: "aws", message: live.status }]);
+      throw awsUnrecoverableStack(live.status);
     }
     let retained: readonly AwsRetainedEntry[] = discovery.state?.retained ?? [];
+    // The stack this command can leave billing: the live one the update writes, or the name a first create may have
+    // landed under — replaced by its exact ARN once CloudFormation answers. Every failure after this point says the
+    // stack exists or may exist, that it can cost money, and the destroy command, until deletion is proved.
+    if (live !== undefined) risk.stack = live.id;
     const mutate = awsMutations(api, clock);
     const base = { input, databaseFingerprint: configuration.databaseFingerprint, network: awsTargetNetwork(input.config) };
     // The state file is written before the first CreateStack so an interruption never leaves a stack the file does
-    // not know; it is corrected again as soon as the stack's id or the deployment is proved.
+    // not know; it is corrected again as soon as the stack's id or the deployment is proved. A create the file marks
+    // pending keeps absence unprovable for a bounded window; every write after the pin lands drops the mark.
+    let createPendingAt: string | undefined;
     const writeState = async (stackId: string | null, lastDeployment?: AwsDeployment) => {
       await writeAwsTargetState(layout, targetStateOf({
         ...base, retained, stackId,
+        ...(stackId === null && createPendingAt !== undefined ? { createPending: createPendingAt as string } : {}),
         // A birth starting over drops the previous deployment record: only a fully proved serving deployment may be
         // recorded, and until this birth proves one there is none.
         ...(lastDeployment === undefined ? {} : { lastDeployment }),
@@ -323,9 +360,14 @@ export async function deployAwsTransaction(
         }));
       }
     } else {
+      // The pending mark stands in the file before the create is sent: an interrupted command whose answer never
+      // arrived leaves the outcome unresolved, and no later single name miss may certify absence while it stands.
+      createPendingAt = new Date(clock.now()).toISOString();
+      risk.stack = names.stack;
       await writeState(null);
       const foundation = renderAwsStackPhase(input, { phase: "foundation", nonce });
       if (foundation.phase !== "foundation") ownership("The exact foundation template could not be rendered.");
+      let createdArn: string | undefined;
       const created = await mutate({
         action: "CreateStack", timeout: STACK_TIMEOUT,
         guard: async () => {
@@ -340,8 +382,22 @@ export async function deployAwsTransaction(
           TemplateBody: JSON.stringify(foundation.template), Tags: foundation.tags,
           StackPolicyBody: JSON.stringify(foundation.stackPolicy), Capabilities: ["CAPABILITY_NAMED_IAM"],
         }),
-        observe: async (_reply, token) => {
-          const stack = await readAwsStack(api.read, input.config, input.identity, names.stack);
+        observe: async (reply, token) => {
+          // The acknowledged id is the pin from the first observation on: the file records it before the polling
+          // continues, and every read after resolves the exact ARN, never the bare name. A create whose answer was
+          // lost still reads by name — the pending mark is what its absence is weighed against.
+          if (createdArn === undefined && reply !== undefined) {
+            const stem = awsArn(input.config, "cloudformation", `stack/${names.stack}/`);
+            const arn = typeof reply.StackId === "string" ? reply.StackId : "";
+            if (!arn.startsWith(stem) || !AWS_UUID.test(arn.slice(stem.length))) {
+              ownership("CloudFormation acknowledged the create with an id outside the exact stack's name and scope.");
+            }
+            createdArn = arn;
+            createPendingAt = undefined;
+            risk.stack = arn;
+            await writeState(arn);
+          }
+          const stack = await readAwsStack(api.read, input.config, input.identity, createdArn ?? names.stack);
           if (stack === undefined) return undefined;
           if (stack.status === "CREATE_IN_PROGRESS" || stack.status === "ROLLBACK_IN_PROGRESS") return undefined;
           if (stack.status === "ROLLBACK_COMPLETE") {
@@ -349,6 +405,9 @@ export async function deployAwsTransaction(
               retained = mergeAwsRetained(retained, entries);
               await writeState(stackId);
             });
+            // The deletion is proved before the failure exists: nothing stands that can bill, so the error this
+            // command throws must not say a paid stack remains.
+            delete risk.stack;
             await writeState(null);
             const failure = await awsRolledBackFailure(remote, input, stack, token, true,
               "CloudFormation rolled back the first stack creation and Eden deleted the rolled-back stack under its ownership proof.",
@@ -358,8 +417,7 @@ export async function deployAwsTransaction(
                 message: `${member.logicalId} ${member.kind} ${member.id}` }))] }) };
           }
           if (!isStableAwsStack(stack.status)) {
-            throw awsIndeterminate(`The exact stack is in ${stack.status}, which Eden cannot continue or recover.`,
-              [{ code: "AWS-STACK-STATUS", source: "aws", message: stack.status }]);
+            throw awsUnrecoverableStack(stack.status);
           }
           // Only UPDATE_COMPLETE is ambiguous; a first create reads CREATE_COMPLETE until its own update commits.
           if (stack.status !== "CREATE_COMPLETE" || stack.nonce !== nonce || stack.desired !== 0) return undefined;
@@ -435,8 +493,7 @@ export async function deployAwsTransaction(
             firstCreate ? ROLLED_BACK_UNDRAINED.first : ROLLED_BACK_UNDRAINED.candidate, "EVE_AWS_UPDATE_ROLLED_BACK") };
         }
         if (!isStableAwsStack(stack.status)) {
-          throw awsIndeterminate(`The exact stack is in ${stack.status}, which Eden cannot continue or recover.`,
-            [{ code: "AWS-STACK-STATUS", source: "aws", message: stack.status }]);
+          throw awsUnrecoverableStack(stack.status);
         }
         // The commit proof: the update committed, on this phase's own nonce, at the quiesced count. The foundation's
         // nonce is a different one, so a read back on the first create can never stand in for the candidate update.
@@ -444,6 +501,22 @@ export async function deployAwsTransaction(
         return { result: await inspectAwsNative(input, stack, api.read) };
       },
     });
+
+    // The revision this command committed, by its phase nonce and exact service definition: anything else reading
+    // in the stack means a newer deploy took over, and this command stops without writing — the one gap between
+    // check and send is accepted, and the docs require one deploy at a time per target.
+    const ownServiceDefinition = native.ecs.definitions.ServiceDefinition;
+    const awsSuperseded = () => new EveCliError({
+      code: "EVE_AWS_SUPERSEDED", source: "aws",
+      message: "A newer deploy took over the exact stack while this command ran; this command stopped without writing.",
+      remediation: "Check the newer deploy's outcome before running anything: if it is still finishing, let it end; " +
+        "to start over regardless, run eden destroy --target aws with the same AWS config and selectors, then deploy again.",
+    });
+    const requireNotSuperseded = async (nonce: string): Promise<void> => {
+      const current = await readAwsStack(api.read, input.config, input.identity, native.stack.id);
+      if (current === undefined || current.nonce !== nonce ||
+          current.outputs.ServiceTaskDefinitionArn !== ownServiceDefinition) throw awsSuperseded();
+    };
 
     // Nothing may run while the migration does: every deployment wants no task, every task stopped, the target group
     // empty. What ECS reports decides, not what the parameter asked for.
@@ -500,6 +573,7 @@ export async function deployAwsTransaction(
         guard: async () => {
           await ready.revalidate();
           await runtimeConfig.revalidate();
+          await requireNotSuperseded(candidateNonce);
           const current = await refreshNative();
           if (!isAwsDrained(current)) ownership("The exact task network is not proved stopped and drained before activation.");
           stage = "sent";
@@ -526,8 +600,7 @@ export async function deployAwsTransaction(
               ROLLED_BACK.activate, ROLLED_BACK_UNDRAINED.activate, "EVE_AWS_UPDATE_ROLLED_BACK") };
           }
           if (!isStableAwsStack(stack.status)) {
-            throw awsIndeterminate(`The exact stack is in ${stack.status}, which Eden cannot continue or recover.`,
-              [{ code: "AWS-STACK-STATUS", source: "aws", message: stack.status }]);
+            throw awsUnrecoverableStack(stack.status);
           }
           if (stack.status !== "UPDATE_COMPLETE" || stack.nonce !== activateNonce || stack.desired !== 1) return undefined;
           return { result: await inspectAwsNative(input, stack, api.read) };
@@ -589,6 +662,17 @@ export async function deployAwsTransaction(
       if (stage === "sent") throw awsCandidateNotQuiesced(error, "activation-unproved");
       const candidateNative = activatedNative;
       if (candidateNative === undefined) throw error;
+      // Cleanup writes only for this command's own candidate. A newer deploy's revision — a different phase nonce
+      // or another service definition — means the stack answers to it now: this command writes nothing and does not
+      // claim its candidate quiesced; the original failure stands with the takeover named.
+      const liveStack = await readAwsStack(api.read, input.config, input.identity, candidateNative.stack.id);
+      if (liveStack === undefined || liveStack.nonce !== activateNonce ||
+          liveStack.outputs.ServiceTaskDefinitionArn !== ownServiceDefinition) {
+        if (!(error instanceof EveCliError)) throw error;
+        throw awsWithDiagnostics(error, [{ code: "AWS-SUPERSEDED", source: "aws",
+          message: "A newer deploy took over the exact stack before the failure cleanup; this command wrote nothing more. "
+            + "The candidate's service may still serve and bill under the newer revision." }]);
+      }
       try {
         const current = await readAwsStack(api.read, input.config, input.identity, candidateNative.stack.id);
         if (current === undefined || !isStableAwsStack(current.status)) {
@@ -634,5 +718,16 @@ export async function deployAwsTransaction(
     });
     onPromotion(proof);
     return proof;
-  });
+  };
+  try {
+    return await withAwsLock(layout, "deploy", nonce, deploy);
+  } catch (error: unknown) {
+    // Once a first create has or may have landed — or an update existed from the start — the failure names the
+    // stack, says it can cost money, and names the destroy command, on every exit until deletion is proved.
+    if (risk.stack !== undefined && error instanceof EveCliError &&
+        !error.diagnostics.some(({ code }) => code === "AWS-PAID-STACK")) {
+      throw awsWithDiagnostics(error, [awsPaidStackNote(risk.stack)]);
+    }
+    throw error;
+  }
 }

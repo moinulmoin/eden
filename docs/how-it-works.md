@@ -908,9 +908,6 @@ migration entry points reference.
 Native ownership reads use each service's tag shape. ECR returns its
 `tags` list with `Key` and `Value` members. ECS uses `key` and `value`;
 CloudWatch Logs uses a string map.
-Eden treats ECS's `resourceManagementType: CUSTOMER` and circuit-breaker
-threshold `{type: BOUNDED_PERCENT, value: 50}` as the defaults for its
-ordinary rolling service. Other values still fail the configuration proof.
 
 During deploy, Eden polls for the exact migration task to stop with an exit
 code. A task the stopped inventory itself listed may expire from
@@ -996,8 +993,9 @@ afterwards never repeats the delete. Then the retained listing is read back
 and emitted. The same environment and name can then be deployed again with a
 newly pinned instance: a fresh file system and log group, not the retained
 ones. Destroy checks the retained log group's identity, not its current log
-retention setting. A destroy of a target adopted from its identity tags,
-whose pins were never proved, writes no state.
+retention setting. A destroy of a target adopted from its identity tags
+writes a retention-only state file: the pins it can prove, without a
+database fingerprint.
 
 ## Limits
 

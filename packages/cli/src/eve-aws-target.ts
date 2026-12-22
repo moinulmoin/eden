@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
 import { constants } from "node:fs";
 import { lstat, mkdir, readFile, realpath, rename, rm } from "node:fs/promises";
@@ -52,9 +53,19 @@ export interface AwsTargetState {
    *  completed destroy apart from a create that never landed, and only the former starts the next deploy on a
    *  fresh instance. */
   readonly destroyed?: true;
+  /** Written before a first CreateStack is sent and cleared the moment the create's outcome or its exact stack id
+   *  is proved. While it stands, the create's answer is unresolved: a lone name miss never certifies absence.
+   *  It ends by time, not by counting: a create whose answer stayed lost this long has long since settled one way
+   *  or the other, and the next command's reads treat the state as final. */
+  readonly createPending?: string;
   /** The last proved serving deployment. */
   readonly lastDeployment?: AwsDeployment;
 }
+
+// How long an unresolved create answer keeps absence unprovable: bounded repeated misses over a stated time.
+// Fifteen minutes is the create operation's own deadline; the window doubles it, after which a stack that was
+// never once read back is treated as never created — the operator's reads have said so for over half an hour.
+export const AWS_CREATE_PENDING_MS = 30 * 60_000;
 
 interface AwsStateLayout extends EveTargetStateLayout {
   readonly selector: AwsSelector;
@@ -187,7 +198,7 @@ export function parseAwsTargetState(value: unknown, selector: AwsSelector): AwsT
   if (value === null || typeof value !== "object" || Array.isArray(value)) invalid("The AWS target state is not a JSON object.");
   const state = value as AwsTargetState;
   if (!exactKeys(state, ["schemaVersion", "account", "region", "instance", "stackName", "stackId", "network",
-    "databaseFingerprint", "retained", "destroyed", "lastDeployment"])) {
+    "databaseFingerprint", "retained", "destroyed", "createPending", "lastDeployment"])) {
     invalid("The AWS target state carries unknown or incomplete fields.");
   }
   if (state.schemaVersion !== 1) invalid("The AWS target state schema version is not one Eden writes.");
@@ -196,6 +207,7 @@ export function parseAwsTargetState(value: unknown, selector: AwsSelector): AwsT
       (state.stackId !== null && typeof state.stackId !== "string") ||
       typeof state.databaseFingerprint !== "string" ||
       (state.destroyed !== undefined && state.destroyed !== true) ||
+      (state.createPending !== undefined && !isoDate(state.createPending)) ||
       !validNetwork(state.network) || !validRetained(state.retained) ||
       (state.lastDeployment !== undefined && !validDeployment(state.lastDeployment))) {
     invalid("The AWS target state does not match this project, selector and schema.");
@@ -258,6 +270,14 @@ function randomToken(): string {
 export function awsTargetNetwork(config: AwsConfig): AwsTargetNetwork {
   const { vpc, subnets, hostname, certificateArn, dbSecurityGroup } = config;
   return { vpc, subnets: [...subnets], hostname, certificateArn, ...(dbSecurityGroup === undefined ? {} : { dbSecurityGroup }) };
+}
+
+// The network the birth was built on, as one fixed string the stack itself can carry as a tag: subnets sorted,
+// no secret-bearing field. Compared against the live stack when there is no state file, so an ephemeral checkout
+// cannot adopt a foreign database or network by accident.
+export function awsNetworkFingerprint(config: AwsConfig): string {
+  const network = awsTargetNetwork(config);
+  return createHash("sha256").update(JSON.stringify({ ...network, subnets: [...network.subnets].sort() })).digest("hex");
 }
 
 export function requireAwsTargetNetwork(state: AwsTargetState, config: AwsConfig): void {

@@ -553,6 +553,12 @@ the agent sleeps takes about 10–15 seconds.
   such as `PGAPPNAME` or `PGSSLNEGOTIATION`, remove it from `--env-file` and
   use only `WORKFLOW_POSTGRES_URL` for the database. Remove the wrapper's
   reserved Node.js, trust store and loader settings from that file too.
+- For AWS `EVE_AWS_SUPERSEDED`, a newer deploy took over the exact stack
+  while this command ran, and this command wrote nothing more. Run one
+  deploy at a time per target: never start a second deploy of the same
+  `--project`, `--env` and `--name` from another machine or checkout while
+  one is running. Check the newer deploy's outcome before doing anything
+  else; if it is still finishing, let it end.
 - For AWS `EVE_AWS_POSTGRES_UNAVAILABLE`, use a direct DNS Postgres
   URL with `sslmode=verify-full`. Give `sslrootcert` as an absolute path or
   omit it. Write `sslmode` and `sslrootcert` in lower case and encode a

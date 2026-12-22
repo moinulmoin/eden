@@ -255,6 +255,8 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
   const definitions = new Map<string, { native: AwsData; tags: AwsData[] }>();
   const taskEnis = new Map<string, { id: string; ip: string; stoppedAt: number | undefined }>();
   let currentDefs: Record<string, string> = {};
+  // The exact tags the create carried: CloudFormation echoes them, never the fixture's own synthesis.
+  let createTags: AwsData[] | undefined;
   const writes: { phase: string; action: string; request: AwsData; time: number }[] = [];
   const reads: { action: string; request: AwsData }[] = [];
   const fixtureErrors: string[] = [];
@@ -416,8 +418,9 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
         }));
         // A foreign stack carries the same name and stack role but another instance: the identity tags are the only
         // thing that tells it apart, exactly as a stack created outside this target would read.
-        const stackTags = tagList("stack").map(({ key, value }) => ({ Key: key,
-          Value: control.foreignStack && key === "dev.eden.instance" ? "99999999-9999-4999-8999-999999999999" : value }));
+        const stackTags = (createTags ?? tagList("stack").map(({ key, value }) => ({ Key: key, Value: value })))
+          .map(({ Key, Value }) => ({ Key,
+            Value: control.foreignStack && Key === "dev.eden.instance" ? "99999999-9999-4999-8999-999999999999" : Value }));
         return { Stacks: [{
           StackName: names.stack, StackId: reused ? reusedId : infra.stack.id,
           StackStatus: selected() ? status : "CREATE_COMPLETE", Tags: stackTags,
@@ -594,6 +597,7 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
           secretArn = arn("secretsmanager", `secret:${names.secret}-${suffix}`);
           disableRollback = input.DisableRollback === true;
           policy = String(input.StackPolicyBody);
+          createTags = array(input.Tags).map(({ Key, Value }) => ({ Key: String(Key), Value: String(Value) }));
           sequence = 0;
           revision = 0;
           serviceLive = false;
@@ -812,6 +816,21 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
       infra = infrastructure(true);
       return currentServiceTask.taskArn;
     },
+    // A newer deploy's candidate landed behind this command's back: its own phase nonce and fresh task definition
+    // revisions are what reads answer now, exactly as a concurrent writer's committed update would read.
+    supersedeExternally() {
+      nonce = "33333333-3333-4333-8333-333333333333";
+      revision++;
+      for (const [logical, family] of Object.entries({ ServiceDefinition: names.serviceFamily, MigrationDefinition: names.migrationFamily })) {
+        const arnValue = arn("ecs", `task-definition/${family}:${revision}`);
+        const previous = currentDefs[logical];
+        if (previous !== undefined) {
+          const kept = definitions.get(previous);
+          if (kept !== undefined) definitions.set(arnValue, { native: { ...kept.native, taskDefinitionArn: arnValue, revision, status: "ACTIVE" }, tags: kept.tags });
+        }
+        currentDefs[logical] = arnValue;
+      }
+    },
     // The console or another session quiescing the stack behind Eden's back: the count parameter drops to 0 and the
     // running task stops, exactly as a landed quiesce update would leave it.
     quiesceExternally() {
@@ -847,8 +866,8 @@ export function awsTransactionFixture(selector: AwsSelector, config = transactio
 
 const shippedEntry = async () => (await import("../../dist/eve-aws-entry.js")).EVE_AWS_ENTRY_SOURCE;
 
-export async function transaction(selected = transactionConfig, entry: "stub" | "shipped" = "stub") {
-  const { root, settings } = await fixture();
+export async function transaction(selected = transactionConfig, entry: "stub" | "shipped" = "stub", contents?: string) {
+  const { root, settings } = await fixture(contents);
   await writeFile(join(root, "aws.json"), JSON.stringify(selected));
   const aws = awsTransactionFixture({ projectRoot: root, environment: "preview", name: "fixture" }, selected);
   const state = join(root, ".eden/eve-deploy/providers/aws/targets/preview-fixture");
@@ -865,8 +884,8 @@ export async function transaction(selected = transactionConfig, entry: "stub" | 
     pushImage: async (reference) => aws.pushImage(reference.split(":").at(-1)!, imageId),
     revalidate: async () => {}, dispose,
   }));
-  const invoke = (command: "preflight" | "deploy" | "destroy") => jsonOutcome(
-    [command, ...Object.entries(settings).filter(([key]) => command !== "destroy" || key !== "envFile").map(([, flag]) => flag)], provider,
+  const invoke = (command: "preflight" | "deploy" | "destroy", options?: AwsHarnessOptions) => jsonOutcome(
+    [command, ...Object.entries(settings).filter(([key]) => command !== "destroy" || key !== "envFile").map(([, flag]) => flag)], provider, options,
   );
   // The target state exactly as the file holds it, or null when there is none.
   const targetState = async () => JSON.parse(await readFile(targetFile, "utf8").catch(() => "null")) as Record<string, unknown> | null;
