@@ -32,6 +32,12 @@ dedicated to Eden. The deploy policy does limit these things:
 - It has no direct delete of the retained file system or log group.
 - It allows no CloudFormation service role.
 
+Eden deploys with the AWS identity your config selects: the named
+`profile`, or the environment or workload-role credentials when no profile
+is set. That identity needs two things, both on this page: the one-time
+account setup, done once per account by an administrator, and the deploy
+policy attached to it.
+
 ## Get the policy files
 
 A global install of Eden does not include `docs/aws-policy/`. Download the

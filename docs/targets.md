@@ -30,7 +30,7 @@ shell, not a Linux VM; files, `grep`/`sed`/`jq`/`sqlite3` and `curl` work,
   yourself.
 - **The agent belongs in your AWS account:** AWS. It never sleeps and serves
   your own hostname over HTTPS. An update takes the agent offline for
-  minutes, and the deploy identity is close to an administrator,
+  minutes, and the deploy identity is equivalent to an administrator,
   so use a dedicated account.
 
 ## Where each target is documented

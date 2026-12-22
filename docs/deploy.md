@@ -152,7 +152,7 @@ Reserved host variables such as `HOST`, `PORT`, `NITRO_*`, `NODE_ENV`,
 ### Optional preflight
 
 `deploy` runs every required check inline. Preflight is useful when diagnosing a
-project before allowing remote mutation:
+project before you deploy:
 
 ```sh
 eden preflight \

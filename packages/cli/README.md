@@ -176,7 +176,8 @@ npx -- @moinulmoin/eden deploy --target docker --name my-agent \
 The agent listens on the loopback URL in `deployment.origin`. Deploy again
 with the same options and database to update; the container is replaced and
 the update can interrupt service, while the URL, network, and conversation
-volume stay. To remove the target and its conversation volume:
+volume stay. To remove the target and its conversation volume, run the
+command below. It takes no env file and leaves Postgres alone:
 
 ```sh
 npx -- @moinulmoin/eden destroy --target docker --name my-agent --json
