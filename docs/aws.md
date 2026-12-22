@@ -57,8 +57,9 @@ You need:
 - A hostname you control DNS for. Use a subdomain, such as
   `agent.example.com`: Eden returns a CNAME record, and a CNAME cannot sit at
   a zone apex.
-- A public ACM certificate that Amazon issued for that hostname, in the same
-  account and region. Imported and private-CA certificates are refused.
+- A classic public Amazon Trust Services server certificate that ACM issued
+  for that hostname, in the same account and region. Amazon N2, imported and
+  private-CA certificates are refused.
 
 Eden does not create or change the VPC, the subnets, the certificate or
 DNS. It does not create the database, and destroy does not delete it; deploy

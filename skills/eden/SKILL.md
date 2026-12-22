@@ -448,7 +448,9 @@ On AWS:
   for minutes — measured about 3.5 minutes down — and ends every stream it
   serves. Clients reconnect.
 - The deploy identity is equivalent to an administrator of the AWS account;
-  use a dedicated account. Only Amazon-issued public ACM certificates work.
+  use a dedicated account. Only a classic public Amazon Trust Services server
+  certificate issued by ACM works; Amazon N2, imported and private-CA
+  certificates are not supported.
 - Destroy keeps the EFS file system and the log group; they keep billing
   until the user deletes them.
 

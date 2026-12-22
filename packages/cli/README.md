@@ -83,8 +83,10 @@ Bun project lockfiles and native Windows are not supported.
 - the one-time account setup and deploy policy, done once by an
   administrator: [AWS
   permissions](https://github.com/moinulmoin/eden/blob/main/docs/aws-permissions.md)
-- a VPC with two public subnets, a public Amazon-issued ACM certificate for
-  your hostname, and a direct TLS Postgres database for the target alone
+- a VPC with two public subnets, a classic public Amazon Trust Services ACM
+  server certificate for your hostname (Amazon N2, imported and private-CA
+  certificates are not supported), and a direct TLS Postgres database for
+  the target alone
 
 ## Quick start
 
