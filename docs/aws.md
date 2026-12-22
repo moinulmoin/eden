@@ -6,8 +6,8 @@ runtime environment in Secrets Manager, and workflows in your own Postgres
 database. Eden creates everything in one CloudFormation stack.
 
 Know before you start: an update or a secrets change takes the agent
-offline for minutes — measured 3.2 to 3.6 minutes of downtime in updates of
-6.6 to 10.5 minutes, see [How long it takes](#how-long-it-takes) — and every
+offline for minutes — measured about 3.5 minutes of downtime in updates of
+6.3 to 6.8 minutes, see [How long it takes](#how-long-it-takes) — and every
 stream the agent serves ends, so clients reconnect. The always-on parts cost
 about $39 a month at list prices before the database, see
 [What it costs](#what-it-costs).
@@ -612,23 +612,23 @@ and log group; it does not reuse these.
 
 ## How long it takes
 
-Measured on 2026-12-21 in us-east-1, with the current template, in a live
-validation session and a start-to-finish harness run of one small
-application (warm image cache, both runs including the local build and the
-image upload):
+Measured on 2026-12-22 in us-east-1, in one start-to-finish harness run of
+one small application through the public CLI. Each deploy duration includes
+the local build and the image upload:
 
-- An update after the health-check fix took 394 seconds end to end, and the
-  agent was down for 190 seconds of it, from the running task's drain to the
-  replacement serving again. The earlier 628-second update was measured
-  before the health-check fix: the replacement answered first at 214
-  seconds — a first answer, not downtime — and served stably at 350.
-- A secrets change — the same sequence with a new secret version — took 893
-  seconds end to end: 227 seconds to the new task's first answer and 652
-  seconds until serving was stable. It was measured before the health-check
-  fix, on slower start-ups.
-- A first deploy's task answered 377 seconds after the load balancer
-  appeared: most of that is the load balancer's DNS name propagating. The
-  task itself listened within about 90 seconds of starting.
+- A first deploy took 567 seconds end to end.
+- An update took 406 seconds end to end, and the agent was down for 203
+  seconds of it, from the running task's drain to the replacement serving
+  again.
+- A secrets change — the same sequence with a new secret version — took 379
+  seconds end to end, with the agent down for 208 seconds of it.
+- A destroy took 277 seconds; run again right after, it answered `absent`
+  in 3 seconds.
+- A first deploy's task answered 408 seconds after the load balancer
+  appeared: 259 seconds while the load balancer's DNS name still did not
+  resolve, then 149 seconds of 503 and 502 answers until the registered
+  target passed health. Every task in the run became healthy 20 seconds
+  after its registration.
 
 An update or a secrets change takes the agent offline for minutes; every
 stream it serves ends when the running task stops, and clients reconnect
