@@ -7,7 +7,7 @@ import { links } from "../links";
   <div class="wrap">
     <p class="hero__eyebrow mono">Open-source CLI for Vercel Eve</p>
     <div class="hero__title-wrap">
-      <h1 class="hero__title">Deploy your Eve agent <br class="hero__br" />to Cloudflare or Docker.</h1>
+      <h1 class="hero__title">Deploy your Eve agent <br class="hero__br" />to Cloudflare, Docker or AWS.</h1>
       <a class="sticker" href="#stays" aria-label="No rewrite needed: see what stays yours">
         <span class="sticker__top">No</span>
         <span class="sticker__main">Rewrite</span>
@@ -16,8 +16,9 @@ import { links } from "../links";
     </div>
     <div class="hero__row">
       <p class="hero__sub">
-        Deploy to your own Cloudflare account by default, or run the Eve agent you already built
-        on your own machine. <a href="#docker">See the Docker quick start.</a>
+        Deploy to your own Cloudflare account by default, or your AWS account, or run the Eve agent
+        you already built on your own machine. <a href="#docker">See the Docker quick start</a>,
+        or <a href={links.awsGuide}>Deploy to AWS</a>.
       </p>
       <div class="hero__actions">
         <CopyCommand command="npx @moinulmoin/eden deploy" label="Copy the deploy command" />
@@ -337,7 +338,7 @@ import { links } from "../links";
     }
   }
 
-  @media (max-width: 380px) {
+  @media (max-width: 899px) {
     .sticker {
       display: none;
     }
