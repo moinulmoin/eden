@@ -143,8 +143,12 @@ deployment still works through the load balancer.
 Deploy again to update. An update stops the running release before it starts
 the new one: the agent is offline for minutes during an update or a secrets
 change (see [How long it takes](#how-long-it-takes)), and every stream it
-serves ends — clients reconnect when the new task is serving. Destroy needs
-the same `--project`, `--env` and `--name`, and no env file.
+serves ends — clients reconnect when the new task is serving. An Eve version
+upgrade strands existing sessions: they return HTTP 409 `session_stranded`,
+and users start new ones. Destroy needs
+the same `--project`, `--env` and `--name`, and no env file. Destroy deletes
+every image in the ECR repository, including images other writers pushed —
+use the repository for Eden alone.
 
 Run one deploy at a time per target. The lock serializes commands in one
 project folder, not across machines or checkouts; a deploy that detects a
@@ -201,6 +205,10 @@ One CloudFormation stack named `eden-` and a digest, with:
 The serving task is Fargate Linux x86_64, platform 1.4.0, 0.25 vCPU and
 1 GiB, with a public IPv4 address for egress. The migration job runs on
 0.25 vCPU and 512 MiB. No NAT gateway is created.
+
+Use the image repository only for Eden. Destroy deletes every image in it,
+including images other writers pushed: the template sets `EmptyOnDelete`, so
+CloudFormation empties the repository when the stack goes.
 
 ## What destroy keeps
 
