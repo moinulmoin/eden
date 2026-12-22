@@ -46,8 +46,9 @@ npx @moinulmoin/eden deploy --env-file ~/.config/my-agent/preview.env
 A project straight from `eve init` needs setup before it can serve requests
 on Cloudflare. Follow
 [Starting from a fresh Eve project](#starting-from-a-fresh-eve-project).
-`preflight` changes nothing on Cloudflare and reports the setup problems
-it can detect before building.
+`preflight` publishes nothing and reports the setup problems it can detect
+before building. With the Postgres World it also runs the World's schema
+migration on your database, so back the database up first.
 
 The env file holds your model key and auth secrets and lives outside the
 project. Deploy prints the live URL. Run the same command again to ship a
@@ -131,8 +132,9 @@ npx skills add moinulmoin/eden
 ```
 
 The skill's core loop is `eden preflight --json`: fix each check and warning
-by its `remediation`, repeat until clean, then deploy. Preflight changes
-nothing on Cloudflare.
+by its `remediation`, repeat until clean, then deploy. Preflight publishes
+nothing; with the Postgres World it also runs the World's schema migration on
+your database, so back the database up first.
 
 ## Requirements
 
@@ -352,7 +354,7 @@ restored.
 **Troubleshoot** with `eden preflight`, which builds and boots the agent
 locally and checks Cloudflare access without changing anything on Cloudflare.
 With the Postgres World it also runs the World's idempotent schema migration
-against your database. All
+against your database, so back the database up first. All
 three commands accept `--json`.
 
 ### What stays with your Eve project

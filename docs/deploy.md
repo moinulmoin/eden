@@ -165,7 +165,8 @@ eden preflight \
 Omit `--env-file` when the project needs no additional runtime values.
 Preflight builds and inspects the candidate but does not publish Cloudflare
 resources. With the Postgres World it does run the World's idempotent schema
-migration against the database in your env file, exactly as deploy does.
+migration against the database in your env file, exactly as deploy does, so
+back the database up first.
 
 ### Deploy
 

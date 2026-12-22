@@ -174,7 +174,9 @@ and the AWS notes under [When something fails](#when-something-fails).
    ```
 
    Preflight builds and boots the agent locally and checks Cloudflare access.
-   It changes nothing on Cloudflare. Before it builds, it reports every
+   It changes nothing on Cloudflare. With the Postgres World it also runs
+   the World's schema migration on the supplied database, so have the user
+   back the database up first. Before it builds, it reports every
    setup problem it can see (env file, Eve version, sandbox, Cloudflare
    login, and the warnings) in one run. It prints one JSON object:
    `ok`, `checks[]` (`id`, `status`, `message`, `remediation`) and

@@ -11,7 +11,7 @@ Eden has four commands and two top-level switches.
 
 | Command | Purpose |
 | --- | --- |
-| `eden preflight` | Build and inspect a local Eve candidate without remote mutation |
+| `eden preflight` | Build and inspect a local Eve candidate without publishing. With the Postgres World, the Cloudflare preflight also runs the World's schema migration on the supplied database |
 | `eden deploy` | Deploy the selected Eve project to the exact named target |
 | `eden destroy` | Remove the exact owned Eve target |
 | `eden skill` | Print the bundled Eden skill verbatim for coding agents |

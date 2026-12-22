@@ -454,7 +454,8 @@ env-file identity before it creates the snapshot. The check id is
 The check is blocked with
 `Authenticated Cloudflare account and Container access could not be verified
 without a mutating operation.` Eden reads the account and the Container
-inventory through a read-only adapter and never mutates during preflight.
+inventory through a read-only adapter and never mutates Cloudflare during
+preflight.
 `preflight` and `deploy` run this check before the build, so a missing login
 fails in a few seconds.
 
@@ -1069,8 +1070,9 @@ gate on the public URL, and the promotion of the generation.
 
 `The inline Eve deploy checks failed; nothing was published for this target.`
 The summary names the first failing check. Fix that check and retry. `eden
-preflight` runs the same checks and only reads remote state; it never mutates
-it.
+preflight` runs the same checks and publishes nothing. With the Postgres
+World it also runs the World's schema migration on the supplied database,
+exactly as deploy does, so back the database up first.
 
 ### `EVE_PREFLIGHT_FAILED`
 

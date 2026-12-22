@@ -129,8 +129,9 @@ eden deploy \
   --env-file ~/.config/my-eve-app/preview.env
 ```
 
-`eden preflight` is an optional diagnostic that changes nothing on
-Cloudflare. You do not need to run it before `deploy`:
+`eden preflight` is an optional diagnostic that publishes nothing. With the
+Postgres World it can migrate the supplied database, so back the database up
+first. You do not need to run it before `deploy`:
 
 ```sh
 eden preflight \
@@ -189,7 +190,7 @@ with a real message. Remote access is a reverse proxy you run; see the
 
 | Command | Purpose |
 | --- | --- |
-| `eden preflight [--target cloudflare\|docker\|aws]` | Build and inspect an Eve candidate without remote mutation |
+| `eden preflight [--target cloudflare\|docker\|aws]` | Build and inspect an Eve candidate without publishing; with the Postgres World, the Cloudflare preflight can migrate the supplied database |
 | `eden deploy [--target cloudflare\|docker\|aws]` | Deploy an existing Eve project to one exact target, or update one Eden owns in place |
 | `eden destroy [--target cloudflare\|docker\|aws]` | Remove one exact Eden-owned Eve deployment |
 
