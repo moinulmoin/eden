@@ -1,0 +1,383 @@
+---
+import CopyCommand from "./CopyCommand.astro";
+import CloudflareLogo from "./logos/CloudflareLogo.astro";
+import DockerLogo from "./logos/DockerLogo.astro";
+import AwsLogo from "./logos/AwsLogo.astro";
+import { targets } from "../targets";
+import { links } from "../links";
+
+const logos = { cloudflare: CloudflareLogo, docker: DockerLogo, aws: AwsLogo } as const;
+
+const rows: { label: string; key: "bestFor" | "firstNeed" | "cost" | "update" | "data" | "sleep" }[] = [
+  { label: "Best for", key: "bestFor" },
+  { label: "You need first", key: "firstNeed" },
+  { label: "Cost", key: "cost" },
+  { label: "An update", key: "update" },
+  { label: "Data lives in", key: "data" },
+  { label: "Sleeps?", key: "sleep" },
+];
+
+const guides: Record<string, { label: string; href: string }[]> = {
+  cloudflare: [
+    { label: "Deploy guide", href: links.deployGuide },
+    { label: "Install", href: links.install },
+  ],
+  docker: [
+    { label: "Docker target in the reference", href: links.dockerReference },
+    { label: "Security boundary before exposing it", href: links.dockerSecurity },
+  ],
+  aws: [
+    { label: "Deploy to AWS", href: links.awsGuide },
+    { label: "The AWS SDK packages", href: links.awsSdk },
+  ],
+};
+
+const needs: Record<string, string[]> = {
+  cloudflare: [
+    "Workers Paid ($5 a month), a cf login or CLOUDFLARE_API_TOKEN",
+    "Docker or OrbStack on your machine for the linux/amd64 build",
+  ],
+  docker: [
+    "Docker Engine 28 or later with a Unix socket",
+    "A Postgres database with a direct, unpooled URL the container can reach",
+  ],
+  aws: [
+    "The 12 AWS SDK packages next to Eden, plus Docker for the build",
+    "An AWS account set up once, a VPC with two public subnets, a public ACM certificate and a TLS Postgres database",
+  ],
+};
+---
+
+<section class="section targets" id="targets" aria-labelledby="targets-title">
+  <div class="wrap">
+    <div class="section-head">
+      <div>
+        <span class="tag">01 · Pick your ground</span>
+        <h2 id="targets-title" class="section-title">Three targets.<br />Same command, same agent.</h2>
+      </div>
+      <p class="section-intro">
+        Everything below quotes the docs. Where nothing is measured, it says so in plain words.
+      </p>
+    </div>
+
+    <div class="table-scroll card" data-reveal tabindex="0" role="region" aria-label="Target comparison table">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col"><span class="sr-only">Property</span></th>
+            {
+              targets.map((target) => {
+                const Logo = logos[target.id];
+                return (
+                  <th scope="col" class="col-head">
+                    <span class="col-head__logo">
+                      <Logo class="target-logo" />
+                    </span>
+                    <span class="col-head__name">{target.name}</span>
+                    <span class="col-head__flag mono">
+                      {target.id === "cloudflare" ? "default" : `--target ${target.id}`}
+                    </span>
+                  </th>
+                );
+              })
+            }
+          </tr>
+        </thead>
+        <tbody>
+          {
+            rows.map((row) => (
+              <tr>
+                <th scope="row" class="row-label mono">
+                  {row.label}
+                </th>
+                {targets.map((target) => (
+                  <td class:list={[row.key === "cost" && "cost-cell"]}>{target[row.key]}</td>
+                ))}
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+
+    <p class="table-note mono">
+      Sources: <a href={links.faq}>docs/faq.md</a>, <a href={links.awsGuide}>docs/aws.md</a> and
+      <a href={links.dockerReference}>docs/reference.md</a>.
+    </p>
+
+    <div class="target-cards">
+      {
+        targets.map((target, index) => {
+          const Logo = logos[target.id];
+          return (
+            <article class="tcard card" data-reveal style={`--i:${index}`}>
+              <header class="tcard__head">
+                <span class="tcard__logo">
+                  <Logo class="target-logo" />
+                </span>
+                <h3>{target.name}</h3>
+              </header>
+              <CopyCommand command={target.command} label={`Copy the ${target.name} deploy command`} scrollable />
+              <ul class="tcard__needs">
+                {needs[target.id]!.map((need) => <li>{need}</li>)}
+              </ul>
+              <div class="tcard__links">
+                {guides[target.id]!.map((guide) => (
+                  <a class="link-arrow" href={guide.href}>
+                    {guide.label} <span aria-hidden="true">→</span>
+                  </a>
+                ))}
+              </div>
+            </article>
+          );
+        })
+      }
+    </div>
+
+    <p class="shared mono">
+      Every target: macOS or Linux with Node 24.22+, an Eve 0.91.0+ project with one lockfile,
+      <code>just-bash</code> as a dependency and <code>JustBashSandbox</code> in <code>agent/sandbox.ts</code>.
+      npm or exact-pinned pnpm.
+    </p>
+  </div>
+</section>
+
+<style>
+  .table-scroll {
+    overflow-x: auto;
+    box-shadow: 0 5px 0 var(--ink);
+  }
+
+  table {
+    width: 100%;
+    min-width: 780px;
+    border-collapse: collapse;
+  }
+
+  th,
+  td {
+    padding: 18px 22px;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  thead th {
+    border-bottom: 2px solid var(--ink);
+    padding-bottom: 14px;
+  }
+
+  tbody tr:last-child th,
+  tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  td + td,
+  th + th {
+    border-left: 1px solid var(--rule);
+  }
+
+  .col-head {
+    width: 29%;
+  }
+
+  .col-head__logo {
+    display: grid;
+    place-items: center;
+    width: 64px;
+    height: 42px;
+    padding: 5px;
+    border: 1.5px solid var(--ink);
+    border-radius: 10px;
+    background: var(--paper);
+    margin-bottom: 10px;
+  }
+
+  .target-logo {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    display: block;
+  }
+
+  .col-head__name {
+    display: block;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+
+  .col-head__flag {
+    display: block;
+    margin-top: 3px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--text-3);
+  }
+
+  .row-label {
+    width: 130px;
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-3);
+    white-space: nowrap;
+    padding-top: 22px;
+  }
+
+  td {
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--text-2);
+  }
+
+  td:first-of-type {
+    color: var(--ink);
+  }
+
+  .table-note {
+    margin: 14px 4px 0;
+    font-size: 12px;
+    color: var(--text-3);
+  }
+
+  .table-note a {
+    color: inherit;
+    text-underline-offset: 3px;
+  }
+
+  .target-cards {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px;
+    margin-top: 44px;
+  }
+
+  .tcard {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    padding: 24px;
+    box-shadow: 0 5px 0 var(--ink);
+  }
+
+  .tcard__head {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .tcard__logo {
+    display: grid;
+    place-items: center;
+    width: 58px;
+    height: 40px;
+    padding: 4px;
+    border: 1.5px solid var(--ink);
+    border-radius: 10px;
+    background: var(--paper);
+    flex: none;
+  }
+
+  .tcard__head h3 {
+    margin: 0;
+    font-size: 21px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+
+  .tcard :global(.cmd) {
+    height: auto;
+    min-height: 50px;
+    padding-block: 5px;
+    font-size: 12.5px;
+  }
+
+  .tcard :global(.cmd__text) {
+    overflow-x: auto;
+    text-overflow: clip;
+    white-space: pre;
+  }
+
+  .tcard__needs {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .tcard__needs li {
+    position: relative;
+    padding-left: 18px;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--text-2);
+  }
+
+  .tcard__needs li::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 7px;
+    width: 7px;
+    height: 7px;
+    background: var(--accent);
+  }
+
+  .tcard__links {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: auto;
+  }
+
+  .tcard__links a {
+    font-size: 14px;
+  }
+
+  .shared {
+    margin: 28px 4px 0;
+    font-size: 13px;
+    line-height: 1.7;
+    color: var(--text-3);
+  }
+
+  .shared code {
+    font-size: 0.92em;
+  }
+
+  @media (max-width: 900px) {
+    .table-scroll {
+      border-radius: 16px;
+    }
+
+    th,
+    td {
+      padding: 14px 16px;
+    }
+
+    td {
+      font-size: 14px;
+    }
+
+    .row-label {
+      padding-top: 17px;
+    }
+
+    .target-cards {
+      grid-template-columns: 1fr;
+      gap: 14px;
+      margin-top: 28px;
+    }
+
+    .tcard {
+      padding: 18px 16px;
+      gap: 14px;
+    }
+  }
+</style>

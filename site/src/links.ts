@@ -13,6 +13,9 @@ export const links = {
   telemetryCollector: `${repo}/tree/main/telemetry`,
   postgresWorld: `${repo}/blob/main/docs/deploy.md#durable-state-postgres-world`,
   dockerSecurity: `${repo}/blob/main/docs/security.md#docker-security-boundary`,
+  dockerReference: `${repo}/blob/main/docs/reference.md#docker-target`,
+  awsSdk: `${repo}/blob/main/docs/install.md#aws-sdk`,
+  faq: `${repo}/blob/main/docs/faq.md`,
   npm: "https://www.npmjs.com/package/@moinulmoin/eden",
   ideaplexa: "https://ideaplexa.com",
 };

@@ -68,6 +68,102 @@ for (const row of document.querySelectorAll<HTMLElement>("[data-copy-row]")) {
   });
 }
 
+// Mobile navigation sheet.
+const nav = document.querySelector<HTMLElement>("[data-nav]");
+const navToggle = nav?.querySelector<HTMLButtonElement>("[data-nav-toggle]");
+const navSheet = nav?.querySelector<HTMLElement>("[data-nav-sheet]");
+if (nav && navToggle && navSheet) {
+  const setOpen = (open: boolean) => {
+    if (open) nav.setAttribute("data-open", "");
+    else nav.removeAttribute("data-open");
+    navToggle.setAttribute("aria-expanded", String(open));
+    navToggle.setAttribute("aria-label", open ? "Close navigation" : "Open navigation");
+    navSheet.hidden = !open;
+  };
+  navToggle.addEventListener("click", () => setOpen(navSheet.hidden));
+  navSheet.addEventListener("click", (event) => {
+    if ((event.target as Element).closest("a")) setOpen(false);
+  });
+  nav.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !navSheet.hidden) {
+      setOpen(false);
+      navToggle.focus();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!navSheet.hidden && !(event.target as Element).closest("[data-nav]")) setOpen(false);
+  });
+  mobile.addEventListener("change", (event) => {
+    if (!event.matches) setOpen(false);
+  });
+}
+
+// The hero's three garden plots are a radio group: arrows move, the choice
+// rewrites the deploy command and its caption.
+const plots = document.querySelector<HTMLElement>("[data-plots]");
+if (plots) {
+  const buttons = [...plots.querySelectorAll<HTMLButtonElement>("[data-plot]")];
+  const heroCmd = document.querySelector<HTMLElement>("[data-hero-cmd]");
+  const cmdText = heroCmd?.querySelector<HTMLElement>("[data-cmd-text]") ?? null;
+  const copyButton = heroCmd?.querySelector<HTMLElement>("[data-copy]") ?? null;
+  const caption = plots.querySelector<HTMLElement>("[data-plot-caption]");
+
+  const select = (button: HTMLButtonElement, { focus = false, animate = true } = {}) => {
+    const wasChecked = button.getAttribute("aria-checked") === "true";
+    for (const item of buttons) {
+      const active = item === button;
+      item.setAttribute("aria-checked", String(active));
+      item.tabIndex = active ? 0 : -1;
+    }
+    if (!wasChecked) {
+      // Re-trigger the stepped growth animation on the newly chosen plot.
+      button.classList.remove("is-growing");
+      void button.offsetWidth;
+      button.classList.add("is-growing");
+    }
+    if (focus) button.focus();
+    const command = button.dataset.command!;
+    const text = button.dataset.caption!;
+    const apply = () => {
+      if (cmdText) cmdText.textContent = command;
+      if (copyButton) copyButton.dataset.copy = command;
+      if (caption) {
+        caption.textContent = text;
+        caption.classList.remove("is-swapping");
+      }
+    };
+    if (animate && cmdText) {
+      cmdText.classList.add("is-swapping");
+      caption?.classList.add("is-swapping");
+      window.setTimeout(apply, 160);
+    } else {
+      apply();
+    }
+  };
+
+  plots.addEventListener("click", (event) => {
+    const button = (event.target as Element).closest<HTMLButtonElement>("[data-plot]");
+    if (!button) return;
+    if (button.getAttribute("aria-checked") !== "true") {
+      const name = button.querySelector(".plot__name")?.childNodes[0]?.textContent?.trim() ?? button.dataset.plot;
+      announce(`${name} selected: ${button.dataset.command}`);
+    }
+    select(button);
+  });
+
+  plots.addEventListener("keydown", (event) => {
+    const index = buttons.findIndex((item) => item === document.activeElement);
+    if (index < 0) return;
+    const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
+    const backward = event.key === "ArrowLeft" || event.key === "ArrowUp";
+    if (!forward && !backward) return;
+    event.preventDefault();
+    const next = buttons[(index + (forward ? 1 : buttons.length - 1)) % buttons.length]!;
+    next.click();
+    next.focus();
+  });
+}
+
 // Package manager tabs in the closing CTA.
 const pm = document.querySelector<HTMLElement>("[data-pm]");
 if (pm) {
@@ -165,6 +261,35 @@ if (term) {
     { threshold: 0.35 },
   );
   firstView.observe(term);
+}
+
+// "How it runs" per-target tabs.
+const howTabs = document.querySelector<HTMLElement>("[data-how-tabs]");
+if (howTabs) {
+  const tabs = [...howTabs.querySelectorAll<HTMLButtonElement>("[data-how-tab]")];
+  const panels = [...document.querySelectorAll<HTMLElement>("[data-how-panel]")];
+
+  const show = (id: string) => {
+    for (const tab of tabs) {
+      const active = tab.dataset.howTab === id;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    for (const panel of panels) panel.hidden = panel.dataset.howPanel !== id;
+  };
+
+  howTabs.addEventListener("click", (event) => {
+    const tab = (event.target as Element).closest<HTMLButtonElement>("[data-how-tab]");
+    if (tab) show(tab.dataset.howTab!);
+  });
+
+  howTabs.addEventListener("keydown", (event) => {
+    const index = tabs.findIndex((item) => item === document.activeElement);
+    if (index < 0 || (event.key !== "ArrowRight" && event.key !== "ArrowLeft")) return;
+    const next = tabs[(index + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]!;
+    next.focus();
+    show(next.dataset.howTab!);
+  });
 }
 
 // Scroll reveals.

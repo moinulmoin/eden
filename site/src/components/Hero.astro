@@ -1,69 +1,120 @@
 ---
 import CopyCommand from "./CopyCommand.astro";
-import { links } from "../links";
+import CloudflareLogo from "./logos/CloudflareLogo.astro";
+import DockerLogo from "./logos/DockerLogo.astro";
+import AwsLogo from "./logos/AwsLogo.astro";
+import { targets } from "../targets";
+
+const logos = { cloudflare: CloudflareLogo, docker: DockerLogo, aws: AwsLogo } as const;
+const first = targets[0]!;
 ---
 
 <section class="hero">
   <div class="wrap">
     <p class="hero__eyebrow mono">Open-source CLI for Vercel Eve</p>
     <div class="hero__title-wrap">
-      <h1 class="hero__title">Deploy your Eve agent <br class="hero__br" />to Cloudflare, Docker or AWS.</h1>
-      <a class="sticker" href="#stays" aria-label="No rewrite needed: see what stays yours">
-        <span class="sticker__top">No</span>
-        <span class="sticker__main">Rewrite</span>
-        <span class="sticker__bottom">needed</span>
-      </a>
+      <h1 class="hero__title">
+        Plant your Eve agent<br class="hero__br" /> on your own ground.
+      </h1>
+      <span class="sticker" aria-hidden="true">
+        <span class="sticker__top">your code</span>
+        <span class="sticker__main">unchanged</span>
+      </span>
     </div>
     <div class="hero__row">
       <p class="hero__sub">
-        Deploy to your own Cloudflare account by default, or your AWS account, or run the Eve agent
-        you already built on your own machine. <a href="#docker">See the Docker quick start</a>,
-        or <a href={links.awsGuide}>Deploy to AWS</a>.
+        Eden ships the Eve project you already wrote, unchanged, with one command.
+        Cloudflare, Docker or AWS — pick a plot below. It blooms.
       </p>
       <div class="hero__actions">
-        <CopyCommand command="npx @moinulmoin/eden deploy" label="Copy the deploy command" />
+        <div data-hero-cmd>
+          <CopyCommand command={first.command} label="Copy the deploy command" class="hero-cmd" />
+        </div>
         <div class="hero__links">
-          <a class="link-arrow" href={links.deployGuide}>Read the deploy guide <span aria-hidden="true">→</span></a>
-          <a class="link-muted" href="#requirements">What you need first</a>
+          <a class="link-arrow" href="#targets">Compare the three targets <span aria-hidden="true">→</span></a>
+          <a class="link-muted" href="#proof">See what a real deploy prints</a>
         </div>
       </div>
     </div>
   </div>
 </section>
 
-<div class="garden" data-garden-host>
+<div class="garden" data-garden-host data-plots>
   <canvas
     class="garden__canvas"
     data-garden
-    data-sun-x="0.76"
-    data-sun-y="0.52"
-    data-sun-r="0.3"
+    data-sun-x="0.85"
+    data-sun-y="0.6"
+    data-sun-r="0.26"
     data-pixel="6"
-    data-mobile-sun-x="0.7"
-    data-mobile-sun-y="0.56"
-    data-mobile-sun-r="0.27"
+    data-mobile-sun-x="0.74"
+    data-mobile-sun-y="0.5"
+    data-mobile-sun-r="0.17"
     aria-hidden="true"></canvas>
-  <div class="garden__route" role="img" aria-label="Route: your Eve project, through eden deploy, to your Cloudflare workers.dev URL">
-    <span class="sign">
-      <span class="sign__label mono">~/my-eve-agent</span>
-      <span class="sign__sub mono">your Eve code, unchanged</span>
-    </span>
-    <span class="flow garden__line" aria-hidden="true"></span>
-    <span class="sign sign--chip mono"><span class="sign__prompt">$</span> eden deploy</span>
-    <span class="flow garden__line" aria-hidden="true"></span>
-    <span class="sign sign--dest">
-      <span class="pulse" aria-hidden="true"></span>
-      <span class="sign__text">
-        <span class="sign__label mono">*.workers.dev</span>
-        <span class="sign__sub mono">your Cloudflare account</span>
-      </span>
-    </span>
+
+  <p class="garden__caption mono" data-plot-caption aria-live="off">
+    {first.caption} → {first.urlShape}
+  </p>
+
+  <div class="plots" role="radiogroup" aria-label="Pick a deploy target. The command above follows your choice.">
+    {
+      targets.map((target, index) => {
+        const Logo = logos[target.id];
+        return (
+          <button
+            class="plot"
+            type="button"
+            role="radio"
+            aria-checked={index === 0 ? "true" : "false"}
+            tabindex={index === 0 ? 0 : -1}
+            data-plot={target.id}
+            data-command={target.command}
+            data-caption={`${target.caption} → ${target.urlShape}`}
+          >
+            <span class="plot__sign">
+              <span class="plot__board">
+                <Logo class="plot__logo" />
+              </span>
+              <span class="plot__post" aria-hidden="true"></span>
+            </span>
+            <span class="plot__sprout" aria-hidden="true">
+              <svg class="sprout" viewBox="0 0 24 44" shape-rendering="crispEdges" focusable="false">
+                {/* stem */}
+                <rect class="sprout__stem" x="10" y="8" width="4" height="32" />
+                {/* leaves */}
+                <rect class="sprout__leaf sprout__leaf--l" x="2" y="26" width="8" height="4" />
+                <rect class="sprout__leaf sprout__leaf--l2" x="4" y="22" width="6" height="4" />
+                <rect class="sprout__leaf sprout__leaf--r" x="14" y="18" width="8" height="4" />
+                <rect class="sprout__leaf sprout__leaf--r2" x="14" y="14" width="6" height="4" />
+                {/* bloom: square petals around a paper center */}
+                <rect class="sprout__petal" x="6" y="0" width="4" height="4" />
+                <rect class="sprout__petal" x="14" y="0" width="4" height="4" />
+                <rect class="sprout__petal" x="2" y="4" width="4" height="4" />
+                <rect class="sprout__petal" x="18" y="4" width="4" height="4" />
+                <rect class="sprout__petal" x="6" y="8" width="4" height="4" />
+                <rect class="sprout__petal" x="14" y="8" width="4" height="4" />
+                <rect class="sprout__core" x="10" y="4" width="4" height="4" />
+              </svg>
+            </span>
+            <span class="plot__soil" aria-hidden="true"></span>
+            <span class="plot__name mono">
+              {target.name}
+              <span class="plot__flag">{target.id === "cloudflare" ? "the default" : `--target ${target.id}`}</span>
+            </span>
+          </button>
+        );
+      })
+    }
   </div>
+  <p class="garden__hint sr-only">
+    Three radio buttons: Cloudflare, Docker and AWS. Arrow keys move between them; the deploy command above
+    always matches the selected target.
+  </p>
 </div>
 
 <style>
   .hero {
-    padding: 72px 0 56px;
+    padding: 64px 0 48px;
   }
 
   .hero__eyebrow {
@@ -76,40 +127,33 @@ import { links } from "../links";
 
   .hero__title-wrap {
     position: relative;
-    font-size: 92px;
+    font-size: 86px;
   }
 
   .hero__title {
     margin: 0;
     font-size: 1em;
     font-weight: 700;
-    line-height: 0.96;
-    letter-spacing: -0.05em;
+    line-height: 0.98;
+    letter-spacing: -0.048em;
   }
 
   .sticker {
     position: absolute;
     right: 0;
-    top: 0.55em;
+    top: 0.5em;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    width: 1.4em;
-    height: 1.4em;
+    width: 1.5em;
+    height: 1.5em;
     border: 2px solid var(--ink);
     border-radius: 50%;
     background: var(--accent);
     color: var(--ink);
-    text-decoration: none;
     text-transform: uppercase;
     transform: rotate(12deg);
-    transition: transform 0.5s var(--spring);
-  }
-
-  .sticker:hover,
-  .sticker:focus-visible {
-    transform: rotate(-4deg) scale(1.06);
   }
 
   .sticker__top {
@@ -121,27 +165,21 @@ import { links } from "../links";
 
   .sticker__main {
     font-family: var(--pixel);
-    font-size: 0.28em;
+    font-size: 0.26em;
     font-weight: 700;
-    line-height: 1.1;
-  }
-
-  .sticker__bottom {
-    font-family: var(--mono);
-    font-size: 0.12em;
-    text-transform: none;
+    line-height: 1.15;
   }
 
   .hero__row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 440px;
-    align-items: end;
-    gap: 64px;
-    margin-top: 40px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 48px;
+    margin-top: 34px;
   }
 
   .hero__sub {
-    max-width: 560px;
+    max-width: 620px;
     margin: 0;
     font-size: 19px;
     line-height: 1.5;
@@ -151,24 +189,33 @@ import { links } from "../links";
   .hero__actions {
     display: flex;
     flex-direction: column;
-    gap: 20px;
+    align-items: stretch;
+    gap: 16px;
+    flex: none;
+    width: 460px;
+    max-width: 100%;
+  }
+
+  .hero__actions :global(.hero-cmd) {
+    box-shadow: 0 4px 0 var(--accent);
   }
 
   .hero__links {
     display: flex;
     align-items: center;
-    gap: 24px;
+    gap: 22px;
+    padding-left: 6px;
   }
 
-  /* Garden band */
+  /* Garden band with the three plots */
 
   .garden {
     position: relative;
-    height: 460px;
-    background:
-      radial-gradient(circle at 76% 48%, var(--accent) 0 138px, transparent 139px),
-      linear-gradient(to top, var(--ink) 0 22%, transparent 22%);
+    height: 560px;
     overflow: hidden;
+    background:
+      radial-gradient(circle at 85% 60%, var(--accent) 0 118px, transparent 119px),
+      linear-gradient(to top, var(--ink) 0 21%, transparent 21%);
   }
 
   .garden__canvas {
@@ -180,100 +227,352 @@ import { links } from "../links";
     image-rendering: pixelated;
   }
 
-  .garden__route {
+  .garden__caption {
     position: absolute;
-    --edge: max(var(--gutter), calc((100% - var(--max)) / 2));
-    left: var(--edge);
-    right: calc(var(--edge) + 92px);
-    top: 69%;
-    display: flex;
-    align-items: center;
-    transform: translateY(-50%);
-  }
-
-  .garden__line {
-    flex: 1;
-    height: 10px;
-    margin: 0 -2px;
-  }
-
-  .sign {
-    position: relative;
-    z-index: 1;
-    display: inline-flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 8px 14px;
+    z-index: 2;
+    top: 20px;
+    left: max(var(--gutter), calc((100% - var(--max)) / 2));
+    margin: 0;
+    padding: 4px 12px;
+    border-radius: 999px;
     border: 1.5px solid var(--ink);
+    background: var(--paper);
+    font-size: 12px;
+    color: var(--text-2);
+    transition: opacity 0.15s;
+    white-space: nowrap;
+    max-width: calc(100% - 2 * var(--gutter));
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .garden__caption.is-swapping {
+    opacity: 0;
+  }
+
+  .plots {
+    position: absolute;
+    z-index: 1;
+    inset: auto 0 0 0;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: clamp(48px, 9vw, 170px);
+    padding: 0 20px 21%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .plot {
+    pointer-events: auto;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 150px;
+    height: 220px;
+    margin-top: auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .plot:focus-visible {
+    outline: none;
+  }
+
+  .plot:focus-visible .plot__board {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+  }
+
+  /* signpost */
+  .plot__sign {
+    position: absolute;
+    bottom: 56px;
+    left: calc(50% - 62px);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    z-index: 2;
+    transition: transform 0.4s var(--spring);
+  }
+
+  .plot:hover .plot__sign,
+  .plot:focus-visible .plot__sign,
+  .plot[aria-checked="true"] .plot__sign {
+    transform: rotate(-3deg);
+  }
+
+  .plot__board {
+    display: grid;
+    place-items: center;
+    width: 86px;
+    height: 56px;
+    padding: 6px;
+    border: 2px solid var(--ink);
     border-radius: 10px;
     background: var(--paper);
+    box-shadow: 0 4px 0 var(--ink);
+  }
+
+  .plot__post {
+    width: 6px;
+    height: 30px;
+    background: var(--ink);
+  }
+
+  .plot__logo {
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    display: block;
+  }
+
+  /* Wide marks sit inside the same board */
+  .plot[data-plot="cloudflare"] .plot__logo {
+    width: 62px;
+  }
+
+  .plot[data-plot="docker"] .plot__logo {
+    width: 46px;
+  }
+
+  .plot[data-plot="aws"] .plot__logo {
+    width: 42px;
+  }
+
+  /* sprout */
+  .plot__sprout {
+    position: absolute;
+    bottom: 56px;
+    left: calc(50% + 6px);
+    z-index: 1;
+    width: 44px;
+    height: 78px;
+  }
+
+  .sprout {
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+
+  .sprout__stem,
+  .sprout__leaf {
+    fill: var(--paper);
+    transform-box: fill-box;
+    transform-origin: bottom center;
+  }
+
+  .sprout__stem {
+    transform: scaleY(0.28);
+  }
+
+  .sprout__leaf {
+    opacity: 0;
+  }
+
+  .sprout__petal,
+  .sprout__core {
+    opacity: 0;
+    transform-box: fill-box;
+    transform-origin: center;
+    transform: scale(0);
+  }
+
+  .sprout__petal {
+    fill: var(--accent);
+  }
+
+  .sprout__core {
+    fill: var(--paper);
+  }
+
+  /* growth is stepped, like the pixel garden itself */
+  .plot:hover .sprout__stem,
+  .plot:focus-visible .sprout__stem,
+  .plot.is-growing .sprout__stem {
+    animation: stem-grow 0.5s steps(3) forwards;
+  }
+
+  .plot:hover .sprout__leaf,
+  .plot:focus-visible .sprout__leaf,
+  .plot.is-growing .sprout__leaf {
+    animation: pop-in 0.001s steps(1) forwards;
+  }
+
+  .plot:hover .sprout__leaf--l,
+  .plot:focus-visible .sprout__leaf--l,
+  .plot.is-growing .sprout__leaf--l {
+    animation-delay: 0.32s;
+  }
+
+  .plot:hover .sprout__leaf--l2,
+  .plot:focus-visible .sprout__leaf--l2,
+  .plot.is-growing .sprout__leaf--l2 {
+    animation-delay: 0.4s;
+  }
+
+  .plot:hover .sprout__leaf--r,
+  .plot:focus-visible .sprout__leaf--r,
+  .plot.is-growing .sprout__leaf--r {
+    animation-delay: 0.48s;
+  }
+
+  .plot:hover .sprout__leaf--r2,
+  .plot:focus-visible .sprout__leaf--r2,
+  .plot.is-growing .sprout__leaf--r2 {
+    animation-delay: 0.56s;
+  }
+
+  .plot:hover .sprout__petal,
+  .plot:hover .sprout__core,
+  .plot:focus-visible .sprout__petal,
+  .plot:focus-visible .sprout__core,
+  .plot.is-growing .sprout__petal,
+  .plot.is-growing .sprout__core {
+    animation: pop-in 0.001s steps(1) forwards, petal-in 0.18s steps(2) forwards;
+  }
+
+  .plot:hover .sprout__petal,
+  .plot:focus-visible .sprout__petal,
+  .plot.is-growing .sprout__petal {
+    animation-delay: 0.68s, 0.68s;
+  }
+
+  .plot:hover .sprout__core,
+  .plot:focus-visible .sprout__core,
+  .plot.is-growing .sprout__core {
+    animation-delay: 0.78s, 0.78s;
+  }
+
+  /* a selected plot keeps its bloom and sways gently */
+  .plot[aria-checked="true"] .sprout {
+    animation: sway 3.2s steps(4) 1.2s infinite;
+    transform-origin: bottom center;
+  }
+
+  .plot[aria-checked="true"]:not(.is-growing) .sprout__stem {
+    transform: scaleY(1);
+  }
+
+  .plot[aria-checked="true"]:not(.is-growing) .sprout__leaf,
+  .plot[aria-checked="true"]:not(.is-growing) .sprout__petal,
+  .plot[aria-checked="true"]:not(.is-growing) .sprout__core {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  @keyframes stem-grow {
+    to {
+      transform: scaleY(1);
+    }
+  }
+
+  @keyframes pop-in {
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes petal-in {
+    0% {
+      transform: scale(0);
+    }
+    100% {
+      transform: scale(1);
+    }
+  }
+
+  @keyframes sway {
+    0%,
+    100% {
+      transform: rotate(0deg);
+    }
+    25% {
+      transform: rotate(3deg);
+    }
+    75% {
+      transform: rotate(-3deg);
+    }
+  }
+
+  /* soil mound + name */
+  .plot__soil {
+    position: absolute;
+    bottom: 30px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 136px;
+    height: 28px;
+    border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+    image-rendering: pixelated;
+    /* pixel-stepped paper mound */
+    background:
+      repeating-conic-gradient(#d9d8d2 0% 25%, var(--paper) 0% 50%) 0 0 / 8px 8px,
+      linear-gradient(var(--paper), var(--paper));
+    transition: width 0.3s var(--spring);
+  }
+
+  .plot:hover .plot__soil,
+  .plot:focus-visible .plot__soil,
+  .plot[aria-checked="true"] .plot__soil {
+    width: 148px;
+  }
+
+  .plot[aria-checked="true"] .plot__soil {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .plot__name {
+    position: absolute;
+    bottom: 6px;
+    left: 0;
+    right: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--paper);
     white-space: nowrap;
   }
 
-  .sign__label {
-    font-size: 13px;
-    font-weight: 600;
-  }
-
-  .sign__sub {
-    font-size: 11px;
-    color: var(--text-2);
-  }
-
-  .sign--chip {
-    flex-direction: row;
-    gap: 8px;
-    padding: 10px 16px;
-    border: 2px solid var(--paper);
-    border-radius: 999px;
-    background: var(--ink);
-    color: var(--paper);
-    font-size: 13px;
-    font-weight: 600;
-  }
-
-  .sign__prompt {
+  .plot__flag {
+    font-size: 10px;
+    font-weight: 400;
     color: var(--console-dim);
+    transition: color 0.2s;
   }
 
-  .sign--dest {
-    flex-direction: row;
-    align-items: center;
-    gap: 12px;
-    padding: 8px 14px 8px 14px;
-    border: 2px solid var(--accent);
-  }
-
-  .sign__text {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+  .plot[aria-checked="true"] .plot__flag {
+    color: var(--accent);
   }
 
   @media (max-width: 1100px) {
     .hero__title-wrap {
-      font-size: 72px;
-    }
-
-    .hero__row {
-      grid-template-columns: minmax(0, 1fr) 400px;
-      gap: 40px;
+      font-size: 68px;
     }
   }
 
   @media (max-width: 900px) {
     .hero {
-      padding: 36px 0 40px;
+      padding: 34px 0 30px;
     }
 
     .hero__eyebrow {
-      margin-bottom: 18px;
+      margin-bottom: 16px;
       font-size: 11px;
-      letter-spacing: 0.1em;
     }
 
     .hero__title-wrap {
-      font-size: clamp(36px, 10.4vw, 56px);
+      font-size: clamp(34px, 9.6vw, 52px);
     }
 
     .hero__br {
@@ -281,28 +580,14 @@ import { links } from "../links";
     }
 
     .sticker {
-      top: 1.72em;
-      width: 1.8em;
-      height: 1.8em;
-      border-width: 1.5px;
-    }
-
-    .sticker__top {
-      font-size: 0.3em;
-    }
-
-    .sticker__main {
-      font-size: 0.35em;
-    }
-
-    .sticker__bottom {
-      font-size: 0.16em;
+      display: none;
     }
 
     .hero__row {
-      grid-template-columns: minmax(0, 1fr);
-      gap: 20px;
-      margin-top: 22px;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 16px;
+      margin-top: 20px;
     }
 
     .hero__sub {
@@ -319,28 +604,116 @@ import { links } from "../links";
     }
 
     .garden {
-      height: 360px;
+      height: 470px;
+      background:
+        radial-gradient(circle at 74% 42%, var(--accent) 0 72px, transparent 73px),
+        linear-gradient(to top, var(--ink) 0 22%, transparent 22%);
     }
 
-    .garden__route {
-      right: var(--edge);
-      top: 71%;
+    .garden__caption {
+      top: 14px;
+      font-size: 10px;
+      white-space: normal;
+      border-radius: 12px;
+      max-width: calc(100% - 40px);
     }
 
-    .sign--chip,
-    .garden__line + .sign--chip + .garden__line,
-    .sign__sub {
-      display: none;
+    .plots {
+      gap: 0;
+      justify-content: space-between;
+      padding: 0 4px 22%;
     }
 
-    .sign {
-      padding: 7px 12px;
+    .plot {
+      width: 112px;
+      height: 200px;
+    }
+
+    .plot__sign {
+      bottom: 50px;
+      left: calc(50% - 50px);
+    }
+
+    .plot__board {
+      width: 64px;
+      height: 44px;
+    }
+
+    .plot__post {
+      height: 24px;
+    }
+
+    .plot[data-plot="cloudflare"] .plot__logo {
+      width: 46px;
+    }
+
+    .plot[data-plot="docker"] .plot__logo {
+      width: 34px;
+    }
+
+    .plot[data-plot="aws"] .plot__logo {
+      width: 38px;
+    }
+
+    .plot__sprout {
+      bottom: 50px;
+      left: calc(50% + 8px);
+      width: 32px;
+      height: 56px;
+    }
+
+    .plot__soil {
+      width: 100px;
+      bottom: 26px;
+    }
+
+    .plot:hover .plot__soil,
+    .plot:focus-visible .plot__soil,
+    .plot[aria-checked="true"] .plot__soil {
+      width: 108px;
+    }
+
+    .plot__name {
+      font-size: 11px;
+    }
+
+    .plot__flag {
+      font-size: 9px;
+    }
+
+    .hero__actions {
+      width: 100%;
     }
   }
 
-  @media (max-width: 899px) {
-    .sticker {
+  @media (prefers-reduced-motion: reduce) {
+    .plot__sprout {
       display: none;
+    }
+
+    .plot[aria-checked="true"] .plot__sprout {
+      display: block;
+    }
+
+    .plot[aria-checked="true"] .sprout__stem {
+      transform: none;
+    }
+
+    .plot[aria-checked="true"] .sprout__leaf,
+    .plot[aria-checked="true"] .sprout__petal,
+    .plot[aria-checked="true"] .sprout__core {
+      opacity: 1;
+      transform: none;
+    }
+
+    .plot[aria-checked="true"] .sprout {
+      animation: none;
+    }
+
+    .plot:hover .plot__sign,
+    .plot:focus-visible .plot__sign,
+    .plot[aria-checked="true"] .plot__sign {
+      transform: none;
     }
   }
 </style>

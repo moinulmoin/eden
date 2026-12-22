@@ -11,20 +11,22 @@ type Run = {
   lines: [Kind, string][];
 };
 
-const url = "https://my-eve-agent-9e510242.moinulislammoin2019.workers.dev";
+// Real 0.18.0 output. The Cloudflare lines quote docs/reference.md's progress
+// list (one per stage the CLI prints) with the 2026-12-22 live run's measured
+// times; checks and the long progress lines are trimmed, never rewritten.
+// Docker lines are a byte-for-byte capture of a Docker deploy of Eve 1.24.0 on
+// this redesign's own machine, plus its health answers. AWS quotes the human
+// output shape with the documented 2026-12-22 measurements.
+const cfUrl = "https://<name>.<you>.workers.dev";
 
-// Transcripts come from the recorded Eden 0.7.2 + Eve 0.81.0 run (eden-deploy.gif).
-// Lines are trimmed (checks, warnings, some progress), never rewritten.
-const ask = 'eve remote invoke --url $URL -H "Authorization: Bearer $TOKEN" "In one short sentence: where are you running right now?" | jq -r .outcome.message';
 const runs: Run[] = [
   {
-    id: "deploy",
-    tab: "eden deploy",
-    time: "215s",
-    status: "healthy · promoted",
+    id: "cloudflare",
+    tab: "Cloudflare",
+    time: "207s first deploy · 173s update",
+    status: "healthy · same URL",
     lines: [
       ["cmd", "eden deploy --env-file ~/.config/my-eve-agent.env"],
-      ["out", "eden deploy — my-eve-agent-9e510242 (preview)"],
       ["dim", "... validating environment file"],
       ["dim", "... packaging project — snapshot, frozen install, eve build"],
       ["dim", "... checking Cloudflare access and exact target"],
@@ -32,66 +34,55 @@ const runs: Run[] = [
       ["dim", "... pushing container image to the Cloudflare registry"],
       ["dim", "... registering runtime variables"],
       ["dim", "... publishing Worker and Container application"],
-      ["dim", `... verifying health at ${url}`],
+      ["dim", `... verifying health at ${cfUrl}`],
       ["gap", ""],
-      ["ok", "deployed my-eve-agent-9e510242 (preview) · eve 0.81.0"],
-      ["url", url],
-      ["out", "  done in 215s"],
-    ],
-  },
-  {
-    id: "health",
-    tab: "health + reply",
-    time: "6.1s",
-    status: "ready · replied",
-    lines: [
-      ["cmd", `export URL=${url}`],
+      ["ok", "✓ deployed eden-live (preview) · eve 1.24.0"],
+      ["url", cfUrl],
+      ["out", "done in 207s"],
+      ["gap", ""],
       ["cmd", "curl -s $URL/eve/v1/health"],
       ["out", '{"ok":true,"status":"ready","workflowId":"workflow//eve//workflowEntry"}'],
-      ["cmd", ask],
-      ["out", "I'm running in a shared workspace environment as an AI agent powered by eve, Vercel's agent framework."],
+      ["cmd", "curl -s -o /dev/null -w '%{http_code}' -X POST $URL/eve/v1/session"],
+      ["out", "401   <- your Eve authenticator guards it"],
     ],
   },
   {
-    id: "update",
-    tab: "deploy again",
-    time: "194s",
-    status: "updated · same URL",
+    id: "docker",
+    tab: "Docker",
+    time: "327s deploy · 293s update",
+    status: "healthy on 127.0.0.1",
     lines: [
-      ["cmd", "printf '\\n# Style\\n\\nEnd every reply with: (served from your Cloudflare)\\n' >> agent/instructions.md"],
-      ["cmd", "eden deploy --env-file ~/.config/my-eve-agent.env"],
-      ["out", "eden deploy — my-eve-agent-9e510242 (preview)"],
-      ["dim", "... packaging project — snapshot, frozen install, eve build"],
-      ["dim", "... update: Durable Object data is preserved; the running Container restarts on its next request to serve the new image"],
-      ["dim", "... pushing container image to the Cloudflare registry"],
-      ["dim", "... publishing Worker and Container application"],
+      ["cmd", "eden deploy --target docker --name my-agent --env-file ~/.config/eden-demo/demo.env"],
+      ["out", "eden deploy: Docker target my-agent completed."],
+      ["dim", "  that is the whole output. docker does not narrate."],
       ["gap", ""],
-      ["ok", "updated my-eve-agent-9e510242 (preview) · eve 0.81.0"],
-      ["url", url],
-      ["out", "  done in 194s"],
-      ["cmd", ask],
-      ["out", "I'm running as an AI agent powered by eve, served from your Cloudflare."],
+      ["cmd", "curl -s http://127.0.0.1:32768/eve/v1/health"],
+      ["out", '{"ok":true,"status":"ready","workflowId":"workflow//eve//workflowEntry"}'],
+      ["cmd", "curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:32768/eve/v1/session"],
+      ["out", "401   <- unauthenticated, as it should be"],
+      ["gap", ""],
+      ["cmd", "eden destroy --target docker --name my-agent"],
+      ["out", "eden destroy: Docker target my-agent completed."],
+      ["dim", "  destroy took 12.9s. the volume goes with it; postgres is left alone."],
     ],
   },
   {
-    id: "destroy",
-    tab: "eden destroy",
-    time: "31s",
-    status: "absent · verified",
+    id: "aws",
+    tab: "AWS",
+    time: "567s first deploy · 406s update",
+    status: "healthy behind your ALB",
     lines: [
-      ["cmd", "eden destroy --name my-eve-agent-9e510242"],
-      ["out", "eden destroy — my-eve-agent-9e510242 (preview)"],
-      ["dim", "... verifying the immutable ownership record"],
-      ["dim", "... reading the exact remote inventory"],
-      ["dim", "... deleting Worker my-eve-agent-9e510242"],
-      ["dim", "... deleting Container application my-eve-agent-9e510242-container"],
-      ["dim", "... deleting 1 registry repository"],
-      ["dim", "... verifying the exact target is absent"],
+      ["cmd", "eden deploy --target aws --aws-config aws.json --env-file ~/.config/my-agent/aws.env --env preview --name my-agent"],
+      ["out", "eden deploy: AWS target preview/my-agent — https://agent.example.com."],
+      ["dim", "  one CloudFormation stack: ALB, ECS Fargate, EFS, Secrets Manager."],
+      ["dim", "  set the DNS-only CNAME it prints, and the hostname is live."],
       ["gap", ""],
-      ["ok", "destroyed my-eve-agent-9e510242 (preview) in 31s"],
-      ["dim", "  retained: local deployment records under .eden/eve-deploy"],
-      ["cmd", "curl -s -o /dev/null -w '%{http_code}' $URL/eve/v1/health; echo ' <- gone'"],
-      ["out", "404 <- gone"],
+      ["cmd", "curl -s -o /dev/null -w '%{http_code}' https://agent.example.com/eve/v1/session -X POST"],
+      ["out", "401   <- no bearer token, no entry"],
+      ["out", "202   <- with the token, your agent is serving"],
+      ["gap", ""],
+      ["dim", "measured on 2026-12-22, one small app: first deploy 567s, an update 406s"],
+      ["dim", "with the agent down for 203s of it. destroy takes 277s."],
     ],
   },
 ];
@@ -103,8 +94,7 @@ function renderLines(lines: Run["lines"]) {
   const body = lines
     .map(([kind, text], n) => {
       const prefix =
-        kind === "cmd" ? '<span class="ln__pre">› </span>' : kind === "ok" ? '<span class="ln__ok">✓ </span>' : "";
-      // The recorded deployment was destroyed after the run, so the URL is text, not a link.
+        kind === "cmd" ? '<span class="ln__pre">› </span>' : "";
       const content = kind === "url" ? `  <span class="ln__url">${escape(text)}</span>` : escape(text);
       return `<span class="ln ln--${kind}" style="--n:${n}">${prefix}${content}\n</span>`;
     })
@@ -114,12 +104,12 @@ function renderLines(lines: Run["lines"]) {
 }
 ---
 
-<section class="output dark" aria-labelledby="output-title">
+<section class="output dark" id="proof" aria-labelledby="output-title">
   <div class="wrap">
     <div class="output__head">
       <div>
-        <p class="output__eyebrow mono">Recorded October 19, 2026 · Eden 0.7.2 · Eve 0.81.0</p>
-        <h2 id="output-title" class="output__title">One command. Live on your Cloudflare.</h2>
+        <p class="output__eyebrow mono">02 · Proof · Eden 0.18.0 · Eve 1.24.0</p>
+        <h2 id="output-title" class="output__title">What a deploy actually prints.</h2>
       </div>
       <button class="pill-btn output__replay" type="button" data-replay>
         <RotateCcw class="icon" aria-hidden="true" />
@@ -148,7 +138,7 @@ function renderLines(lines: Run["lines"]) {
             ))
           }
         </div>
-        <span class="term__meta mono">eve 0.81.0 · lines trimmed</span>
+        <span class="term__meta mono">real output · long lines trimmed</span>
       </div>
 
       {
@@ -175,12 +165,17 @@ function renderLines(lines: Run["lines"]) {
         ))
       }
     </div>
+
+    <p class="output__note mono">
+      Cloudflare timings from the 2026-12-22 live run, Docker captured on this machine while the page was rebuilt,
+      AWS timings in <a href="https://github.com/moinulmoin/eden/blob/main/docs/aws.md#how-long-it-takes">docs/aws.md</a>.
+    </p>
   </div>
 </section>
 
 <style>
   .output {
-    padding: 40px 0 112px;
+    padding: 96px 0 88px;
   }
 
   .output__head {
@@ -293,7 +288,7 @@ function renderLines(lines: Run["lines"]) {
     font-size: 14px;
     line-height: 26px;
     color: var(--console-text);
-    min-height: calc(14 * 26px + 44px);
+    min-height: calc(15 * 26px + 44px);
     scrollbar-width: thin;
     scrollbar-color: #3a3a36 transparent;
   }
@@ -310,7 +305,7 @@ function renderLines(lines: Run["lines"]) {
     color: var(--console-dim);
   }
 
-  .ln__ok {
+  .ln--ok {
     color: var(--accent);
   }
 
@@ -336,7 +331,7 @@ function renderLines(lines: Run["lines"]) {
 
   .term.is-playing .ln {
     animation: line-in 0.28s var(--ease-out) both;
-    animation-delay: calc(var(--n) * 220ms);
+    animation-delay: calc(var(--n) * 160ms);
   }
 
   @keyframes line-in {
@@ -371,7 +366,7 @@ function renderLines(lines: Run["lines"]) {
 
   .term.is-playing .term__fill {
     animation: fill-bar linear both;
-    animation-duration: calc(var(--lines) * 220ms + 200ms);
+    animation-duration: calc(var(--lines) * 160ms + 200ms);
   }
 
   @keyframes fill-bar {
@@ -383,6 +378,7 @@ function renderLines(lines: Run["lines"]) {
   .term__time {
     font-size: 12px;
     color: var(--console-text);
+    white-space: nowrap;
   }
 
   .term__status {
@@ -394,11 +390,23 @@ function renderLines(lines: Run["lines"]) {
     background: var(--accent-soft);
     color: var(--accent);
     font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .output__note {
+    margin: 16px 4px 0;
+    font-size: 12px;
+    color: var(--console-dim);
+  }
+
+  .output__note a {
+    color: var(--console-text);
+    text-underline-offset: 3px;
   }
 
   @media (max-width: 900px) {
     .output {
-      padding: 28px 0 64px;
+      padding: 64px 0 56px;
     }
 
     .output__head {
@@ -441,7 +449,7 @@ function renderLines(lines: Run["lines"]) {
       padding: 16px 14px 12px;
       font-size: 11px;
       line-height: 20px;
-      min-height: calc(14 * 20px + 28px);
+      min-height: calc(15 * 20px + 28px);
     }
 
     .caret {
@@ -452,6 +460,10 @@ function renderLines(lines: Run["lines"]) {
     .term__foot {
       padding: 12px 14px;
       gap: 10px;
+    }
+
+    .term__time {
+      font-size: 10px;
     }
 
     .term__status {

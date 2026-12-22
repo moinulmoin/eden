@@ -5,28 +5,29 @@ import Trash from "@lucide/astro/icons/trash";
 import Braces from "@lucide/astro/icons/braces";
 import Copy from "@lucide/astro/icons/copy";
 import Check from "@lucide/astro/icons/check";
+import { links } from "../links";
 
 const commands = [
   {
     command: "eden preflight",
     icon: SearchCheck,
     detail:
-      "Checks your project and Cloudflare account without changing anything. Optional.",
-    preview: "# read-only: nothing on Cloudflare changes",
+      "Checks your project and your target without changing anything. Optional, but a cheap way to be told no.",
+    preview: "✓ my-agent (preview) — preflight passed in 200.6s",
   },
   {
     command: "eden deploy",
     icon: Rocket,
     detail:
-      "Ships your agent and checks it's healthy. Run it again to update in place.",
-    preview: "✓ deployed my-eve-agent-9e510242 (preview) → https://my-eve-agent-9e510242.<you>.workers.dev",
+      "Ships your agent and checks it's healthy. Run it again to update the same target.",
+    preview: "✓ updated my-agent (preview) · eve 1.24.0 → done in 173.3s",
   },
   {
     command: "eden destroy --name <target>",
     icon: Trash,
     detail:
-      "Removes only that deployment. Cloudflare may keep some registry objects.",
-    preview: "✓ destroyed my-eve-agent-9e510242 (preview) in 31s",
+      "Removes only that deployment, then verifies it's gone. Your databases survive.",
+    preview: "✓ destroyed my-agent (preview) in 76.4s",
   },
 ];
 ---
@@ -38,7 +39,7 @@ const commands = [
         <span class="tag tag--light">04 · The CLI</span>
         <h2 id="commands-title" class="section-title">Three commands to ship.</h2>
       </div>
-      <span class="json mono"><Braces class="icon" size={14} aria-hidden="true" /> these commands take --json</span>
+      <span class="json mono"><Braces class="icon" size={14} aria-hidden="true" /> every one takes --json</span>
     </div>
 
     <ul class="cmd-list">
@@ -68,6 +69,12 @@ const commands = [
         ))
       }
     </ul>
+
+    <p class="cmd-note mono">
+      The preview lines are the real 0.18.0 outputs from the 2026-12-22 live runs.
+      Add <code>--target docker</code> or <code>--target aws --aws-config aws.json</code> for the other two targets —
+      the full flag list is in <a href={`${links.docs}/reference.md`}>docs/reference.md</a>.
+    </p>
   </div>
 </section>
 
@@ -236,6 +243,22 @@ const commands = [
     padding: 12px 16px;
     border-radius: 12px;
     background: var(--ink);
+  }
+
+  .cmd-note {
+    margin: 20px 4px 0;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--console-dim);
+  }
+
+  .cmd-note code {
+    color: var(--console-text);
+  }
+
+  .cmd-note a {
+    color: var(--console-text);
+    text-underline-offset: 3px;
   }
 
   @media (max-width: 1100px) {
