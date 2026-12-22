@@ -176,10 +176,15 @@ certificate and hostname the deployment was created with, the database
 fingerprint, the live stack's id, the retained storage with its creation
 times, and the last proved serving deployment. There is no journal of
 in-flight writes; the one exception is a first create whose answer never
-arrived, which the file marks pending. While that mark is fresh, destroy
-never certifies absence on a name read alone: the stack may exist without
-the read seeing it. The mark ends by age — half an hour — after which the
-reads are treated as final again. A command interrupted at any point —
+arrived, which the file marks pending. The mark never expires: age is no
+proof a create did not land. While it stands, destroy never certifies
+absence — it refuses with `DEPLOY_INDETERMINATE` and names the two ways
+out. Run deploy again: it finds or creates the stack and pins its ARN at
+the first read, whatever phase the create is in, after which destroy works
+on the pinned identity. Or check the stack yourself with the
+`aws cloudformation describe-stacks` command the refusal prints, and when
+the stack is genuinely not there, remove the target file the refusal
+names. A command interrupted at any point —
 network loss, a killed process, a write AWS never answered — is continued by
 running the same command again, which re-reads the live AWS state and picks
 up from what it finds. Keep the file. A file that does not parse or does not

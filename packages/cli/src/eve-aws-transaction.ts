@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { type AwsApi, type AwsClock, type AwsData, beforeDeadline, ownership } from "./eve-aws-api.js";
+import { type AwsApi, type AwsClock, type AwsData, AwsRequestFailure, awsReadDiagnostic, beforeDeadline, isAwsAccessDenied, ownership } from "./eve-aws-api.js";
 import { type AwsPreparedRuntime } from "./eve-aws-build.js";
 import type { AwsConfig } from "./eve-aws-config.js";
 import {
@@ -195,7 +195,8 @@ function targetStateOf(attempt: {
   return {
     schemaVersion: 1, account: attempt.input.config.account, region: attempt.input.config.region,
     instance: attempt.input.identity.instance, stackName: awsResourceNames(attempt.input.identity).stack,
-    stackId: attempt.stackId, network: attempt.network, databaseFingerprint: attempt.databaseFingerprint,
+    stackId: attempt.stackId, ...(attempt.network === undefined ? {} : { network: attempt.network }),
+    databaseFingerprint: attempt.databaseFingerprint,
     retained: attempt.retained,
     ...(attempt.createPending === undefined ? {} : { createPending: attempt.createPending }),
     ...(attempt.lastDeployment === undefined ? {} : { lastDeployment: attempt.lastDeployment }),
@@ -209,6 +210,14 @@ function awsWithDiagnostics(error: EveCliError, added: readonly { code: string; 
     ...(error.source === undefined ? {} : { source: error.source }),
     ...(error.remediation === undefined ? {} : { remediation: error.remediation }),
     diagnostics: [...error.diagnostics, ...added] });
+}
+
+// The ownership answer a raw AWS read failure becomes wherever the transaction must attach more to it: an access
+// denial keeps its own definitive shape, and anything that is not an AWS read failure has no conversion.
+function awsNormalizeReadFailure(error: unknown): EveCliError | undefined {
+  if (!(error instanceof AwsRequestFailure) || isAwsAccessDenied(error.response)) return undefined;
+  return awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", "A required native AWS read did not prove the recorded transaction.",
+    [awsReadDiagnostic(error)]);
 }
 
 // Once a first create has or may have landed, every failure carries this on every exit until deletion is proved:
@@ -289,6 +298,17 @@ export async function deployAwsTransaction(
           throw awsFailure("EVE_AWS_POSTGRES_UNAVAILABLE", "The direct database fingerprint does not match the recorded AWS target.");
         }
       }
+    }
+    // The interrupted first create's own stack, found again on the rerun: its exact ARN is pinned before anything
+    // can exit — the pending mark ends with the uncertainty, whatever happens to this run afterwards. Once pinned,
+    // the id is never unpinned: every write after carries it.
+    if (discovery.state !== undefined && discovery.state.createPending !== undefined &&
+        awsTargetStackId(discovery.state) === null && discovery.live !== undefined) {
+      await writeAwsTargetState(layout, targetStateOf({
+        input, databaseFingerprint: discovery.state.databaseFingerprint,
+        network: discovery.state.network, retained: discovery.state.retained, stackId: discovery.live.id,
+        ...(discovery.state.lastDeployment === undefined ? {} : { lastDeployment: discovery.state.lastDeployment }),
+      }));
     }
     let live = discovery.live;
     if (live !== undefined && live.status.endsWith("_IN_PROGRESS") && live.status !== "DELETE_IN_PROGRESS") {
@@ -385,7 +405,8 @@ export async function deployAwsTransaction(
         observe: async (reply, token) => {
           // The acknowledged id is the pin from the first observation on: the file records it before the polling
           // continues, and every read after resolves the exact ARN, never the bare name. A create whose answer was
-          // lost still reads by name — the pending mark is what its absence is weighed against.
+          // lost still reads by name — and the first owner- and nonce-verified id any read sees is pinned just the
+          // same, even in CREATE_IN_PROGRESS: once known, the exact ARN is never unpinned.
           if (createdArn === undefined && reply !== undefined) {
             const stem = awsArn(input.config, "cloudformation", `stack/${names.stack}/`);
             const arn = typeof reply.StackId === "string" ? reply.StackId : "";
@@ -399,6 +420,20 @@ export async function deployAwsTransaction(
           }
           const stack = await readAwsStack(api.read, input.config, input.identity, createdArn ?? names.stack);
           if (stack === undefined) return undefined;
+          if (createdArn === undefined && stack.nonce === nonce) {
+            let own = true;
+            try {
+              proveStackOwner(stack, input);
+            } catch {
+              own = false;
+            }
+            if (own) {
+              createdArn = stack.id;
+              createPendingAt = undefined;
+              risk.stack = stack.id;
+              await writeState(stack.id);
+            }
+          }
           if (stack.status === "CREATE_IN_PROGRESS" || stack.status === "ROLLBACK_IN_PROGRESS") return undefined;
           if (stack.status === "ROLLBACK_COMPLETE") {
             const left = await deleteAwsRolledBackCreate(remote, input, stack, async (entries, stackId) => {
@@ -664,8 +699,20 @@ export async function deployAwsTransaction(
       if (candidateNative === undefined) throw error;
       // Cleanup writes only for this command's own candidate. A newer deploy's revision — a different phase nonce
       // or another service definition — means the stack answers to it now: this command writes nothing and does not
-      // claim its candidate quiesced; the original failure stands with the takeover named.
-      const liveStack = await readAwsStack(api.read, input.config, input.identity, candidateNative.stack.id);
+      // claim its candidate quiesced; the original failure stands with the takeover named. When the takeover read
+      // itself fails, Eden does not know whose deployment is running: nothing is written either way, the original
+      // failure keeps its code, and the warning says the service may still serve and bill.
+      let liveStack: Awaited<ReturnType<typeof readAwsStack>>;
+      try {
+        liveStack = await readAwsStack(api.read, input.config, input.identity, candidateNative.stack.id);
+      } catch {
+        const original = error instanceof EveCliError ? error : awsNormalizeReadFailure(error);
+        if (original === undefined) throw error;
+        throw awsWithDiagnostics(original, [{ code: "AWS-TAKEOVER-UNKNOWN", source: "aws",
+          message: "The read that decides whether a newer deployment took over failed, so Eden does not know whose deployment "
+            + "is running. The candidate's service may still serve and bill. Destroy it with eden destroy --target aws, "
+            + "the same --aws-config, and the same --project, --env and --name." }]);
+      }
       if (liveStack === undefined || liveStack.nonce !== activateNonce ||
           liveStack.outputs.ServiceTaskDefinitionArn !== ownServiceDefinition) {
         if (!(error instanceof EveCliError)) throw error;
@@ -723,11 +770,14 @@ export async function deployAwsTransaction(
     return await withAwsLock(layout, "deploy", nonce, deploy);
   } catch (error: unknown) {
     // Once a first create has or may have landed — or an update existed from the start — the failure names the
-    // stack, says it can cost money, and names the destroy command, on every exit until deletion is proved.
-    if (risk.stack !== undefined && error instanceof EveCliError &&
-        !error.diagnostics.some(({ code }) => code === "AWS-PAID-STACK")) {
-      throw awsWithDiagnostics(error, [awsPaidStackNote(risk.stack)]);
+    // stack, says it can cost money, and names the destroy command, on every exit until deletion is proved,
+    // whatever threw and in whatever form. The failure is normalized first: a raw AWS read error becomes the
+    // ownership answer it would have become downstream, so the note is never dropped with it.
+    if (risk.stack === undefined) throw error;
+    const failure = error instanceof EveCliError ? error : awsNormalizeReadFailure(error) ?? error;
+    if (failure instanceof EveCliError && !failure.diagnostics.some(({ code }) => code === "AWS-PAID-STACK")) {
+      throw awsWithDiagnostics(failure, [awsPaidStackNote(risk.stack)]);
     }
-    throw error;
+    throw failure;
   }
 }

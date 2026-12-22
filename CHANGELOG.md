@@ -37,16 +37,22 @@
   preflight with `EVE_RUNTIME_INJECTION_INVALID` instead of after the
   stack's first create. Independently, once a first create has or may
   have landed, every deploy failure until deletion is proved carries the
-  diagnostic `AWS-PAID-STACK`: the stack's identity, that it can incur
-  charges while it stands, and the exact destroy command.
+  diagnostic `AWS-PAID-STACK` — whatever threw, and in whatever form: a
+  raw AWS read failure escaping its own conversion no longer loses it.
+  The notice names the stack's identity, that it can incur charges while
+  it stands, and the exact destroy command.
 
-- The first CreateStack's acknowledged ARN is pinned into the target
-  state at the first observation, before polling continues, and every
-  later read resolves the exact ARN. A create whose reply was lost
-  instead leaves a pending-create mark in the state file: while it is
-  fresh — half an hour — destroy never certifies absence on a lone name
-  miss, since the stack may exist without the read seeing it; after the
-  mark ages out the reads are final again.
+- The first CreateStack's observed ARN is pinned into the target
+  state at the first owner- and nonce-verified read, whatever phase the
+  create is in — `CREATE_IN_PROGRESS` included — before polling
+  continues, and every later read resolves the exact ARN. A create whose
+  reply was lost instead leaves a pending-create mark in the state file
+  that never expires: age is no proof a create did not land. While the
+  mark stands, destroy never answers absence; it refuses with
+  `DEPLOY_INDETERMINATE` and names the two ways out — run deploy again,
+  which finds or creates the stack and pins its ARN, or check with the
+  printed `aws cloudformation describe-stacks` command and remove the
+  named target file only when the stack is genuinely not there.
 
 - An AWS deploy that detects a newer deploy mid-flight now stops without
   writing. Before activation, the write guard re-reads the exact stack
@@ -55,8 +61,13 @@
   activation failure, the same check gates the cleanup: a newer
   revision's stack is never quiesced or written, and the answer carries
   the `AWS-SUPERSEDED` diagnostic instead of claiming the candidate
-  quiesced. The small gap between the check and the write is accepted;
-  run one deploy at a time per target, as `docs/aws.md` says.
+  quiesced. When the takeover check's own read fails, Eden does not know
+  whose deployment is running: the original failure keeps its code, and
+  the answer carries `AWS-TAKEOVER-UNKNOWN` — nothing more is written,
+  the candidate's service may still serve and bill, and the diagnostic
+  names the destroy command that settles it. The small gap between the
+  check and the write is accepted; run one deploy at a time per target,
+  as `docs/aws.md` says.
 
 - An AWS deploy without the target state file no longer adopts a stack
   built for another database or network. The stack now carries database
@@ -71,7 +82,10 @@
   is refused before the quiesce instead of after it. Its receipt now
   names the network, hostname and certificate the state file records for
   the deployment it destroyed, never a changed config's unrelated new
-  values; an expired certificate never blocks destroy.
+  values. Without the state file nothing is invented: the receipt lists
+  only what was read from the stack itself, leaving out the VPC and
+  hostname entries entirely, and the tombstone it writes back records no
+  network. An expired certificate never blocks destroy.
 
 - An AWS destroy that waits out a delete already in flight now carries
   the positive delete proof into the tombstone: the state file says the

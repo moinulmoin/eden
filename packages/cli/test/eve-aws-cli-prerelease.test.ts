@@ -32,6 +32,22 @@ test("preflight refuses a candidate whose template exceeds the inline limit befo
   expect(paid?.message).toContain(second.aws.stackId);
   expect(paid?.message).toMatch(/incur charges|bill/u);
   expect(paid?.message).toContain("eden destroy --target aws");
+
+  // Astra's reproduction: the foundation create lands, then native reads fail outright — the failure arrives as a
+  // raw AWS error, not an EveCliError, and the paid stack warning must survive the conversion either way.
+  const third = await transaction();
+  let created = false;
+  third.aws.control.afterWrite = (phase) => { if (phase === "create") created = true; };
+  third.aws.control.readback = async (action, _request, original) => {
+    if (!created || action !== "ListStackResources") return original();
+    throw new AwsRequestFailure({ name: "TimeoutError", message: "mock private AWS diagnostic" });
+  };
+  const raw = await third.invoke("deploy");
+  expect(raw.result, raw.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  const rawPaid = raw.result.error?.diagnostics?.find(({ code }) => code === "AWS-PAID-STACK");
+  expect(rawPaid, raw.serialized).toBeDefined();
+  expect(rawPaid?.message).toContain(third.aws.stackId);
+  expect(rawPaid?.message).toContain("eden destroy --target aws");
 });
 
 test("a create acknowledgement pinned at the first observation survives an interruption in the exact ARN", async () => {
@@ -51,7 +67,7 @@ test("a create acknowledgement pinned at the first observation survives an inter
   expect(state).not.toHaveProperty("createPending");
 });
 
-test("a destroy after a lost create answer refuses absence while the outcome is fresh, and answers absent once the mark ages out", async () => {
+test("a destroy after a lost create answer never certifies absence while the outcome is unresolved, and both ways out work", async () => {
   const txn = await transaction();
   // The create write lands; its reply never arrives. Persistent read failures keep the outcome unresolved.
   txn.aws.control.lose.add("create");
@@ -85,10 +101,36 @@ test("a destroy after a lost create answer refuses absence while the outcome is 
   expect(fresh.result, fresh.serialized).not.toMatchObject({ status: "absent" });
   expect(phases(txn).filter((phase) => phase === "DeleteStack")).toHaveLength(0);
 
-  // Once the mark ages past its bound the reads are final again: destroy answers absent on the same miss.
-  await txn.aws.clock.sleep(31 * 60_000);
-  const aged = await txn.invoke("destroy");
-  expect(aged.result, aged.serialized).toMatchObject({ ok: true, status: "absent" });
+  // Age is never proof: the same miss hours later, and even after the clock moves backwards, still refuses.
+  await txn.aws.clock.sleep(2 * 60 * 60_000);
+  const later = await txn.invoke("destroy");
+  expect(later.result, later.serialized).toMatchObject({ ok: false, error: { code: "DEPLOY_INDETERMINATE" } });
+  expect(later.result, later.serialized).not.toMatchObject({ status: "absent" });
+  // Both ways out are printed in the remediation: the deploy rerun, and the manual check with the exact command.
+  expect(fresh.result.error?.remediation).toContain("aws cloudformation describe-stacks");
+  expect(fresh.result.error?.remediation).toContain("target.json");
+
+  // The first way out: the deploy rerun finds the create's own stack and pins its ARN before anything else.
+  txn.aws.control.readback = undefined;
+  txn.aws.control.lose.clear();
+  const rerun = await txn.invoke("deploy");
+  const pinned = await txn.targetState();
+  expect(pinned).toMatchObject({ stackId: txn.aws.stackId });
+  expect(pinned).not.toHaveProperty("createPending");
+  expect(rerun.result, rerun.serialized).toMatchObject({ ok: true });
+  // With the pin standing, destroy operates on the exact ARN and completes.
+  const reconciled = await txn.invoke("destroy");
+  expect(reconciled.result, reconciled.serialized).toMatchObject({ ok: true, status: "destroyed" });
+
+  // The second way out: the operator checks, the stack is not there, and the file is removed by hand.
+  const second = await transaction();
+  second.aws.control.drop.add("create");
+  const dropped = await second.invoke("deploy");
+  expect(dropped.result.ok).toBe(false);
+  expect(await second.targetState()).toMatchObject({ stackId: null });
+  await rm(second.targetFile);
+  const manual = await second.invoke("destroy");
+  expect(manual.result, manual.serialized).toMatchObject({ ok: true, status: "absent" });
 });
 
 test("a deploy superseded before its activation never writes the activation and answers EVE_AWS_SUPERSEDED", async () => {
@@ -121,6 +163,37 @@ test("a deploy superseded while its activation failed stops without a quiesce wr
   expect(phases(txn)).not.toContain("quiesce");
   expect(phases(txn).filter((phase) => phase === "activate")).toHaveLength(1);
   expect(txn.aws.desired).toBe(1);
+
+  // Astra's reproduction: same failure, but the supersession read itself never answers. Eden does not know whose
+  // deployment is running — nothing is written, the original failure keeps its code, and the warning says the
+  // service may still serve and bill, with the destroy command.
+  const blind = await transaction();
+  // The first health answer proves serving and arms the outage; the second fails the deploy as EVE_HEALTH_FAILED —
+  // with every stack read already done. The first read of the cleanup, the supersession check, is exactly the one
+  // that never answers again.
+  let armed = false;
+  blind.healthy.mockImplementation(async () => {
+    if (!armed) {
+      armed = true;
+      return true;
+    }
+    return false;
+  });
+  blind.aws.control.readback = async (action, _request, original) => {
+    if (!armed || action !== "DescribeStacks") return original();
+    throw new AwsRequestFailure({ name: "TimeoutError", message: "mock private AWS diagnostic" });
+  };
+  const unknown = await blind.invoke("deploy");
+  // Once the outage is armed no read succeeds, so the original failure is the read failure itself, normalized to the
+  // only representable ownership code — never a generic DEPLOY_INDETERMINATE — and it carries the takeover warning.
+  expect(unknown.result, unknown.serialized).toMatchObject({ ok: false, error: { code: "EVE_AWS_OWNERSHIP_UNPROVEN" } });
+  const takeover = unknown.result.error?.diagnostics?.find(({ code }) => code === "AWS-TAKEOVER-UNKNOWN");
+  expect(takeover, unknown.serialized).toBeDefined();
+  expect(takeover?.message).toMatch(/may still serve and bill/u);
+  expect(takeover?.message).toContain("eden destroy --target aws");
+  expect(unknown.serialized).not.toContain("AWS-QUIESCED");
+  expect(phases(blind)).not.toContain("quiesce");
+  expect(blind.aws.desired).toBe(1);
 });
 
 test("a deploy without the state file refuses a changed database and a destroy of the same target still works", async () => {
@@ -170,6 +243,25 @@ test("a harness-tagged stack answers ownership before any destroy write, and a c
   expect(result.retained.some(({ id }) => id === transactionConfig.vpc)).toBe(true);
   expect(result.retained.some(({ id }) => id === `dns:${transactionConfig.hostname}`)).toBe(true);
   expect(result.retained.some(({ id }) => id === "vpc-99aabbcc" || id.includes("unrelated.example.test"))).toBe(false);
+
+  // Astra's reproduction: without the state file the same destroy must not invent the network — not in the receipt
+  // and not in the state it writes back. Nothing is filled from the config, current or recorded.
+  const adopted = await transaction();
+  expect((await adopted.invoke("deploy")).result.ok).toBe(true);
+  await rm(adopted.targetFile);
+  await writeFile(join(adopted.root, "aws.json"), JSON.stringify(changed));
+  const orphan = await adopted.invoke("destroy");
+  expect(orphan.result, orphan.serialized).toMatchObject({ ok: true, status: "destroyed" });
+  const orphanResult = orphan.result as { retained: { id: string; reason: string }[] };
+  // Neither the unrelated new config values nor the original deployment's: nothing was recorded, so nothing is listed.
+  expect(orphanResult.retained.some(({ id }) => id === "vpc-99aabbcc" || id.includes("unrelated.example.test"))).toBe(false);
+  expect(orphanResult.retained.some(({ id }) => id === transactionConfig.vpc || id.includes(transactionConfig.hostname))).toBe(false);
+  expect(orphanResult.retained.some(({ reason }) => reason.includes("VPC") || reason.includes("DNS") || reason.includes("certificate"))).toBe(false);
+  // The state the destroy writes back carries no invented network either.
+  const orphanState = await adopted.targetState();
+  expect(orphanState).not.toBeNull();
+  expect(orphanState).not.toHaveProperty("network");
+  expect(orphanState).toMatchObject({ stackId: null, destroyed: true });
 });
 
 test("a destroy that waits out the in-flight delete writes the destroyed tombstone and the next deploy starts fresh", async () => {

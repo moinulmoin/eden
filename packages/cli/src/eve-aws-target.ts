@@ -44,7 +44,9 @@ export interface AwsTargetState {
   readonly stackName: string;
   /** The live stack's ARN, or null after a proved destroy. */
   readonly stackId: string | null;
-  readonly network: AwsTargetNetwork;
+  /** The network the birth was built with, or absent when nothing recorded one — an adopted target's destroy
+   *  never saves the config's values for a deployment they were not read back from. */
+  readonly network?: AwsTargetNetwork;
   /** The database the deployment was configured with. Empty when the state was written by a destroy that never
    *  read one — an adopted target has no proved fingerprint — and such a state can never match a deploy's own. */
   readonly databaseFingerprint: string;
@@ -53,19 +55,14 @@ export interface AwsTargetState {
    *  completed destroy apart from a create that never landed, and only the former starts the next deploy on a
    *  fresh instance. */
   readonly destroyed?: true;
-  /** Written before a first CreateStack is sent and cleared the moment the create's outcome or its exact stack id
-   *  is proved. While it stands, the create's answer is unresolved: a lone name miss never certifies absence.
-   *  It ends by time, not by counting: a create whose answer stayed lost this long has long since settled one way
-   *  or the other, and the next command's reads treat the state as final. */
+  /** Written before a first CreateStack is sent and cleared only when the create's exact stack id is pinned.
+   *  While it stands with no pinned id, the create's answer is unresolved and never ages into certainty:
+   *  no amount of time or name misses certifies absence — only a pinned id, an owner- and nonce-verified read,
+   *  or the operator reconciling by hand ends it. */
   readonly createPending?: string;
   /** The last proved serving deployment. */
   readonly lastDeployment?: AwsDeployment;
 }
-
-// How long an unresolved create answer keeps absence unprovable: bounded repeated misses over a stated time.
-// Fifteen minutes is the create operation's own deadline; the window doubles it, after which a stack that was
-// never once read back is treated as never created — the operator's reads have said so for over half an hour.
-export const AWS_CREATE_PENDING_MS = 30 * 60_000;
 
 interface AwsStateLayout extends EveTargetStateLayout {
   readonly selector: AwsSelector;
@@ -208,7 +205,7 @@ export function parseAwsTargetState(value: unknown, selector: AwsSelector): AwsT
       typeof state.databaseFingerprint !== "string" ||
       (state.destroyed !== undefined && state.destroyed !== true) ||
       (state.createPending !== undefined && !isoDate(state.createPending)) ||
-      !validNetwork(state.network) || !validRetained(state.retained) ||
+      (state.network !== undefined && !validNetwork(state.network)) || !validRetained(state.retained) ||
       (state.lastDeployment !== undefined && !validDeployment(state.lastDeployment))) {
     invalid("The AWS target state does not match this project, selector and schema.");
   }
@@ -281,8 +278,11 @@ export function awsNetworkFingerprint(config: AwsConfig): string {
 }
 
 export function requireAwsTargetNetwork(state: AwsTargetState, config: AwsConfig): void {
+  // Nothing recorded means nothing to match against: an adopted target's state never saved the config's values,
+  // and the empty database fingerprint refuses the deploy on its own.
+  if (state.network === undefined) return;
   const wanted = awsTargetNetwork(config);
-  if (JSON.stringify({ ...state.network, subnets: [...state.network.subnets].sort() }) !==
+  if (JSON.stringify({ ...state.network, subnets: [...(state.network.subnets ?? [])].sort() }) !==
       JSON.stringify({ ...wanted, subnets: [...wanted.subnets].sort() })) {
     throw awsFailure("EVE_AWS_CONFIG_INVALID", "The AWS config does not match the network, certificate and hostname the recorded deployment pins.");
   }
