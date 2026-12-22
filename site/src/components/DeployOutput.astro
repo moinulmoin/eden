@@ -21,7 +21,7 @@ const runs: Run[] = [
     tab: "Cloudflare",
     source: "Documented example",
     measurement: {
-      text: "207s first deploy with six injected read failures · measured updates took 254–295s",
+      text: "A measured update took 254–295s end to end",
       href: `${links.faq}#how-long-does-a-deploy-take`,
     },
     lines: [
@@ -51,7 +51,7 @@ const runs: Run[] = [
     tab: "AWS",
     source: "Documented example",
     measurement: {
-      text: "One small app in us-east-1: 567s first deploy · 406s update (203s offline)",
+      text: "A measured update took 406s (203s offline)",
       href: `${links.awsGuide}#how-long-it-takes`,
     },
     lines: [
@@ -100,15 +100,15 @@ const runs: Run[] = [
         <span class="term__meta mono">excerpts · example hostnames</span>
       </div>
 
+      <div class="term__panels">
       {
         runs.map((run, index) => (
           <div
-            class="term__run"
+            class:list={["term__run", index === 0 && "is-active"]}
             role="tabpanel"
             id={`run-${run.id}`}
             aria-labelledby={`tab-${run.id}`}
-            tabindex="0"
-            hidden={index !== 0}
+            aria-hidden={index !== 0 ? "true" : undefined}
             data-term-run={run.id}
             style={`--lines:${run.lines.length}`}
           >
@@ -126,6 +126,7 @@ const runs: Run[] = [
           </div>
         ))
       }
+      </div>
     </div>
 
     <p class="output__note mono">
@@ -242,16 +243,32 @@ const runs: Run[] = [
     color: var(--console-dim);
   }
 
+  .term__panels {
+    display: grid;
+  }
+
+  .term__run {
+    grid-area: 1 / 1;
+    min-width: 0;
+    visibility: hidden;
+  }
+
+  .term__run.is-active {
+    visibility: visible;
+  }
+
   .term__out {
     margin: 0;
     padding: 24px 28px 20px;
-    overflow-x: auto;
     font-size: 14px;
     line-height: 26px;
     color: var(--console-text);
-    min-height: calc(9 * 26px + 44px);
-    scrollbar-width: thin;
-    scrollbar-color: #3a3a36 transparent;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+  }
+
+  .ln {
+    overflow-wrap: break-word;
   }
 
   .ln {
@@ -396,7 +413,6 @@ const runs: Run[] = [
       padding: 16px 14px 12px;
       font-size: 11px;
       line-height: 20px;
-      min-height: calc(15 * 20px + 28px);
     }
 
     .caret {

@@ -21,7 +21,7 @@ export type Target = {
   sleep: string;
 };
 
-export const cloudflarePreflight = "npx @moinulmoin/eden preflight";
+export const cloudflarePreflight = "npx @moinulmoin/eden preflight --name my-agent";
 
 // Cloudflare and Docker omit --project . and --env preview: they are the
 // CLI's defaults for every target. AWS deploy requires every option (CLI
@@ -30,7 +30,7 @@ export const targets = [
   {
     id: "cloudflare",
     name: "Cloudflare",
-    command: "npx @moinulmoin/eden deploy --name my-agent",
+    command: "npx @moinulmoin/eden deploy --name my-agent --env-file ~/.config/my-agent/preview.env",
     destroyCommand: "npx @moinulmoin/eden destroy --name my-agent",
     destroyDetail: "Deletes the Worker, containers and Cloudflare World state. Keeps your Postgres and local records.",
     caption: "Naps when idle. Wakes on request.",
@@ -47,7 +47,7 @@ export const targets = [
   {
     id: "docker",
     name: "Docker",
-    command: "npx @moinulmoin/eden deploy --target docker --name my-agent --env-file ~/.config/eden.env",
+    command: "npx @moinulmoin/eden deploy --target docker --name my-agent --env-file ~/.config/my-agent/docker.env",
     destroyCommand: "npx @moinulmoin/eden destroy --target docker --name my-agent",
     destroyDetail: "Deletes the container and its conversation volume. Your Postgres is not touched.",
     caption: "A container on your machine.",
@@ -66,7 +66,7 @@ export const targets = [
     // changes them everywhere (hero, cards, table and mobile stacks).
     id: "aws",
     name: "AWS",
-    command: "eden deploy --target aws --project . --aws-config aws.json --env preview --name my-agent --env-file ~/.config/aws.env",
+    command: "eden deploy --target aws --project . --aws-config aws.json --env preview --name my-agent --env-file ~/.config/my-agent/aws.env",
     destroyCommand: "eden destroy --target aws --project . --aws-config aws.json --env preview --name my-agent",
     destroyDetail: "Deletes the stack and every image in its ECR repository. Keeps EFS, the log group and your Postgres — destroy lists them.",
     caption: "Set it up once. No idle sleep.",

@@ -267,16 +267,23 @@ button {
 }
 
 .cmd__text {
-  flex: 1 1 auto;
+  /* Basis zero, not auto: an auto basis is the command's full width, which
+     fills the row and drops the copy button onto its own line at the left.
+     Zero lets the button keep the right side while the text wraps beside it. */
+  flex: 1 1 0;
   min-width: 0;
   padding-left: 1.6ch;
   text-indent: -1.6ch;
-  overflow-wrap: normal;
   transition: opacity 0.18s;
 }
 
 .cmd__u {
   white-space: nowrap;
+}
+
+.cmd__u--head {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .cmd__text.is-swapping {
@@ -476,6 +483,14 @@ button {
     padding: 10px 8px 8px 14px;
     font-size: 12px;
     gap: 6px 8px;
+  }
+
+  /* At phone widths a long flag+value unit can be wider than the whole box
+     (a long env-file path). There is no between-units wrap point left, so it
+     may split at its space or mid-word rather than overflow the page. */
+  .cmd__u {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .copy-btn {

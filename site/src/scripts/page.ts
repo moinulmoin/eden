@@ -215,7 +215,12 @@ if (term) {
       tab.setAttribute("aria-selected", String(active));
       tab.tabIndex = active ? 0 : -1;
     }
-    for (const run of runs) run.hidden = run.dataset.termRun !== id;
+    for (const run of runs) {
+      const active = run.dataset.termRun === id;
+      run.classList.toggle("is-active", active);
+      if (active) run.removeAttribute("aria-hidden");
+      else run.setAttribute("aria-hidden", "true");
+    }
     play();
   };
 

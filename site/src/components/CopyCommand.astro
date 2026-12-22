@@ -10,12 +10,31 @@ interface Props {
 }
 
 const { command, label = "Copy command", class: className } = Astro.props;
+const units = commandUnits(command);
 ---
 
 <div class:list={["cmd", className]} data-cmd>
-  <code class="cmd__text" data-cmd-text>{
-    commandUnits(command).map((unit, i) => <><span class="cmd__u">{i === 0 && <span class="cmd__prompt" aria-hidden="true">$ </span>}{unit}</span>{" "}</>)
-  }</code>
+  <code class="cmd__text" data-cmd-text>
+    {
+      units.map((unit, i) =>
+        unit.kind === "break" ? (
+          <br />
+        ) : (
+          <>
+            <span class:list={["cmd__u", unit.head && "cmd__u--head"]}>
+              {i === 0 && (
+                <span class="cmd__prompt" aria-hidden="true">
+                  ${" "}
+                </span>
+              )}
+              {unit.text}
+            </span>
+            {" "}
+          </>
+        ),
+      )
+    }
+  </code>
   <button class="copy-btn" type="button" data-copy={command} aria-label={label}>
     <Copy class="icon icon-copy" size={15} aria-hidden="true" />
     <Check class="icon icon-done" size={15} aria-hidden="true" />
