@@ -22,12 +22,12 @@ downtime, and where your data lives:
 
 - **Cloudflare** (the default): a public `workers.dev` URL with no server to
   run. It sleeps after an idle hour and wakes in about 10–15 seconds.
-  $5/month plus metered container time while awake.
-- **Docker**: one always-on machine you own. Nothing sleeps and nothing is
-  metered, but the URL is loopback.
-- **AWS**: a public HTTPS endpoint inside your own AWS account for about
-  $39/month before the database. An update takes the agent offline for
-  minutes, and the deploy identity is equivalent to an account administrator.
+  $5/month plus usage.
+- **Docker**: one always-on machine you own. Eden adds no hosting fee, the
+  URL is loopback, and nothing sleeps.
+- **AWS**: a public HTTPS endpoint inside your own AWS account. An update
+  takes the agent offline for minutes, and the deploy identity is equivalent
+  to an account administrator; see [What it costs](./docs/aws.md#what-it-costs).
 
 [Choose a target](./docs/targets.md) has the full comparison table.
 
@@ -184,10 +184,10 @@ installs that require project `.npmrc` configuration are not supported.
 
 ### Starting from a fresh Eve project
 
-These steps are the same for all three targets. Only the Workflow World in
-step 3 differs: the Cloudflare World on Cloudflare, the
-[Postgres World](./docs/deploy.md#durable-state-postgres-world) on Docker
-and AWS.
+These steps are for Cloudflare, the default target. Docker and AWS need a
+different Workflow World, database and deploy commands; follow
+[Deploy to Docker](./docs/docker.md#set-up-the-project) or
+[Deploy to AWS](./docs/aws.md) instead.
 
 Eden needs Eve `0.91.0` or later; see [Eve compatibility](./docs/eve-compatibility.md)
 for the tested versions, the World each one needs, and how to redeploy an
