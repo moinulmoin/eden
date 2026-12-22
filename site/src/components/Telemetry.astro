@@ -16,8 +16,8 @@ import { links } from "../links";
         <h2 id="telemetry-title" class="section-title">The one thing Eden phones home.</h2>
       </div>
       <p class="section-intro">
-        One anonymous event when <code>eden preflight</code>, <code>eden deploy</code>, or <code>eden destroy</code> ends.
-        No names, no paths, no secrets — and it is easy to turn off. <code>--help</code>, <code>--version</code>, and <code>eden skill</code> send nothing.
+        On by default. One event when <code>eden preflight</code>, <code>eden deploy</code>, or <code>eden destroy</code> ends.
+        A random install ID links this installation's events. Opt out below.
       </p>
     </div>
 
@@ -59,7 +59,7 @@ import { links } from "../links";
             <h3>Where it goes</h3>
           </div>
           <p>
-            An HTTPS <code>POST</code> to <code>telemetry.eden.ideaplexa.com</code>, a Cloudflare Worker whose <a href={links.telemetryCollector}>code is on GitHub</a>.
+            By default, an HTTPS <code>POST</code> to <code>telemetry.eden.ideaplexa.com</code>, a Cloudflare Worker whose <a href={links.telemetryCollector}>code is on GitHub</a>.
             It writes the event to Workers Analytics Engine on the maintainer's Cloudflare account, which keeps it for
             three months. It does not store or log IP addresses, headers, or user agents.
           </p>

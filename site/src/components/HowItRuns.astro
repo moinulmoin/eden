@@ -27,8 +27,8 @@ const tabs = [
         <h2 id="how-title" class="section-title">The same Eve server,<br />three different homes.</h2>
       </div>
       <p class="section-intro">
-        Eden builds your project on your machine, exactly as <code>eve build</code> would.
-        Nothing gets translated — only the home changes.
+        Eden runs your project's <code>eve build</code> in an isolated Linux/amd64 container
+        after a frozen install, without npm lifecycle scripts or the project's <code>.npmrc</code>.
       </p>
     </div>
 
@@ -60,7 +60,7 @@ const tabs = [
             <span class="node__step mono">01 · your machine</span>
           </div>
           <h3 class="node__title mono">Eve project</h3>
-          <p class="node__detail">Your agent, exactly as you wrote it.</p>
+          <p class="node__detail">Your agent code and target configuration.</p>
         </li>
         <li class="flow flow--wire diagram__wire" aria-hidden="true"></li>
         <li class="node card">
@@ -105,7 +105,7 @@ const tabs = [
             <span class="node__step mono">01 · your machine</span>
           </div>
           <h3 class="node__title mono">Eve project</h3>
-          <p class="node__detail">Your agent, exactly as you wrote it.</p>
+          <p class="node__detail">Your agent code and target configuration.</p>
         </li>
         <li class="flow flow--wire diagram__wire" aria-hidden="true"></li>
         <li class="node card">
@@ -153,7 +153,7 @@ const tabs = [
             <span class="node__step mono">01 · your machine</span>
           </div>
           <h3 class="node__title mono">Eve project</h3>
-          <p class="node__detail">Your agent, exactly as you wrote it.</p>
+          <p class="node__detail">Your agent code and target configuration.</p>
         </li>
         <li class="flow flow--wire diagram__wire" aria-hidden="true"></li>
         <li class="node card">

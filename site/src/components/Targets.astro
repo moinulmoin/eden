@@ -43,7 +43,7 @@ const needs: Record<string, string[]> = {
   ],
   aws: [
     "The 12 AWS SDK packages next to Eden, plus Docker for the build",
-    "An AWS account set up once, a VPC with two public subnets, a public ACM certificate and a TLS Postgres database",
+    "A VPC with two public subnets and a TLS Postgres database",
   ],
 };
 ---
@@ -102,9 +102,9 @@ const needs: Record<string, string[]> = {
     </div>
 
     <p class="table-note mono">
-      Sources: <a href={links.faq}>docs/faq.md</a>, <a href={links.awsGuide}>docs/aws.md</a>
-      {" and "}
-      <a href={links.dockerReference}>docs/reference.md</a>.
+      Details: <a href={`${links.faq}#what-does-it-cost-to-run`}>Cloudflare pricing</a>,
+      <a href={links.dockerReference}>Docker setup</a>,
+      <a href={`${links.awsGuide}#what-it-costs`}>AWS pricing (us-east-1)</a>.
     </p>
 
     <div class="target-cards">
@@ -119,9 +119,12 @@ const needs: Record<string, string[]> = {
                 </span>
                 <h3>{target.name}</h3>
               </header>
-              <CopyCommand command={target.command} label={`Copy the ${target.name} deploy command`} />
+              <CopyCommand command={target.command} display="eden deploy …" label={`Copy the full ${target.name} deploy command`} />
               <ul class="tcard__needs">
                 {needs[target.id]!.map((need) => <li>{need}</li>)}
+                {target.id === "aws" && (
+                  <li>A classic public Amazon Trust Services server certificate for your hostname, in the same account and region.</li>
+                )}
               </ul>
               <div class="tcard__links">
                 {guides[target.id]!.map((guide) => (
@@ -137,9 +140,10 @@ const needs: Record<string, string[]> = {
     </div>
 
     <p class="shared mono">
-      Every target: macOS or Linux with Node 24.22+, an Eve 0.91.0+ project with one lockfile,
-      <code>just-bash</code> as a dependency and <code>JustBashSandbox</code> in <code>agent/sandbox.ts</code>.
-      npm or exact-pinned pnpm.
+      Examples assume <a href={links.install}>Eden is installed</a> and the target is set up.
+      Use macOS or Linux, Node <code>^24.22.0 || ^26.12.0</code>, a <a href={links.compatibility}>supported Eve version</a>,
+      one npm or exact-pinned pnpm lockfile, and <code>just-bash</code> as a production dependency.
+      <a href={`${links.deployGuide}#sandbox-setup`}>Set up the sandbox module</a>.
     </p>
   </div>
 </section>
@@ -305,11 +309,6 @@ const needs: Record<string, string[]> = {
     min-height: 50px;
     padding-block: 5px;
     font-size: 12.5px;
-  }
-
-  .tcard :global(.cmd__text) {
-    overflow-wrap: anywhere;
-    white-space: normal;
   }
 
   .tcard__needs {

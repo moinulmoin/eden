@@ -8,6 +8,7 @@ export const links = {
   awsGuide: `${repo}/blob/main/docs/aws.md`,
   install: `${repo}/blob/main/docs/install.md`,
   compatibility: `${repo}/blob/main/docs/eve-compatibility.md`,
+  compatibilityHistory: `${repo}/blob/main/docs/eve-compatibility-history.md`,
   telemetry: `${repo}#telemetry`,
   telemetrySecurity: `${repo}/blob/main/docs/security.md#telemetry`,
   telemetryCollector: `${repo}/tree/main/telemetry`,

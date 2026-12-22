@@ -29,27 +29,31 @@ async function copyText(text: string) {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
-    announce("Copy failed. Select the command and copy it manually.");
+    announce("Couldn't copy to the clipboard.");
     return false;
   }
 }
 
 const copyTimers = new WeakMap<HTMLElement, number>();
 
+function resetCopy(button: HTMLElement) {
+  button.classList.remove("is-copied");
+  const label = button.querySelector<HTMLElement>("[data-copy-label]");
+  if (label) label.textContent = "Copy";
+}
+
 async function copyFrom(button: HTMLElement) {
   const text = button.dataset.copy;
   if (!text || !(await copyText(text))) return;
+  announce(`Copied: ${text}`);
+  if (button.dataset.copy !== text) return;
   const label = button.querySelector<HTMLElement>("[data-copy-label]");
   button.classList.add("is-copied");
   if (label) label.textContent = "Copied";
-  announce(`Copied: ${text}`);
   window.clearTimeout(copyTimers.get(button));
   copyTimers.set(
     button,
-    window.setTimeout(() => {
-      button.classList.remove("is-copied");
-      if (label) label.textContent = "Copy";
-    }, 1600),
+    window.setTimeout(() => resetCopy(button), 1600),
   );
 }
 
@@ -57,16 +61,6 @@ document.addEventListener("click", (event) => {
   const button = (event.target as Element).closest<HTMLElement>("[data-copy]");
   if (button) void copyFrom(button);
 });
-
-// Command rows: Enter copies the command.
-for (const row of document.querySelectorAll<HTMLElement>("[data-copy-row]")) {
-  row.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.target !== row) return;
-    event.preventDefault();
-    const button = row.querySelector<HTMLElement>("[data-copy]");
-    if (button) void copyFrom(button);
-  });
-}
 
 // Mobile navigation sheet.
 const nav = document.querySelector<HTMLElement>("[data-nav]");
@@ -107,6 +101,8 @@ if (plots) {
   const cmdText = heroCmd?.querySelector<HTMLElement>("[data-cmd-text]") ?? null;
   const copyButton = heroCmd?.querySelector<HTMLElement>("[data-copy]") ?? null;
   const caption = plots.querySelector<HTMLElement>("[data-plot-caption]");
+  const proofLink = document.querySelector<HTMLElement>("[data-hero-proof]");
+  const awsGuide = document.querySelector<HTMLElement>("[data-hero-aws-guide]");
 
   const select = (button: HTMLButtonElement) => {
     if (button.getAttribute("aria-checked") === "true") return;
@@ -116,9 +112,16 @@ if (plots) {
       item.tabIndex = active ? 0 : -1;
     }
     const command = button.dataset.command!;
-    if (cmdText) cmdText.textContent = command;
-    if (copyButton) copyButton.dataset.copy = command;
+    if (cmdText) cmdText.textContent = button.dataset.shortCommand!;
+    if (copyButton) {
+      copyButton.dataset.copy = command;
+      resetCopy(copyButton);
+    }
     if (caption) caption.textContent = button.dataset.caption!;
+    if (proofLink && awsGuide) {
+      proofLink.hidden = button.dataset.plot === "aws";
+      awsGuide.hidden = !proofLink.hidden;
+    }
     announce(`${button.getAttribute("aria-label")} selected: ${command}`);
   };
 

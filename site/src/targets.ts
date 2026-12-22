@@ -1,16 +1,13 @@
-/** One record per deploy target, shared by the hero plots, the comparison
- *  table and the per-target cards. Every figure quotes docs/ — nothing here
- *  is invented. `href` is filled in from links.ts where they are used. */
 export type TargetId = "cloudflare" | "docker" | "aws";
 
 export type Target = {
   id: TargetId;
   name: string;
-  /** Deploy command exactly as a user copies it for that target. */
   command: string;
-  /** One-line caption under the hero command for this plot. */
+  shortCommand: string;
+  destroyCommand: string;
+  destroyDetail: string;
   caption: string;
-  /** The target's URL as Eden prints it. */
   urlShape: string;
   bestFor: string;
   firstNeed: string;
@@ -20,29 +17,41 @@ export type Target = {
   sleep: string;
 };
 
-export const targets: Target[] = [
+const targetName = "--env preview --name my-agent";
+const selectors = `--project . ${targetName}`;
+const awsSelectors = `--target aws --project . --aws-config aws.json ${targetName}`;
+
+export const cloudflarePreflight = `eden preflight ${selectors}`;
+
+export const targets = [
   {
     id: "cloudflare",
     name: "Cloudflare",
-    command: "npx @moinulmoin/eden deploy",
+    command: `eden deploy ${selectors}`,
+    shortCommand: "eden deploy …",
+    destroyCommand: `eden destroy ${selectors}`,
+    destroyDetail: "Deletes the Worker, containers and Cloudflare World state. Keeps your Postgres and local records.",
     caption: "Naps when idle. Wakes on request.",
     urlShape: "https://<name>.<you>.workers.dev",
     bestFor: "A public URL with no server to run.",
-    firstNeed: "Workers Paid ($5 a month) and a cf login.",
-    cost: "$5 a month, plus container time while awake. A sleeping container is not billed.",
+    firstNeed: "Workers Paid and a cf login or CLOUDFLARE_API_TOKEN.",
+    cost: "$5 a month plus usage",
     update: "Keeps the same URL and conversation files. Downtime has not been measured.",
-    data: "Container disk and Durable Object storage, on your account.",
+    data: "Conversation files: container and Durable Object storage. Workflows: local disk, Durable Objects or your Postgres.",
     sleep: "Sleeps after 1 hour idle. Wakes in about 10–15 seconds.",
   },
   {
     id: "docker",
     name: "Docker",
-    command: "npx @moinulmoin/eden deploy --target docker",
+    command: `eden deploy --target docker ${selectors} --env-file ~/.config/my-agent/docker.env`,
+    shortCommand: "eden deploy --target docker …",
+    destroyCommand: `eden destroy --target docker ${selectors}`,
+    destroyDetail: "Deletes the service and its conversation volume. Keeps your Postgres.",
     caption: "A container on your machine.",
     urlShape: "http://127.0.0.1:<port>",
     bestFor: "One always-on machine you own: a laptop, a homelab box, a VPS.",
     firstNeed: "Docker Engine 28 or later and a Postgres database.",
-    cost: "Whatever the machine already costs you.",
+    cost: "Your machine, plus your database",
     update: "The container is replaced, so the service is interrupted. How long is not measured.",
     data: "A named Docker volume and your own Postgres.",
     sleep: "Never sleeps. Restarts with Docker's unless-stopped policy.",
@@ -50,14 +59,17 @@ export const targets: Target[] = [
   {
     id: "aws",
     name: "AWS",
-    command: "npx @moinulmoin/eden deploy --target aws",
+    command: `eden deploy ${awsSelectors} --env-file ~/.config/my-agent/aws.env`,
+    shortCommand: "eden deploy --target aws …",
+    destroyCommand: `eden destroy ${awsSelectors}`,
+    destroyDetail: "Deletes the stack and empties its ECR repository. Keeps Postgres, EFS and logs; EFS and logs can still cost money.",
     caption: "Set it up once. No idle sleep.",
     urlShape: "https://<hostname you control>",
     bestFor: "A public HTTPS hostname in your own AWS account.",
-    firstNeed: "A one-time account setup, two public subnets, an ACM certificate and a TLS Postgres database.",
-    cost: "About $39 a month at list prices before the database. An estimate, not a measured bill.",
-    update: "Offline about 3.5 minutes, measured. Every stream it serves ends.",
+    firstNeed: "Account setup, two public subnets, a classic public ACM certificate and TLS Postgres.",
+    cost: "About $39 a month at list prices, before the database",
+    update: "Stops the running task and ends its streams. One small app was offline for 203s.",
     data: "EFS for files, Secrets Manager for the env file, your own Postgres for workflows.",
     sleep: "Always on. No idle sleep.",
   },
-];
+] as const satisfies readonly Target[];

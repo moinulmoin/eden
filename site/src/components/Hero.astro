@@ -5,6 +5,7 @@ import DockerLogo from "./logos/DockerLogo.astro";
 import AwsLogo from "./logos/AwsLogo.astro";
 import PlotPlant from "./PlotPlant.astro";
 import { targets } from "../targets";
+import { links } from "../links";
 
 const logos = { cloudflare: CloudflareLogo, docker: DockerLogo, aws: AwsLogo } as const;
 const first = targets[0]!;
@@ -28,22 +29,23 @@ const first = targets[0]!;
         Plant your Eve agent<br class="hero__br" /> on your own ground.
       </h1>
       <span class="sticker" aria-hidden="true">
-        <span class="sticker__top">your code</span>
+        <span class="sticker__top">agent code</span>
         <span class="sticker__main">unchanged</span>
       </span>
     </div>
     <div class="hero__row">
       <p class="hero__sub">
-        Deploy your Eve project unchanged to Cloudflare, Docker or AWS.
+        Deploy your Eve agent to Cloudflare, Docker or AWS.
         Pick a plot to get its command. No watering required.
       </p>
       <div class="hero__actions">
         <div data-hero-cmd>
-          <CopyCommand command={first.command} label="Copy the deploy command" class="hero-cmd" />
+          <CopyCommand command={first.command} display={first.shortCommand} label="Copy the full deploy command" class="hero-cmd" />
         </div>
         <div class="hero__links">
           <a class="link-arrow" href="#targets">Compare the three targets <span aria-hidden="true">→</span></a>
-          <a class="link-muted" href="#proof">See what a real deploy prints</a>
+          <a class="link-muted" href="#proof" data-hero-proof>See what a deploy prints</a>
+          <a class="link-muted" href={links.awsGuide} data-hero-aws-guide hidden>AWS setup guide</a>
         </div>
       </div>
     </div>
@@ -99,6 +101,7 @@ const first = targets[0]!;
             tabindex={index === 0 ? 0 : -1}
             data-plot={target.id}
             data-command={target.command}
+            data-short-command={target.shortCommand}
             data-caption={`${target.caption} → ${target.urlShape}`}
           >
             <span class="plot__sign">
@@ -134,8 +137,8 @@ const first = targets[0]!;
     position: absolute;
     pointer-events: none;
     top: 2px;
-    right: 103px;
-    width: clamp(170px, 19vw, 270px);
+    right: 165px;
+    width: clamp(170px, 19vw, 244px);
   }
 
   .hero__eyebrow {
@@ -162,7 +165,7 @@ const first = targets[0]!;
   .sticker {
     position: absolute;
     right: 0;
-    top: 2.21em;
+    top: 2.67em;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -172,7 +175,7 @@ const first = targets[0]!;
     padding: 0.18em;
     border: 2px solid var(--ink);
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--paper);
     color: var(--ink);
     text-transform: uppercase;
     transform: rotate(12deg);
@@ -411,7 +414,7 @@ const first = targets[0]!;
     }
 
     .hero__sun {
-      right: 45px;
+      right: 126px;
       width: clamp(144px, 17vw, 185px);
     }
 
@@ -573,10 +576,6 @@ const first = targets[0]!;
       width: 100%;
     }
 
-    .hero__actions :global(.cmd__text) {
-      white-space: normal;
-      overflow-wrap: anywhere;
-    }
   }
 
   @media (prefers-reduced-motion: reduce) {
