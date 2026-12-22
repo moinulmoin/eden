@@ -573,6 +573,82 @@ describe("top-level Eden Deploy commands", () => {
   });
 
   test.each([
+    ["preflight", ["--target", "aws"]],
+    ["deploy", ["--target=aws"]],
+    ["destroy", ["--target", "aws", "--project", ".", "--env", "preview", "--name", "agent"]],
+  ] as const)("routes %s %j to the AWS target with one JSON object", async (command, flags) => {
+    const output: string[] = [];
+    const errors: string[] = [];
+    await expect(runEdenCli([command, ...flags, "--json"], {
+      stdout: (line) => output.push(line), stderr: (line) => errors.push(line), cfVersion: null,
+    })).resolves.toBe(1);
+    expect(output).toHaveLength(1);
+    expect(errors).toEqual([]);
+    expect(JSON.parse(output[0] as string)).toMatchObject({
+      command: `eden ${command}`, ok: false, target: "aws",
+      error: { code: "EVE_AWS_CONFIG_INVALID", message: "Supply a path with --aws-config.", source: "aws" },
+    });
+  });
+
+  test("prints the AWS options for --target aws --help", async () => {
+    const output: string[] = [];
+    await expect(runEdenCli(["deploy", "--target", "aws", "--aws-config", "aws.json", "--help"], {
+      stdout: (line) => output.push(line), stderr: () => undefined, cfVersion: null,
+    })).resolves.toBe(0);
+    const help = output.join("\n");
+    expect(help).toContain("Usage: eden deploy --target aws --aws-config <path>");
+    expect(help).toContain("--env-file <path>    Runtime environment file with WORKFLOW_POSTGRES_URL");
+    expect(help).not.toContain("cloudflare or docker");
+  });
+
+  test.each([
+    ["a same-account role", { cfnRoleArn: "arn:aws:iam::123456789012:role/eden-cloudformation" }],
+    ["a cross-account role", { cfnRoleArn: "arn:aws:iam::210987654321:role/eden-cloudformation" }],
+    ["a malformed role", { cfnRoleArn: "not-an-arn" }],
+    ["a role next to other invalid fields", { cfnRoleArn: 7, account: "bad", endpoint: "https://example.test" }],
+  ] as const)("refuses %s in the AWS config before any other field check or AWS access", async (_name, fields) => {
+    const root = await mkdtemp(join(tmpdir(), "eden-aws-role-"));
+    const config = join(root, "aws.json");
+    await writeFile(config, JSON.stringify({
+      account: "123456789012", region: "us-east-1", vpc: "vpc-01234567", subnets: ["subnet-01234567", "subnet-89abcdef"],
+      hostname: "agent.example.test",
+      certificateArn: "arn:aws:acm:us-east-1:123456789012:certificate/11111111-1111-4111-8111-111111111111",
+      ...fields,
+    }));
+    const output: string[] = [];
+    try {
+      await expect(runEdenCli(["destroy", "--target", "aws", "--aws-config", config, "--project", root,
+        "--env", "preview", "--name", "agent", "--json"], {
+        stdout: (line) => output.push(line), stderr: () => undefined, cfVersion: null,
+      })).resolves.toBe(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+    expect(output).toHaveLength(1);
+    expect(JSON.parse(output[0] as string)).toMatchObject({
+      command: "eden destroy", ok: false, target: "aws", status: "failed", retained: [],
+      checks: [expect.objectContaining({ id: "AWS-ACCESS", status: "failed" })],
+      error: { code: "EVE_AWS_CONFIG_INVALID", source: "aws",
+        message: "AWS config cfnRoleArn is not supported: AWS v1 passes no CloudFormation service role. Remove the field.",
+        remediation: "Correct the named field in the nonsecret AWS config and retry." },
+    });
+  });
+
+  test("an AWS command on an unsupported Node prints one JSON object with only the refusal", async () => {
+    const output: string[] = [];
+    const errors: string[] = [];
+    await expect(runEdenCli(["deploy", "--target", "aws", "--json"], {
+      stdout: (line) => output.push(line), stderr: (line) => errors.push(line), cfVersion: null, nodeVersion: "22.0.0",
+    })).resolves.toBe(1);
+    expect(output).toHaveLength(1);
+    expect(errors).toEqual([]);
+    expect(JSON.parse(output[0] as string)).toEqual({
+      command: "eden deploy", ok: false,
+      error: { code: "EVE_NODE_UNSUPPORTED", message: expect.any(String) as unknown, remediation: expect.any(String) as unknown },
+    });
+  });
+
+  test.each([
     ["deploy", ["--target=docker", "--env=production"], "EVE_NAME_REQUIRED"],
     ["preflight", ["--target", "docker", "--env-file", "missing.env"], "EVE_DOCKER_DAEMON_UNAVAILABLE"],
     ["deploy", ["--target=docker", "--env-file", "missing.env"], "EVE_DOCKER_DAEMON_UNAVAILABLE"],

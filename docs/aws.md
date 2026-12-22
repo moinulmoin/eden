@@ -1,14 +1,16 @@
 # Deploy to AWS
 
-> **Not available yet.** The AWS target is in development. The released
-> CLI refuses `--target aws` with `EVE_TARGET_INVALID`. This page describes
-> the target as Eden's live checks run it. It applies once a release turns the
-> target on.
-
 The AWS target runs one Eve service on ECS Fargate behind an Application
 Load Balancer, in your AWS account. Conversation files live on EFS, the
 runtime environment in Secrets Manager, and workflows in your own Postgres
 database. Eden creates everything in one CloudFormation stack.
+
+Know before you start: an update or a secrets change takes the agent
+offline for minutes — measured 3.2 to 3.6 minutes of downtime in updates of
+6.6 to 10.5 minutes, see [How long it takes](#how-long-it-takes) — and every
+stream the agent serves ends, so clients reconnect. The always-on parts cost
+about $39 a month at list prices before the database, see
+[What it costs](#what-it-costs).
 
 ## Who can deploy
 
@@ -45,13 +47,15 @@ You need:
 
 - Eden on Node 24.22 or later on the 24 line, or 26.12 or later on the 26
   line, with the 12 AWS SDK packages it was tested with. Eden does not
-  depend on them; install them next to a global Eden with npm or Bun
-  ([AWS SDK](./install.md#aws-sdk-internal)). When one is missing, older
-  than tested, or on another major version, the AWS target answers
-  `EVE_AWS_SDK_MISSING` with the install command. A newer one still runs,
-  with the warning `EVE_AWS_SDK_UNTESTED`. An SDK added with `pnpm add
-  --global` cannot be loaded. An Eden installed in a project loads that
-  project's SDK.
+  depend on them; install them where Eden runs from
+  ([AWS SDK](./install.md#aws-sdk)). An Eden installed in a project loads
+  that project's SDK; a global Eden loads the global one, installed with npm
+  or Bun. When one is missing, older than tested, or on another major
+  version, the AWS target answers `EVE_AWS_SDK_MISSING` with the install
+  line for where Eden runs from: the project's npm or pnpm, or the global
+  npm. A newer one still runs, with the warning
+  `EVE_AWS_SDK_UNTESTED`. An SDK added with `pnpm add --global` cannot be
+  loaded.
 - Docker running on the machine that deploys. Eden builds the linux/amd64
   image there and has that same daemon push it to ECR.
 - An Eve project that uses the compiled Postgres World,
@@ -121,17 +125,23 @@ It holds no secrets.
   your database already allows. Eden attaches it to the tasks.
 
 AWS v1 passes no CloudFormation service role: the config has no field for
-one, and one set in the JSON file fails with `EVE_AWS_CONFIG_INVALID`.
+one. A `cfnRoleArn` set in the JSON file is refused, whatever its value and
+before any other field is checked, with `EVE_AWS_CONFIG_INVALID`. Only a
+config that cannot be read, is over 16 KiB or is not one JSON object fails
+first, with its own message. Remove the field; CloudFormation always uses
+the selected credentials.
 
 ## Deploy, update and destroy
 
 ```sh
-eden preflight --target aws --project . --aws-config aws.json --env-file .env.aws --env preview --name agent
-eden deploy --target aws --project . --aws-config aws.json --env-file .env.aws --env preview --name agent
-eden destroy --target aws --project . --aws-config aws.json --env preview --name agent
+eden preflight --target aws --project . --aws-config aws.json --env-file ~/.config/my-agent/aws.env --env preview --name my-agent
+eden deploy --target aws --project . --aws-config aws.json --env-file ~/.config/my-agent/aws.env --env preview --name my-agent
+eden destroy --target aws --project . --aws-config aws.json --env preview --name my-agent
 ```
 
-Run them in the project directory. `--project`, `--env` and `--name` are
+Run them in the project directory, with a global `eden` or with
+`npx -- @moinulmoin/eden` in a project that has Eden installed. Keep the env
+file outside the project. `--project`, `--env` and `--name` are
 required; Eden keeps the target's state file under the project, so destroy
 must name the same project.
 
@@ -146,8 +156,10 @@ load balancer, deploy answers with the warning `EVE_AWS_DNS_PENDING`. The
 deployment still works through the load balancer.
 
 Deploy again to update. An update stops the running release before it starts
-the new one, so the agent is down during the update. Destroy needs the same
-`--project`, `--env` and `--name`, and no env file.
+the new one: the agent is offline for minutes during an update or a secrets
+change (see [How long it takes](#how-long-it-takes)), and every stream it
+serves ends — clients reconnect when the new task is serving. Destroy needs
+the same `--project`, `--env` and `--name`, and no env file.
 
 ### The target state file
 
@@ -586,6 +598,26 @@ and log group; it does not reuse these.
 
 ## How long it takes
 
+Measured on 2026-12-21 in us-east-1, with the current template, in a live
+validation session and a start-to-finish harness run of one small
+application (warm image cache, both runs including the local build and the
+image upload):
+
+- An update took 628 and 394 seconds end to end. The agent was down for 214
+  and 190 seconds of them, from the running task's drain to the replacement
+  serving again.
+- A secrets change — the same sequence with a new secret version — took 893
+  seconds end to end: 227 seconds to the new task's first answer and 652
+  seconds until serving was stable. It was measured before the health-check
+  fix, on slower start-ups.
+- A first deploy's task answered 377 seconds after the load balancer
+  appeared: most of that is the load balancer's DNS name propagating. The
+  task itself listened within about 90 seconds of starting.
+
+An update or a secrets change takes the agent offline for minutes; every
+stream it serves ends when the running task stops, and clients reconnect
+when the new task is serving.
+
 Measured in Eden's live runs on 2026-12-19, in us-east-1, including the
 local build and the image upload. Those runs still ran a separate
 connectivity job, drained for 300 seconds and used slower target-group
@@ -629,16 +661,16 @@ estimates from the price lists, not a measured bill.
 ## AWS failure codes
 
 Each failure prints a code and the next step. The
-[troubleshooting guide](./troubleshooting.md#aws-codes-internal) has the
+[troubleshooting guide](./troubleshooting.md#aws-codes) has the
 details.
 
 | Code | Next step |
 | --- | --- |
-| `EVE_TARGET_INVALID` | The released CLI does not offer `--target aws` yet. |
-| `EVE_AWS_SDK_MISSING` | Run the printed install command, then rerun the same command. |
-| `EVE_AWS_SDK_UNTESTED` | A warning: an SDK package is newer than tested. The command runs; a newer SDK can lead to `EVE_AWS_OWNERSHIP_UNPROVEN`. To use the tested versions, run the printed install command. |
-| `EVE_AWS_CONFIG_INVALID` | Correct the named field in the AWS config and retry. |
-| `EVE_AWS_ACCESS_FAILED` | Restore the selected AWS credentials and local Docker access, then rerun preflight. Unset any proxy variables Eden names. |
+| `EVE_AWS_SDK_MISSING` | Run the printed install command, then rerun the same command. When Eden runs from the project's `node_modules`, it prints the project's `npm install --save-dev --save-exact` or `pnpm add -D --save-exact` line, and says to set any package the project declares in `dependencies`, `optionalDependencies` or `peerDependencies` in that section; otherwise the global line. |
+| `EVE_AWS_SDK_UNTESTED` | A warning: an SDK package is newer than tested. The command runs; a newer SDK can lead to `EVE_AWS_OWNERSHIP_UNPROVEN`. To use the tested versions, run the printed install line. |
+| `EVE_AWS_CONFIG_INVALID` | Correct the named field in the AWS config and retry. For `cfnRoleArn`, remove the field: a CloudFormation service role is not supported. |
+| `EVE_AWS_ACCESS_FAILED` | Restore the selected AWS credentials and local Docker access, then rerun preflight. Unset any proxy variables Eden names. A permission denial is `EVE_AWS_ACCESS_DENIED`, not this failure. |
+| `EVE_AWS_ACCESS_DENIED` | AWS denied the exact action the message names. Grant it to the selected identity as the documented deploy policy allows, then run the same command again. |
 | `EVE_AWS_TARGET_STATE_INVALID` | The target state file is not one Eden wrote. Restore it, or remove it only when the live stack is gone. |
 | `EVE_AWS_SCOPE_MISMATCH` | Select the account and region the target state file records before retrying. |
 | `EVE_AWS_CERTIFICATE_UNSUPPORTED` | Request a public Amazon-issued ACM certificate for the hostname in the same account and region, set `certificateArn`, and rerun preflight. |

@@ -71,8 +71,6 @@ docker stop eden-compat-postgres
 
 ## AWS fence check
 
-The AWS target is in development and is not available in a released Eden yet.
-
 With a local Docker Engine that runs `linux/amd64`, OpenSSL, and a built
 workspace, pull the images listed in the [AWS fence
 workflow](../.github/workflows/live-aws-fence.yml), then run:
@@ -92,8 +90,6 @@ The default suite skips it. The manual **AWS fence validation** workflow
 runs the same check on Linux with Docker's reaping init.
 
 ## AWS Emulator check
-
-The AWS target is in development and is not available in a released Eden yet.
 
 [AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html)
 is Amazon's local emulator of the AWS APIs. It needs no AWS account, keeps

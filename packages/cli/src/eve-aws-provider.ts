@@ -1,4 +1,6 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { type AwsApi, type AwsClock, AwsRequestFailure, awsClock, object, ownership, unconfirmedRead, withTransientReadRetry } from "./eve-aws-api.js";
 import { requireAwsPreparedRuntime, validateAwsRuntimeConfig } from "./eve-aws-build.js";
@@ -69,38 +71,106 @@ function newer(found: readonly number[], tested: readonly number[]): boolean {
   return index >= 0 && found[index]! > tested[index]!;
 }
 
+const LOCKFILES = ["bun.lock", "bun.lockb", "npm-shrinkwrap.json", "pnpm-lock.yaml", "package-lock.json", "yarn.lock"];
+
+const PRODUCTION_SECTIONS = ["dependencies", "optionalDependencies", "peerDependencies"] as const;
+
+interface ProjectSdk {
+  readonly manager: "npm" | "pnpm";
+  readonly sections: Readonly<Record<(typeof PRODUCTION_SECTIONS)[number], Readonly<Record<string, unknown>>>>;
+}
+
+// Eden runs from a project when the outermost node_modules holding it belongs to a package.json directory that contains
+// the current directory, which is the Eden npx picks from inside that project. The project's manager is the one the
+// packager would pick: npm with package-lock.json, pnpm with pnpm-lock.yaml, and nothing with any other or a second
+// lockfile. Anything else (a global prefix, an npx or Bun cache, a project the packager refuses) gets the global line.
+function projectSdk(): ProjectSdk | undefined {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const at = root.indexOf(`${sep}node_modules${sep}`);
+  if (at <= 0) return undefined;
+  const owner = root.slice(0, at);
+  let cwd: string;
+  let project: Readonly<Record<string, unknown>>;
+  try {
+    cwd = realpathSync(process.cwd());
+    project = object(JSON.parse(readFileSync(join(owner, "package.json"), "utf8"))) ?? {};
+  } catch {
+    return undefined;
+  }
+  if (cwd !== owner && !cwd.startsWith(`${owner}${sep}`)) return undefined;
+  const locks = LOCKFILES.filter((file) => existsSync(join(owner, file)));
+  const manager = locks.length !== 1 ? undefined : locks[0] === "package-lock.json" ? "npm" : locks[0] === "pnpm-lock.yaml" ? "pnpm" : undefined;
+  if (manager === undefined) return undefined;
+  if (typeof project.packageManager === "string" && !project.packageManager.startsWith(`${manager}@`)) return undefined;
+  return { manager, sections: Object.fromEntries(PRODUCTION_SECTIONS.map((section) => [section, object(project[section]) ?? {}])) as ProjectSdk["sections"] };
+}
+
+// One remediation for the named packages: a package the project declares outside devDependencies keeps its section,
+// the rest are installed as the project's dev dependencies, or globally with this Eden.
+function sdkInstall(
+  project: ProjectSdk | undefined, eden: string, packages: readonly (readonly [string, string])[],
+): string {
+  if (project === undefined) {
+    const line = `npm install --global ${[eden, ...packages.map((pin) => pin.join("@"))].join(" ")}`;
+    return `Install Eden with the tested AWS SDK: ${line}, then rerun the same command with the global eden.`;
+  }
+  const sectionOf = (pin: string) => PRODUCTION_SECTIONS.find((section) => Object.hasOwn(project.sections[section], pin));
+  const dev = packages.filter(([pin]) => sectionOf(pin) === undefined).map((pin) => pin.join("@"));
+  const line = dev.length === 0 ? undefined
+    : `${project.manager === "npm" ? "npm install --save-dev --save-exact" : "pnpm add -D --save-exact"} ${dev.join(" ")}`;
+  const sentences = ["This Eden runs from the project's node_modules and loads the project's AWS SDK."];
+  if (line !== undefined) sentences.push(`Install the tested AWS SDK in the project: ${line}.`);
+  for (const section of PRODUCTION_SECTIONS) {
+    const listed = packages.filter(([pin]) => sectionOf(pin) === section);
+    if (listed.length === 0) continue;
+    sentences.push(`In the project's package.json ${section}, set ${listed.map(([pin, tested]) => `${pin} to ${tested}`).join(", ")}, keeping ${listed.length === 1 ? "it" : "them"} under ${section}, then run ${project.manager} install.`);
+  }
+  sentences.push("Then rerun the same command.");
+  return sentences.join(" ");
+}
+
 // The SDK pins Eden was tested with are its own devDependencies, which the published manifest keeps.
 async function loadAwsSdk() {
   const { name, version, devDependencies } = manifest(new URL("../package.json", import.meta.url)) as {
     readonly name: string; readonly version: string; readonly devDependencies: Readonly<Record<string, string>>;
   };
   const pins = Object.entries(devDependencies).filter(([pin]) => pin.startsWith("@aws-sdk/"));
-  const install = `npm install --global ${[`${name}@${version}`, ...pins.map((pin) => pin.join("@"))].join(" ")}`;
-  const missing: string[] = [];
-  const refused: string[] = [];
-  const untested: string[] = [];
+  const project = projectSdk();
+  const eden = `${name}@${version}`;
+  const missing: [string, string][] = [];
+  const refused: [string, string][] = [];
+  const untested: [string, string][] = [];
+  const reasons: string[] = [];
+  const found: string[] = [];
   for (const [pin, tested] of pins) {
-    const found = installedVersion(pin);
-    if (found === undefined) missing.push(pin);
-    else if (found !== tested) {
-      const [have, want] = [release(found), release(tested)];
-      if (have === undefined || want === undefined || have[0] !== want[0]) refused.push(`${pin} ${found} is not a release of the tested major version (tested ${tested})`);
-      else if (newer(have, want)) untested.push(`${pin} ${found}`);
-      else refused.push(`${pin} ${found} is older than the tested ${tested}`);
+    const have = installedVersion(pin);
+    if (have === undefined) missing.push([pin, tested]);
+    else if (have !== tested) {
+      const [got, want] = [release(have), release(tested)];
+      if (got === undefined || want === undefined || got[0] !== want[0]) {
+        refused.push([pin, tested]);
+        reasons.push(`${pin} ${have} is not a release of the tested major version (tested ${tested})`);
+      } else if (newer(got, want)) {
+        untested.push([pin, tested]);
+        found.push(`${pin} ${have}`);
+      } else {
+        refused.push([pin, tested]);
+        reasons.push(`${pin} ${have} is older than the tested ${tested}`);
+      }
     }
   }
   if (missing.length > 0 || refused.length > 0) {
-    const absent = missing.length === 0 ? [] : [`${missing.length} of ${pins.length} packages are missing, starting with ${missing[0]}`];
+    const absent = missing.length === 0 ? [] : [`${missing.length} of ${pins.length} packages are missing, starting with ${missing[0]![0]}`];
     throw new EveCliError({
       code: "EVE_AWS_SDK_MISSING", source: "aws",
-      message: `The AWS target needs the AWS SDK Eden was tested with, which Eden does not install: ${[...refused, ...absent].join("; ")}.`,
-      remediation: `Install Eden with the tested AWS SDK: ${install}, then rerun the same command with the global eden. An Eden installed in a project loads that project's AWS SDK.`,
+      message: `The AWS target needs the AWS SDK Eden was tested with, which Eden does not install: ${[...reasons, ...absent].join("; ")}.`,
+      remediation: sdkInstall(project, eden, project === undefined ? pins : [...refused, ...missing]),
     });
   }
   const warnings: EvePreflightWarning[] = untested.length === 0 ? [] : [{
     id: "EVE_AWS_SDK_UNTESTED",
-    message: `${untested.length} of ${pins.length} AWS SDK packages are newer than the versions Eden was tested with: ${untested.join(", ")}.`,
-    remediation: `Eden was tested with the versions this command installs: ${install}. Run it to use them, or keep the newer SDK; a field it adds can report EVE_AWS_OWNERSHIP_UNPROVEN.`,
+    message: `${untested.length} of ${pins.length} AWS SDK packages are newer than the versions Eden was tested with: ${found.join(", ")}.`,
+    remediation: `The command runs with the newer SDK, and a field it adds can report EVE_AWS_OWNERSHIP_UNPROVEN. To use the tested versions instead: ${sdkInstall(project, eden, untested)}`,
   }];
   return { sdk: await import("./eve-aws-sdk.js"), warnings };
 }

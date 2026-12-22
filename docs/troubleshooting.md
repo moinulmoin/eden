@@ -150,7 +150,7 @@ Run `eden <command> --help` to see what it accepts.
 
 ### `EVE_TARGET_INVALID`
 
-`--target` accepts only `cloudflare` or `docker`. An empty `--target=` is
+`--target` accepts only `cloudflare`, `docker` or `aws`. An empty `--target=` is
 invalid too. Run `eden --help` to see supported commands and options.
 
 ### `EVE_TARGET_REPEATED`
@@ -184,8 +184,10 @@ the container, such as `NODE_OPTIONS=--require /app/instrument.cjs`, stops
 ### `EVE_NAME_REQUIRED`
 
 `An explicit --name is required for destroy and for production targets.`
-Preview `preflight` and `deploy` derive a target name from `package.json`,
-but `destroy` and `--env production` always need one. For `destroy`, use the
+On Cloudflare and Docker, preview `preflight` and `deploy` derive a target
+name from `package.json`, but `destroy` and `--env production` always need
+one. `--target aws` always needs `--name`, on every command
+(`AWS commands require an explicit --name.`). For `destroy`, use the
 exact name the deploy printed:
 
 ```sh
@@ -242,7 +244,9 @@ Cleanup does not need application secrets, so `eden destroy` rejects
 ### `EVE_PROJECT_INVALID`
 
 `The --project option requires a non-empty path.` Supply the Eve project
-root or omit `--project` when running from that root.
+root or omit `--project` when running from that root. `--target aws` always
+needs `--project` (`AWS commands require an explicit --project.`); pass
+`--project .` from the project root.
 
 ### `EVE_PROJECT_ROOT_INVALID`
 
@@ -2364,9 +2368,7 @@ and configure the broker with its new birth. Verify the exact volume and
 consumers, then reconcile and admit. Otherwise `OWNERSHIP` and
 `FENCED` prevent new workers; the broker does not adopt the new volume.
 
-## AWS codes (internal)
-
-The AWS target is in development and is not available in a released Eden yet.
+## AWS codes
 
 These codes describe the AWS contract. They do not change Cloudflare or
 Docker commands.
@@ -2375,11 +2377,11 @@ Docker commands.
 | --- | --- |
 | `EVE_AWS_CREDENTIALS_IN_PROJECT` | A file the AWS SDK reads for credentials is inside the project, which Eden copies into the image. With a `profile`, the set follows the SDK's own chain: the shared credentials file, the config file, every `web_identity_token_file` and `credential_process` file the profile reaches through `source_profile` in either file, and, when the chain uses SSO or `login_session`, every file in the SDK's token cache directory (`~/.aws/sso/cache`, or `AWS_LOGIN_CACHE_DIRECTORY` if set, otherwise `~/.aws/login/cache`), which itself must resolve outside the project. The refusal also fires when a project file is the same file as one of them — a hard link or a path through a symlinked directory — even when the named path itself is outside. The message names the variable or profile setting and the path. Move the file outside the project, point the named variable or profile setting at the new path, then rerun the same command. Destroy is not refused. |
 | `EVE_AWS_CREDENTIALS_UNREADABLE` | A file the AWS SDK reads for credentials is missing or cannot be read as a regular file, so Eden cannot prove which files the SDK will read. Make the named file exist as a readable regular file, or point the named variable or profile setting at a readable file, then rerun the same command. |
-| `EVE_AWS_CONFIG_INVALID` | Correct the named field in the nonsecret AWS config and retry. Use a single JSON object with the documented fields. Do not add credentials or endpoints. |
+| `EVE_AWS_CONFIG_INVALID` | Correct the named field in the nonsecret AWS config and retry. Use a single JSON object with the documented fields. Do not add credentials or endpoints. A config that sets `cfnRoleArn` is refused, whatever the value and before any other field is checked: remove the field, since AWS v1 passes no CloudFormation service role. |
 | `EVE_AWS_ACCESS_FAILED` | Restore the selected AWS credentials and local Docker access, then rerun preflight. If a network read could not complete, retry `eden preflight --target aws` with the same config and selectors; check AWS service availability and the selected credentials if it still fails. A failed read is not evidence of invalid network configuration. A permission denial is not this failure: it is `EVE_AWS_ACCESS_DENIED`. If Eden names proxy variables, unset them and use direct AWS access. For the diagnostic `AWS-CREDENTIALS-REJECTED`, STS refused the selected credentials (for example `ExpiredToken`): refresh the profile's session or keys and allow `sts:GetCallerIdentity`, then rerun preflight. For `AWS-STS-UNREACHABLE`, Eden retried a transient STS failure twice; check that this host reaches AWS STS over HTTPS and rerun preflight. For `AWS-STS-REFUSED`, check AWS STS service health for the selected region and the account's access, then rerun preflight. For `AWS-CREDENTIALS-UNAVAILABLE`, restore the credentials the config selects. With no `profile` in the AWS config, Eden uses only the environment and workload roles and never the `[default]` profile of your AWS files: set `profile` to the profile to use, for example `"default"`, or provide credentials in the environment. The diagnostic names only the error code and HTTP status, never the service's message text. |
 | `EVE_AWS_ACCESS_DENIED` | AWS denied the exact action the message names, in the selected account and region. It is a definitive answer, never retried and never an ownership question: the principal the config selects lacks that action's permission. Check the action against the documented deploy policy in [docs/aws-policy](./aws-policy/) and [Deploy to AWS](./aws.md#permissions), which grants every action Eden calls; when the policy is attached and the denial persists, check for a deny in a permission boundary or service control policy. Restore the permission, then rerun the same command with the same config and selectors. This code answers only a denial before any write of the command was sent, or the denial of the write itself: in both cases nothing of the denied call landed. A denial after a write was sent is `DEPLOY_INDETERMINATE` instead, because that write may already have changed the deployment. The diagnostic `AWS-ACCESS-DENIED` names the action and the error kind with its HTTP status, never the service's message text. |
-| `EVE_AWS_SDK_MISSING` | Eden does not install the AWS SDK. A package is missing, older than the version Eden was tested with, or on another major version; the message names each one. Run the `npm install --global` command the remediation prints. It names this Eden version and every tested SDK version. Then rerun the same command with the global `eden`; an Eden installed in a project loads that project's AWS SDK. With Bun, run `bun add --global` with the same list. Eden cannot load an SDK added with `pnpm add --global` on pnpm 11 or later; use npm or Bun. |
-| `EVE_AWS_SDK_UNTESTED` | A warning. Some AWS SDK packages are newer than the versions Eden was tested with; the message names them. The command still runs. A newer SDK can return a field Eden does not expect and report `EVE_AWS_OWNERSHIP_UNPROVEN`. To use the tested versions, run the `npm install --global` command the remediation prints. |
+| `EVE_AWS_SDK_MISSING` | Eden does not install the AWS SDK. A package is missing, older than the version Eden was tested with, or on another major version; the message names each one. Run what the remediation prints, then rerun the same command. When Eden runs from the `node_modules` of a project that contains the current directory, as `npx` picks it inside that project, the line uses the project's manager: `npm install --save-dev --save-exact` with `package-lock.json`, `pnpm add -D --save-exact` with `pnpm-lock.yaml`. The line names only the packages that need it. A package the project declares in `dependencies`, `optionalDependencies` or `peerDependencies` is not in that line; the remediation names its section and says to set the tested version there and run the project's install. Otherwise, including a project with another lockfile or more than one, the line is `npm install --global` with this Eden version and all 12 tested versions; rerun with the global `eden`. With Bun, run `bun add --global` with the same list. Eden cannot load an SDK added with `pnpm add --global` on pnpm 11 or later; use npm or Bun. |
+| `EVE_AWS_SDK_UNTESTED` | A warning. Some AWS SDK packages are newer than the versions Eden was tested with; the message names them. The command still runs. A newer SDK can return a field Eden does not expect and report `EVE_AWS_OWNERSHIP_UNPROVEN`. To use the tested versions, run the install line the remediation prints. |
 | `EVE_AWS_TARGET_STATE_INVALID` | The target state file is not one Eden wrote: it does not parse, does not validate, or belongs to another target. Inspect `.eden/eve-deploy/providers/aws/targets`. Restore the file, or remove it only when the live stack is gone — Eden never operates on a target whose pins it cannot read. |
 | `EVE_AWS_SCOPE_MISMATCH` | Select the account and region the target state file records before retrying. Check that the certificate ARN uses that account and region. If destroy already sent the delete, run destroy with the same config and selectors again: it re-reads the live stack and continues from there. |
 | `EVE_AWS_CERTIFICATE_UNSUPPORTED` | Request a public Amazon-issued ACM certificate for the configured hostname in the selected account and region, set `certificateArn` to that ARN, then rerun `eden preflight --target aws`. AWS v1 accepts only classic public Amazon Trust Services server certificates. Imported certificates, even publicly trusted ones, private-CA certificates, Amazon N2 and unproved metadata are refused. There are no custom roots or trust settings. The same check runs before the quiescing candidate update; a refusal leaves the serving deployment in place. Explicit destroy remains available. |
@@ -2457,8 +2459,6 @@ Keep the service down while correcting the problem. Run deploy again or destroy
 with the same AWS config and selectors.
 
 ### Recover an interrupted AWS operation
-
-The AWS target is in development and is not available in a released Eden yet.
 
 An interrupted command leaves no local record of what it was doing. Everything
 Eden needs to continue is read back from AWS, plus one file: the target state
