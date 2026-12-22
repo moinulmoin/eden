@@ -5,6 +5,7 @@ export const links = {
   releases: `${repo}/releases`,
   docs: `${repo}/tree/main/docs`,
   deployGuide: `${repo}/blob/main/docs/deploy.md`,
+  awsGuide: `${repo}/blob/main/docs/aws.md`,
   install: `${repo}/blob/main/docs/install.md`,
   compatibility: `${repo}/blob/main/docs/eve-compatibility.md`,
   telemetry: `${repo}#telemetry`,

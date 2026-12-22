@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+## 0.18.0 — 2026-12-22
+
+`eden deploy --target aws`, Eve 1.24.0 compatibility, and a longer registry
+window on Cloudflare updates.
+
+### Added
+
+- `eden preflight`, `eden deploy` and `eden destroy` accept `--target aws`
+  with `--aws-config <path>`. Eden deploys one Eve service on ECS Fargate
+  behind an Application Load Balancer in your AWS account, with conversation
+  files on EFS, the runtime environment in Secrets Manager, and workflows in
+  your own Postgres database, all in one CloudFormation stack. Know before
+  you start: an update or a secrets change takes the agent offline for
+  about 3.5 minutes, and every stream it serves ends, so clients reconnect.
+  The always-on parts cost about $39 a month plus the database, an estimate
+  from AWS's price lists, not a measured bill. These figures were measured
+  with one small application in one account and one region. The deploy
+  identity is equivalent to an account administrator: use the AWS target
+  only in an AWS account dedicated to Eden. Eden does not install the 12
+  AWS SDK packages it needs; the first AWS command prints the install line
+  for where Eden runs from, with `EVE_AWS_SDK_MISSING`. See `docs/aws.md`
+  for the prerequisites, the config file, and what an operator is expected
+  to do.
+
+### Changed
+
+- Test Eve `1.24.0` with Postgres World `5.9.0`. Eve `1.22.0` to `1.24.0`
+  compile the same shape Eden reads and bundle Workflow core `5.13.2` with
+  `@workflow/world` `5.5.3`, the line Postgres World `5.9.0` uses; the peer
+  range since `1.22.0` lets npm, pnpm and bun all install the pair, so the
+  documented fresh-project install moves from `5.8.1` to `5.9.0`. Projects
+  that stay on Eve `1.21.0` or older keep the earlier install instructions,
+  because Eve `1.21.0`'s peer range stops below `5.9.0`.
+
+- Postgres World `5.9.0` logs a pooled connection the server drops instead
+  of crashing, skips and logs a run row that fails its schema during
+  startup recovery, and adds migration `0038`, which restores the terminal
+  status of runs an upstream race before `5.1.0` set back to `running`.
+
 ### Fixed
 
 - A same-version `eden deploy` no longer warns that the image it replaced
@@ -14,362 +53,13 @@
   finish faster cost nothing more: the wait ends as soon as the listing and
   both manifest reads confirm the image is gone.
 
-- `eden deploy --target aws` no longer lets the load balancer's health
-  verdict stop a task during start-up. The ECS service now carries
-  `HealthCheckGracePeriodSeconds: 120`, and the target group needs three
-  consecutive unhealthy answers — never two — before a running task is
-  declared unhealthy. The previous settings let ECS stop tasks in their
-  first minute: a live validation session on 2026-12-21 watched freshly
-  activated tasks pass their first health checks, then fail them for
-  twenty-plus seconds, and be stopped by ECS inside thirty seconds; why
-  those checks failed after passing is not known. Every such task ended
-  with a graceful shutdown in its own logs, memory far below its limit —
-  never an out-of-memory or application crash. A start-to-finish harness
-  run on this change (same day) recorded no task stopped by a health
-  check anywhere, with replacements healthy 11 to 20 seconds after
-  target registration.
+### Internal
 
-- `eden preflight --target aws` now size-proves the candidate template
-  before any write, using fixed-width stand-ins for the values only the
-  deploy itself mints and the real entry source and secret keys. A
-  candidate too large for CloudFormation's inline limit — the shipped
-  entry plus about 150 ordinary short settings is enough — is refused at
-  preflight with `EVE_RUNTIME_INJECTION_INVALID` instead of after the
-  stack's first create. Independently, once a first create has or may
-  have landed, every deploy failure until deletion is proved carries the
-  diagnostic `AWS-PAID-STACK` — whatever threw, and in whatever form: a
-  raw AWS read failure escaping its own conversion no longer loses it.
-  The notice names the stack's identity, that it can incur charges while
-  it stands, and the exact destroy command.
-
-- The first CreateStack's observed ARN is pinned into the target
-  state at the first owner- and nonce-verified read, whatever phase the
-  create is in — `CREATE_IN_PROGRESS` included — before polling
-  continues, and every later read resolves the exact ARN. A create whose
-  reply was lost instead leaves a pending-create mark in the state file
-  that never expires: age is no proof a create did not land. While the
-  mark stands, destroy never answers absence; it refuses with
-  `DEPLOY_INDETERMINATE` and names the two ways out — run deploy again,
-  which finds or creates the stack and pins its ARN, or check with the
-  printed `aws cloudformation describe-stacks` command and remove the
-  named target file only when the stack is genuinely not there.
-
-- An AWS deploy that detects a newer deploy mid-flight now stops without
-  writing. Before activation, the write guard re-reads the exact stack
-  and refuses with `EVE_AWS_SUPERSEDED` when the phase nonce or the
-  service task definition is no longer this command's own. After an
-  activation failure, the same check gates the cleanup: a newer
-  revision's stack is never quiesced or written, and the answer carries
-  the `AWS-SUPERSEDED` diagnostic instead of claiming the candidate
-  quiesced. When the takeover check's own read fails, Eden does not know
-  whose deployment is running: the original failure keeps its code, and
-  the answer carries `AWS-TAKEOVER-UNKNOWN` — nothing more is written,
-  the candidate's service may still serve and bill, and the diagnostic
-  names the destroy command that settles it. The small gap between the
-  check and the write is accepted; run one deploy at a time per target,
-  as `docs/aws.md` says.
-
-- An AWS deploy without the target state file no longer adopts a stack
-  built for another database or network. The stack now carries database
-  and network fingerprint tags from its creation; without the file, a
-  mismatch refuses before any write — a different database with
-  `EVE_AWS_POSTGRES_UNAVAILABLE` — and a stack without the stamps is
-  refused outright. Destroy is unaffected: it works on the identity tags
-  alone and needs no fingerprint.
-
-- An AWS destroy proves full ownership — identity pins and the harness
-  exclusion together — before its first write, so a harness-tagged stack
-  is refused before the quiesce instead of after it. Its receipt now
-  names the network, hostname and certificate the state file records for
-  the deployment it destroyed, never a changed config's unrelated new
-  values. Without the state file nothing is invented: the receipt lists
-  only what was read from the stack itself, leaving out the VPC and
-  hostname entries entirely, and the tombstone it writes back records no
-  network. An expired certificate never blocks destroy.
-
-- An AWS destroy that waits out a delete already in flight now carries
-  the positive delete proof into the tombstone: the state file says the
-  destroy completed, and the next deploy starts fresh instead of
-  colliding with `EVE_AWS_CREATE_ROLLED_BACK` on the retained log group.
-
-- `eden preflight --target aws` shares the exact stack status check the
-  deploy applies: a stack CloudFormation left in a state Eden cannot
-  continue or recover — `UPDATE_ROLLBACK_FAILED`, for example — fails
-  preflight with the status named instead of answering ready for a
-  deploy that cannot start.
-
-### Added
-
-- `eden preflight`, `eden deploy` and `eden destroy` accept `--target aws`
-  with `--aws-config <path>`. Eden deploys one Eve service on ECS Fargate
-  behind an Application Load Balancer in your AWS account, with EFS for
-  conversation files and your own Postgres database. Every option is
-  required, and `--json` prints exactly one object. `eden <command> --target
-  aws --help` prints the AWS options. An AWS config that sets `cfnRoleArn`
-  is refused, whatever the value and before any other field is checked,
-  with `EVE_AWS_CONFIG_INVALID`: a CloudFormation service role is not
-  supported. When the AWS SDK is missing, `EVE_AWS_SDK_MISSING` prints the
-  install line for where Eden runs from. An Eden in the project's
-  `node_modules` gets the project's manager (`npm install --save-dev
-  --save-exact` or `pnpm add -D --save-exact`) for only the packages that
-  need it, and a package the project declares in `dependencies`,
-  `optionalDependencies` or `peerDependencies` stays in that section;
-  otherwise the line is `npm install --global` with all 12. See
-  `docs/aws.md`.
-
-### Changed
-
-- Test Eve `1.24.0` with Postgres World `5.9.0`. Eve `1.22.0` to `1.24.0`
-  compile the same shape Eden reads and bundle Workflow core `5.13.2` with
-  `@workflow/world` `5.5.3`, the line Postgres World `5.9.0` uses; the peer
-  range since `1.22.0` lets npm, pnpm and bun all install the pair, so the
-  documented fresh-project install moves from `5.8.1` to `5.9.0`. Projects
-  that stay on Eve `1.21.0` or older keep the earlier install instructions,
-  because Eve `1.21.0`'s peer range stops below `5.9.0`.
-
-- Postgres World `5.9.0` logs a pooled
-  connection the server drops instead of crashing, skips and logs a run row
-  that fails its schema during startup recovery, and adds migration `0038`,
-  which restores the terminal status of runs an upstream race before `5.1.0`
-  set back to `running`.
-
-- `eden deploy --target aws` no longer leaves the pushed release reference
-  on the local verified image. The end-of-deploy discard now removes
-  exactly the one reference the push created — the recorded
-  `repository:tag` string, never anything matched by pattern — after
-  proving the image is the recorded id and still carries the deployment's
-  generation label, with `--no-prune` so untagged parent images are never
-  deleted with it. A reference Eden did not create keeps the image alive:
-  the deploy then answers `CLEANUP_UNVERIFIED` naming the image id, the
-  image stays, and no foreign tag is ever touched. Before this change the
-  reference stayed behind and the same deploys answered
-  `CLEANUP_UNVERIFIED` every time, because the scoped discard refuses a
-  tagged image.
-
-- The documented AWS operator policy in `docs/aws-policy/` covers the
-  read-backs CloudFormation's resource handlers make with the deploy
-  identity's credentials to stabilize each resource after creating or
-  changing it. Without them the first stack creation rolled back: a live
-  run's CloudTrail on 2026-12-21 showed the handlers denied on
-  `iam:GetRole`, `ecs:DescribeClusters`, `ecr:DescribeRepositories`,
-  `elasticloadbalancing:DescribeTargetGroups`, `secretsmanager:DescribeSecret`,
-  `iam:ListRolePolicies` and `iam:ListAttachedRolePolicies`. The policy now
-  restores the 33 reads CloudFormation's handlers were observed using,
-  scoped as they were in the live-proven revision of the policy, and a test
-  fails when a resource kind the template renders loses one of them.
-
-- The internal AWS target replaces its journal with a single target state
-  file. `.eden/eve-deploy/providers/aws/targets/<env>-<name>/target.json`
-  is the only local record: it pins the account, region and birth instance,
-  the network, certificate and hostname the deployment was created with,
-  the database fingerprint, the live stack's id, the retained storage with
-  the creation times recorded before the stack delete, and the last proved
-  serving deployment. Every write is atomic — a temporary sibling, fsync,
-  rename, fsync the directory — and every read validates the whole document;
-  a file that does not parse or validate refuses the command with the new
-  `EVE_AWS_TARGET_STATE_INVALID` before anything touches AWS. The intent,
-  request, response and result receipts under `receipts/`, the per-attempt
-  birth records and the `CURRENT` pointer are gone: nothing a command sends
-  is recorded locally, because the proof of what landed is
-  always read back from AWS. A command interrupted at any point is continued
-  by running the same command again, which recomputes each step's
-  preconditions from the live stack: a create, update or rollback in
-  progress answers `EVE_DEPLOY_BUSY`, a delete in progress is waited out
-  read-only, a rolled-back first create is deleted under its ownership
-  proof, and a stable stack proceeds. A write AWS never answered is
-  observed from reads; an update or secret write may be resent exactly once
-  under the same client token only when reads prove the first send did not
-  land, and the indeterminate message carries the token for CloudTrail. A
-  migration whose outcome the interruption left unproved runs again on the
-  rerun as a fresh task. A config whose network, hostname, certificate or
-  database no longer matches the recorded deployment is refused before any
-  write; to change them, destroy first.
-- The internal AWS target drops `cfnRoleArn`. AWS v1 passes no
-  CloudFormation service role, so the accepted config no longer carries the
-  field: a `cfnRoleArn` in the AWS config now fails fast with
-  `EVE_AWS_CONFIG_INVALID` naming the field, whatever its value, before any
-  other field check or AWS access. The internal deployer-policy and
-  service-role renderers are deleted with it; the documented operator policy
-  in `docs/aws-policy/` is unchanged. An exact stack that carries a service
-  role answers `EVE_AWS_SCOPE_MISMATCH`, since Eden never sets one.
-- The internal AWS target publishes the image with `docker push` through
-  the daemon it already builds with, instead of saving the image and
-  uploading the archive in journaled 5 MiB parts. The registry credential
-  is ECR's authorization token in a temporary `DOCKER_CONFIG` directory the
-  publication removes however it ends; the user's Docker configuration is
-  never read or written and no `docker login` runs. The documented deploy
-  policy gains `ecr:GetAuthorizationToken` on `*` in the selected region and
-  `ecr:DescribeImages` on the repositories; the push itself uses the upload
-  actions the policy already granted, and the provider reads the pushed
-  manifest back through `ecr:BatchGetImage` to prove its config is the
-  verified local image before it pins the digest. `EVE_AWS_IMAGE_TOO_LARGE` and the
-  `AWS-IMAGE` check are gone with the chunked uploader. An interrupted
-  publication is never repushed or reconciled: the rerun publishes under a
-  fresh release tag. Network
-  preflight now checks only that each subnet's table has exactly one active
-  IPv4 `0.0.0.0/0` route to one shared internet gateway; other routes and
-  edge route tables are no longer analyzed, and the troubleshooting guide
-  says what is not checked.
-
-- The internal AWS target shortens its update downtime. The target group
-  health check now runs every 10 seconds with a 5-second timeout and two
-  counts each way instead of the defaults, and the load balancer drains a
-  deregistered task for 15 seconds instead of 300. The separate database
-  connectivity job is gone: the migration job itself proves TLS on two
-  distinct PostgreSQL sessions and a `LISTEN`/`NOTIFY` round-trip both ways
-  before it touches the database, and the stack carries two task definitions
-  instead of three. The repository sets `EmptyOnDelete`, so destroy no
-  longer untags or deletes images one by one; CloudFormation empties the
-  repository when the stack goes, images another writer pushed included, and
-  `docs/security.md` says so. One static stack policy, set at creation,
-  protects the file system, access point, log group, cluster, repository,
-  runtime secret, load balancer and target group from replacement and
-  deletion; the per-phase policies, the `GetStackPolicy` verification and
-  the destroy-time untag loop are deleted with it, and the documented deploy
-  policy no longer needs `cloudformation:GetStackPolicy` or
-  `ecr:BatchDeleteImage`.
-
-
-- The internal AWS target drops its per-resource proof layer. The
-  CloudFormation member inventory and the target state are the proof of what
-  a stack holds; the separate template, policy, task-definition, IAM-role,
-  repository-policy, security-group, load-balancer and network-interface
-  drift readers are deleted, and `EVE_AWS_DRIFT` and the
-  `EVE_AWS_FOREIGN_OCCUPANT` warning go with them. A name or tag alone is
-  no longer evidence either way: what the target state recorded and the
-  exact stack's own inventory show is what is listed. Retained storage is
-  verified by a fresh read before it is listed, so a resource the operator
-  already removed stops being named, and one the operator re-created under
-  the same name is not listed as the original attempt's. The deployer
-  policy in `docs/aws-policy/` shrinks to the reads and writes the CLI
-  still performs, and the `@aws-sdk/client-iam` and
-  `@aws-sdk/client-application-auto-scaling` packages are no longer
-  needed.
-
-### Docs
-
-- `docs/aws.md` and `docs/how-it-works.md` now carry the measurements of
-  the final pre-release harness run on 2026-12-22 — one small application,
-  through the public CLI, us-east-1 — replacing the 2026-12-21 figures: a
-  first deploy takes 567 seconds end to end; an update takes 406 seconds
-  with the agent down for 203 of them; a secrets change takes 379 seconds
-  with the agent down for 208 of them; a destroy takes 277 seconds and a
-  repeated destroy answers `absent` in 3 seconds. A first deploy's task
-  answered 408 seconds after the load balancer appeared — 259 seconds of
-  DNS propagation, then 149 seconds of 503 and 502 answers until the
-  registered target passed health — and every task in the run became
-  healthy 20 seconds after its registration.
-- `docs/eve-compatibility.md` and `docs/eve-compatibility-history.md`
-  record the passed Cloudflare live check of 2026-12-22: all 18 steps on
-  commit `0904f1d7aed12b00e0e143dc030f6dbe2c6d3e2a`, upgrading Eve `0.91.0`
-  to `1.24.0`, and the Docker live validation run on the same commit.
-
-### Fixed
-
-- `eden deploy --target aws` no longer rejects live ECS deployment states
-  it does not know as unowned. During a live update, AWS reported the
-  undocumented deployment status `DRAINING` while tearing the replaced
-  tasks down — a state absent from both the botocore and aws-sdk-js
-  service models — and the update failed `EVE_AWS_OWNERSHIP_UNPROVEN` mid-
-  activation, leaving the deployment quiesced. The native inspection now
-  validates the shape of what AWS returns, never enum membership: a state
-  or lifecycle value Eden does not know simply never matches a decision,
-  which fails safe, instead of bricking every update the day AWS extends
-  the set. The same applies to task lifecycle states.
-
-- `eden deploy --target aws` no longer rejects the runtime secret's
-  version inventory when a fully-deprecated version answers without
-  `VersionStages` at all. AWS omits the field entirely on a version with
-  no labels — captured live from the secrets service — so after two secret
-  rotations every update failed the same ownership check. Missing and
-  empty both read as no labels now, and unknown stage labels answer as
-  not-current rather than unowned.
-
-- Every AWS ownership or validation failure now names the offending field
-  and the value AWS returned in its `AWS-OWNERSHIP` diagnostic, truncated,
-  instead of the bare message. An absent field reads `absent` rather than
-  `unprintable`.
-
-- The internal AWS target no longer loses the billing record of the
-  storage a delete retains. Before every `DeleteStack` — the rolled-back
-  first create's cleanup and destroy's own alike — the target state now
-  carries the exact stack id and the retained members stamped with their
-  creation times, read through the one inventory reader both commands
-  share, which accepts the `DELETE_SKIPPED` members a rollback leaves.
-  An interruption of the delete, or a destroy rerun after one, lists the
-  file system and log group again instead of answering `absent` over
-  storage that still bills, and an adopted target persists the same
-  retention-only record before its delete goes out.
-- The internal AWS target reads its stack by the recorded id first. A
-  name-only "does not exist" answer never stands for the pinned stack's
-  absence and never clears the pin or stops a delete; a pin that reads
-  live while the name resolves elsewhere, or a pin gone while the name
-  is held, refuses with `EVE_AWS_OWNERSHIP_UNPROVEN` before anything is
-  written, and a pinned stack whose tags or id do not match is never
-  mutated.
-- The internal AWS target no longer reports a rollback's tasks stopped
-  without observing them. The rollback messages never say the new
-  revision never started, and a rollback that ends at desired 0 — the
-  candidate update's, the first deploy's or the activation's — says the
-  tasks stopped only once the existing drain proof reads the task
-  network empty. When the drain cannot be proved the answer is
-  `DEPLOY_INDETERMINATE` saying the candidate may still serve and bill.
-- A write whose post-send reads fail or answer the predecessor state is
-  no longer an ownership failure. Predecessor and non-terminal reads are
-  polled to their existing deadlines, and a read that fails after the
-  send — of a stack delete, an update or the image publication — answers
-  `DEPLOY_INDETERMINATE`; only a read that answers with a different
-  identity stays `EVE_AWS_OWNERSHIP_UNPROVEN`.
-- A proved destroy is recorded explicitly in the target state. The next
-  deploy no longer infers the fresh start from the absence of a serving
-  deployment, so a failed push, a destroy and a changed database deploy
-  fresh instead of reusing the old instance and rolling back on its
-  retained log group.
-- An AWS permission denial before any write of the command was sent, or
-  the denial of the write itself, surfaces as the new
-  `EVE_AWS_ACCESS_DENIED`, naming the denied action —
-  `ecr:DescribeImages`, for example — with a remediation pointing at the
-  documented deploy policy. It is never retried and never collapses into
-  `EVE_AWS_OWNERSHIP_UNPROVEN`. A denial after a write was already sent
-  stays `DEPLOY_INDETERMINATE`, because that write may already have
-  changed the deployment; the answer carries the write's and the denial's
-  records.
-- The internal AWS target deletes a rolled-back first create only under
-  the identity-tag ownership proof. A rolled-back create the observer
-  reads back after the write — the discovery path had never tagged it as
-  this target's — now goes through the same proof before any delete: a
-  stack whose tags do not carry this target's pinned identity answers
-  `EVE_AWS_OWNERSHIP_UNPROVEN` and is never deleted.
-- The internal AWS target carries a fresh operation nonce per update
-  phase instead of one per command. The candidate update and the
-  activation commit at states their predecessor phases already read — a
-  shared nonce could never tell a dropped send apart from the landed
-  predecessor, so a write AWS never answered always ran out its deadline
-  indeterminate. With per-phase nonces the resend proof holds, and the
-  update goes out exactly once more under the same client token.
-- A candidate rollback's answer matches what CloudFormation restores.
-  The one update that quiesces and replaces rolls back to the committed
-  revision as it was — at desired 1 when the deploy started serving,
-  where it may still serve and bill — and the answer now says so instead
-  of claiming the previous revision stays down at desired 0.
-- A failure after the activation no longer claims the candidate was
-  quiesced on the count alone. When the stack already reads desired 0,
-  the cleanup proves the task network drained from reads — nothing is
-  written — and a network that never drains within the deadline answers
-  `DEPLOY_INDETERMINATE`: it may still serve and bill.
-- `EVE_AWS_DATABASE_SHARED` is removed: no path ever produced it. The
-  code tables in the CLI, the docs and the troubleshooting guide no
-  longer list it, and the rollback, delete-proof and subnet descriptions
-  in `docs/`, `docs/security.md` and the agent skill now match what the
-  current target does.
-- The unused `ecr:ListImages` is dropped from the SDK binding and the
-  documented deploy policy, and the recovery docs now match the target:
-  the target state is validated before the target's own stack is read,
-  not before preflight's credential and network reads; the client token
-  appears in the indeterminate message only for a write that got no AWS
-  answer; the retained list covers every birth the state still records
-  rather than one; and `docs/security.md` names the unscoped reads the
-  policy actually grants instead of three it no longer carries.
+- The internal AWS target iterated toward its live release proof: recovery
+  from interrupted deploys without replaying writes, adoption of an exact
+  stack, per-phase operation nonces, `docker push` publication, a 15-second
+  drain, and fixes for failures the live runs surfaced. None of this was in
+  a public release before.
 
 ## 0.17.4 — 2026-12-20
 

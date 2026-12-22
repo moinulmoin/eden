@@ -74,7 +74,9 @@ build proof run
 passed. Neither was rerun.
 
 On 2026-12-22 the unmodified live check on Cloudflare ran once on commit
-`0904f1d7aed12b00e0e143dc030f6dbe2c6d3e2a` with `pnpm run check:live`,
+`0904f1d7aed12b00e0e143dc030f6dbe2c6d3e2a` with
+`pnpm run check:live -- --env-file <path>` (`pnpm run check:live` exits
+without an env file),
 target `eden-live-20261222-9b4e43d5`, from `13:50:47Z` to `14:10:53Z`,
 exit 0. Every step passed:
 
@@ -110,6 +112,44 @@ cleanup, and the separate real-engine suite passed all seven tests. The
 rerun.
 
 
+
+## AWS validation of 0.18.0 (2026-12-22)
+
+The AWS target of the release was validated once on 2026-12-22 on commit
+`0904f1d7aed12b00e0e143dc030f6dbe2c6d3e2a`, in account `473670609200`
+us-east-1, through the public CLI exactly as a user runs it: the packed CLI
+tarball installed globally with npm plus the 12 AWS SDK packages
+`docs/install.md` names. The run window was about `14:01Z` to `14:59Z`.
+Every step passed:
+
+- `eden preflight` passed 15 of 15 checks with no warnings.
+- A first deploy passed in 567 seconds end to end, including the local
+  build and the image upload. Unauthenticated admission answered HTTP 401,
+  the bearer admitted HTTP 202, a session ran bash and wrote a file to the
+  EFS session mount, and an SSE stream of seven frames paced over 30
+  seconds passed through the load balancer.
+- A code update passed in 406 seconds, with the agent down for 203
+  seconds of it. The session's Postgres row read back through the
+  replacement task and the file was intact.
+- A secrets change passed in 379 seconds, with the agent down for 208
+  seconds: after it, requests carrying the old secret value answered 401
+  and the new value 202.
+- A deploy against the exact stack with its target state file deleted
+  adopted the stack. A deploy pointed at a different database was refused
+  before any write with `EVE_AWS_POSTGRES_UNAVAILABLE`.
+- A destroy passed in 277 seconds. Run again right after, it answered
+  `absent` in 3 seconds with the identical sorted retained-id list. The
+  receipt's entries were verified against live AWS, and the operator
+  deleted the retained file system and log group by the documented
+  exact-identity procedure.
+
+Every task in the run became healthy 20 seconds after its registration and
+no task was ever stopped by a health check; peak memory was 37 to 38
+percent of 1 GiB. CloudTrail for the window showed exactly one access
+denial, the documented service-linked-role no-op. The list-price estimate
+for the run was about $0.052. After the run the account read empty across
+every service, and nothing was manually deleted except the retained storage
+by the documented procedure. The run was not repeated.
 
 ## Eve 1.22.0 as the latest tested Eve (2026-12-21)
 
