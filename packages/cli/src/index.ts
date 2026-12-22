@@ -196,7 +196,7 @@ export interface EdenCliRunOptions {
 const USAGE = `Usage: eden <command> [options]
 
 Commands:
-  preflight  Build and inspect a local Eve candidate without remote mutation
+  preflight  Build and inspect a local Eve candidate without publishing
   deploy     Deploy the selected Eve project to the exact named target
   destroy    Remove the exact owned Eve target
   skill      Print the bundled Eden skill for coding agents

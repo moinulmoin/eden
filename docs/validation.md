@@ -2,7 +2,7 @@
 
 This is the maintainer runbook. First-time users should start with
 [installation](./install.md), then follow the
-[Eve deployment guide](./deploy.md).
+[Cloudflare deployment guide](./deploy.md).
 
 ## Eve compatibility gate
 

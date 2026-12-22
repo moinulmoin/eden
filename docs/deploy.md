@@ -1,4 +1,9 @@
-# Deploy an existing Eve project
+# Deploy to Cloudflare
+
+This page is the Cloudflare target, Eden's default. For Docker, follow
+[Deploy to Docker](./docker.md); for AWS, follow
+[Deploy to AWS](./aws.md); to compare the three first, read
+[Choose a target](./targets.md).
 
 Eden Deploy takes an existing Eve project directory and runs the real Eve
 application on Cloudflare. It does not rewrite the project or replace Eve's
@@ -147,7 +152,10 @@ Reserved host variables such as `HOST`, `PORT`, `NITRO_*`, `NODE_ENV`,
 ### Optional preflight
 
 `deploy` runs every required check inline. Preflight is useful when diagnosing a
-project before allowing remote mutation:
+project before you deploy. It builds and inspects the candidate but does not
+publish Cloudflare resources. With the Postgres World it does run the World's
+idempotent schema migration against the database in your env file, exactly as
+deploy does, so back the database up first:
 
 ```sh
 eden preflight \
@@ -158,9 +166,6 @@ eden preflight \
 ```
 
 Omit `--env-file` when the project needs no additional runtime values.
-Preflight builds and inspects the candidate but does not publish Cloudflare
-resources. With the Postgres World it does run the World's idempotent schema
-migration against the database in your env file, exactly as deploy does.
 
 ### Deploy
 
@@ -288,7 +293,8 @@ and also `destroy`.
 
 ## Exact cleanup
 
-Destroy with the same project, environment, and Worker name:
+Destroy with the same project, environment, and Worker name. It is not a
+drain: it removes retained deployments even if sessions still need them:
 
 ```sh
 eden destroy \
@@ -306,8 +312,7 @@ Destroy requires Eden's immutable ownership record, checks the current remote
 identity, removes only that Worker and Container application and **every
 retained container instance**, verifies bounded absence, and only then clears
 the target's `CURRENT` pointer. It never deletes by prefix or broad account
-search. Destroy is not a drain: it removes retained deployments even if
-sessions still need them.
+search.
 
 The record's Container name must match Eden's exact derived name. A live
 Worker must also match the recorded identities through authenticated
@@ -588,6 +593,9 @@ fails the deploy with `EVE-WORLD_MIGRATION_FAILED`.
 eden deploy --project "$PROJECT_ROOT" --env preview \
   --name "$WORKER_NAME" --env-file "$ENV_FILE"
 ```
+
+The same Postgres World pairs with the Docker and AWS targets; on those it is
+required, not optional.
 
 Verify durability, not just health:
 

@@ -1,8 +1,11 @@
 # Security
 
 This page covers what Eden does with your secrets, what is public, and what
-Eden can change. Cloudflare is the default. For `--target docker`, see the
-[Docker security boundary](#docker-security-boundary). For the overall design
+Eden can change. Most sections are per target: Cloudflare is the default,
+the [Docker security boundary](#docker-security-boundary) covers
+`--target docker`, and the [AWS template security boundary](#aws-template-security-boundary)
+covers `--target aws` — whose deploy identity is equivalent to an account
+administrator, so use a dedicated account. For the overall design
 see [How Eden works](./how-it-works.md).
 
 ## Secrets and the env file
@@ -15,7 +18,7 @@ readable only by you:
 chmod 600 ~/.config/my-agent/preview.env
 ```
 
-Both targets exclude the explicit env-file path from the source snapshot.
+All three targets exclude the explicit env-file path from the source snapshot.
 With stable device and inode numbers, Eden also refuses to copy the same file
 from another included source path. The error does not report either path,
 the file identity, or any values.
@@ -78,6 +81,14 @@ How Eden handles it on Cloudflare:
   variables. Only the names from the current deploy's env file are passed, so
   use the same `--env-file` on every deploy.
 - **`destroy` takes no env file.** Cleanup never needs your secrets.
+
+On Docker there is no secret store: Eden passes the values through the
+Docker client's environment and puts only the variable names in Docker
+command arguments. On AWS, Eden stores the whole env file as one Secrets
+Manager secret, and the tasks read it from there; the deploy identity can
+read it indirectly by deploying code that prints it — one reason it is
+equivalent to an administrator, as
+[AWS permissions](./aws-permissions.md#who-can-deploy) explains.
 
 ## What is public
 
@@ -740,7 +751,7 @@ the `aws:CalledVia` conditions and the pass-to-ECS condition do not limit
 what those roles can be given. Use AWS v1 only with trusted administrators,
 in an AWS account dedicated to Eden. The documented deploy policy for this
 mode is in [`docs/aws-policy/`](./aws-policy/), described in
-[Deploy to AWS](./aws.md#who-can-deploy). It is not a security boundary. It
+[AWS permissions](./aws-permissions.md#who-can-deploy). It is not a security boundary. It
 limits Eden's own calls to Eden's names, tags and region, allows the writes
 CloudFormation makes for the stack only through CloudFormation, and allows
 the read-backs those handlers use to stabilize each resource on Eden's names
@@ -751,7 +762,7 @@ with a role the identity wrote can still delete them. One live run on
 live harness, not the public `eden` CLI, with only this policy in the default
 mode, and every step passed. 43 of its actions never appeared as their own
 event, so a live run has not proved them;
-[Deploy to AWS](./aws.md#what-was-not-checked-on-aws) lists them.
+[AWS permissions](./aws-permissions.md#what-was-not-checked-on-aws) lists them.
 A fresh account also needs four service-linked roles, and a fifth for an RDS
 database, which an administrator creates once; the deploy policy cannot create
 them.
