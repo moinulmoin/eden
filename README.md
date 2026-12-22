@@ -57,9 +57,9 @@ Linux/amd64 support. No Cloudflare login or `cf` is needed.
 For a fresh project, scaffold Eve and install the paired Postgres World:
 
 ```sh
-npx eve@1.22.0 init my-agent --non-interactive
+npx eve@1.24.0 init my-agent --non-interactive
 cd my-agent
-npm pkg set dependencies.eve="1.22.0"
+npm pkg set dependencies.eve="1.24.0"
 npm install just-bash@3.6.5 @workflow/world-postgres@5.9.0
 ```
 
@@ -255,7 +255,7 @@ nothing on Cloudflare.
 - an Eve project with one root `package-lock.json`, or an exact
   `packageManager: "pnpm@..."` entry and matching root `pnpm-lock.yaml`
 - Eve `>=0.91.0`; `preflight` and `deploy` reject older versions with
-  `EVE_VERSION_UNSUPPORTED`. Eve `1.22.0` is the latest tested; a newer Eve
+  `EVE_VERSION_UNSUPPORTED`. Eve `1.24.0` is the latest tested; a newer Eve
   is accepted with an `EVE_VERSION_UNTESTED` warning.
 - `just-bash` as a production dependency (`npm add just-bash` or `pnpm add just-bash`).
   Explicitly select `JustBashSandbox` as shown
@@ -288,12 +288,12 @@ Eden needs Eve `0.91.0` or later; see [Eve compatibility](./docs/eve-compatibili
 for the tested versions, the World each one needs, and how to redeploy an
 older project unchanged.
 
-To start a new project on Eve `1.22.0`, the latest release Eden tests:
+To start a new project on Eve `1.24.0`, the latest release Eden tests:
 
 ```sh
-npx eve@1.22.0 init my-agent --non-interactive
+npx eve@1.24.0 init my-agent --non-interactive
 cd my-agent
-npm pkg set dependencies.eve="1.22.0"
+npm pkg set dependencies.eve="1.24.0"
 npm install just-bash@3.6.5 @moinulmoin/eden-world-cloudflare
 ```
 
