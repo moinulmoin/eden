@@ -120,7 +120,7 @@ const needs: Record<string, string[]> = {
                 </span>
                 <h3>{target.name}</h3>
               </header>
-              <CopyCommand command={target.command} display="eden deploy …" label={`Copy the full ${target.name} deploy command`} />
+              <CopyCommand command={target.command} display={target.shortCommand} label={`Copy the full ${target.name} deploy command`} />
               <ul class="tcard__needs">
                 {needs[target.id]!.map((need) => <li>{need}</li>)}
                 {target.id === "aws" && (
