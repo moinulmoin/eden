@@ -23,8 +23,8 @@ const first = targets[0]!;
     </div>
     <div class="hero__row">
       <p class="hero__sub">
-        Eden ships the Eve project you already wrote, unchanged, with one command.
-        Cloudflare, Docker or AWS — pick a plot below. It blooms.
+        Deploy your Eve project unchanged to Cloudflare, Docker or AWS.
+        Pick a plot to get its command. No watering required.
       </p>
       <div class="hero__actions">
         <div data-hero-cmd>
@@ -52,11 +52,11 @@ const first = targets[0]!;
     data-mobile-sun-r="0.17"
     aria-hidden="true"></canvas>
 
-  <p class="garden__caption mono" data-plot-caption aria-live="off">
+  <p class="garden__caption mono" data-plot-caption>
     {first.caption} → {first.urlShape}
   </p>
 
-  <div class="plots" role="radiogroup" aria-label="Pick a deploy target. The command above follows your choice.">
+  <div class="plots" role="radiogroup" aria-label="Deploy target">
     {
       targets.map((target, index) => {
         const Logo = logos[target.id];
@@ -65,6 +65,7 @@ const first = targets[0]!;
             class="plot"
             type="button"
             role="radio"
+            aria-label={target.name}
             aria-checked={index === 0 ? "true" : "false"}
             tabindex={index === 0 ? 0 : -1}
             data-plot={target.id}
@@ -93,19 +94,14 @@ const first = targets[0]!;
               </svg>
             </span>
             <span class="plot__soil" aria-hidden="true"></span>
-            <span class="plot__name mono">
+            <span class="plot__name mono" aria-hidden="true">
               {target.name}
-              <span class="plot__flag">{target.id === "cloudflare" ? "the default" : `--target ${target.id}`}</span>
             </span>
           </button>
         );
       })
     }
   </div>
-  <p class="garden__hint sr-only">
-    Three radio buttons: Cloudflare, Docker and AWS. Arrow keys move between them; the deploy command above
-    always matches the selected target.
-  </p>
 </div>
 
 <style>
@@ -234,15 +230,7 @@ const first = targets[0]!;
     background: var(--paper);
     font-size: 12px;
     color: var(--text-2);
-    transition: opacity 0.15s;
-    white-space: nowrap;
     max-width: calc(100% - 2 * var(--gutter));
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .garden__caption.is-swapping {
-    opacity: 0;
   }
 
   .plots {
@@ -388,30 +376,18 @@ const first = targets[0]!;
     fill: var(--ink);
   }
 
-  /* growth is stepped, like the pixel garden itself. One keyframe animation
-     per part, delay inside the shorthand: comma-separated animation-delay
-     lists do not reach the second animation in Chrome. The end state also
-     persists through forwards fill, so a plot stays grown. */
-  .plot:hover .sprout__stem,
-  .plot:focus-visible .sprout__stem,
   .plot[aria-checked="true"] .sprout__stem {
     animation: stem-grow 0.5s steps(3) 0s forwards;
   }
 
-  .plot:hover .sprout__leaf--l,
-  .plot:focus-visible .sprout__leaf--l,
   .plot[aria-checked="true"] .sprout__leaf--l {
     animation: leaf-pop 0.01s linear 0.32s forwards;
   }
 
-  .plot:hover .sprout__leaf--r,
-  .plot:focus-visible .sprout__leaf--r,
   .plot[aria-checked="true"] .sprout__leaf--r {
     animation: leaf-pop 0.01s linear 0.44s forwards;
   }
 
-  /* the bloom is the reward for picking a plot: hover teases stem and
-     leaves, only a chosen plot flowers */
   .plot[aria-checked="true"] .sprout__petal {
     animation: petal-in 0.2s steps(2) 0.68s forwards;
   }
@@ -440,25 +416,6 @@ const first = targets[0]!;
     100% {
       opacity: 1;
       transform: scale(1);
-    }
-  }
-
-  /* a selected plot keeps its bloom and sways gently */
-  .plot[aria-checked="true"] .sprout {
-    animation: sway 3.2s steps(4) 1.2s infinite;
-    transform-origin: bottom center;
-  }
-
-  @keyframes sway {
-    0%,
-    100% {
-      transform: rotate(0deg);
-    }
-    25% {
-      transform: rotate(3deg);
-    }
-    75% {
-      transform: rotate(-3deg);
     }
   }
 
@@ -493,28 +450,21 @@ const first = targets[0]!;
 
   .plot__name {
     position: absolute;
-    bottom: 6px;
-    left: 0;
-    right: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 1px;
-    font-size: 13px;
+    bottom: 3px;
+    left: 50%;
+    transform: translateX(-50%);
+    border: 1px solid var(--ink);
+    border-radius: 999px;
+    padding: 2px 8px;
+    background: var(--paper);
+    font-size: 11px;
     font-weight: 600;
-    color: var(--paper);
+    color: var(--ink);
     white-space: nowrap;
   }
 
-  .plot__flag {
-    font-size: 10px;
-    font-weight: 400;
-    color: var(--console-dim);
-    transition: color 0.2s;
-  }
-
-  .plot[aria-checked="true"] .plot__flag {
-    color: var(--accent);
+  .plot[aria-checked="true"] .plot__name {
+    background: var(--accent);
   }
 
   @media (max-width: 1100px) {
@@ -566,7 +516,7 @@ const first = targets[0]!;
     }
 
     .garden {
-      height: 470px;
+      height: 360px;
       background:
         radial-gradient(circle at 68% 48%, var(--accent) 0 76px, transparent 77px),
         linear-gradient(to top, var(--ink) 0 22%, transparent 22%);
@@ -581,9 +531,9 @@ const first = targets[0]!;
     }
 
     .plots {
-      gap: 0;
-      justify-content: space-between;
-      padding: 0 4px 22%;
+      gap: clamp(0px, 6vw - 20px, 48px);
+      justify-content: center;
+      padding: 0 8px 102px;
     }
 
     .plot {
@@ -639,28 +589,23 @@ const first = targets[0]!;
       font-size: 11px;
     }
 
-    .plot__flag {
-      font-size: 9px;
-    }
-
     .hero__actions {
       width: 100%;
+    }
+
+    .hero__actions :global(.cmd__text) {
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    /* no staged growth, no sway: a nub stays a nub, and a chosen plot's
-       bloom simply appears */
-    .sprout,
-    .sprout__stem,
-    .sprout__leaf,
-    .sprout__petal,
-    .sprout__core {
-      animation-duration: 0.01ms;
-      animation-delay: 0s;
-    }
-
-    .plot[aria-checked="true"] .sprout {
+    .plot[aria-checked="true"] .sprout__stem,
+    .plot[aria-checked="true"] .sprout__leaf,
+    .plot[aria-checked="true"] .sprout__petal,
+    .plot[aria-checked="true"] .sprout__core {
+      opacity: 1;
+      transform: none;
       animation: none;
     }
 

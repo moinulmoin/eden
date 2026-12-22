@@ -30,7 +30,7 @@ export const targets: Target[] = [
     bestFor: "A public URL with no server to run.",
     firstNeed: "Workers Paid ($5 a month) and a cf login.",
     cost: "$5 a month, plus container time while awake. A sleeping container is not billed.",
-    update: "The URL and conversation files survive. Cloudflare and Docker downtime are not measured; the docs state none.",
+    update: "Keeps the same URL and conversation files. Downtime has not been measured.",
     data: "Container disk and Durable Object storage, on your account.",
     sleep: "Sleeps after 1 hour idle. Wakes in about 10–15 seconds.",
   },
@@ -58,6 +58,6 @@ export const targets: Target[] = [
     cost: "About $39 a month at list prices before the database. An estimate, not a measured bill.",
     update: "Offline about 3.5 minutes, measured. Every stream it serves ends.",
     data: "EFS for files, Secrets Manager for the env file, your own Postgres for workflows.",
-    sleep: "Never sleeps. That is what the $39 buys.",
+    sleep: "Always on. No idle sleep.",
   },
 ];

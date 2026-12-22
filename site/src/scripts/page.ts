@@ -108,43 +108,23 @@ if (plots) {
   const copyButton = heroCmd?.querySelector<HTMLElement>("[data-copy]") ?? null;
   const caption = plots.querySelector<HTMLElement>("[data-plot-caption]");
 
-  const select = (button: HTMLButtonElement, { focus = false, animate = true } = {}) => {
+  const select = (button: HTMLButtonElement) => {
+    if (button.getAttribute("aria-checked") === "true") return;
     for (const item of buttons) {
       const active = item === button;
       item.setAttribute("aria-checked", String(active));
       item.tabIndex = active ? 0 : -1;
     }
-    if (focus) button.focus();
     const command = button.dataset.command!;
-    const text = button.dataset.caption!;
-    const apply = () => {
-      if (cmdText) {
-        cmdText.textContent = command;
-        cmdText.classList.remove("is-swapping");
-      }
-      if (copyButton) copyButton.dataset.copy = command;
-      if (caption) {
-        caption.textContent = text;
-        caption.classList.remove("is-swapping");
-      }
-    };
-    if (animate && cmdText) {
-      cmdText.classList.add("is-swapping");
-      caption?.classList.add("is-swapping");
-      window.setTimeout(apply, 160);
-    } else {
-      apply();
-    }
+    if (cmdText) cmdText.textContent = command;
+    if (copyButton) copyButton.dataset.copy = command;
+    if (caption) caption.textContent = button.dataset.caption!;
+    announce(`${button.getAttribute("aria-label")} selected: ${command}`);
   };
 
   plots.addEventListener("click", (event) => {
     const button = (event.target as Element).closest<HTMLButtonElement>("[data-plot]");
-    if (!button) return;
-    if (button.getAttribute("aria-checked") !== "true") {
-      const name = button.querySelector(".plot__name")?.childNodes[0]?.textContent?.trim() ?? button.dataset.plot;
-      announce(`${name} selected: ${button.dataset.command}`);
-    }
-    select(button);
+    if (button) select(button);
   });
 
   plots.addEventListener("keydown", (event) => {
@@ -155,7 +135,7 @@ if (plots) {
     if (!forward && !backward) return;
     event.preventDefault();
     const next = buttons[(index + (forward ? 1 : buttons.length - 1)) % buttons.length]!;
-    next.click();
+    select(next);
     next.focus();
   });
 }
@@ -240,6 +220,7 @@ if (term) {
   term.addEventListener("keydown", (event) => {
     const index = tabs.findIndex((item) => item === document.activeElement);
     if (index < 0 || (event.key !== "ArrowRight" && event.key !== "ArrowLeft")) return;
+    event.preventDefault();
     const next = tabs[(index + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]!;
     next.focus();
     show(next.dataset.termTab!);
@@ -282,6 +263,7 @@ if (howTabs) {
   howTabs.addEventListener("keydown", (event) => {
     const index = tabs.findIndex((item) => item === document.activeElement);
     if (index < 0 || (event.key !== "ArrowRight" && event.key !== "ArrowLeft")) return;
+    event.preventDefault();
     const next = tabs[(index + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]!;
     next.focus();
     show(next.dataset.howTab!);

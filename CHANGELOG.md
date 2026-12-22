@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The website now compares Cloudflare, Docker, and AWS, shows deploy output from Eden 0.18.0, and has working install and navigation links on phones.
+
 ## 0.18.0 — 2026-12-22
 
 `eden deploy --target aws`, Eve 1.24.0 compatibility, and a longer registry

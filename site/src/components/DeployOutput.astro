@@ -11,12 +11,6 @@ type Run = {
   lines: [Kind, string][];
 };
 
-// Real 0.18.0 output. The Cloudflare lines quote docs/reference.md's progress
-// list (one per stage the CLI prints) with the 2026-12-22 live run's measured
-// times; checks and the long progress lines are trimmed, never rewritten.
-// Docker lines are a byte-for-byte capture of a Docker deploy of Eve 1.24.0 on
-// this redesign's own machine, plus its health answers. AWS quotes the human
-// output shape with the documented 2026-12-22 measurements.
 const cfUrl = "https://<name>.<you>.workers.dev";
 
 const runs: Run[] = [
@@ -26,8 +20,9 @@ const runs: Run[] = [
     time: "207s first deploy · 173s update",
     status: "healthy · same URL",
     lines: [
-      ["cmd", "eden deploy --env-file ~/.config/my-eve-agent.env"],
+      ["cmd", "eden deploy --env-file ~/.config/my-eve-agent.env --name my-agent --env preview"],
       ["dim", "... validating environment file"],
+      ["dim", "... checking Cloudflare access"],
       ["dim", "... packaging project — snapshot, frozen install, eve build"],
       ["dim", "... checking Cloudflare access and exact target"],
       ["dim", "... building linux/amd64 runtime image, booting eve, checking health"],
@@ -36,7 +31,7 @@ const runs: Run[] = [
       ["dim", "... publishing Worker and Container application"],
       ["dim", `... verifying health at ${cfUrl}`],
       ["gap", ""],
-      ["ok", "✓ deployed eden-live (preview) · eve 1.24.0"],
+      ["ok", "✓ deployed my-agent (preview) · eve 0.91.0"],
       ["url", cfUrl],
       ["out", "done in 207s"],
       ["gap", ""],
@@ -54,7 +49,7 @@ const runs: Run[] = [
     lines: [
       ["cmd", "eden deploy --target docker --name my-agent --env-file ~/.config/eden-demo/demo.env"],
       ["out", "eden deploy: Docker target my-agent completed."],
-      ["dim", "  that is the whole output. docker does not narrate."],
+      ["dim", "# That's the whole output. Docker doesn't narrate."],
       ["gap", ""],
       ["cmd", "curl -s http://127.0.0.1:32768/eve/v1/health"],
       ["out", '{"ok":true,"status":"ready","workflowId":"workflow//eve//workflowEntry"}'],
@@ -63,7 +58,7 @@ const runs: Run[] = [
       ["gap", ""],
       ["cmd", "eden destroy --target docker --name my-agent"],
       ["out", "eden destroy: Docker target my-agent completed."],
-      ["dim", "  destroy took 12.9s. the volume goes with it; postgres is left alone."],
+      ["dim", "# Destroy took 12.9s. It removes the volume but leaves Postgres alone."],
     ],
   },
   {
@@ -74,15 +69,14 @@ const runs: Run[] = [
     lines: [
       ["cmd", "eden deploy --target aws --aws-config aws.json --env-file ~/.config/my-agent/aws.env --env preview --name my-agent"],
       ["out", "eden deploy: AWS target preview/my-agent — https://agent.example.com."],
-      ["dim", "  one CloudFormation stack: ALB, ECS Fargate, EFS, Secrets Manager."],
-      ["dim", "  set the DNS-only CNAME it prints, and the hostname is live."],
+      ["dim", "# One CloudFormation stack: ALB, ECS Fargate, EFS, Secrets Manager."],
+      ["dim", "# If DNS is pending, Eden prints the CNAME to set."],
       ["gap", ""],
       ["cmd", "curl -s -o /dev/null -w '%{http_code}' https://agent.example.com/eve/v1/session -X POST"],
       ["out", "401   <- no bearer token, no entry"],
       ["out", "202   <- with the token, your agent is serving"],
       ["gap", ""],
-      ["dim", "measured on 2026-12-22, one small app: first deploy 567s, an update 406s"],
-      ["dim", "with the agent down for 203s of it. destroy takes 277s."],
+      ["dim", "# One small app: offline 203s during the update. Destroy took 277s."],
     ],
   },
 ];
@@ -108,7 +102,7 @@ function renderLines(lines: Run["lines"]) {
   <div class="wrap">
     <div class="output__head">
       <div>
-        <p class="output__eyebrow mono">02 · Proof · Eden 0.18.0 · Eve 1.24.0</p>
+        <p class="output__eyebrow mono">02 · Proof · Eden 0.18.0</p>
         <h2 id="output-title" class="output__title">What a deploy actually prints.</h2>
       </div>
       <button class="pill-btn output__replay" type="button" data-replay>
@@ -138,7 +132,7 @@ function renderLines(lines: Run["lines"]) {
             ))
           }
         </div>
-        <span class="term__meta mono">real output · long lines trimmed</span>
+        <span class="term__meta mono">excerpts · example hostnames</span>
       </div>
 
       {
@@ -148,6 +142,7 @@ function renderLines(lines: Run["lines"]) {
             role="tabpanel"
             id={`run-${run.id}`}
             aria-labelledby={`tab-${run.id}`}
+            tabindex="0"
             hidden={index !== 0}
             data-term-run={run.id}
             style={`--lines:${run.lines.length}`}
@@ -167,9 +162,8 @@ function renderLines(lines: Run["lines"]) {
     </div>
 
     <p class="output__note mono">
-      All three captured on 2026-12-22 with Eden 0.18.0 and Eve 1.24.0 — the Cloudflare live run, a Docker
-      run on a cloud machine, and the AWS measurements in
-      <a href="https://github.com/moinulmoin/eden/blob/main/docs/aws.md#how-long-it-takes">docs/aws.md</a>.
+      Docker output was captured on Eve 1.24.0. Cloudflare and AWS excerpts use documented CLI output and
+      timings from the <a href="https://github.com/moinulmoin/eden/blob/main/docs/eve-compatibility-history.md#eve-1240-as-the-latest-tested-eve-2026-12-22">December 22 live checks</a>.
     </p>
   </div>
 </section>

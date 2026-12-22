@@ -56,10 +56,11 @@ const needs: Record<string, string[]> = {
         <h2 id="targets-title" class="section-title">Three targets.<br />Same command, same agent.</h2>
       </div>
       <p class="section-intro">
-        Everything below quotes the docs. Where nothing is measured, it says so in plain words.
+        Compare what each host costs, what you need, and what happens when you ship an update.
       </p>
     </div>
 
+    <p class="table-hint mono">Scroll sideways to compare all three targets.</p>
     <div class="table-scroll card" data-reveal tabindex="0" role="region" aria-label="Target comparison table">
       <table>
         <thead>
@@ -118,7 +119,7 @@ const needs: Record<string, string[]> = {
                 </span>
                 <h3>{target.name}</h3>
               </header>
-              <CopyCommand command={target.command} label={`Copy the ${target.name} deploy command`} scrollable />
+              <CopyCommand command={target.command} label={`Copy the ${target.name} deploy command`} />
               <ul class="tcard__needs">
                 {needs[target.id]!.map((need) => <li>{need}</li>)}
               </ul>
@@ -144,9 +145,22 @@ const needs: Record<string, string[]> = {
 </section>
 
 <style>
+  .table-hint {
+    display: none;
+  }
+
   .table-scroll {
     overflow-x: auto;
     box-shadow: 0 5px 0 var(--ink);
+  }
+
+  @media (max-width: 900px) {
+    .table-hint {
+      display: block;
+      margin: 0 0 8px;
+      color: var(--text-2);
+      font-size: 12px;
+    }
   }
 
   table {
@@ -259,6 +273,7 @@ const needs: Record<string, string[]> = {
   .tcard {
     display: flex;
     flex-direction: column;
+    min-width: 0;
     gap: 18px;
     padding: 24px;
     box-shadow: 0 5px 0 var(--ink);
@@ -297,9 +312,8 @@ const needs: Record<string, string[]> = {
   }
 
   .tcard :global(.cmd__text) {
-    overflow-x: auto;
-    text-overflow: clip;
-    white-space: pre;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 
   .tcard__needs {
@@ -371,7 +385,7 @@ const needs: Record<string, string[]> = {
     }
 
     .target-cards {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
       gap: 14px;
       margin-top: 28px;
     }
