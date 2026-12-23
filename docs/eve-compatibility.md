@@ -21,7 +21,7 @@ for what happens to running sessions.
 
 **Tested** means a fixture in this repository builds and boots the pair in
 CI. **Accepted** means `eden preflight` and `eden deploy` take the version:
-Eden read what it compiled. Eve `1.10.0` to `1.23.0` were each also built
+Eden read what it compiled. Eve `1.10.0` to `1.24.0` were each also built
 and booted once on a local Postgres World, in every Postgres World its row
 names, with a health check and a session request; `1.8.0` and `1.9.0` were
 not. No fixture builds an accepted version.
