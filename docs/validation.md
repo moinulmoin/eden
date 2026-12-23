@@ -76,65 +76,102 @@ account, ssh, a local Docker engine, and direct access to AWS. It does not
 run in CI. It creates a real server that bills real money: the $12/month
 instance runs for under an hour and inbound transfer is free, so a full run
 costs a few cents — the run never exceeds the one-dollar ceiling the
-maintainer approved. It always destroys what it creates.
+maintainer approved. It always destroys what it creates, and it creates
+nothing outside the target's own server and address.
+
+The machine it runs on needs the Node version in `.nvmrc`, the pinned pnpm,
+a running Docker engine, an ssh client, and at least 3 GiB free on the
+filesystem that holds the temporary directory: the run copies the fixture,
+builds two images inside the Docker VM, and stages the image transfer. On
+the maintainer's disk-poor Mac, free the space first; the setup step
+measures it and refuses early.
+
+Sign in the validation account's named AWS profile first. The profile is
+required, and it is the same profile the harness passes to every Eden
+command. Its credentials need the documented deploy policy in
+[aws-policy/lightsail.json](./aws-policy/lightsail.json) plus read-only
+`lightsail:GetInstances` and `lightsail:GetStaticIps`: the harness counts
+every instance and static IP in the account before the first write and
+after cleanup, and that inventory fence is what proves nothing leaked.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm run build
-AWS_REGION=us-east-1 AWS_PROFILE=eden-test node validation/live-aws/run.mjs
+node validation/live-aws/run.mjs --account <12 digits> --region us-east-1 --profile eden-test --env-file <file>
 ```
 
-`AWS_REGION` is required and `AWS_PROFILE` names the validation account's
-profile (environment credentials without a profile work too). The profile's
-credentials need the documented deploy policy in
-[aws-policy/lightsail.json](./aws-policy/lightsail.json) and nothing else;
-the harness reboot step uses only actions that policy already grants. Never
-run it against an account with other workloads: the duplicate-name proof
-creates and deletes probe resources in it.
+`--account` is the expected AWS account number and `--region` the expected
+region. Both are compared with STS before any write, and a mismatch refuses
+the run before anything exists; the account number is never printed. The
+env file holds one line, `AI_GATEWAY_API_KEY=<key>`; the harness adds its
+own session tokens. Never run the harness against an account with other
+workloads: the inventory fence counts everything, and a foreign instance
+appearing or vanishing during the run fails it.
 
-What it does, in order. Each step prints `✓` or `✗` with its time on
+What it does, in order. Each step prints `✓` or `✗` with its seconds on
 stderr; stdout holds exactly one JSON object at the end, with `ok`, the
 target name, every step, and the measured offline windows.
 
-1. Proves the name-uniqueness premise the target is built on: it creates one
-   probe instance and one probe static IP, tries to create a second of each
-   under the exact same names, expects Lightsail to refuse both, and deletes
-   the probes.
-2. Copies the `latest` compatibility fixture into a scratch project and
-   deploys it without `--domain`, so the server serves `<ip>.sslip.io`. The
-   result must carry the price check, because nothing existed before. A
-   session admitted over HTTPS (HTTP 202, a `wrun_` id) proves the included
-   Postgres: admission writes the workflow run through the World. A request
-   without the token returns 401.
-3. Deploys again over a changed project, polling the health endpoint once a
-   second while the deploy runs. The origin must not change, the image id
-   must, and the summary carries the longest window health was unreachable —
-   the agent-offline duration of an update.
-4. Rotates the session token in the env file and deploys again. The old
-   token must return 401 and the new one 202.
-5. Reboots the server: the harness opens port 22 for its own address with
-   the same SDK calls Eden uses, fetches the short-lived ssh credentials,
-   runs `sudo reboot`, and closes the port again. It measures how long
-   health was unreachable and checks the agent serves after the boot, which
-   proves the server starts its containers on its own. Port 22 must refuse
-   connections afterward.
-6. Runs `eden backup` and checks the pair is verified on the server, then
-   `eden restore` of that pair and checks health again.
-7. Runs `eden destroy --delete-data`, which must report `destroyed`, then
-   the same command again, which must report `absent`. The instance and the
-   static IP must be gone from the account.
+1. Verifies the profile against STS, copies the `latest` compatibility
+   fixture into a scratch project, and checks the local tools and disk.
+2. Runs `eden preflight` and `eden deploy` without `--domain`, so the
+   server serves `<ip>.sslip.io` over HTTPS with a publicly trusted
+   certificate. The result must carry the price check, because nothing
+   existed before.
+3. Proves the name-uniqueness premise the target is built on, against the
+   target's own names: it asks Lightsail for a second instance and a second
+   static IP under the exact same names — both requests otherwise valid —
+   and expects the duplicate refusal. Nothing extra ever exists: either AWS
+   refuses, or the run fails and cleanup removes what the refusal leaked.
+4. Talks to the agent: health over HTTPS from outside, 401 without a
+   token, then one real message to the model. The message asks the agent to
+   write a marker into a file in its session through the bash tool, and the
+   proof is the tool's own output, never the model's wording. Admission
+   (HTTP 202, a `wrun_` id) already proved the included Postgres.
+5. Deploys again over a changed project, polling health once a second while
+   the deploy runs. The origin must not change, the image id must, and the
+   marker turn must still replay. The summary carries the longest window
+   health was unreachable — the agent-offline duration of an update.
+6. Rotates the session token in the env file (and a non-secret setting,
+   `FEATURE_ENABLED=1`) and deploys again. The old token must return 401
+   and the new one 202.
+7. Reboots the server: the harness opens port 22 for its own address only,
+   fetches the short-lived ssh credentials, reads the boot id, runs
+   `sudo reboot`, and closes the port again — writing and reading back the
+   whole firewall set both times. A reboot counts only when a new boot id
+   is read back over ssh afterward. It measures how long health was
+   unreachable, and the marker turn must still replay, which proves the
+   server restarts its containers and its database on its own.
+8. Runs `eden backup`, then changes both halves of the state — a new
+   marker in the session file and a new turn in the conversation — and runs
+   `eden restore` of that pair. The restore is proven, not reported: the
+   conversation replays the first marker and not the post-backup one, and
+   the session file reads back the first marker through a fresh model turn.
+9. Runs `eden destroy` without `--delete-data`, which must refuse with
+   `EVE_LS_DELETE_DATA_REQUIRED`, then `eden destroy --delete-data`, which
+   must report `destroyed`, then the same command again, which must report
+   `absent`.
 
 Safety:
 
-- The target name is generated for each run (`edenlive<8 hex>` at most,
-  within Lightsail's name rules). There is no option to choose it.
-- Once a deploy has started, `eden destroy` runs when a step fails and on
-  Ctrl-C. If destroy itself fails, the script prints the retry command and
-  keeps the project folder, because destroy needs its `.eden` records. A
-  killed process (SIGKILL) cleans up nothing.
-- The probe resources of step 1 are deleted inside the step; if the step
-  itself dies they are named `edenlvdup<8 hex>` and `edenlvdup<8 hex>-ip`
-  and safe to delete in the Lightsail console.
+- The target name is generated for each run (`edenlive<8 hex>`, within
+  Lightsail's name rules). There is no option to choose it.
+- However the run ends once a deploy has started — a failed step, any
+  number of Ctrl-C presses — cleanup runs `eden destroy --delete-data` with
+  the recorded state, then proves independently that the instance and the
+  static IP read as absent and the account-wide inventory is back at the
+  count taken before the first write. A second or later Ctrl-C never
+  bypasses cleanup; only SIGKILL can, and SIGKILL cleans up nothing.
+- When anything is not proved gone, the run keeps the project folder,
+  prints its path and the resource names (`eden-<name>-preview` and
+  `eden-<name>-preview-ip`), prints the destroy retry command, and exits
+  non-zero. The project folder is what destroy needs for its `.eden`
+  records, so it is never deleted while the server might exist.
+- The ssh port is opened only for the caller's own address, only for the
+  reboot step, and the firewall set is read back after every change. The
+  short-lived ssh credentials AWS issues expire within minutes.
+- Disk space, the build, ssh, Docker, and the STS identity are all checked
+  before the first write, so a misconfigured machine fails fast and free.
 
 The runtime and offline figures this produces replace the estimates in
 [Deploy to AWS](./aws.md). Add a dated entry for each run to
