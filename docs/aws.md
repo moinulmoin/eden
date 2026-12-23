@@ -65,7 +65,11 @@ There is no Eden fee and nothing billed by anyone but AWS.
    [aws-policy/lightsail.json](./aws-policy/lightsail.json), attached by an
    administrator of the account. Before attaching it, replace
    `AWS_ACCOUNT_ID` in the file with the account's 12-digit id and
-   `AWS_REGION` with the region you deploy to.
+   `AWS_REGION` with the region you deploy to. The policy scopes the server
+   and address mutations to instance and static-IP ARNs where AWS allows
+   it, and binds the actions AWS cannot scope — `GetInstance`, `GetStaticIp`
+   and `EnableAddOn` — to that one region with an `aws:RequestedRegion`
+   condition, so the substitution must be the region you actually deploy to.
 5. **A region.** Pass `--region`, set `AWS_REGION` or `AWS_DEFAULT_REGION`,
    or set `region` in the AWS config file for the selected profile. There is
    never a silent default; with none of them the command refuses with

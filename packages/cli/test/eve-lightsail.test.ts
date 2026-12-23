@@ -1214,10 +1214,36 @@ test("a lock whose process is alive still refuses, and works again once that pro
   expect(destroyed.out).toContain("destroy-ok");
 }, 60_000);
 
-test("the policy file grants exactly the actions the slice uses", async () => {
+test("the policy file grants exactly the actions the slice uses, scoped no narrower than AWS allows", async () => {
   const policy = JSON.parse(await readFile(join(__dirname, "../../../docs/aws-policy/lightsail.json"), "utf8")) as {
-    Statement: { Action: string[] }[];
+    Statement: { Sid: string; Action: string[]; Resource: string; Condition?: Record<string, Record<string, unknown>> }[];
   };
-  const granted = policy.Statement.flatMap((statement) => statement.Action).sort();
+  // AttachStaticIp legitimately appears twice: AWS requires the permission on both resources.
+  const granted = [...new Set(policy.Statement.flatMap((statement) => statement.Action))].sort();
   expect(granted).toEqual([...LIGHTSAIL_REQUEST_ACTIONS].sort());
+
+  // AWS's service authorization reference for Lightsail: only these of the actions the slice uses accept a
+  // resource scope. An action without resource-level permissions must never sit in an ARN-scoped statement —
+  // AWS denies it there and preflight fails for every user who follows the docs.
+  const resourceScoped = new Set([
+    "lightsail:AttachStaticIp", "lightsail:PutInstancePublicPorts", "lightsail:DeleteInstance",
+    "lightsail:GetInstanceAccessDetails", "lightsail:ReleaseStaticIp",
+  ]);
+  const unscoped = new Set(granted.filter((action) => action !== "sts:GetCallerIdentity" && !resourceScoped.has(action)));
+  for (const statement of policy.Statement) {
+    if (statement.Resource === "*") continue;
+    for (const action of statement.Action) {
+      expect(unscoped.has(action), `${action} cannot be scoped to ${statement.Resource}`).toBe(false);
+    }
+  }
+  // The unscoped Lightsail actions are region-bound instead, the only narrowing AWS offers for them.
+  const regional = policy.Statement.find((statement) => statement.Sid === "RegionalActions");
+  expect(regional?.Resource).toBe("*");
+  expect(regional?.Condition?.StringEquals?.["aws:RequestedRegion"]).toBe("AWS_REGION");
+  // AttachStaticIp touches both resources: AWS requires the permission on the instance and the address.
+  const arnOf = (kind: string) => `arn:aws:lightsail:AWS_REGION:AWS_ACCOUNT_ID:${kind}/*`;
+  const on = (resource: string) => policy.Statement.filter((statement) => statement.Resource === resource)
+    .flatMap((statement) => statement.Action);
+  expect(on(arnOf("Instance"))).toContain("lightsail:AttachStaticIp");
+  expect(on(arnOf("StaticIp"))).toContain("lightsail:AttachStaticIp");
 });

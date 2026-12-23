@@ -78,6 +78,12 @@
   A lock held by a live process — here or on another machine sharing the
   folder — still refuses with `EVE_DEPLOY_BUSY`, which now names the lock
   file.
+- The deploy policy in `docs/aws-policy/lightsail.json` now works against
+  real AWS: `GetInstance`, `GetStaticIp` and `EnableAddOn` accept no
+  resource scope there, so they move to `Resource "*"` bound to the deploy
+  region by an `aws:RequestedRegion` condition instead of the ARN scopes
+  AWS always denied, and `AttachStaticIp` is granted on both the instance
+  and the static-IP ARN, as AWS requires the permission on each.
 
 ## 0.18.0 — 2026-12-22
 

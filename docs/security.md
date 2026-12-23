@@ -718,12 +718,15 @@ command repairs it — or close it in the Lightsail console.
 **The deploy credentials are powerful inside Lightsail.** The deploy policy
 in [docs/aws-policy/lightsail.json](./aws-policy/lightsail.json) is STS plus
 Lightsail actions only, scoped to instance and static-IP ARNs where AWS
-allows it. It cannot touch EC2, ECS, RDS, IAM or the rest of the account —
-a hard change from the retired Fargate target, whose identity was equivalent
-to an account administrator. Creation actions (`CreateInstances`,
-`AllocateStaticIp`) and the snapshot listing accept no resource scope; AWS
-offers none narrower. Within Lightsail, the identity can create servers of
-any size: the policy is not a cost control.
+allows it — the actions that mutate the server and the address, with
+`AttachStaticIp` required on both. It cannot touch EC2, ECS, RDS, IAM or
+the rest of the account — a hard change from the retired Fargate target,
+whose identity was equivalent to an account administrator. Creation actions
+(`CreateInstances`, `AllocateStaticIp`), the snapshot listing, and the two
+reads plus `EnableAddOn` accept no resource scope because AWS offers none;
+the three regional ones are bound to the deploy region by an
+`aws:RequestedRegion` condition instead. Within Lightsail, the identity
+can create servers of any size: the policy is not a cost control.
 
 **Eden never picks up credentials silently.** The account is what STS
 `GetCallerIdentity` proves, pinned for the command. Without `--profile`
