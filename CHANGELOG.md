@@ -12,7 +12,9 @@
 - `eden backup` and `eden restore` for the AWS target: one verified paired
   backup of the database dump and the session files, kept three pairs deep
   on the server; restore rolls one pair back over both. `--pair` picks a
-  pair; the default is the newest complete one.
+  pair; the default is the newest complete one. A repeated restore of the
+  same pair is refused because the data may already be serving, and
+  `--again` is the explicit consent to roll it back again.
 
 ### Changed
 
@@ -32,15 +34,16 @@
   for your one DNS A record and prints it; the same command resumes.
   Without `--domain` the server serves `<ip>.sslip.io`, for trying out. An
   update replaces the containers in place and takes the agent offline for
-  seconds — 4.8 to 5.5, once 7.9, measured in an emulation of the exact
-  update order on a machine of the server's size, not yet in a live run. Know
+  seconds — 5.7 to 9.1 measured in the validation runs on Lightsail. Know
   before you start: it is one server with no failover, the database lives
   and dies with it, the image ships whole on every deploy (156.9 MB
-  compressed in the same emulation), and Docker administrators on the server
+  compressed in the measurement), and Docker administrators on the server
   and anyone who can snapshot its disk can read the secrets on it. `destroy` requires
   `--delete-data` and deletes the database and the backup pairs with the
   server; manual snapshots keep billing at $0.05 per GB-month and are never
   deleted.
+- Eve `1.25.0` is now the latest tested version, with Postgres World
+  `5.9.0`; Eve `1.24.0` remains accepted.
 
 ### Removed
 
@@ -53,18 +56,6 @@
   retired-target section of `docs/aws.md` — and its resources may still be
   billing.
 
-### Changed
-
-- Test Eve `1.25.0` with Postgres World `5.9.0`. Eve `1.25.0` compiles
-  byte-identical output for the same project and bundles Workflow core
-  `5.13.2` with `@workflow/world` `5.5.3`, the line Postgres World `5.9.0`
-  uses; its peer range is unchanged since `1.22.0`, so npm, pnpm and bun all
-  install the pair. Eve `1.22.0` to `1.24.0` move to the accepted rows. Eve
-  `1.25.0` fixes Telegram approval and question cards, resumes a code-mode
-  program when its whole approval batch is denied, builds Docker sandbox
-  templates when the daemon cannot see the agent's filesystem, and lets
-  agents attach sandbox files to Slack threads with `slackAttachFilesTool`.
-
 ### Fixed
 
 - The `eden` help no longer calls preflight read-only toward remote
@@ -72,58 +63,6 @@
   World's schema migration on the supplied database; the help now says so
   and says to back the database up first. The command's behavior is
   unchanged.
-- The AWS target never attaches or releases a static IP it cannot tie to
-  its own confirmed allocation. An address already holding the fixed name —
-  a foreign one, or the uncertain outcome of an allocate reply that was
-  lost — is refused by name with the console action instead of being
-  adopted by name and age, deploy no longer attaches it, destroy no longer
-  releases it, and a destroy never reports the target destroyed while the
-  address still exists or its absence is unproved. Destroy compares the
-  address's ARN again right before releasing it, deploy accepts a settled
-  attachment only when the read carries the pinned ARN, and a destroy that
-  fails after the server is deleted names the address, the unattached
-  charge, and the retry. Preflight no longer claims the server and address
-  both verified when only one exists.
-- A command killed mid-create no longer strands the AWS server behind its
-  operation lock: the lock records its holder's process and machine, and a
-  lock whose process is gone from this machine is reclaimed automatically.
-  A lock held by a live process — here or on another machine sharing the
-  folder — still refuses with `EVE_DEPLOY_BUSY`, which now names the lock
-  file.
-- The small server's operations are atomic in every sense a retry can test:
-  the laptop keeps no pending state of its own, the server's own record is
-  the only truth, and a lost ssh reply is settled by reading that run's
-  result instead of ever running the operation twice. A restore records
-  its pair as restored the moment the data is extracted — before the agent
-  starts — so the same restore is refused before it would wipe again, even
-  after a crash or a reboot of the server; the refusal says the data may
-  already be serving and `--again` is the explicit consent. A start or
-  health failure the script itself sees clears the fence, so an ordinary
-  retry works, and a deploy or a backup clears it too. `--pair` accepts
-  only a pair path exactly as backup prints it. Two commands racing for
-  the server see one winner and one honest busy answer. A backup pair
-  is read in full — the dump's data streams, not only its table of contents
-  — when it is written and again before a restore wipes, so a damaged dump
-  never reaches the wipe. Failure output is redacted on the server before
-  it is written: every runtime value of eight characters or more is
-  replaced, in the record, the log and the error the laptop prints. The
-  public-endpoint verification resolves the name the way a client does and
-  requires the server's own address in the answer before it trusts a
-  certificate, and a verification input that cannot be read is unverified,
-  never success. Deploys work the same whether the local Docker engine uses
-  the classic or the containerd image store: everything server-side names
-  the generation tag that travels inside the saved archive, the transfer is
-  verified by the config digest byte-identical in both stores, and a
-  truncated upload is refused before anything runs.
-- The deploy policy in `docs/aws-policy/lightsail.json` now works against
-  real AWS: `GetInstance`, `GetStaticIp` and `EnableAddOn` accept no
-  resource scope there, so they move to `Resource "*"` bound to the deploy
-  region by an `aws:RequestedRegion` condition instead of the ARN scopes
-  AWS always denied, `AttachStaticIp` is granted on both the instance
-  and the static-IP ARN, as AWS requires the permission on each, and
-  `TagResource` is granted on the instance ARN — AWS lists it as a required
-  dependent action of `CreateInstances`, so the tagged create was denied
-  without it.
 
 ## 0.18.0 — 2026-12-22
 

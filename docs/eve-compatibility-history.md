@@ -1,5 +1,42 @@
 # Eve compatibility history
 
+## AWS validation of the Lightsail small server (2026-12-23)
+
+The AWS target of the unreleased small-server line was validated on
+2026-12-23 on real Lightsail, in the maintainer's test account, through the
+public CLI exactly as a user runs it. The first attempts surfaced four
+faults no emulation had:
+
+- The documented deploy policy could not work as written: `GetInstance`,
+  `GetStaticIp` and `EnableAddOn` accept no resource scope, so AWS denied
+  them under the ARN scopes the policy carried; `AttachStaticIp` must be
+  granted on both the instance and the static-IP ARN; and AWS lists
+  `TagResource` as a required dependent action of the tagged
+  `CreateInstances`, so the create itself was denied without it.
+- Lightsail collects the server's host keys over port 22 itself, so
+  closing port 22 right after the boot left them unwitnessed forever and
+  no deploy could connect. The firewall now carries the
+  `lightsail-connect` source while the keys may need witnessing, and the
+  key read waits for them within a bounded time.
+- The access-details certificate check required `ssh-` and refused the
+  real `ecdsa-sha2-nistp256-cert-v01@openssh.com` line; any OpenSSH
+  certificate line is accepted now.
+- A backup reported done before the agent answered again; it now waits
+  for health first.
+
+With those fixes every step from deploy to destroy passed.
+The figures below are ranges over the validation runs; deploy and update
+times depend on the uplink, because every deploy ships the whole image:
+
+- A first deploy passed in 235 to 434 seconds, including the local build
+  and the whole-image upload.
+- An update passed in 154 to 380 seconds end to end, with the agent
+  offline 5.7 to 9.1 seconds of it.
+- A restore of one backup pair passed with the agent offline 5.7 seconds.
+- A reboot of the server had HTTPS back in 24 to 26 seconds, both
+  containers returning on their restart policies.
+- A destroy passed in about 16 seconds.
+
 ## Eve 1.25.0 as the latest tested Eve (2026-12-23)
 
 Eve `1.25.0` compiles the same shape Eden reads. For the latest fixture

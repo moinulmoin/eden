@@ -51,6 +51,10 @@ const runs: Run[] = [
     id: "aws",
     tab: "AWS",
     source: "Documented example",
+    measurement: {
+      text: "Measured live: first deploy 235–434s, update 154–380s with 5.7–9.1s offline",
+      href: `${links.awsGuide}#measured-figures`,
+    },
     lines: [
       ["cmd", aws.command],
       ["out", "This creates a Lightsail server (2 GB memory, 60 GB disk) for $12/month in your AWS account, plus automatic daily snapshots at $0.05 per GB-month of disk (worst case about $3/month, less for a mostly empty disk). The static IP is free while attached and is released on destroy."],

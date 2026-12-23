@@ -73,7 +73,7 @@ export const targets = [
     bestFor: "A public HTTPS endpoint in your own AWS account, database included.",
     firstNeed: "AWS credentials, Docker for the build, and ssh — nothing else to install, no config file.",
     cost: "$12 a month for the server, plus a few dollars for automatic daily snapshots.",
-    update: "Offline for seconds while the new version swaps in; every deploy ships the whole image while the old one serves.",
+    update: "Offline 5.7–9.1 s measured while the new version swaps in; every deploy ships the whole image while the old one serves.",
     data: "Postgres and conversation files on the server's disk; backup pairs on the server; manual snapshots in the account.",
     sleep: "Always on. No idle sleep.",
   },
