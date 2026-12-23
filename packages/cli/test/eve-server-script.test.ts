@@ -44,6 +44,9 @@ case "$cmd" in
     [ -f "$D/containers/$name" ] || exit 1
     if [ -n "$fmt" ]; then
       case "$fmt" in
+        *State.Running*)
+          st=$(cat "$D/containers/$name.state" 2>/dev/null || echo running)
+          [ "$st" = running ] && echo true || echo false;;
         *State.Status*)
           st=$(cat "$D/containers/$name.state" 2>/dev/null || echo running)
           rs=$(cat "$D/containers/$name.restart" 2>/dev/null || echo unless-stopped)
@@ -198,13 +201,18 @@ case "$cmd" in
         echo FAKE-DUMP
         exit 0;;
       pg_restore*--list*)
+        # Reads stdin because the real listing consumes the dump.
+        cat >/dev/null 2>&1 || true
+        [ -f "$D/fail-pglist" ] && exit 2
         echo "1; 0 0 TABLE DATA public x postgres"
         exit 0;;
       pg_restore*)
         cat >/dev/null 2>&1 || true
         exit 0;;
       psql*) exit 0;;
-      "caddy reload"*) exit 0;;
+      "caddy reload"*)
+        [ -f "$D/fail-caddy-reload" ] && exit 1
+        exit 0;;
     esac
     exit 0;;
   stop)
@@ -220,6 +228,7 @@ case "$cmd" in
     done
     exit 0;;
   restart)
+    [ -f "$D/fail-caddy-restart" ] && exit 1
     for c in "$@"; do
       [ -f "$D/containers/$c" ] && echo running > "$D/containers/$c.state"
     done
@@ -274,9 +283,11 @@ async function harness(): Promise<Harness> {
   await writeFile(join(srv, "etc", "site.env"), "SITE_HOST=\n");
   const scriptPath = join(scratch, "eden-server.sh");
   await writeFile(scriptPath, EVE_SERVER_SCRIPT, { mode: 0o700 });
-  const run = async (operation: string, args: string[] = []) => {
+  let nonceCounter = 0;
+  const run = async (operation: string, args: string[] = [], nonce?: string) => {
+    nonceCounter += 1;
     try {
-      const { stdout, stderr } = await execFileAsync("bash", [scriptPath, operation, ...args], {
+      const { stdout, stderr } = await execFileAsync("bash", [scriptPath, nonce ?? `testnonce${nonceCounter}`, operation, ...args], {
         env: {
           ...process.env,
           EDEN_SRV: srv,
@@ -425,4 +436,96 @@ linux("remove with an owned daemon deletes the containers, volumes, network and 
   expect(await readdir(join(h.dockerState, "volumes"))).toHaveLength(0);
   // The server tree itself is gone.
   await expect(readdir(h.srv)).rejects.toThrow();
+});
+
+linux("a duplicate launch with the same nonce is a no-op: the operation runs exactly once", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  await seedOwnedDaemon(h);
+  await writeFile(join(h.dockerState, "volumes", "eden-sessions.content", "session-1"), "bytes");
+  const first = await h.run("backup", [], "same-nonce");
+  expect(first.code).toBe(0);
+  const recordAfterFirst = await h.record();
+  expect(recordAfterFirst).toContain("result=ok");
+  const callsAfterFirst = await h.calls();
+
+  // The same nonce a second time — the lost-reply transport retry: nothing runs.
+  const second = await h.run("backup", [], "same-nonce");
+  expect(second.code).toBe(0);
+  expect(await h.record()).toBe(recordAfterFirst);
+  expect(await h.calls()).toBe(callsAfterFirst);
+
+  // A fresh nonce — a backup the user asks for anew — still runs.
+  const third = await h.run("backup");
+  expect(third.code).toBe(0);
+  expect((await h.record())).not.toBe(recordAfterFirst);
+});
+
+linux("a backup whose listing fails is never marked verified", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  await seedOwnedDaemon(h);
+  await writeFile(join(h.dockerState, "volumes", "eden-sessions.content", "session-1"), "bytes");
+  // pg_restore --list prints rows and then fails: the count alone would pass.
+  await writeFile(join(h.dockerState, "fail-pglist"), "");
+
+  const out = await h.run("backup");
+  expect(out.code).not.toBe(0);
+  const record = await h.record();
+  expect(record).toContain("result=failed-pair-resumed-old");
+  const backupDirs = await readdir(join(h.srv, "backups")).catch(() => [] as string[]);
+  for (const dir of backupDirs) {
+    const entries = await readdir(join(h.srv, "backups", dir)).catch(() => [] as string[]);
+    expect(entries).not.toContain("PAIR-OK");
+  }
+  expect(await readFile(join(h.dockerState, "containers", "eden-eve.state"), "utf8")).toContain("running");
+});
+
+linux("a restore refuses a pair whose listings fail before anything is wiped", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  await seedOwnedDaemon(h);
+  // A pair that passes checksums — the bytes match — but whose dump is broken:
+  // exactly what a truncated verified pair looks like.
+  const pair = join(h.srv, "backups", "broken-pair");
+  await mkdir(pair, { recursive: true });
+  await writeFile(join(pair, "db.dump"), "broken-dump-bytes");
+  const sessionsDir = join(h.dockerState, "volumes", "eden-sessions.content");
+  await writeFile(join(sessionsDir, "session-1"), "live-session-bytes");
+  // A valid tar for the sessions, then checksums over the broken pair.
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("tar", ["czf", join(pair, "sessions.tar.gz"), "-C", sessionsDir, "."]);
+  const { createHash } = await import("node:crypto");
+  const { readFileSync } = await import("node:fs");
+  const sum = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+  await writeFile(join(pair, "SHA256S"), `${sum(join(pair, "db.dump"))}  db.dump\n${sum(join(pair, "sessions.tar.gz"))}  sessions.tar.gz\n`);
+  await writeFile(join(pair, "PAIR-OK"), "ok");
+  await writeFile(join(h.srv, "gen", "eve-gen-g1.sh"), "GEN_ARGS=(a b image-pinned)\n");
+  await writeFile(join(h.srv, "state", "op.env"), "phase=done\ngeneration=g1\n");
+  // pg_restore --list fails on this dump.
+  await writeFile(join(h.dockerState, "fail-pglist"), "");
+
+  const out = await h.run("restore", [pair]);
+  expect(out.code).not.toBe(0);
+  const record = await h.record();
+  expect(record).toContain("result=failed-restore-pair-invalid");
+  const calls = await h.calls();
+  expect(calls).not.toContain("drop database");
+  expect(calls).not.toContain("mindepth 1 -delete");
+  expect(await readFile(join(sessionsDir, "session-1"), "utf8")).toBe("live-session-bytes");
+  expect(record).not.toContain("phase=restoring");
+});
+
+linux("a Caddy configuration that does not load is never marked live", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  await seedOwnedDaemon(h);
+  // A live config exists; the new one fails both the reload and the restart.
+  await writeFile(join(h.srv, "state", "Caddyfile.live"), "old-config");
+  await writeFile(join(h.dockerState, "fail-caddy-reload"), "");
+  await writeFile(join(h.dockerState, "fail-caddy-restart"), "");
+
+  const out = await h.run("backup");
+  expect(out.code).not.toBe(0);
+  const record = await h.record();
+  expect(record).toContain("result=failed-install");
+  expect(record).toContain("caddy-config");
+  // The live marker was never copied over the old configuration.
+  expect(await readFile(join(h.srv, "state", "Caddyfile.live"), "utf8")).toBe("old-config");
 });

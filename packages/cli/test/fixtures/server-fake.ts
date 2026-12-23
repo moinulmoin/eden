@@ -55,6 +55,10 @@ export interface FakeServerOptions {
   readonly phase?: string;
   /** Fail the transport on the Nth ssh command (1-based), once; reconnects count as connections. */
   readonly killTransportAtCommand?: number;
+  /** Execute the Nth ssh command fully but lose its reply: the lost-answer simulation. */
+  readonly loseReplyAtCommand?: number;
+  /** Execute the first ssh command containing this text fully but lose its reply. */
+  readonly loseReplyOnInclude?: string;
   /** The terminal result the fake's script writes, default ok. */
   readonly operationResult?: string;
   /** Extra lines the fake's script writes into the record before its terminal result. */
@@ -75,6 +79,7 @@ export interface FakeServerState {
   recordLines: string[];
   uploads: Map<string, string>;
   transportKills: number;
+  launches: string[];
 }
 
 export const FAKE_IMAGE_ID = "sha256:aa168a16a16b09b4ae6daf5416de7f00a16f0a16a16a16a16a16a16a16a16a16";
@@ -97,6 +102,7 @@ export function fakeServer(options: FakeServerOptions = {}): {
     recordLines: [],
     uploads: new Map(),
     transportKills: 0,
+    launches: [],
   };
   if (options.phase !== undefined) {
     state.recordLines.push("run=deploy 1", "op=deploy", `phase=${options.phase}`);
@@ -121,6 +127,7 @@ export function fakeServer(options: FakeServerOptions = {}): {
 
   let commandCount = 0;
   let killFired = false;
+  let replyLost = false;
   let lockHeld = false;
   let scriptDiedOnce = false;
   let deadRunLine = "";
@@ -133,8 +140,14 @@ export function fakeServer(options: FakeServerOptions = {}): {
       state.transportKills += 1;
       return { code: null, stdout: "", stderr: "Connection closed", transport: true };
     }
+    const loseReply = !replyLost && (
+      (options.loseReplyAtCommand !== undefined && commandCount === options.loseReplyAtCommand) ||
+      (options.loseReplyOnInclude !== undefined && command.includes(options.loseReplyOnInclude)));
+    if (loseReply) replyLost = true;
     const input = await consumeInput(execOptions?.input);
-    const ok = (stdout: string, code = 0) => ({ code, stdout, stderr: "", transport: false });
+    const ok = (stdout: string, code = 0) => loseReply
+      ? { code: null, stdout: "", stderr: "Connection closed after the command ran", transport: true }
+      : { code, stdout, stderr: "", transport: false };
     if (command === "id -u") return ok("0\n");
     if (command.includes("/etc/os-release")) return ok(`${probeOutput}\n`);
     if (command.startsWith("umask 077; mkdir -p") && input !== undefined) {
@@ -145,7 +158,14 @@ export function fakeServer(options: FakeServerOptions = {}): {
     if (command.includes("docker image inspect")) return ok(`${FAKE_IMAGE_ID}\n`);
     if (command.includes("flock -n")) return ok(options.lockBusy === true || lockHeld ? "busy\n" : "free\n");
     if (command.includes("cp /srv/eden/bin/eden-server.sh")) {
-      const operation = /eden-op-run\.sh (\w+)/u.exec(command)?.[1] ?? "unknown";
+      const launchMatch = /eden-op-run\.sh (\w+) (\w+)/u.exec(command);
+      const nonce = launchMatch?.[1] ?? "unknown";
+      const operation = launchMatch?.[2] ?? "unknown";
+      if (state.launches.includes(nonce)) {
+        // The server refuses a nonce it already ran: the duplicate launch is a no-op.
+        return ok("launched\n");
+      }
+      state.launches.push(nonce);
       const runIdMatch = /run-id=([0-9a-f]+)/u.exec(command)?.[1];
       if (runIdMatch !== undefined) state.recordLines.push(`run-id=${runIdMatch}`);
       if (options.diesBeforeRun === true) {

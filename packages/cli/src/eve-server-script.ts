@@ -121,8 +121,16 @@ install_prereqs() {
       --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \\
       -v $VOL_CADDY:/data -v $SRV/state/Caddyfile:/etc/caddy/Caddyfile:ro \\
       caddy:2 >/dev/null || die install caddy-create
+    sleep 2
+    [ "$(docker inspect -f '{{.State.Running}}' eden-caddy 2>/dev/null)" = true ] || die install caddy-config
   elif ! cmp -s "$SRV/state/Caddyfile" "$SRV/state/Caddyfile.live" 2>/dev/null; then
-    docker exec eden-caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || docker restart eden-caddy >/dev/null 2>&1 || true
+    # Never mark live a configuration Caddy did not load: the live copy lands
+    # only after the reload applied it or a restart left the container running.
+    if ! docker exec eden-caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+      docker restart eden-caddy >/dev/null 2>&1 || die install caddy-config
+      sleep 2
+      [ "$(docker inspect -f '{{.State.Running}}' eden-caddy 2>/dev/null)" = true ] || die install caddy-config
+    fi
   fi
   cp "$SRV/state/Caddyfile" "$SRV/state/Caddyfile.live" 2>/dev/null || true
 }
@@ -198,6 +206,18 @@ resume_old() { # before-intent failure policy: the old version may resume with i
   docker start "$EVE" >/dev/null 2>&1 || true
 }
 
+verify_pair() { # verify_pair <dir>: the listings must succeed, not just count.
+  # A truncated tar or an invalid dump can print rows and then fail; the count
+  # alone marks broken bytes verified, so the two exit statuses are checked
+  # the same way, at backup and again before a restore wipes anything.
+  pl=$(docker exec -i $PG pg_restore --list < "$1/db.dump" 2>/dev/null); plrc=$?
+  tl=$(tar tzf "$1/sessions.tar.gz" 2>/dev/null); tlrc=$?
+  toc=$(printf '%s' "$pl" | awk 'BEGIN{c=0} /TABLE DATA/{c++} END{print c}')
+  files=$(printf '%s' "$tl" | awk 'END{print NR}')
+  say pair-stats "plrc=$plrc tlrc=$tlrc toc=$toc files=$files"
+  [ "$plrc" = 0 ] && [ "$tlrc" = 0 ] && [ "\${toc:-0}" -gt 0 ] && [ "\${files:-0}" -gt 0 ]
+}
+
 pair() { # paired backup: db dump + session copy, verified, PAIR-OK written last.
   # pair.env records which image served healthily with this database when the
   # pair was taken: the only provenance a restore can trust.
@@ -207,10 +227,7 @@ pair() { # paired backup: db dump + session copy, verified, PAIR-OK written last
   docker exec $PG pg_dump -U postgres -Fc postgres > "$d/db.dump"; dump_rc=$?
   docker run --rm --entrypoint sh -v $VOL_SESSIONS:/from:ro -v "$d":/to --label eden.owned=true caddy:2 \\
     -c 'tar czf /to/sessions.tar.gz -C /from .' >/dev/null 2>&1; tar_rc=$?
-  toc=$(docker exec -i $PG pg_restore --list < "$d/db.dump" 2>/dev/null | grep -c 'TABLE DATA')
-  files=$(tar tzf "$d/sessions.tar.gz" 2>/dev/null | wc -l)
-  say pair-stats "dump_rc=$dump_rc tar_rc=$tar_rc toc=$toc files=$files"
-  if [ "$dump_rc" = 0 ] && [ "$tar_rc" = 0 ] && [ "\${toc:-0}" -gt 0 ] && [ "\${files:-0}" -gt 0 ]; then
+  if [ "$dump_rc" = 0 ] && [ "$tar_rc" = 0 ] && verify_pair "$d"; then
     ( cd "$d" && sha256sum db.dump sessions.tar.gz pair.env > SHA256S && echo ok > PAIR-OK ) || return 1
     echo "$d"
   else
@@ -423,6 +440,7 @@ op_restore() { # op_restore <pair-dir>
   # the record for the next deploy.
   [ -f "$PAIR/PAIR-OK" ] || die restore-pair-missing
   ( cd "$PAIR" && sha256sum -c --status SHA256S ) || die restore-checksum
+  verify_pair "$PAIR" || die restore-pair-invalid
   gen="$(get generation)"
   genscript="$SRV/gen/eve-gen-$gen.sh"
   [ -n "$gen" ] && [ -s "$genscript" ] || die restore-generation-unknown
@@ -561,10 +579,20 @@ reconcile() { # the failure table, applied at the top of every locked run
 }
 
 main() {
+  NONCE="\${1:-}"; shift 2>/dev/null || true
   OP="\${1:-}"; shift 2>/dev/null || true
   mkdir -p "$SRV/state" 2>/dev/null || true
   exec 9>"$SRV/state/lock" 2>/dev/null || { echo "error=lock-unwritable"; exit 2; }
   flock -n 9 || { echo "error=busy"; exit 2; }
+  # One launch runs once. The nonce is claimed under the lock before anything
+  # else, so a duplicate launch of an operation whose reply was lost exits
+  # silently instead of running a second time; the lost answer is settled from
+  # the record, never by re-running.
+  if [ -n "$NONCE" ]; then
+    [ -f "$SRV/state/claimed/$NONCE" ] && exit 0
+    mkdir -p "$SRV/state/claimed" 2>/dev/null || true
+    : > "$SRV/state/claimed/$NONCE" 2>/dev/null || true
+  fi
   # One journal per finished run instead of rotation: the previous record is
   # copied whole into state/journal and the record is reseeded atomically with
   # the last value of every key the next run still needs. The volatile keys of
@@ -574,6 +602,7 @@ main() {
     mkdir -p "$SRV/state/journal" 2>/dev/null || true
     cp "$ST" "$SRV/state/journal/op-$(date +%s%3N)-$$.log" 2>/dev/null || true
     ls -1t "$SRV/state/journal"/op-*.log 2>/dev/null | tail -n +6 | xargs -r rm -f 2>/dev/null || true
+    ls -1t "$SRV/state/claimed"/* 2>/dev/null | tail -n +21 | xargs -r rm -f 2>/dev/null || true
     awk -F= '/^[a-z0-9-]+=/ && $1 != "run" && $1 != "result" && $1 != "failure-detail" { last[$1] = $0 } END { for (k in last) print last[k] }' \\
       "$ST" > "$ST.reseed" 2>/dev/null && mv -f "$ST.reseed" "$ST" || rm -f "$ST.reseed" 2>/dev/null
   fi

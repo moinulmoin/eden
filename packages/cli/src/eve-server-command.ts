@@ -7,7 +7,7 @@
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -37,7 +37,9 @@ import { EveDockerPostgresError, withEveDockerPostgresProbe } from "./eve-docker
 import {
   assertProbeAcceptable,
   EveServerLink,
+  SERVER_ROOT,
   eveServerGenerationScript,
+  eveServerRunResult,
   eveServerSiteEnv,
   listEveServerPairs,
   newestProvenEveServerPair,
@@ -50,6 +52,8 @@ import {
   uploadEveServerFile,
   uploadEveServerScript,
   verifyEveServerRemoved,
+  type EveServerOperation,
+  type EveServerOpOutcome,
 } from "./eve-server-engine.js";
 import {
   createDockerEveProjectBuilder,
@@ -57,10 +61,12 @@ import {
   pinnedEveDockerEnvironment,
   revalidateEveProjectCandidateInputs,
 } from "./eve-packaging.js";
+import { verifyEveServerPublicEndpoint } from "./eve-server-public.js";
 import {
   EveRuntimeConfigError,
   prepareEveRuntimeInjection,
   readEveRuntimeConfig,
+  redactEveRuntimeOutput,
   type EveRuntimeConfig,
 } from "./eve-runtime-config.js";
 import { buildEveRuntimeImage, discardEveRuntimeImage, revalidateEveRuntimeCandidate } from "./eve-runtime-image.js";
@@ -138,6 +144,46 @@ function serverLayout(projectRoot: string, environment: EveCliEnvironment, name:
   };
 }
 
+/**
+ * The pending-operation record: the one launch whose outcome the laptop never
+ * delivered. Written before the launch leaves the laptop and cleared the
+ * moment its terminal result is read, so a crashed CLI can never replay a
+ * finished operation — the retry settles it from the server's record instead.
+ */
+interface EveServerPendingOperation {
+  readonly operation: EveServerOperation;
+  readonly nonce: string;
+  readonly args: readonly string[];
+}
+
+function pendingPath(layout: EveTargetStateLayout): string {
+  return join(layout.targetRoot, "server-pending.json");
+}
+
+async function readPendingOperation(layout: EveTargetStateLayout): Promise<EveServerPendingOperation | undefined> {
+  const text = await readFile(pendingPath(layout), "utf8").catch(() => undefined);
+  if (text === undefined) return undefined;
+  try {
+    const parsed = JSON.parse(text) as Partial<EveServerPendingOperation>;
+    if (typeof parsed.operation === "string" && typeof parsed.nonce === "string" && parsed.nonce.length > 0) {
+      return {
+        operation: parsed.operation as EveServerOperation,
+        nonce: parsed.nonce,
+        args: Array.isArray(parsed.args) ? parsed.args.filter((arg): arg is string => typeof arg === "string") : [],
+      };
+    }
+  } catch { /* a corrupt pending file settles as absent below */ }
+  return undefined;
+}
+
+async function clearPendingOperation(layout: EveTargetStateLayout): Promise<void> {
+  await rm(pendingPath(layout), { force: true }).catch(() => undefined);
+}
+
+function outcomeStatusOf(result: string): "ok" | "failed" | "blocked" {
+  return result === "ok" ? "ok" : result.startsWith("blocked") ? "blocked" : "failed";
+}
+
 const RESULT_BY_STEP: Readonly<Record<string, EveServerFailureCode>> = {
   "failed-disable": "EVE_SERVER_UPDATE_FAILED",
   "failed-stop": "EVE_SERVER_UPDATE_FAILED",
@@ -174,12 +220,12 @@ function operationFailure(
     `The update did not complete (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}).`);
 }
 
-/** Scan captured output for any runtime secret; one leak fails the whole command. */
-function assertNoSecretLeak(runtimeConfig: EveRuntimeConfig | undefined, text: string, channel: string): void {
-  if (runtimeConfig === undefined || text.length === 0) return;
-  const leaked = runtimeConfig.withProtectedValues((values) =>
-    Object.values(values).some((value) => value.length > 0 && text.includes(value)));
-  if (leaked) {
+/** Scan free text for a runtime secret with the runtime's own redaction rules.
+ *  Typed counters, timestamps and statuses are never scanned: they are not free
+ *  text, and a substring match there flags ordinary flags like FEATURE_ENABLED=1. */
+function assertNoSecretLeak(runtimeConfig: EveRuntimeConfig | undefined, text: string | undefined, channel: string): void {
+  if (runtimeConfig === undefined || text === undefined || text.length === 0) return;
+  if (redactEveRuntimeOutput(text) !== text) {
     throw serverFailure("EVE_SERVER_SECRET_LEAK", `A runtime secret appeared in ${channel}.`);
   }
 }
@@ -260,6 +306,87 @@ export async function runEveServerCommand(
     // where no image ever promoted, not merely one where no target file exists
     // (an interrupted first attempt already wrote the file).
     const firstDeploy = probe.target === undefined || probe.currentImage === undefined;
+
+    // Every server operation is launched through here: the pending record is
+    // written before the launch leaves the laptop and cleared only when its
+    // terminal result was actually read.
+    const runServerOpTracked = async (
+      operation: EveServerOperation,
+      opArgs: readonly string[],
+    ): Promise<EveServerOpOutcome> => {
+      const outcome = await runEveServerOperation(link, operation, opArgs, {
+        onLaunching: async (nonce) => {
+          await writeFile(pendingPath(layout), JSON.stringify({
+            operation, nonce, args: opArgs,
+          }) + "\n", "utf8").catch(() => undefined);
+        },
+      });
+      await clearPendingOperation(layout);
+      return outcome;
+    };
+
+    // The public name the server serves, read back from the server itself:
+    // restores carry no domain of their own, and a later deploy may repeat one.
+    const serverSiteHost = async (): Promise<string | undefined> => {
+      const out = await link.ssh(
+        `sed -n 's/^SITE_HOST=//p' ${SERVER_ROOT}/etc/site.env 2>/dev/null`,
+        { timeoutMs: 15_000 },
+      ).catch(() => undefined);
+      const value = out?.stdout.trim() ?? "";
+      return value === "" ? undefined : value;
+    };
+
+    // The public proof a "deployed" or "restored" report must carry: trusted
+    // HTTPS on the chosen name against the server's own address, without
+    // following redirects, with the certificate's bounded issuance window —
+    // or plain HTTP when no name exists. A failure is honest and never
+    // replays the finished operation.
+    const verifyPublic = async (siteHost: string | undefined): Promise<void> => {
+      const host = link.currentHost();
+      if (host === undefined) return;
+      const verified = await verifyEveServerPublicEndpoint(host, siteHost).catch((error: unknown) => ({
+        ok: false, reason: error instanceof Error ? error.message.slice(0, 120) : "verification error",
+      }));
+      if (!verified.ok) {
+        const address = siteHost === undefined ? `http://${host}` : `https://${siteHost}`;
+        throw serverFailure("EVE_SERVER_PUBLIC_UNVERIFIED",
+          `The operation completed, but ${address} did not prove out from the public internet (${verified.reason ?? "no answer"}).`);
+      }
+      checks.push(check("SERVER-PUBLIC", "passed", siteHost === undefined
+        ? "The public plain-HTTP endpoint answers ready."
+        : `Trusted HTTPS on ${siteHost} answers ready against the server's own address.`));
+    };
+
+    // Settle the one operation whose outcome a previous invocation never
+    // delivered, before anything else: a retry must never re-run it. When its
+    // nonce never reached the server at all, nothing is owed and the command
+    // proceeds fresh.
+    const settlePendingOperation = async (): Promise<{ outcome: EveServerOpOutcome; pending: EveServerPendingOperation } | undefined> => {
+      const pending = await readPendingOperation(layout);
+      if (pending === undefined) return undefined;
+      const record = await readEveServerRecord(link).catch(() => undefined);
+      if (record === undefined || !record.text.includes(`run-id=${pending.nonce}`)) {
+        await clearPendingOperation(layout);
+        return undefined;
+      }
+      const finished = eveServerRunResult(record.text, pending.nonce);
+      if (finished !== undefined) {
+        await clearPendingOperation(layout);
+        return {
+          outcome: {
+            status: outcomeStatusOf(finished.result),
+            result: finished.result,
+            record: finished.record,
+            ...(finished.record.get("failure-detail") !== undefined ? { detail: finished.record.get("failure-detail") } : {}),
+          },
+          pending,
+        };
+      }
+      const outcome = await runEveServerOperation(link, pending.operation, pending.args, { attach: pending.nonce });
+      await clearPendingOperation(layout);
+      return { outcome, pending };
+    };
+
     assertProbeAcceptable(probe, identity);
     checks.push(check("SERVER-HOST", "passed",
       `The server is a dedicated Ubuntu x86_64 host${probe.docker === "ready" ? " with Docker ready" : "; Docker will be installed"}.`));
@@ -275,10 +402,14 @@ export async function runEveServerCommand(
       }
     }
 
+    const settled = await settlePendingOperation();
+
     if (input.command === "remove") {
       const existed = probe.recordExists || probe.caddyPresent;
       await uploadEveServerScript(link);
-      const outcome = await runEveServerOperation(link, "remove", []);
+      const outcome = settled !== undefined && settled.pending.operation === "remove"
+        ? settled.outcome
+        : await runServerOpTracked("remove", []);
       if (outcome.status !== "ok") throw operationFailure("remove", outcome);
       const leftovers = await verifyEveServerRemoved(link);
       if (leftovers.length > 0) {
@@ -300,7 +431,15 @@ export async function runEveServerCommand(
             : "There is no complete backup pair on the server to restore.");
       }
       await uploadEveServerScript(link);
-      const outcome = await runEveServerOperation(link, input.command, args);
+      // A retry of the one operation this laptop never read the answer of is
+      // settled from the server's record, never run twice: a completed restore
+      // must not wipe the newer conversations a second time. The nonce match
+      // is the same operation; a restore the user asks for anew still runs.
+      const sameArgs = settled !== undefined &&
+        JSON.stringify(settled.pending.args) === JSON.stringify(args);
+      const outcome = settled !== undefined && settled.pending.operation === input.command && sameArgs
+        ? settled.outcome
+        : await runServerOpTracked(input.command, args);
       if (outcome.status !== "ok") {
         if (input.command === "restore") {
           // A failed restore leaves the user with the retry that works: the
@@ -323,11 +462,37 @@ export async function runEveServerCommand(
         checks.push(check("SERVER-BACKUP", "passed", `A verified paired backup is complete on the server (${pairs.length} retained).`));
         return finish(undefined, { backup: { pair, pairs } });
       }
+      await verifyPublic(await serverSiteHost());
       checks.push(check("SERVER-RESTORE", "passed", "The paired backup was restored and the agent is healthy again."));
       return finish(undefined, { restore: { pair } });
     }
 
-    // deploy
+    // deploy. A retry of the deploy this laptop never read the answer of is
+    // settled from the server's record and reported, never run twice: the
+    // build below is skipped entirely, so this check precedes every input
+    // requirement of a fresh deploy.
+    if (settled !== undefined && settled.pending.operation === "deploy") {
+      const settledOutcome = settled.outcome;
+      if (settledOutcome.status === "ok") {
+        const settledGeneration = settledOutcome.record.get("generation") ?? "";
+        const settledImage = settledOutcome.record.get("currentimage") ?? "";
+        const settledDeployDomain = input.domain ?? await serverSiteHost();
+        await verifyPublic(settledDeployDomain);
+        checks.push(check("SERVER-DEPLOY", "passed",
+          "The deploy this run was retrying had already completed on the server; its recorded outcome is reported instead of running again."));
+        const host = link.currentHost() ?? "";
+        return finish(undefined, {
+          deployment: {
+            status: firstDeploy ? "deployed" : "updated",
+            origin: settledDeployDomain !== undefined ? `https://${settledDeployDomain}` : `http://${host}`,
+            imageId: settledImage,
+            generationId: settledGeneration,
+          },
+        });
+      }
+      throw operationFailure("deploy", settledOutcome);
+    }
+
     if (input.prebuilt === undefined && input.envFile === undefined) {
       throw serverFailure("EVE_SERVER_PROBE_FAILED", "Deploy requires the runtime env file.");
     }
@@ -512,7 +677,7 @@ export async function runEveServerCommand(
       // Prerequisites (Docker itself included) install as their own detached
       // operation: the transfer needs a running daemon, and a lost reply here
       // is settled by the record like every other operation.
-      const preparedServer = await runEveServerOperation(link, "prepare", []);
+      const preparedServer = await runServerOpTracked("prepare", []);
       if (preparedServer.status !== "ok") throw operationFailure("deploy", preparedServer);
       checks.push(check("SERVER-PREREQUISITES", "passed",
         "Docker, the Eden network, volumes, Postgres and Caddy are proven on the server before the transfer starts."));
@@ -520,14 +685,15 @@ export async function runEveServerCommand(
       await stageEveServerImage(link, builtImageId, pinnedEveDockerEnvironment(), eveDockerHostArgs(engine.socket));
       checks.push(check("SERVER-STAGE", "passed", "The exact image id is loaded on the server; the old version kept serving during the transfer."));
 
-      const outcome = await runEveServerOperation(link, "deploy", [generationId, builtImageId], undefined);
-      assertNoSecretLeak(runtimeConfig, [...outcome.record.values()].join("\n"), "the server's operation record");
+      const outcome = await runServerOpTracked("deploy", [generationId, builtImageId]);
+      assertNoSecretLeak(runtimeConfig, outcome.record.get("failure-detail"), "the server's operation record");
       if (outcome.status !== "ok") throw operationFailure("deploy", outcome);
       const recordImage = outcome.record.get("currentimage");
       if (recordImage !== builtImageId) {
         throw serverFailure("EVE_SERVER_INCONSISTENT",
           "The server's record does not name the deployed image after the update.");
       }
+      await verifyPublic(siteHost);
       const host = link.currentHost() ?? connectedHost ?? "";
       const origin = siteHost !== undefined ? `https://${siteHost}` : `http://${host}`;
       checks.push(check("SERVER-DEPLOY", "passed",

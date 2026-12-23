@@ -75,6 +75,8 @@ export class EveServerLink {
     readonly input?: string | Uint8Array | NodeJS.ReadableStream;
     readonly timeoutMs?: number;
     readonly maxOutputBytes?: number;
+    /** Commands that must never run twice: the transport failure returns instead of retrying. */
+    readonly once?: boolean;
   }): Promise<EveServerExecResult> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const session = await this.session();
@@ -94,6 +96,9 @@ export class EveServerLink {
       }
       this.abandon();
       this.failures += 1;
+      // A once command may have run already: re-sending it is the one retry
+      // that is never safe, so the caller settles its lost answer by reading.
+      if (options?.once === true) return result;
       if (this.failures >= 4) {
         throw serverFailure("EVE_SERVER_UNREACHABLE",
           "The server stayed unreachable across repeated fresh connections.");
@@ -327,40 +332,61 @@ export async function runEveServerOperation(
   session: EveServerLink,
   operation: EveServerOperation,
   args: readonly string[],
-  options?: { readonly onProgress?: (phase: string) => void },
+  options?: {
+    readonly onProgress?: (phase: string) => void,
+    /** Watch the already-launched run of this nonce instead of launching: the lost-reply and retry path. */
+    readonly attach?: string,
+    /** Called with the nonce before the launch leaves the laptop, so the caller can persist the pending operation. */
+    readonly onLaunching?: (nonce: string) => Promise<void>,
+  },
 ): Promise<EveServerOpOutcome> {
-  const lockCheck = await session.ssh(
-    `mkdir -p ${SERVER_ROOT}/state 2>/dev/null; (flock -n ${SERVER_ROOT}/state/lock -c true 2>/dev/null && echo free || echo busy) 2>/dev/null || echo unknown`,
-    { timeoutMs: 20_000 },
-  );
-  if (lockCheck.stdout.trim() === "busy") {
-    throw serverFailure("EVE_SERVER_BUSY", "The server-side operation lock is held; another operation is still running.");
-  }
   const argString = args.map((arg) => shellQuote(arg)).join(" ");
-  // The nonce is the watcher's anchor: only a result written after this exact
-  // line belongs to this launch. A stale result from any earlier operation can
-  // never masquerade as this run's, and a script that died before its first
-  // line is interrupted-launch, never a prior ok.
-  const runId = randomBytes(8).toString("hex");
-  const launch = await session.ssh(
-    `mkdir -p ${SERVER_ROOT}/state 2>/dev/null; echo "run-id=${runId}" >> ${SERVER_ROOT}/state/op.env && cp ${SERVER_ROOT}/bin/eden-server.sh /tmp/eden-op-run.sh && chmod 700 /tmp/eden-op-run.sh && (setsid /tmp/eden-op-run.sh ${operation}${argString === "" ? "" : ` ${argString}`} >>${SERVER_ROOT}/state/op.log 2>&1 </dev/null &) && echo launched`,
-    { timeoutMs: 20_000 },
-  );
-  if (launch.code !== 0 || !launch.stdout.includes("launched")) {
-    const record = await readEveServerRecord(session).catch(() => undefined);
-    if (record !== undefined && eveServerRunStarted(record.text, runId)) {
-      throw serverFailure("EVE_SERVER_LAUNCH_UNPROVEN",
-        "The launch reply was lost but the server record shows activity; the operation may be running detached.");
+  // The nonce is the watcher's anchor and the server's claim: only a result
+  // written after this exact line belongs to this launch, and the script
+  // refuses a nonce it already ran, so one launch can never run twice.
+  const runId = options?.attach ?? randomBytes(8).toString("hex");
+  if (options?.attach === undefined) {
+    const lockCheck = await session.ssh(
+      `mkdir -p ${SERVER_ROOT}/state 2>/dev/null; (flock -n ${SERVER_ROOT}/state/lock -c true 2>/dev/null && echo free || echo busy) 2>/dev/null || echo unknown`,
+      { timeoutMs: 20_000 },
+    );
+    if (lockCheck.stdout.trim() === "busy") {
+      throw serverFailure("EVE_SERVER_BUSY", "The server-side operation lock is held; another operation is still running.");
     }
-    throw serverFailure("EVE_SERVER_LAUNCH_UNPROVEN", "The detached server operation could not be proved launched.");
+    await options?.onLaunching?.(runId);
+    // The launch is sent exactly once: a lost reply is never resent, because
+    // the command may already have executed. Its answer is settled by reading
+    // the record for this nonce's evidence.
+    const launch = await session.ssh(
+      `mkdir -p ${SERVER_ROOT}/state 2>/dev/null; echo "run-id=${runId}" >> ${SERVER_ROOT}/state/op.env && cp ${SERVER_ROOT}/bin/eden-server.sh /tmp/eden-op-run.sh && chmod 700 /tmp/eden-op-run.sh && (setsid /tmp/eden-op-run.sh ${runId} ${operation}${argString === "" ? "" : ` ${argString}`} >>${SERVER_ROOT}/state/op.log 2>&1 </dev/null &) && echo launched`,
+      { timeoutMs: 20_000, once: true },
+    );
+    if (launch.code !== 0 || !launch.stdout.includes("launched")) {
+      let saw = false;
+      for (let attempt = 0; attempt < 4 && !saw; attempt += 1) {
+        if (attempt > 0) await delay(2_000);
+        const record = await readEveServerRecord(session).catch(() => undefined);
+        if (record !== undefined && record.text.includes(`run-id=${runId}`)) saw = true;
+      }
+      if (!saw) {
+        throw serverFailure("EVE_SERVER_LAUNCH_UNPROVEN",
+          "The launch reply was lost and the server record shows no trace of the operation, so it never started. Run the same command again.");
+      }
+      // The launch landed but its reply never arrived: fall into the watch and
+      // settle the answer from the record, exactly like a reconnect.
+    }
   }
   const deadline = Date.now() + WATCH_DEADLINE_MS;
   const startDeadline = Date.now() + 120_000;
   let sawRun = false;
   let lastPhase = "";
   let freeConfirmations = 0;
+  let firstRead = true;
   for (;;) {
-    await delay(2_000);
+    // The first read is immediate: the launch writes its anchor before it
+    // returns, so a fast operation is already terminal and a user should not
+    // wait a full poll interval for it. Later rounds keep the 2s cadence.
+    if (firstRead) { firstRead = false; } else { await delay(2_000); }
     const read = await readEveServerRecord(session).catch(() => undefined);
     if (read !== undefined) {
       const phase = read.map.get("phase") ?? "";

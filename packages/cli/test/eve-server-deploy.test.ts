@@ -26,6 +26,11 @@ const probed = vi.hoisted(() => ({
   discards: [] as string[],
 }));
 
+vi.mock("../src/eve-server-public.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-server-public.js")>();
+  return { ...actual, verifyEveServerPublicEndpoint: async () => ({ ok: true }) };
+});
+
 vi.mock("../src/eve-server-ssh.js", async (original) => {
   const actual = await original<typeof import("../src/eve-server-ssh.js")>();
   return { ...actual, runEveServerCommand: runServerCommandThroughFake };

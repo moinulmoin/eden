@@ -2418,14 +2418,14 @@ reboot mid-update is not a failure you repair by hand.
 | `EVE_SERVER_NOT_DEPLOYED` | This project has no server record for the name and environment — it is the record that is absent, and a server may still exist and bill in the account. Eden changes nothing without it: it names what exists under the target's fixed names, then you either run the command from the folder that holds the target's `.eden` directory or inspect the named resources in the Lightsail console. If no server was ever deployed, run `eden deploy --target aws` first. |
 | `EVE_SERVER_EXTERNAL_DATABASE` | The env file defines `WORKFLOW_POSTGRES_URL`; the AWS target owns its included Postgres. Remove the variable from the env file and run the same command again. |
 | `EVE_SERVER_UPDATE_FAILED` | The update did not complete. Run the same deploy again; the server finishes any interrupted update from its own record. |
-| `EVE_SERVER_MIGRATION_FAILED` | The schema migration of the new version failed. Read the failure in the output, correct the cause, and run the same deploy again; the previous version is not restarted once the migration intent is recorded. |
+| `EVE_SERVER_MIGRATION_FAILED` | The schema migration of the new version failed, and the previous version is not restarted once the migration intent is recorded. Restore returns the agent to the newest backup proven against a healthy version and never needs the failed migration; or correct the cause and run the same deploy again. |
 | `EVE_SERVER_HEALTH_FAILED` | The new version started but never proved healthy. Run the same deploy again after correcting the cause; the server record still names the interrupted update. |
 | `EVE_SERVER_LOW_DISK` | The server's disk cannot hold the staged image plus the running system. Prune unused images Eden owns by rerunning the same command, or resize the server in the Lightsail console. |
 | `EVE_SERVER_BACKUP_FAILED` | The paired backup did not complete or did not verify. Run `eden backup --target aws` again; an unverified pair is never marked complete. |
-| `EVE_SERVER_RESTORE_FAILED` | The restore did not complete. Run the same restore command again; the agent stays offline until a restore or a deploy finishes. |
+| `EVE_SERVER_RESTORE_FAILED` | The restore of the named pair did not complete. The remediation names the older proven pair that brings the agent back, or deploy again when none remains; a partial restore is never trusted. |
 | `EVE_SERVER_BLOCKED_RESTORE` | The named pair is not a complete verified pair on the server. Pass a `--pair` the server holds, copied exactly from the `pairs` list of an earlier `eden backup` output. There is no read-only listing command, and do not run `eden backup` just to list: writing a new pair can prune the oldest one — possibly the pair you want. |
 | `EVE_SERVER_INCONSISTENT` | The server's own record contradicts what is installed. Run the same command again; if it repeats, the record the output names decides what to inspect on the server. |
-| `EVE_SERVER_LAUNCH_UNPROVEN` | The new containers did not prove they started. Run the same command again; the server finishes or resumes from its record. |
+| `EVE_SERVER_LAUNCH_UNPROVEN` | The detached operation never started on the server — its launch reply was lost and the server record holds no trace of it, so nothing ran. Run the same command again; nothing is resumed because nothing exists. |
 | `EVE_SERVER_PROBE_FAILED` / `EVE_SERVER_PROBE_DB_FAILED` | The disposable boot proof or its probe database failed before anything reached the server. Correct the named cause and rerun. |
 | `EVE_SERVER_STAGE_FAILED` | The image transfer or load did not complete. Run the same command again; an interrupted transfer restarts from zero. |
 | `EVE_SERVER_OCCUPIED` | The server already carries a target this project does not own. Choose another `--name`, or remove the other target first. |
@@ -2436,6 +2436,7 @@ reboot mid-update is not a failure you repair by hand.
 | `EVE_SERVER_SCRIPT` | The server-side script failed in a way it could not classify. Run the same command again; if it repeats, the output names the operation record on the server to inspect. |
 | `EVE_SERVER_STATE_PATH` | The server-side state path is not what the record expects. Inspect the named path on the server. |
 | `EVE_SERVER_WATCH_TIMEOUT` | The laptop lost sight of a server-side operation past its deadline without a terminal record. Run the same command again; the operation either finished and is read back, or is finished forward. |
+| `EVE_SERVER_PUBLIC_UNVERIFIED` | The operation itself completed, but the public address did not answer trusted HTTPS (or plain HTTP when no name exists) against the server's own address within the bounded window — a certificate still issuing, a firewall, or a proxy that never loaded. Check the server answers on ports 80 and 443 from the public internet, then run the same command again; the finished operation is settled, never run twice. |
 
 ### AWS warnings on a successful command
 
