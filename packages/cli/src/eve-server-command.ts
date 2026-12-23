@@ -422,7 +422,7 @@ export async function runEveServerCommand(
           if (outcome.result === "blocked-interrupted-restore") {
             throw serverFailure("EVE_SERVER_RESTORE_FAILED",
               `The restore of ${failed} was interrupted after the wipe began (${outcome.result}); the server may be inconsistent until it completes.`,
-              `Run the same restore command again: the same pair is re-verified before anything is wiped, and the interrupted attempt never refuses itself.`);
+              `Run the same restore command again: the same pair is re-verified before anything is wiped. If the server answers that the pair is already restored, add --again: the interruption was recorded after the data was extracted, and --again is how it completes.`);
           }
           // Anything past the wipe leaves no working database behind: the one
           // recovery is to finish the same restore, and the server accepts it.

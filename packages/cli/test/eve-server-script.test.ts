@@ -688,6 +688,88 @@ linux("a restore interrupted before it finished never refuses the retry of the s
   expect(calls).toContain("drop database");
 });
 
+linux("a failed backup never clears the restore fence: the same restore still refuses to wipe without --again", { timeout: 90_000 }, async () => {
+  // The release audit's exact sequence: backup P, restore P, the immediate
+  // retry refused, a new backup failing its verification — then restoring P
+  // without --again must still be refused, because the failed backup made no
+  // replacement pair and the fence still protects the data on the server.
+  const h = await harness();
+  await seedOwnedDaemon(h);
+  await writeFile(join(h.dockerState, "volumes", "eden-sessions.content", "session-1"), "bytes");
+  await writeFile(join(h.srv, "gen", "eve-gen-g1.sh"), "GEN_ARGS=(a b image-pinned)\n");
+  await mkdir(join(h.srv, "state", "runs"), { recursive: true });
+  await writeFile(join(h.srv, "state", "op.env"), "generation=g1\n");
+
+  const backedUp = await h.run("backup");
+  expect(backedUp.code).toBe(0);
+  expect(backedUp.stdout).toContain("result=ok");
+  const backedUpPair = (await readdir(join(h.srv, "backups")))[0] as string;
+  const pairDir = join(h.srv, "backups", backedUpPair);
+
+  const restored = await h.run("restore", [pairDir]);
+  expect(restored.code).toBe(0);
+  const refused1 = await h.run("restore", [pairDir]);
+  expect(refused1.stdout).toContain("result=refused-already-restored");
+
+  // The backup fails after the fence would have been cleared on entry: its
+  // verification fails, no complete pair is written.
+  await writeFile(join(h.dockerState, "fail-pglist"), "");
+  const failedBackup = await h.run("backup");
+  expect(failedBackup.code).not.toBe(0);
+  expect(failedBackup.stdout).not.toContain("result=ok");
+
+  // The durable fence survived the failed backup: a plain restore of the same
+  // pair is still refused, and the call log holds exactly one database drop —
+  // the one restore that ran. No second wipe happens without --again.
+  const fenceState = await readFile(join(h.srv, "state", "op.env"), "utf8");
+  expect(fenceState).toContain(`lastrestore=${pairDir}`);
+  const refused2 = await h.run("restore", [pairDir]);
+  expect(refused2.stdout).toContain("result=refused-already-restored");
+  const callsAfterRefusal = await h.calls();
+  expect(callsAfterRefusal.match(/drop database/gu)).toHaveLength(1);
+
+  // A deploy that never reaches its pair step must not clear the fence either.
+  await rm(join(h.dockerState, "fail-pglist"));
+  const deadDeploy = await h.run("deploy", ["missing-gen", "image-x"]);
+  expect(deadDeploy.code).not.toBe(0);
+  expect(await readFile(join(h.srv, "state", "op.env"), "utf8")).toContain(`lastrestore=${pairDir}`);
+
+  // A successful backup is the documented exception: the replacement pair
+  // holds everything since, so the fence lifts — and a plain restore of the
+  // restored pair runs again.
+  const goodBackup = await h.run("backup");
+  expect(goodBackup.code).toBe(0);
+  expect(await readFile(join(h.srv, "state", "op.env"), "utf8")).not.toContain(`lastrestore=${pairDir}`);
+  const restoredAgain = await h.run("restore", [pairDir]);
+  expect(restoredAgain.code).toBe(0);
+  expect((await h.calls()).match(/drop database/gu)).toHaveLength(2);
+});
+
+linux("an app POSTGRES_PASSWORD never reaches the database URL the generation builds", { timeout: 60_000 }, async () => {
+  // The audit fed a synthetic POSTGRES_PASSWORD through the generated Bash
+  // and watched it replace the engine's password in WORKFLOW_POSTGRES_URL.
+  // This test runs the same bash experiment against the real generator: the
+  // URL keeps the engine's password while the app's value still exports.
+  const { eveServerGenerationScript } = await import("../src/eve-server-engine.js");
+  const h = await harness();
+  const script = eveServerGenerationScript("g-test", "eden-runtime:g-test", {
+    POSTGRES_PASSWORD: "app-chosen-password",
+    EVE_COMPAT_AUTH_TOKEN: "app-token",
+  });
+  const etcDir = join(h.srv, "etc");
+  await mkdir(etcDir, { recursive: true });
+  await writeFile(join(etcDir, "postgres.env"), "export POSTGRES_PASSWORD=engine-secret-password\n");
+  await mkdir(join(h.srv, "gen"), { recursive: true });
+  const genPath = join(h.srv, "gen", "eve-gen-g-test.sh");
+  // The generator hard-codes /srv/eden; point it at the harness tree.
+  await writeFile(genPath, script.replaceAll("/srv/eden", h.srv));
+  const { stdout } = await execFileAsync("bash", ["-c", `. "${genPath}" >/dev/null 2>&1; printf '%s\\n' "$WORKFLOW_POSTGRES_URL"; printf '%s\\n' "$POSTGRES_PASSWORD"`]);
+  const lines = stdout.trim().split("\n");
+  expect(lines[0]).toContain("engine-secret-password");
+  expect(lines[0]).not.toContain("app-chosen-password");
+  expect(lines[1]).toBe("app-chosen-password");
+});
+
 linux("a Caddy configuration that does not load is never marked live", { timeout: 60_000 }, async () => {
   const h = await harness();
   await seedOwnedDaemon(h);

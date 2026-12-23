@@ -228,14 +228,16 @@ backup` prints: they are the only listing.
 eden restore --target aws --name my-agent --region us-east-1
 ```
 
-The default pair is the newest one whose version served healthily; a pair
-written by a deploy whose new version never served is never picked. `--pair`
-takes the full path exactly as `eden backup` prints it, for an older one.
-Copy it from the `pairs` list in the backup output into a shell variable,
-then restore:
+The default pair is the newest one whose version served healthily. An
+update writes its pair before the migration, while the old version still
+serves healthily, so that pair can be the default even when the update
+itself failed — it is the rollback point. `--pair` takes the full path
+exactly as `eden backup` prints it, for an older one. The `pairs` list is
+complete in the `--json` output; copy one entry into a shell variable, then
+restore:
 
 ```sh
-PAIR=/srv/eden/backups/20261223T040000-1798219200123   # one entry of the backup output's pairs list
+PAIR=/srv/eden/backups/20261223T040000-1798219200123   # one entry of the pairs list in the backup's --json output
 eden restore --target aws --name my-agent --region us-east-1 --pair "$PAIR"
 ```
 
