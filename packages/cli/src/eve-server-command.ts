@@ -149,11 +149,11 @@ function operationFailure(
   }
   if (command === "remove") {
     return serverFailure("EVE_SERVER_REMOVE_FAILED",
-      `The removal did not complete (${outcome.result}).`);
+      `The removal did not complete (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}).`);
   }
   if (command === "backup") {
     return serverFailure("EVE_SERVER_BACKUP_FAILED",
-      `The backup did not complete (${outcome.result}).`);
+      `The backup did not complete (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}).`);
   }
   const code = RESULT_BY_STEP[outcome.result] ?? "EVE_SERVER_UPDATE_FAILED";
   return serverFailure(code,
