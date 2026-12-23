@@ -78,6 +78,24 @@ test("versions and failure codes outside Eden's own are accepted only as other",
   expect(points).toHaveLength(1);
 });
 
+test("the retired Fargate target's failure codes are accepted, because 0.18.0 stays the supported destroy path for it", async () => {
+  const { points, send } = collector();
+  const codes = ["EVE_AWS_UPDATE_ROLLED_BACK", "EVE_AWS_SDK_MISSING", "EVE_AWS_FENCE_REFUSED", "EVE_AWS_ACCESS_DENIED"];
+  for (const failureCode of codes) {
+    expect((await send(JSON.stringify({ ...event, failureCode }))).status).toBe(204);
+  }
+  expect(points).toHaveLength(codes.length);
+  for (const [index, point] of points.entries()) {
+    expect((point as { blobs?: string[] }).blobs?.[3]).toBe(codes[index]);
+  }
+});
+
+test("an invented code that never shipped is still refused", async () => {
+  const { points, send } = collector();
+  expect((await send(JSON.stringify({ ...event, failureCode: "EVE_AWS_INVENTED_NEVER_SHIPPED" }))).status).toBe(400);
+  expect(points).toHaveLength(0);
+});
+
 test("each of Eden's own failure codes is accepted", async () => {
   const { points, send } = collector();
   const codes = ["EVE_DESTROY_RECORD_UNPROVEN", "DEPLOY_INDETERMINATE", "WORLD_MIGRATION_FAILED", "EVE_ENV_FILE_SOURCE_ALIAS"];

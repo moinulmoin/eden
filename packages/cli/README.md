@@ -78,15 +78,11 @@ Bun project lockfiles and native Windows are not supported.
 
 ### AWS only
 
-- the 12 AWS SDK packages installed beside Eden; the first AWS command
-  prints the exact install line for where Eden runs
-- the one-time account setup and deploy policy, done once by an
-  administrator: [AWS
-  permissions](https://github.com/moinulmoin/eden/blob/main/docs/aws-permissions.md)
-- a VPC with two public subnets, a classic public Amazon Trust Services ACM
-  server certificate for your hostname (Amazon N2, imported and private-CA
-  certificates are not supported), and a direct TLS Postgres database for
-  the target alone
+- AWS access keys with the documented Lightsail deploy policy:
+  [Deploy to AWS](https://github.com/moinulmoin/eden/blob/main/docs/aws.md)
+- a local ssh client and a local Docker engine
+- nothing else: no config file, no certificate, no database — the server
+  carries both
 
 ## Quick start
 
@@ -197,8 +193,11 @@ with a real message. Remote access is a reverse proxy you run; see the
 | `eden preflight [--target cloudflare\|docker\|aws]` | Build and inspect an Eve candidate without publishing; with the Postgres World, the Cloudflare preflight can migrate the supplied database |
 | `eden deploy [--target cloudflare\|docker\|aws]` | Deploy an existing Eve project to one exact target, or update one Eden owns in place |
 | `eden destroy [--target cloudflare\|docker\|aws]` | Remove one exact Eden-owned Eve deployment |
+| `eden backup --target aws` | Take one verified paired backup on the AWS small server |
+| `eden restore --target aws` | Restore one backup pair on the AWS small server |
 
-Cloudflare is the default. Run `eden <command> --help` for command-specific
+Cloudflare is the default. Backup and restore exist on AWS only. Run
+`eden <command> --help` for command-specific
 options. Add `--target docker` or `--target aws` for that target's help.
 
 ## What Eden does not do
@@ -224,7 +223,8 @@ options. Add `--target docker` or `--target aws` for that target's help.
 ## Telemetry
 
 Eden sends one anonymous usage event when `eden preflight`, `eden deploy`,
-or `eden destroy` ends: the command, its outcome, a duration bucket, OS,
+`eden destroy`, `eden backup` or `eden restore` ends: the command, its
+outcome, a duration bucket, OS,
 CPU architecture, Node, Eden, and Eve versions, World kind, whether it runs
 in CI, and a random install ID. It never sends names, account IDs, paths,
 URLs, error messages, or secrets. Turn it off with `EDEN_TELEMETRY=0` or

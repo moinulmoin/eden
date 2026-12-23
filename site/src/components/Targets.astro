@@ -28,7 +28,6 @@ const guides: Record<string, { label: string; href: string }[]> = {
   ],
   aws: [
     { label: "Deploy to AWS", href: links.awsGuide },
-    { label: "AWS permissions and setup", href: links.awsPermissions },
   ],
 };
 
@@ -42,8 +41,8 @@ const needs: Record<string, string[]> = {
     "A Postgres database with a direct, unpooled URL the container can reach",
   ],
   aws: [
-    "The 12 AWS SDK packages next to Eden, plus Docker for the build",
-    "A one-time account setup, a VPC with two public subnets and a TLS Postgres database",
+    "AWS credentials with the small Lightsail deploy policy",
+    "Docker for the build and the system ssh — nothing else to install",
   ],
 };
 ---
@@ -130,9 +129,6 @@ const needs: Record<string, string[]> = {
               <CopyCommand command={target.command} label={`Copy the ${target.name} deploy command`} />
               <ul class="tcard__needs">
                 {needs[target.id]!.map((need) => <li>{need}</li>)}
-                {target.id === "aws" && (
-                  <li>A classic public Amazon Trust Services server certificate for your hostname, in the same account and region.</li>
-                )}
               </ul>
               <dl class="tcard__cmp">
                 {rows.map((row) => (
@@ -156,7 +152,7 @@ const needs: Record<string, string[]> = {
     </div>
 
     <p class="shared mono">
-      Cloudflare and Docker run through <code>npx</code> — nothing to install first. AWS uses an installed <code>eden</code> because its SDKs must sit beside it.
+      All three run through <code>npx</code> — nothing to install first.
       All examples assume the target is set up.
       Use macOS or Linux, Node <code>^24.22.0 || ^26.12.0</code>, a <a href={links.compatibility}>supported Eve version</a>,
       one npm or exact-pinned pnpm lockfile, and <code>just-bash</code> as a production dependency.{" "}

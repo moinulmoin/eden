@@ -19,7 +19,7 @@ const DEADLINE_MS = 1_000;
 const MAX_READ_BYTES = 4096;
 
 const NOTICE = [
-  "Eden sends anonymous usage data after each preflight, deploy, and destroy: the command, its outcome, a rough duration, and versions.",
+  "Eden sends anonymous usage data after each preflight, deploy, destroy, backup, and restore: the command, its outcome, a rough duration, and versions.",
   "It never sends project, target, or account names, paths, or secrets. What is sent: https://github.com/moinulmoin/eden#telemetry",
   "Turn it off with EDEN_TELEMETRY=0 or DO_NOT_TRACK=1. This notice is shown once.",
 ];
@@ -46,7 +46,7 @@ const VERSION_PATTERN = /^(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 
 export interface TelemetryRun {
-  readonly command: "preflight" | "deploy" | "destroy";
+  readonly command: "preflight" | "deploy" | "destroy" | "backup" | "restore";
   /** Reads Eden's own version; a failure here drops the event. */
   readonly edenVersion: () => string;
   /** The code of the failure; undefined when the command succeeded. */

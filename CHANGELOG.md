@@ -2,19 +2,60 @@
 
 ## Unreleased
 
-- The website now compares Cloudflare, Docker, and AWS, shows deploy output from Eden 0.18.0, and has working install and navigation links on phones.
+`--target aws` becomes one small Lightsail server, and the Fargate target of
+0.18.0 is retired.
+
+- The website now compares Cloudflare, Docker, and AWS, shows what a deploy prints on each target, and has working install and navigation links on phones.
+
+### Added
+
+- `eden backup` and `eden restore` for the AWS target: one verified paired
+  backup of the database dump and the session files, kept three pairs deep
+  on the server; restore rolls one pair back over both. `--pair` picks a
+  pair; the default is the newest complete one. A repeated restore of the
+  same pair is refused because the data may already be serving, and
+  `--again` is the explicit consent to roll it back again.
 
 ### Changed
 
-- Test Eve `1.25.0` with Postgres World `5.9.0`. Eve `1.25.0` compiles
-  byte-identical output for the same project and bundles Workflow core
-  `5.13.2` with `@workflow/world` `5.5.3`, the line Postgres World `5.9.0`
-  uses; its peer range is unchanged since `1.22.0`, so npm, pnpm and bun all
-  install the pair. Eve `1.22.0` to `1.24.0` move to the accepted rows. Eve
-  `1.25.0` fixes Telegram approval and question cards, resumes a code-mode
-  program when its whole approval batch is denied, builds Docker sandbox
-  templates when the daemon cannot see the agent's filesystem, and lets
-  agents attach sandbox files to Slack threads with `slackAttachFilesTool`.
+- The usage telemetry event now covers `eden backup` and `eden restore` too:
+  the same anonymous event as on the other commands, with no new field.
+  `EDEN_TELEMETRY=0` or `DO_NOT_TRACK=1` turns it off as before.
+- `--target aws` now deploys to one small Lightsail server in your AWS
+  account instead of the Fargate fleet: $12/month for the server bundle, 2
+  GB memory and 60 GB disk, the Postgres database included on the server,
+  Caddy with a Let's Encrypt certificate in front. It needs AWS access keys
+  carrying only the documented Lightsail policy (in
+  `docs/aws-policy/lightsail.json`), a local ssh client and a local Docker
+  engine — nothing else to install, no config file, no certificate to
+  request, no database to run. The region comes from `--region` or your AWS
+  configuration, never a silent default. The first deploy prints the price
+  before it creates anything. With `--domain` the first run ends waiting
+  for your one DNS A record and prints it; the same command resumes.
+  Without `--domain` the server serves `<ip>.sslip.io`, for trying out. An
+  update replaces the containers in place and takes the agent offline for
+  seconds — 5.7 to 9.1 measured in the validation runs on Lightsail. Know
+  before you start: it is one server with no failover, the database lives
+  and dies with it, the image ships whole on every deploy (156.9 MB
+  compressed in the measurement), and Docker administrators on the server
+  and anyone who can snapshot its disk can read the secrets on it. `destroy` requires
+  `--delete-data` and deletes the database and the backup pairs with the
+  server; manual snapshots keep billing at $0.05 per GB-month and are never
+  deleted.
+- Every install now brings the AWS clients for Lightsail and STS.
+- Eve `1.25.0` is now the latest tested version, with Postgres World
+  `5.9.0`; Eve `1.24.0` remains accepted.
+
+### Removed
+
+- The Fargate AWS target of 0.18.0 and its `--aws-config` file: the SDK
+  footprint drops from 12 packages to the STS and Lightsail clients, and
+  the VPC, certificate, database and account setup with it. A project that
+  passes `--aws-config` or still holds Fargate state is refused before
+  anything is built or created with `EVE_AWS_LEGACY_TARGET`; only Eden
+  0.18.0 manages the old deployment, with its own required flags — see the
+  retired-target section of `docs/aws.md` — and its resources may still be
+  billing.
 
 ### Fixed
 

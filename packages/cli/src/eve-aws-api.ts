@@ -1,24 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
-import { setTimeout as sleep } from "node:timers/promises";
 
 import { awsFailure } from "./eve-aws-contract.js";
-import { EveCliError, type EveCliDiagnostic } from "./eve.js";
 
 export type AwsData = Record<string, unknown>;
 export type AwsRead = (action: string, input: Readonly<AwsData>) => Promise<AwsData>;
-export type AwsEvidenceCheck = (reads: string, ...ids: (string | undefined)[]) => void;
-
-export function withAwsEvidence<T>(
-  result: Promise<T>, checking: AwsEvidenceCheck | undefined, reads: string, ...ids: (string | undefined)[]
-): Promise<T> {
-  if (checking === undefined) return result;
-  return result.catch((error: unknown) => {
-    checking(reads, ...ids);
-    throw error;
-  });
-}
-
 export interface AwsApi {
   assertScope(): Promise<void>;
   read: AwsRead;
@@ -47,61 +32,16 @@ type AwsServiceError = {
   readonly retryable?: true;
 };
 
-/** The answer to the one same-token resend of a request whose first send got no AWS answer. */
-export type AwsResendResponse = { readonly kind: "unknown"; readonly failure?: string } | AwsServiceError;
-
 export type AwsWriteResponse =
   | { readonly kind: "acknowledged" }
-  | { readonly kind: "unknown"; readonly failure?: string; readonly resend?: AwsResendResponse }
+  | { readonly kind: "unknown"; readonly failure?: string }
   | AwsServiceError;
-
-export function isAwsStackRefusal(action: string, response: AwsWriteResponse | undefined): boolean {
-  if ((action !== "CreateStack" && action !== "UpdateStack" && action !== "DeleteStack") ||
-      response?.kind !== "service-error" || response.fault !== "client" || response.retryable === true) return false;
-  // AlreadyExistsException joins the definite refusals: CloudFormation answers it before anything of the create lands.
-  return response.httpStatus === 400 && (response.code === "ValidationError" ||
-    (action === "CreateStack" && (/^InsufficientCapabilities(?:Exception)?$/u.test(response.code) || response.code === "AlreadyExistsException")));
-}
-
-// The IAM actions behind the bare SDK action names every caller passes, for the permission failure's message.
-const AWS_ACTION_SERVICE: Readonly<Record<string, string>> = {
-  DescribeStacks: "cloudformation", DescribeStackEvents: "cloudformation", ListStackResources: "cloudformation",
-  CreateStack: "cloudformation", UpdateStack: "cloudformation", DeleteStack: "cloudformation",
-  DescribeServices: "ecs", DescribeTasks: "ecs", ListTasks: "ecs", RunTask: "ecs",
-  DescribeImages: "ecr", BatchGetImage: "ecr", GetAuthorizationToken: "ecr",
-  ListSecretVersionIds: "secretsmanager", PutSecretValue: "secretsmanager",
-  DescribeLogGroups: "logs",
-  DescribeVpcs: "ec2", DescribeSubnets: "ec2", DescribeRouteTables: "ec2", DescribeInternetGateways: "ec2",
-  DescribeSecurityGroups: "ec2", DescribeVpcBlockPublicAccessOptions: "ec2", DescribeVpcBlockPublicAccessExclusions: "ec2",
-  DescribeFileSystems: "elasticfilesystem", DescribeTargetHealth: "elasticloadbalancing", DescribeCertificate: "acm",
-  GetCallerIdentity: "sts",
-  CreateInstances: "lightsail", AllocateStaticIp: "lightsail", AttachStaticIp: "lightsail",
-  PutInstancePublicPorts: "lightsail", EnableAddOn: "lightsail", DeleteInstance: "lightsail", ReleaseStaticIp: "lightsail",
-  GetInstance: "lightsail", GetStaticIp: "lightsail", GetInstanceAccessDetails: "lightsail", GetInstanceSnapshots: "lightsail",
-};
-
-export function awsActionName(action: string | undefined): string {
-  const service = action === undefined ? undefined : AWS_ACTION_SERVICE[action];
-  return service === undefined || action === undefined ? action ?? "unknown" : `${service}:${action}`;
-}
 
 // A permission denial AWS answered with, as the services shape it: never a credential problem, which has its own codes.
 export function isAwsAccessDenied(response: AwsWriteResponse | undefined): boolean {
   return response?.kind === "service-error" && response.fault === "client" && response.retryable !== true &&
     ((response.httpStatus === 403 && /^(?:AccessDenied(?:Exception)?|(?:Client\.)?UnauthorizedOperation)$/u.test(response.code)) ||
       (response.httpStatus === 401 && response.code === "NotAuthorized"));
-}
-
-// A denied read or write is a definitive answer, never an ownership question: it names the exact IAM action and
-// points at the documented deploy policy. The service's own message text never reaches the output.
-export function awsAccessDeniedDiagnostic(error: AwsRequestFailure, action: string | undefined): EveCliDiagnostic {
-  return { code: "AWS-ACCESS-DENIED", source: "aws", message: `${awsActionName(action ?? error.action)}: ${error.shown}` };
-}
-
-export function awsAccessDenied(error: AwsRequestFailure, action: string | undefined): EveCliError {
-  const named = awsActionName(action ?? error.action);
-  return awsFailure("EVE_AWS_ACCESS_DENIED", `AWS denied the ${named} action in the selected account and region.`,
-    [awsAccessDeniedDiagnostic(error, action)]);
 }
 
 export class AwsRequestFailure extends Error {
@@ -201,51 +141,8 @@ export function awsFailureKind(error: unknown): AwsFailureKind {
 
 export const awsFailureShown = ({ name, status }: AwsFailureKind): string => `${name}${status === undefined ? "" : ` HTTP ${status}`}`;
 
-const SHOWN_NAMES = new Set(["unlisted error", ...AWS_TRANSPORT_KINDS, ...AWS_THROTTLE_KINDS, ...AWS_CREDENTIAL_KINDS, ...AWS_PROVIDER_KINDS]);
-
-/** Whether a recorded failure kind is one awsFailureShown can produce: a listed name, optionally with an HTTP status. */
-export function isAwsFailureShown(value: unknown): value is string {
-  const match = typeof value === "string" ? /^(.+?)(?: HTTP ([1-5]\d\d))?$/u.exec(value) : null;
-  return match !== null && SHOWN_NAMES.has(match[1]!);
-}
-
 // The observation deadline of the beforeDeadline loop the current read runs in, if any.
 const readBudget = new AsyncLocalStorage<{ readonly deadline: number; readonly now: () => number }>();
-
-// A read that fails at the transport level or on throttling is tried again twice, 250 ms apart. A retry never starts once the
-// caller's observation deadline has passed, checked before and after the pause; a read already in flight finishes within its own
-// request timeout. Writes never retry: their outcome is unknown until a read proves it. A permission denial is never retried and
-// never left to a caller's catch-all: it converts here to the permission failure that names the denied action.
-export function withTransientReadRetry(api: AwsApi, attempts = 3): AwsApi {
-  const read: AwsRead = async (action, input) => {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await api.read(action, input);
-      } catch (error: unknown) {
-        const budget = readBudget.getStore();
-        if (!(error instanceof AwsRequestFailure)) throw error;
-        error.action ??= action;
-        if (isAwsAccessDenied(error.response)) throw awsAccessDenied(error, action);
-        const spent = () => budget !== undefined && budget.now() >= budget.deadline;
-        if (!error.kind.transient || attempt >= attempts || spent()) throw error;
-        await sleep(250);
-        if (spent()) throw error;
-      }
-    }
-  };
-  return { assertScope: () => api.assertScope(), read, write: (action, input) => api.write(action, input) };
-}
-
-// The one diagnostic a failed read leaves: the Eden read's name and the failure's kind, never a service's message text.
-export function awsReadDiagnostic(error: unknown, action?: string): EveCliDiagnostic {
-  const shown = error instanceof AwsRequestFailure ? error.shown : "unlisted error";
-  const read = error instanceof AwsRequestFailure ? error.action ?? action : action;
-  return { code: "AWS-READ-FAILED", source: "aws", message: `${read === undefined ? "" : `${read}: `}${shown}` };
-}
-
-export function unconfirmedRead(message: string, error: unknown, action?: string): never {
-  throw awsFailure("EVE_AWS_OWNERSHIP_UNPROVEN", message, [awsReadDiagnostic(error, action)]);
-}
 
 export function rows(value: unknown, absentMeansEmpty = false): readonly AwsData[] {
   if (value === undefined && absentMeansEmpty) return [];
@@ -289,39 +186,6 @@ export async function pages(
     result.push(...items);
   }
   return result;
-}
-
-export function awsCanonical(value: unknown): string {
-  return JSON.stringify(value, (_key: string, part: unknown) => {
-    const record = object(part);
-    return record === undefined ? part : Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key]]));
-  });
-}
-
-export function awsConfiguration(value: unknown): string {
-  return createHash("sha256").update(awsCanonical(value)).digest("hex");
-}
-
-export function awsBirth(value: unknown): { readonly createdAt: string } {
-  if (!(value instanceof Date) || !Number.isFinite(value.getTime())) ownership("AWS did not return a valid creation time.");
-  return { createdAt: value.toISOString() };
-}
-
-export function stringPages(
-  read: AwsRead, action: string, input: Readonly<AwsData>, key: string, token: string,
-): Promise<readonly string[]> {
-  return pages(async (name, request) => {
-    const page = await read(name, request);
-    const value = page[key];
-    if (!Array.isArray(value) || value.some((entry: unknown) => typeof entry !== "string")) {
-      ownership("An AWS inventory did not return a complete list of identifiers.");
-    }
-    return { ...page, [key]: value.map((id: unknown) => ({ id })) };
-  }, action, input, key, token).then((entries) => {
-    const values = entries.map((entry) => entry.id as string);
-    if (new Set(values).size !== values.length) ownership("An AWS inventory returned a repeated native identifier.");
-    return values;
-  });
 }
 
 export async function beforeDeadline<T>(

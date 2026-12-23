@@ -6,6 +6,18 @@
 
 import { EDEN_FAILURE_CODES } from "../../packages/cli/src/failure-codes.js";
 
+// The failure codes of the retired Fargate AWS target of 0.18.0. Users keep running that version to manage and
+// destroy its deployments — the current CLI's refusal sends them there — so the collector keeps accepting every
+// code it can send. These never come back to the CLI's own list; they leave the collector only when 0.18.0 is no
+// longer the supported path for the retired target.
+const RETIRED_AWS_FAILURE_CODES: ReadonlySet<string> = new Set([
+  "EVE_AWS_ACCESS_DENIED", "EVE_AWS_ACCESS_FAILED", "EVE_AWS_CERTIFICATE_UNSUPPORTED", "EVE_AWS_CONFIG_INVALID",
+  "EVE_AWS_CREATE_ROLLED_BACK", "EVE_AWS_DATA_RETAINED", "EVE_AWS_DNS_PENDING", "EVE_AWS_FENCE_FAILED",
+  "EVE_AWS_FENCE_LOST", "EVE_AWS_FENCE_REFUSED", "EVE_AWS_NETWORK_INVALID", "EVE_AWS_POSTGRES_UNAVAILABLE",
+  "EVE_AWS_PUBLIC_ACCESS_BLOCKED", "EVE_AWS_SDK_MISSING", "EVE_AWS_SDK_UNTESTED", "EVE_AWS_SUPERSEDED",
+  "EVE_AWS_TARGET_STATE_INVALID", "EVE_AWS_UPDATE_ROLLED_BACK", "EVE_AWS_WORLD_REQUIRED",
+]);
+
 interface AnalyticsEngineDataset {
   writeDataPoint(point: { blobs?: string[]; doubles?: number[]; indexes?: string[] }): void;
 }
@@ -28,10 +40,11 @@ const FIELDS: readonly (readonly [string, (value: unknown) => boolean])[] = [
   ["schema", oneOf(1)],
   ["installId", (value) => typeof value === "string" &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value)],
-  ["command", oneOf("preflight", "deploy", "destroy")],
+  ["command", oneOf("preflight", "deploy", "destroy", "backup", "restore")],
   ["edenVersion", version],
   ["exitCode", oneOf(0, 1)],
-  ["failureCode", (value) => value === null || value === "other" || (typeof value === "string" && EDEN_FAILURE_CODES.has(value))],
+  ["failureCode", (value) => value === null || value === "other" || (typeof value === "string" &&
+    (EDEN_FAILURE_CODES.has(value) || RETIRED_AWS_FAILURE_CODES.has(value)))],
   ["duration", oneOf("<10s", "10s-1m", "1m-5m", "5m-15m", "15m-1h", ">1h")],
   ["os", oneOf("darwin", "linux", "win32", "other")],
   ["arch", oneOf("arm64", "x64", "other")],

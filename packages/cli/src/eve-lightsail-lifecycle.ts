@@ -8,7 +8,7 @@ import {
   fetchAccessDetails, openLightsailSession, systemSshRunner, type EveLightsailAccessDeps, type EveLightsailSession,
 } from "./eve-lightsail-access.js";
 import {
-  LS_AUTOSNAPSHOT_TIME_UTC, LS_BIRTH_TAG_KEY, LS_BLUEPRINT_ID, LS_BUNDLE_ID, LS_BUNDLE_PRICE_USD_MONTHLY, LS_PRICE_TEXT,
+  LS_AUTOSNAPSHOT_TIME_UTC, LS_BIRTH_TAG_KEY, LS_BLUEPRINT_ID, LS_BUNDLE_ID, LS_BUNDLE_PRICE_USD_MONTHLY, LS_CONNECT_ALIAS, LS_PRICE_TEXT,
   LS_SESSION_PREFIX, lightsailArnInScope, lightsailBirth, lightsailNames, strictIpv4, type EveLightsailConfig,
 } from "./eve-lightsail-contract.js";
 import {
@@ -54,12 +54,14 @@ export interface EveLightsailDestroyResult {
   readonly status: "destroyed" | "absent";
   /** Manual snapshots that survive the server and keep billing at $0.05/GB-month. Never deleted here. */
   readonly retainedSnapshots: readonly { readonly name: string; readonly sizeInGb: number; readonly fromInstanceArn?: string }[];
-  readonly warnings: readonly string[];
 }
 
 const RUNNING_BUDGET_MS = 300_000;
 const DELETE_BUDGET_MS = 300_000;
 const CREATE_SETTLE_MS = 90_000;
+// A lost allocate either landed synchronously or not at all: a few seconds of reads decide whether an address
+// is there to name, and the failure says "may exist" either way, so a long settle only delays the refusal.
+const ALLOCATE_EVIDENCE_MS = 10_000;
 const FIREWALL_BUDGET_MS = 60_000;
 
 function tagsOf(instance: AwsData): Readonly<Record<string, string>> {
@@ -185,12 +187,6 @@ async function readStaticIp(api: AwsApi, name: string): Promise<AwsData | undefi
   }
 }
 
-function createdAtMs(value: unknown, what: string): number {
-  const time = value instanceof Date ? value.getTime() : typeof value === "string" ? Date.parse(value) : NaN;
-  if (!Number.isFinite(time)) lsOwnership(`AWS returned ${what} without a creation time.`);
-  return time;
-}
-
 // The instance is verified when the fixed name lines up with the pinned in-scope ARN; before the ARN is pinned,
 // the birth tag must carry exactly the recorded birth value — the only proof a lost create reply leaves. Anything else
 // is an unresolved candidate, possibly billing, never adopted and never deleted.
@@ -208,7 +204,7 @@ function verifyInstance(instance: AwsData, state: EveLightsailTargetState, confi
     return arn;
   }
   if (tagsOf(instance)[LS_BIRTH_TAG_KEY] !== state.birth) {
-    candidateUnresolvable("An instance", [
+    candidateUnresolvable(`An instance ${name}`, [
       { code: "AWS-CANDIDATE", source: "aws", message: `${name} exists without the recorded birth value in its birth tag` },
     ]);
   }
@@ -216,7 +212,7 @@ function verifyInstance(instance: AwsData, state: EveLightsailTargetState, confi
 }
 
 function verifyStaticIp(
-  ip: AwsData, state: EveLightsailTargetState, config: EveLightsailConfig, name: string, instanceCreatedAt: number | undefined,
+  ip: AwsData, state: EveLightsailTargetState, config: EveLightsailConfig, name: string, opts?: { readonly confirmed?: boolean },
 ): string {
   if (ip.name !== name) lsOwnership("AWS returned a static IP whose name is not the target's one.");
   const arn = ip.arn;
@@ -230,14 +226,13 @@ function verifyStaticIp(
     }
     return arn;
   }
-  // Static IPs carry no tags: the proof is the fixed name plus a creation time not before the server's own —
-  // Amazon's times compared with each other, never ours with theirs (a fast local clock would lock the target out
-  // forever). Without the server there is no anchor: allocate runs only after the server is proven ours.
-  if (instanceCreatedAt === undefined || createdAtMs(ip.createdAt, "the static IP") < instanceCreatedAt) {
-    candidateUnresolvable("A static IP", [
-      { code: "AWS-CANDIDATE", source: "aws", message: instanceCreatedAt === undefined
-        ? `${name} exists but the server that would anchor its creation time is absent`
-        : `${name} exists but was created before the server` },
+  // Static IPs carry no tags, so nothing on the resource ties it to the write that made it: only an allocate
+  // reply confirmed inside this command is that tie. Anything else holding the fixed name — a foreign address,
+  // or a lost write's uncertain outcome — is an unresolved candidate, possibly billing, never adopted.
+  if (opts?.confirmed !== true) {
+    const address = typeof ip.ipAddress === "string" ? ` at ${ip.ipAddress}` : "";
+    candidateUnresolvable(`A static IP ${name}${address}`, [
+      { code: "AWS-CANDIDATE", source: "aws", message: `${name} exists but no confirmed allocation in this command ties it to this target` },
     ]);
   }
   return arn;
@@ -261,7 +256,8 @@ const GONE_RECOVERY =
 
 function candidateUnresolvable(what: string, diagnostics?: readonly EveCliDiagnostic[]): never {
   throw awsFailure("EVE_LS_CANDIDATE_UNRESOLVED",
-    `${what} carries the target's fixed name but cannot be proven to be the one this command created, and it may be billing.`,
+    `${what} carries the target's fixed name but cannot be proven to be the one this command created, and it may be billing. ` +
+    "Nothing was changed with it. When it is not needed, remove it in the Lightsail console and run the same command again.",
     diagnostics);
 }
 
@@ -269,6 +265,7 @@ interface FirewallRule {
   readonly port: number;
   readonly ipv4: readonly string[];
   readonly ipv6: readonly string[];
+  readonly aliases: readonly string[];
 }
 
 function readFirewallPorts(instance: AwsData): readonly FirewallRule[] {
@@ -284,13 +281,19 @@ function readFirewallPorts(instance: AwsData): readonly FirewallRule[] {
     }
     const cidrs = row.cidrs;
     const ipv6 = row.ipv6Cidrs;
-    if (!Array.isArray(cidrs) || cidrs.some((cidr) => typeof cidr !== "string")) {
+    const aliases = row.cidrListAliases;
+    // An alias-only rule may answer without the IPv4 list; absent source lists parse as empty and any real drift
+    // is caught by the whole-set comparison, which rewrites the rule.
+    if (cidrs !== undefined && (!Array.isArray(cidrs) || cidrs.some((cidr) => typeof cidr !== "string"))) {
       lsOwnership("The instance firewall carries a rule without a complete IPv4 source list.");
     }
+    const strings = (value: unknown): string[] =>
+      Array.isArray(value) ? [...value.filter((entry): entry is string => typeof entry === "string")].sort() : [];
     rules.push({
       port: from,
-      ipv4: [...cidrs as string[]].sort(),
-      ipv6: Array.isArray(ipv6) ? [...ipv6.filter((cidr): cidr is string => typeof cidr === "string")].sort() : [],
+      ipv4: strings(cidrs),
+      ipv6: strings(ipv6),
+      aliases: strings(aliases),
     });
   }
   return rules;
@@ -299,28 +302,41 @@ function readFirewallPorts(instance: AwsData): readonly FirewallRule[] {
 function firewallMatches(actual: readonly FirewallRule[], wanted: readonly FirewallRule[]): boolean {
   const normalize = (rules: readonly FirewallRule[]) =>
     [...rules].sort((a, b) => a.port - b.port)
-      .map((rule) => `${rule.port}:${rule.ipv4.join(",")}|${rule.ipv6.join(",")}`).join(";");
+      .map((rule) => `${rule.port}:${rule.ipv4.join(",")}|${rule.ipv6.join(",")}|${rule.aliases.join(",")}`).join(";");
   return normalize(actual) === normalize(wanted);
 }
 
-function wantedFirewall(callerIpv4: string | undefined): readonly FirewallRule[] {
-  const web = [80, 443].map((port) => ({ port, ipv4: ["0.0.0.0/0"], ipv6: ["::/0"] }));
-  return callerIpv4 === undefined ? web : [...web, { port: 22, ipv4: [`${callerIpv4}/32`], ipv6: [] }];
+// The three states port 22 is ever in. "session" opens it for exactly the caller's /32 plus the lightsail-connect
+// alias — the caller's ssh needs the first, and Lightsail's own witness of the host keys needs the second.
+// "boot" is the first write after the server exists: the boot default's world-open 22 closes to the alias alone,
+// so the keys can witness without ever opening ssh to the caller or the world. "closed" is the resting state.
+function wantedFirewall(ssh: "closed" | "boot" | { readonly callerIpv4: string }): readonly FirewallRule[] {
+  const web = [80, 443].map((port) => ({ port, ipv4: ["0.0.0.0/0"], ipv6: ["::/0"], aliases: [] as string[] }));
+  if (ssh === "closed") return web;
+  const sshRule = {
+    port: 22,
+    ipv4: ssh === "boot" ? [] as string[] : [`${ssh.callerIpv4}/32`],
+    ipv6: [] as string[],
+    aliases: [LS_CONNECT_ALIAS],
+  };
+  return [...web, sshRule];
 }
 
 function portInfos(rules: readonly FirewallRule[]): readonly AwsData[] {
   return rules.map((rule) => ({
     fromPort: rule.port, toPort: rule.port, protocol: "tcp",
-    cidrs: [...rule.ipv4], ...(rule.ipv6.length === 0 ? {} : { ipv6Cidrs: [...rule.ipv6] }),
+    ...(rule.ipv4.length === 0 ? {} : { cidrs: [...rule.ipv4] }),
+    ...(rule.ipv6.length === 0 ? {} : { ipv6Cidrs: [...rule.ipv6] }),
+    ...(rule.aliases.length === 0 ? {} : { cidrListAliases: [...rule.aliases] }),
   }));
 }
 
-// The whole set is replaced in one write and read back: 80 and 443 to the world, 22 to the caller's /32 while a
-// session opens, absent otherwise. Replacement removes boot defaults and rules a killed command left.
+// The whole set is replaced in one write and read back: 80 and 443 to the world, 22 as the wanted state says,
+// absent otherwise. Replacement removes boot defaults and rules a killed command left.
 async function assertFirewall(
-  api: AwsApi, clock: AwsClock, instanceName: string, callerIpv4: string | undefined,
+  api: AwsApi, clock: AwsClock, instanceName: string, ssh: "closed" | "boot" | { readonly callerIpv4: string },
 ): Promise<void> {
-  const wanted = wantedFirewall(callerIpv4);
+  const wanted = wantedFirewall(ssh);
   let refusal: unknown;
   const present = await readInstance(api, instanceName);
   if (present === undefined) lsOwnership("The instance vanished while its firewall was being set.");
@@ -337,7 +353,7 @@ async function assertFirewall(
   if (settled === undefined) {
     if (refusal !== undefined && !lostWrite(refusal)) throw refusal;
     throw awsFailure("EVE_LS_FIREWALL_UNPROVEN",
-      callerIpv4 === undefined
+      ssh === "closed"
         ? "Port 22 could not be proven closed after the SSH session was established."
         : "The instance firewall could not be proven to match the intended set.");
   }
@@ -402,7 +418,7 @@ async function connectOnceLocked(
     verifyInstance(instance, state, context.config, instanceName);
     const ip = await readStaticIp(context.api, context.names.staticIp);
     if (ip === undefined) lsOwnership("The recorded static IP vanished before the session could open.");
-    verifyStaticIp(ip, state, context.config, context.names.staticIp, createdAtMs(instance.createdAt, "the instance"));
+    verifyStaticIp(ip, state, context.config, context.names.staticIp);
     if (ip.isAttached !== true || ip.attachedTo !== instanceName || ip.ipAddress !== publicIp) {
       lsOwnership("The static IP is no longer attached to the recorded server with the recorded address.");
     }
@@ -417,12 +433,14 @@ async function connectOnceLocked(
     if (!strictIpv4(callerIpv4)) {
       throw awsFailure("EVE_LS_CALLER_IPV4_UNKNOWN", "The caller's public IPv4 could not be discovered.");
     }
-    // Open 22 for the caller only; the whole-set replacement also repairs whatever a killed run left behind.
-    await assertFirewall(context.api, context.clock, instanceName, callerIpv4);
-    const closeFirewall = () => assertFirewall(context.api, context.clock, instanceName, undefined);
+    // Open 22 for the caller only, plus the lightsail-connect alias: the caller's ssh needs the /32 and
+    // Lightsail's own witness of the host keys — which this same cycle is about to read — needs the alias.
+    // The whole-set replacement also repairs whatever a killed run left behind.
+    await assertFirewall(context.api, context.clock, instanceName, { callerIpv4 });
+    const closeFirewall = () => assertFirewall(context.api, context.clock, instanceName, "closed");
     let session: EveLightsailSession;
     try {
-      const details = await lsRead("GetInstanceAccessDetails", () => fetchAccessDetails(context.api, instanceName, publicIp));
+      const details = await lsRead("GetInstanceAccessDetails", () => fetchAccessDetails(context.api, context.clock, instanceName, publicIp));
       session = await openLightsailSession(details, publicIp, context.deps);
     } catch (error: unknown) {
       // An unproven closure is never hidden: it is appended to the session failure.
@@ -516,6 +534,9 @@ function verifiedAddress(instance: AwsData, ip: AwsData): string {
 export interface EveLightsailInput {
   readonly selector: AwsSelector;
   readonly config: EveLightsailConfig;
+  /** Deploy only: the public HTTPS name the target serves, remembered in the record so a later deploy without
+   * --domain keeps the same address. Absent means keep what the record remembers. */
+  readonly domain?: string | undefined;
 }
 
 interface LsRunContext {
@@ -580,8 +601,10 @@ async function probeFirewallExposure(api: AwsApi, instanceName: string): Promise
   const ssh = rules.filter((rule) => rule.port === 22);
   if (ssh.length === 0) return "closed";
   const world = ssh.some((rule) => rule.ipv4.includes("0.0.0.0/0") || rule.ipv6.includes("::/0"));
-  const description = ssh.map((rule) =>
-    `${[...rule.ipv4, ...rule.ipv6].join(", ") || "an empty source list"}`).join(" and ");
+  const description = ssh.map((rule) => {
+    const sources = [...rule.ipv4, ...rule.ipv6, ...rule.aliases];
+    return sources.join(", ") || "an empty source list";
+  }).join(" and ");
   return world ? `open to the world (${description})` : `open (${description})`;
 }
 
@@ -602,6 +625,36 @@ function withBillingNotice(error: unknown, resource: string): never {
 
 // First deploy and every later deploy-side reconciliation: adopt or create the instance, the static IP and the
 // attachment, enable automatic snapshots, hand back the verified handle. Safe to repeat after any kill.
+export interface EveLightsailInspection {
+  /** The local target record exists and parses. */
+  readonly state: EveLightsailTargetState | undefined;
+  /** A resource under the fixed instance name exists in the account. */
+  readonly instancePresent: boolean;
+  /** A resource under the fixed static IP name exists in the account. */
+  readonly staticIpPresent: boolean;
+}
+
+// Read-only inspection of the target before anything is created: the local record as-is (a state error
+// propagates — corrupt state is never swallowed) and the presence of the fixed names in the account. No writes
+// of any kind: no lock, no firewall repair, no state file. When a record exists, the live resources are verified
+// against it exactly as ensure would, so a foreign or replaced resource fails here with the same refusal the
+// create path would produce.
+export async function inspectLightsailServer(input: EveLightsailInput, deps: EveLightsailDeps = {}): Promise<EveLightsailInspection> {
+  const context = await openContext(input, deps);
+  const { api } = context;
+  const { instance: instanceName, staticIp: staticIpName } = context.names;
+  const state = await readLightsailTargetState(context.layout, input.config);
+  const instance = await readInstance(api, instanceName);
+  const ip = await readStaticIp(api, staticIpName);
+  if (state !== undefined && state.destroyed !== true && instance !== undefined) {
+    verifyInstance(instance, state, input.config, instanceName);
+  }
+  if (state !== undefined && state.destroyed !== true && ip !== undefined) {
+    verifyStaticIp(ip, state, input.config, staticIpName);
+  }
+  return { state, instancePresent: instance !== undefined, staticIpPresent: ip !== undefined };
+}
+
 export async function ensureLightsailServer(input: EveLightsailInput, deps: EveLightsailDeps = {}): Promise<EveLightsailEnsureResult> {
   // One operation per target at a time: the lock is what keeps two parallel commands from interleaving.
   const lock = await acquireLightsailTargetLock(lightsailLayout(input.selector), "deploy", randomUUID());
@@ -620,7 +673,17 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
   try {
     let state = await readLightsailTargetState(context.layout, input.config);
     if (state?.destroyed === true) {
-      throw awsFailure("EVE_LS_SERVER_GONE", "This server was destroyed; deploy under a new name or remove the state and deploy fresh.");
+      // A finished destroy proved the server gone, so the same name simply starts fresh — unless AWS still
+      // holds something under the fixed names, which was never Eden's to recreate over.
+      const leftover = await readInstance(api, instanceName);
+      const leftoverIp = await readStaticIp(api, staticIpName);
+      if (leftover !== undefined || leftoverIp !== undefined) {
+        throw awsFailure("EVE_LS_CANDIDATE_UNRESOLVED",
+          `The record says this target was destroyed, but the fixed names still hold resources in the account that may be billing. Nothing was changed. ` +
+          "Remove them in the Lightsail console when they are not needed, then run the same command again for a fresh server.");
+      }
+      state = initialLightsailState(input.config, lightsailBirth());
+      await context.write(state);
     }
     let created = false;
     if (state === undefined) {
@@ -681,24 +744,60 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
     try {
       await waitRunning(context, current);
 
-      // The first write after the server exists closes its firewall: the boot default leaves 22 open to the world,
-      // and a killed deploy must never leave that standing.
-      await assertFirewall(api, clock, instanceName, undefined);
+      // The first write after the server exists narrows its firewall: the boot default leaves 22 open to the
+      // world, and a killed deploy must never leave that standing. Port 22 keeps only the lightsail-connect
+      // alias — the service witnesses the host keys over port 22 itself, and closing it entirely here would
+      // leave GetInstanceAccessDetails answering with empty host keys forever. No cidr at all: the caller's
+      // ssh never needs an opening outside a session cycle.
+      await assertFirewall(api, clock, instanceName, "boot");
 
-      // Static IP: adopt or allocate, then attach once, allocated only after the server is proven ours.
+      // Static IP: verify what exists, or allocate it — allocated only after the server is proven ours. The
+      // address is tied to this target by nothing but the allocate reply itself: it has no tags, so only a
+      // success reply in this command confirms the allocation. Everything else is refused, never adopted.
       let ip = await readStaticIp(api, staticIpName);
+      let confirmed = false;
       if (ip === undefined) {
         if (current.staticIpArn !== null) {
           throw awsFailure("EVE_LS_SERVER_GONE",
             `The recorded static IP ${staticIpName} is gone from the account and its ARN is pinned, so no replacement is allocated: the server ${instanceName} remains and keeps billing about $12/month. ${GONE_RECOVERY}`);
         }
         const allocateBilling = `static IP ${staticIpName} ($0.005/hour while unattached)`;
-        ip = await writeAndSettle(clock,
-          () => lsWrite("AllocateStaticIp", () => api.write("AllocateStaticIp", { staticIpName })),
-          () => readStaticIp(api, staticIpName)).catch((error: unknown) => withBillingNotice(error, allocateBilling));
-        if (ip === undefined) {
-          withBillingNotice(awsFailure("EVE_LS_OWNERSHIP_UNPROVEN", "The static IP allocation never reached a confirmed outcome."), allocateBilling);
+        const allocate = () => lsWrite("AllocateStaticIp", () => api.write("AllocateStaticIp", { staticIpName }))
+          .then(() => true)
+          .catch((error: unknown) => {
+            if (lostWrite(error) || alreadyExists(error)) return false;
+            throw error;
+          });
+        // A success reply confirms the allocation; since the name was absent when read, it ties the address
+        // holding it to this command. A lost first reply gets one retry: its success proves the first write
+        // never landed, because a landed first write would hold the fixed name and refuse the retry.
+        confirmed = await allocate().catch((error: unknown) => withBillingNotice(error, allocateBilling));
+        if (!confirmed) confirmed = await allocate().catch((error: unknown) => withBillingNotice(error, allocateBilling));
+        if (!confirmed) {
+          // Neither attempt confirmed anything. When live state shows an address under the fixed name it may
+          // be the lost write's or someone else's — unprovable either way, so it is refused, never adopted.
+          const settled = await beforeDeadline(clock, ALLOCATE_EVIDENCE_MS, async () =>
+            await readStaticIp(api, staticIpName).catch(() => undefined));
+          if (settled === undefined) {
+            withBillingNotice(awsFailure("EVE_LS_OWNERSHIP_UNPROVEN",
+              "The static IP allocation never reached a confirmed outcome."), allocateBilling);
+          }
+          const address = typeof settled.ipAddress === "string" ? ` at ${settled.ipAddress}` : "";
+          throw awsFailure("EVE_LS_CANDIDATE_UNRESOLVED",
+            `The static IP ${staticIpName}${address} exists but no confirmed allocation ties it to this target, and it may be billing $0.005/hour while unattached. ` +
+            "Nothing was changed with it. When the address is not needed, release it in the Lightsail console and run the same command again.");
         }
+        ip = await beforeDeadline(clock, CREATE_SETTLE_MS, async () =>
+          await readStaticIp(api, staticIpName).catch(() => undefined));
+        if (ip === undefined) {
+          withBillingNotice(awsFailure("EVE_LS_OWNERSHIP_UNPROVEN",
+            "The confirmed static IP allocation never became readable."), allocateBilling);
+        }
+      }
+      const ipArn = verifyStaticIp(ip, current, input.config, staticIpName, confirmed ? { confirmed: true } : undefined);
+      if (current.staticIpArn !== ipArn) {
+        current = { ...current, staticIpArn: ipArn };
+        await context.write(current);
       }
       // Never attach an address that is attached anywhere else: attaching mutates wherever it is attached now.
       const attachedToUs = ip.isAttached === true && ip.attachedTo === instanceName;
@@ -712,11 +811,6 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
             { name: "isAttached", value: ip.isAttached });
         }
       }
-      const ipArn = verifyStaticIp(ip, current, input.config, staticIpName, createdAtMs(instance.createdAt, "the instance"));
-      if (current.staticIpArn !== ipArn) {
-        current = { ...current, staticIpArn: ipArn };
-        await context.write(current);
-      }
 
       let refusal: unknown;
       if (!attachedToUs) {
@@ -727,7 +821,11 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
       }
       const attached = await beforeDeadline(clock, CREATE_SETTLE_MS, async () => {
         const read = await readStaticIp(api, staticIpName).catch(() => undefined);
-        return read?.isAttached === true && read.attachedTo === instanceName ? read : undefined;
+        if (read?.isAttached !== true || read.attachedTo !== instanceName) return undefined;
+        // Attached to the server is not enough: only the pinned ARN proves the attached address is this
+        // target's own. A replacement attached in its place fails here instead of being recorded.
+        verifyStaticIp(read, current, input.config, staticIpName);
+        return read;
       });
       if (attached === undefined) {
         if (refusal !== undefined && !lostWrite(refusal)) throw refusal;
@@ -754,6 +852,12 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
     } catch (error: unknown) {
       if (created || arnUnpinnedAtStart) withBillingNotice(error, serverBilling);
       throw error;
+    }
+
+    if (input.domain !== undefined && current.domain !== input.domain) {
+      // The address the target serves is part of its identity: a later deploy without --domain must keep it.
+      current = { ...current, domain: input.domain };
+      await context.write(current);
     }
 
     return {
@@ -791,7 +895,7 @@ export async function findLightsailServer(
       const ip = await readStaticIp(api, context.names.staticIp);
       if (instance === undefined || ip === undefined) return { kind: "missing" };
       verifyInstance(instance, state, input.config, instanceName);
-      verifyStaticIp(ip, state, input.config, context.names.staticIp, createdAtMs(instance.createdAt, "the instance"));
+      verifyStaticIp(ip, state, input.config, context.names.staticIp);
       if (ip.isAttached !== true || ip.attachedTo !== instanceName || ip.ipAddress !== state.publicIp) {
         lsOwnership("The static IP is not attached to the recorded server with the recorded address.");
       }
@@ -799,8 +903,10 @@ export async function findLightsailServer(
         throw awsFailure("EVE_LS_SERVER_STOPPED", "The server exists in the account but is not in the running state.");
       }
       const address = verifiedAddress(instance, ip);
-      // Every command checks the firewall: a world-open 22 left by a boot, a restore or a killed run is repaired here.
-      await assertFirewall(api, context.clock, instanceName, undefined);
+      // Every command checks the firewall: a world-open 22 left by a boot, a restore or a killed run is repaired
+      // here to the resting state. When the keys still need witnessing — after a restore — the next connect cycle
+      // opens the alias again while it reads them.
+      await assertFirewall(api, context.clock, instanceName, "closed");
       return {
         kind: "found",
         handle: {
@@ -840,7 +946,6 @@ export async function destroyLightsailServer(input: EveLightsailDestroyInput, de
 async function destroyLightsailServerLocked(input: EveLightsailDestroyInput, deps: EveLightsailDeps): Promise<EveLightsailDestroyResult> {
   const context = await openContext(input, deps);
   const { api, clock } = context;
-  const warnings: string[] = [];
   const { instance: instanceName, staticIp: staticIpName } = context.names;
 
   try {
@@ -852,7 +957,7 @@ async function destroyLightsailServerLocked(input: EveLightsailDestroyInput, dep
       if (instance !== undefined || ip !== undefined) {
         noRecordRefusal(instance !== undefined, ip, instanceName, staticIpName);
       }
-      return { status: "absent", retainedSnapshots: [], warnings };
+      return { status: "absent", retainedSnapshots: [] };
     }
 
     // Instance: delete only when the identity verifies; an already-absent instance is done.
@@ -870,14 +975,19 @@ async function destroyLightsailServerLocked(input: EveLightsailDestroyInput, dep
     }
 
     // Static IP: release only when the identity verifies and a read proves it detached. The deletion detaches it
-    // asynchronously, and a missing field means unknown, never detached. Attached anywhere else: never released.
-    const ip = await readStaticIp(api, staticIpName);
-    if (ip !== undefined) {
-      verifyStaticIp(ip, state, input.config, staticIpName,
-        instance === undefined ? undefined : createdAtMs(instance.createdAt, "the instance"));
-      if (ip.isAttached === true && ip.attachedTo !== undefined && ip.attachedTo !== instanceName) {
-        warnings.push(`The recorded static IP is attached to another resource (${String(ip.attachedTo)}); it was not released and keeps billing. Detach it in the Lightsail console, then run destroy again.`);
-      } else {
+    // asynchronously, and a missing field means unknown, never detached. While the address exists — whatever it
+    // is attached to — the destroy is failed, never warned past and never written as finished. Once the server
+    // is deleted, every failure in this phase names the address it may have left billing unattached.
+    let ipExisted = false;
+    try {
+      const ip = await readStaticIp(api, staticIpName);
+      ipExisted = ip !== undefined;
+      if (ip !== undefined) {
+        verifyStaticIp(ip, state, input.config, staticIpName);
+        if (ip.isAttached === true && ip.attachedTo !== undefined && ip.attachedTo !== instanceName) {
+          lsOwnershipField(`The recorded static IP is attached to another resource (${String(ip.attachedTo)}); it was not released and keeps billing. ` +
+            "Detach it in the Lightsail console, then run destroy again.", { name: "attachedTo", value: ip.attachedTo });
+        }
         // A failed read never counts as detached or absent: it propagates and fails the destroy, safe to repeat.
         const detached = await beforeDeadline(clock, DELETE_BUDGET_MS, async () => {
           const read = await readStaticIp(api, staticIpName);
@@ -887,13 +997,28 @@ async function destroyLightsailServerLocked(input: EveLightsailDestroyInput, dep
         if (detached === undefined) {
           lsOwnership("The static IP could not be proven detached, so it was not released; it may still be attached and it keeps billing. Run destroy again.");
         }
-        await lsWrite("ReleaseStaticIp", () => api.write("ReleaseStaticIp", { staticIpName })).catch((error: unknown) => {
-          if (!lostWrite(error) && !notFound(error)) throw error;
-        });
+        // Compare the ARN again right before release: the address that detached is only ours when a fresh read
+        // carries the pinned ARN and proves it detached. Anything else fails the destroy instead of releasing.
+        const releasing = await readStaticIp(api, staticIpName);
+        if (releasing !== undefined) {
+          verifyStaticIp(releasing, state, input.config, staticIpName);
+          if (releasing.isAttached !== false) {
+            lsOwnershipField("The static IP is not proven detached right before its release; it was not released.",
+              { name: "isAttached", value: releasing.isAttached });
+          }
+          await lsWrite("ReleaseStaticIp", () => api.write("ReleaseStaticIp", { staticIpName })).catch((error: unknown) => {
+            if (!lostWrite(error) && !notFound(error)) throw error;
+          });
+        }
         const gone = await beforeDeadline(clock, DELETE_BUDGET_MS, async () =>
           (await readStaticIp(api, staticIpName)) === undefined || undefined);
         if (gone === undefined) lsOwnership("The static IP could not be proven released.");
       }
+    } catch (error: unknown) {
+      // This phase only runs once the server is absent — deleted here or before — so any failure in it can
+      // leave the detached address billing while nothing in the error says so.
+      withBillingNotice(error, `static IP ${staticIpName} ($0.005/hour while unattached)`);
+      throw error;
     }
 
     // Snapshots: automatic ones must prove absent; manual ones stay and bill and are listed, never deleted.
@@ -916,9 +1041,9 @@ async function destroyLightsailServerLocked(input: EveLightsailDestroyInput, dep
       retained.push(entry);
     }
 
-    const hadLiveResources = instance !== undefined || ip !== undefined;
+    const hadLiveResources = instance !== undefined || ipExisted;
     await context.write({ ...state, destroyed: true });
-    return { status: state.destroyed === true && !hadLiveResources ? "absent" : "destroyed", retainedSnapshots: retained, warnings };
+    return { status: state.destroyed === true && !hadLiveResources ? "absent" : "destroyed", retainedSnapshots: retained };
   } catch (error: unknown) {
     await lsExposeFirewall(error, () => probeFirewallExposure(api, instanceName));
     throw error;

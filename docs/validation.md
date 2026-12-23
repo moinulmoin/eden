@@ -69,87 +69,124 @@ Stop the local service afterward:
 docker stop eden-compat-postgres
 ```
 
-## AWS fence check
+## Live check on AWS
 
-With a local Docker Engine that runs `linux/amd64`, OpenSSL, and a built
-workspace, pull the images listed in the [AWS fence
-workflow](../.github/workflows/live-aws-fence.yml), then run:
+Run this before a release that changes the AWS target. It needs a real AWS
+account, ssh, a local Docker engine, and direct access to AWS. It does not
+run in CI. It creates a real server that bills real money: the $12/month
+instance runs for under an hour and inbound transfer is free, so a full run
+costs a few cents — the run never exceeds the one-dollar ceiling the
+maintainer approved. It always destroys what it creates, and it creates
+nothing outside the target's own server and address.
+
+The machine it runs on needs the Node version in `.nvmrc`, the pinned pnpm,
+a running Docker engine, an ssh client, and at least 3 GiB free on the
+filesystem that holds the temporary directory: the run copies the fixture,
+builds two images inside the Docker VM, and stages the image transfer. On
+the maintainer's disk-poor Mac, free the space first; the setup step
+measures it and refuses early.
+
+Sign in the validation account's named AWS profile first. The profile is
+required, and it is the same profile the harness passes to every Eden
+command. Its credentials need the documented deploy policy in
+[aws-policy/lightsail.json](./aws-policy/lightsail.json) plus read-only
+`lightsail:GetInstances`, `lightsail:GetStaticIps` and
+`lightsail:GetInstanceSnapshots`: the harness records the names of every
+instance, static IP and snapshot in the account before the first write and
+compares them after cleanup, and that inventory fence is what proves
+nothing leaked.
 
 ```sh
-EDEN_TEST_AWS_FENCE=1 pnpm exec vitest run packages/cli/test/eve-aws-entry-live.test.ts
+pnpm install --frozen-lockfile
+pnpm run build
+node validation/live-aws/run.mjs --account <12 digits> --region us-east-1 --profile eden-test --env-file <file>
 ```
 
-This builds the stock Eve image and starts disposable Postgres 16 and
-PgBouncer 1.25.2 containers. It exercises the AWS entry override without
-contacting AWS or Cloudflare. It checks that a transaction-pooled contender
-refuses a reused session without starting Eve. A session-pooled contender
-on a separate session waits for the lock and reports it busy.
-It disconnects a holder's test network and checks that a replacement takes
-the lock within 30 seconds and starts its child within 45 seconds.
-The default suite skips it. The manual **AWS fence validation** workflow
-runs the same check on Linux with Docker's reaping init.
+`--account` is the expected AWS account number and `--region` the expected
+region. Both are compared with STS before any write, and a mismatch refuses
+the run before anything exists; the account number is never printed. The
+env file holds one line, `AI_GATEWAY_API_KEY=<key>`; the harness adds its
+own session tokens. Never run the harness against an account whose
+workloads change during the run: the inventory fence compares names, and
+an instance, static IP or snapshot appearing during the run fails it and
+is never deleted by it.
 
-## AWS Emulator check
+What it does, in order. Each step prints `✓` or `✗` with its seconds on
+stderr; stdout holds exactly one JSON object at the end, with `ok`, the
+target name, every step, and the measured offline windows.
 
-[AWS Emulator](https://docs.aws.amazon.com/emulator/latest/userguide/getting-started-docker.html)
-is Amazon's local emulator of the AWS APIs. It needs no AWS account, keeps
-its state in memory, and does not run containers. With a built workspace,
-Docker, and curl, run:
+1. Verifies the profile against STS, copies the `latest` compatibility
+   fixture into a scratch project, and checks the local tools and disk.
+2. Runs `eden preflight` and `eden deploy` without `--domain`, so the
+   server serves `<ip>.sslip.io` over HTTPS with a publicly trusted
+   certificate. The preflight must carry the price check, because nothing
+   existed before, and the harness prints that price.
+3. Proves the name-uniqueness premise the target is built on, against the
+   target's own names: it asks Lightsail for a second instance and a second
+   static IP under the exact same names — both requests otherwise valid —
+   and expects the duplicate refusal (`AlreadyExists`, or `InvalidInput*`
+   naming the collision). No other error counts, and the refusal's real
+   error name and message are printed. If AWS unexpectedly accepts a
+   duplicate, the run stops there, keeps the project folder, and names the
+   extra resource; cleanup never deletes it.
+4. Talks to the agent: health over HTTPS from outside, 401 without a
+   token, then one real message to the model. The message asks the agent to
+   write a marker into a file in its session through the bash tool, and the
+   proof is the tool's own output, never the model's wording. Admission
+   (HTTP 202, a `wrun_` id) already proved the included Postgres.
+5. Deploys again over a changed project, polling health once a second while
+   the deploy runs. The origin must not change, the image id must, and the
+   marker turn must still replay. The summary carries the longest window
+   health was unreachable — the agent-offline duration of an update.
+6. Rotates the session token in the env file (and a non-secret setting,
+   `FEATURE_ENABLED=1`) and deploys again. The old token must return 401
+   and the new one 202.
+7. Reboots the server: the harness opens port 22 for its own address only,
+   fetches the short-lived ssh credentials, reads the boot id, runs
+   `sudo reboot`, and closes the port again — writing and reading back the
+   whole firewall set both times, and the recorded server ARN is verified
+   again before the closing write. Health is sampled through the whole
+   reboot, and the reboot counts only when a different boot id is read
+   over ssh and health answers ready again, both within the same ten
+   minutes. The summary carries how long health was unreachable, and the
+   marker turn must still replay, which proves the server restarts its
+   containers and its database on its own.
+8. Runs `eden backup`, then changes both halves of the state — a new
+   marker in the session file and a new turn in the conversation — and runs
+   `eden restore` of that pair. The restore is proven, not reported: the
+   conversation replays the first marker and not the post-backup one, and
+   the session file reads back the first marker through a fresh model turn.
+9. Runs `eden destroy` without `--delete-data`, which must refuse with
+   `EVE_LS_DELETE_DATA_REQUIRED`, then `eden destroy --delete-data`, which
+   must report `destroyed`, then the same command again, which must report
+   `absent`.
 
-```sh
-validation/aws-emulator/run.sh
-```
+Safety:
 
-The script builds an image with AWS Emulator 1.0.1046 from
-`validation/aws-emulator/Dockerfile`. The file pins the base image digest
-and the package URL and checksum for each architecture. The script starts one
-emulator container on loopback and runs the provider's transaction through
-the provider's own SDK clients. A load hook points those clients at the
-emulator. The shell holds the emulator's run keys and no other credential.
+- The target name is generated for each run (`edenlive<8 hex>`, within
+  Lightsail's name rules). There is no option to choose it.
+- However the run ends once a deploy has started — a failed step, any
+  number of Ctrl-C presses — cleanup runs `eden destroy --delete-data` with
+  the recorded state in its own process group and on its own time budget,
+  then proves independently that the instance and the static IP read as
+  absent and the account-wide inventory holds no instance, static IP or
+  snapshot beyond the names recorded before the first write. Anything new
+  is named in the failure and never deleted. A second or later Ctrl-C
+  never bypasses cleanup; only SIGKILL can, and SIGKILL cleans up nothing.
+- When anything is not proved gone, the run keeps the project folder,
+  prints its path and the resource names (`eden-<name>-preview` and
+  `eden-<name>-preview-ip`), prints the destroy retry command, and exits
+  non-zero. The project folder is what destroy needs for its `.eden`
+  records, so it is never deleted while the server might exist.
+- The ssh port is opened only for the caller's own address, only for the
+  reboot step, and the firewall set is read back after every change. The
+  short-lived ssh credentials AWS issues expire within minutes.
+- Disk space, the build, ssh, Docker, and the STS identity are all checked
+  before the first write, so a misconfigured machine fails fast and free.
 
-The check creates a VPC, two subnets, a routed internet gateway, a public
-hosted zone, and an issued ACM certificate in the emulator. It then runs the
-identity pin, the network and certificate reads, the names-free inspection,
-deploy with the shipped entry, and destroy. The publication's push cannot be
-a real `docker push`: the daemon cannot authenticate against the emulator's
-loopback endpoint. The harness performs the exact data-plane steps the
-daemon's push performs — initiate the upload, two layer parts, complete it,
-put the image — through raw SDK calls, and Eden proves the landed tag and
-its manifest from `DescribeImages` and `BatchGetImage` exactly as after a
-real push. Deploy must reach the candidate
-stack update and start the migration job. The emulator does not execute
-the job, so Eden must wait its observation window and report
-`DEPLOY_INDETERMINATE` after observing the task RUNNING.
-
-The emulator answers a few requests with loopback substitutes where AWS
-answers with public names. The check translates them before the
-provider sees the reply and logs every translation: the ECR repository URI
-and authorization endpoint,
-the load balancer DNS name, and the physical ID of the task mount policy.
-To reach the job, it also supplies the emulator's missing EFS network
-interfaces and ALB attachment metadata, separates their reused IPs, and
-restores the EFS IAM authorization field dropped from task-definition
-replies. The emulator omits the entry point's `Fn::FindInMap` value, so the
-check restores that argument from the shipped entry source too. These are
-fabricated observations, not proof of AWS behavior.
-Immediately before RunTask, it temporarily removes the execution role's
-`aws:RequestedRegion` condition on ECR authorization in the emulator. Its
-Fargate image-pull simulation omits that request context. The original
-policy is restored when job observation ends. No provider source, template,
-or other IAM statement changes.
-
-The script prints one table row per step with the verdict and the failure
-code. One line names the Docker Engine version, its storage driver and
-status, and the image ID. One JSON summary follows with the same facts. It exits 0
-when the transaction reaches the non-executing migration job and every
-refusal was an expected absence,
-1 when the emulator refused a request for any other reason, 2 when
-the harness failed, and 70 when a request tried to leave loopback. On a
-failure the per-call log stays in the temporary directory and the script
-prints its path.
-
-The manual **AWS Emulator** workflow runs the same script on a GitHub runner.
-It is dispatch-only, needs no secrets, and is not required.
+The runtime and offline figures this produces replace the estimates in
+[Deploy to AWS](./aws.md). Add a dated entry for each run to
+[Eve compatibility history](./eve-compatibility-history.md).
 
 ## Live check on Docker
 

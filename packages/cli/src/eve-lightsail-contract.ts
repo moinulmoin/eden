@@ -1,15 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { open } from "node:fs/promises";
-import { resolve } from "node:path";
 
 import { awsPartition } from "./eve-aws-config.js";
 import { awsFailure } from "./eve-aws-contract.js";
 
-// The Lightsail small-server target: one instance, one static IP, automatic snapshots. Nothing here is reachable
-// from the public CLI yet; the wiring lands with the server engine. Resource names are fixed per target, so the
-// create write itself is the cross-folder claim; a random birth value in the server's tags, recorded before the
-// first write, is the proof of ownership after a lost reply. Facts: reports/EDEN-131.md (live test, 2026-12-22).
+// The Lightsail small-server target: one instance, one static IP, automatic snapshots. Resource names are fixed
+// per target, so the create write itself is the cross-folder claim; a random birth value in the server's tags,
+// recorded before the first write, is the proof of ownership after a lost reply. There is no config file: the
+// caller resolves the profile, region and account from --region, --profile, the AWS environment and STS.
+// Facts: reports/EDEN-131.md (live test, 2026-12-22).
 
 export const LS_BLUEPRINT_ID = "ubuntu_24_04";
 export const LS_BUNDLE_ID = "small_3_0";
@@ -24,17 +22,20 @@ export const LS_PRICE_TEXT =
 export const LS_AUTOSNAPSHOT_TIME_UTC = "03:00";
 export const LS_BIRTH_TAG_KEY = "eden-birth";
 
+// AWS's own cidrListAliases entry: its browser-ssh infrastructure, which is also how the service itself reaches
+// sshd to witness the host keys GetInstanceAccessDetails returns. Port 22 carries it whenever the keys may still
+// need witnessing; it never widens access for the caller's own ssh — that is the caller's /32 or nothing.
+export const LS_CONNECT_ALIAS = "lightsail-connect";
+
 // The session directory prefix under the system temp root, kept short: the control socket path must stay well under the unix socket limit.
 export const LS_SESSION_PREFIX = "edl-";
 
-const ACCOUNT = /^\d{12}$/u;
-const REGION = /^(?:[a-z]{2}|eusc)(?:-[a-z][a-z0-9]*)+-[1-9]\d*$/u;
-const PROFILE = /^[A-Za-z0-9][A-Za-z0-9 ._+=,@-]{0,127}$/u;
+export const LS_ACCOUNT_PATTERN = /^\d{12}$/u;
+export const LS_REGION_PATTERN = /^(?:[a-z]{2}|eusc)(?:-[a-z][a-z0-9]*)+-[1-9]\d*$/u;
+export const LS_PROFILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ._+=,@-]{0,127}$/u;
 // The birth value: random per target record, recorded before the first write, carried in the server's birth tag.
-// After a lost create reply the server is ours only if its tag carries exactly this recorded value.
+// After a lost create reply the server is ours only if its tag carries exactly the recorded value.
 export const LS_BIRTH_VALUE = /^[a-f0-9]{16}$/u;
-
-const CONFIG_FIELDS = new Set(["profile", "account", "region"]);
 
 export interface EveLightsailConfig {
   readonly profile?: string;
@@ -42,48 +43,18 @@ export interface EveLightsailConfig {
   readonly region: string;
 }
 
-function invalid(message: string): never {
-  throw awsFailure("EVE_LS_CONFIG_INVALID", message);
-}
-
-export function parseLightsailConfig(text: string): EveLightsailConfig {
-  if (Buffer.byteLength(text, "utf8") > 4 * 1024) invalid("The AWS config exceeds 4 KiB.");
-  let data: unknown;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    invalid("The AWS config must be valid JSON.");
+// Validation for the resolved selection: --region/--profile values and the account STS proved.
+export function validateLightsailConfig(config: EveLightsailConfig): EveLightsailConfig {
+  if (config.profile !== undefined && !LS_PROFILE_PATTERN.test(config.profile)) {
+    throw awsFailure("EVE_LS_CONFIG_INVALID", "The AWS profile must be a nonempty profile name.");
   }
-  if (data === null || typeof data !== "object" || Array.isArray(data)) {
-    invalid("The AWS config must be a single JSON object.");
+  if (!LS_ACCOUNT_PATTERN.test(config.account)) {
+    throw awsFailure("EVE_LS_CONFIG_INVALID", "The AWS account must be a 12-digit string.");
   }
-  const fields = data as Record<string, unknown>;
-  if (Object.keys(fields).some((key) => !CONFIG_FIELDS.has(key))) {
-    invalid("The AWS config may carry only profile, account and region.");
+  if (!LS_REGION_PATTERN.test(config.region)) {
+    throw awsFailure("EVE_LS_CONFIG_INVALID", "The AWS region must be an AWS region name.");
   }
-  const { profile, account, region } = fields;
-  if (profile !== undefined && (typeof profile !== "string" || !PROFILE.test(profile))) {
-    invalid("AWS config profile must be a nonempty profile name.");
-  }
-  if (typeof account !== "string" || !ACCOUNT.test(account)) invalid("AWS config account must be a 12-digit string.");
-  if (typeof region !== "string" || !REGION.test(region)) invalid("AWS config region must be an AWS region name.");
-  return { account, region, ...(profile === undefined ? {} : { profile }) };
-}
-
-export async function readLightsailConfig(cwd: string, path: string): Promise<EveLightsailConfig> {
-  if (path.length === 0) invalid("Supply a path to the nonsecret AWS config.");
-  try {
-    const file = await open(resolve(cwd, path), constants.O_RDONLY | constants.O_NONBLOCK);
-    try {
-      if (!(await file.stat()).isFile()) invalid("The AWS config must be a regular file.");
-      return parseLightsailConfig(await file.readFile("utf8"));
-    } finally {
-      await file.close();
-    }
-  } catch (error: unknown) {
-    if (error instanceof Error && error.name === "EveCliError") throw error;
-    invalid("The AWS config could not be read as UTF-8 JSON.");
-  }
+  return config;
 }
 
 export interface EveLightsailNames {
@@ -95,7 +66,9 @@ export interface EveLightsailNames {
 // within each AWS Region in the account (AWS Lightsail User Guide), so the create write itself is the shared claim.
 export function lightsailNames(selector: { readonly environment: string; readonly name: string }): EveLightsailNames {
   const instance = `eden-${selector.name}-${selector.environment}`;
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{1,100}$/u.test(instance)) invalid("The Lightsail target name is not a valid Lightsail resource name.");
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{1,100}$/u.test(instance)) {
+    throw awsFailure("EVE_LS_CONFIG_INVALID", "The Lightsail target name is not a valid Lightsail resource name.");
+  }
   return { instance, staticIp: `${instance}-ip` };
 }
 

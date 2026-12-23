@@ -1,417 +1,392 @@
 # Deploy to AWS
 
+`--target aws` runs your Eve agent on one small server in your AWS account.
+This guide is everything the target needs: what you get, what it costs, the
+first deploy, a domain, updates, backup and restore, removal, and what can
+go wrong. Commands run from your Eve project's root.
+
 ## What you get
 
-One Eve service on ECS Fargate behind an Application Load Balancer, in your
-AWS account. Conversation files live on EFS, the runtime environment in
-Secrets Manager, and workflows in your own Postgres database. Eden creates
-everything in one CloudFormation stack. The endpoint is your own hostname
-over HTTPS, and the service never sleeps.
+One Lightsail instance in your AWS account. It runs three containers: Eve,
+Postgres 16 and Caddy. Caddy answers HTTPS with a publicly trusted
+certificate it issues and renews itself. Eve and Postgres have no public
+port.
 
-An update or a secrets change takes the agent offline for minutes — measured
-about 3.5 minutes of downtime in updates of 6.3 to 6.8 minutes, see
-[How long it takes](#how-long-it-takes) — and every stream the agent serves
-ends, so clients reconnect. The always-on parts cost about $39 a month at
-list prices before the database, see [What it costs](#what-it-costs).
+The database is included. You do not create one and you do not pay for one.
+There is no load balancer, no subnets, no AWS certificate, no instance role,
+no config file and nothing extra to install: the AWS SDK is part of the Eden
+package.
 
-## Who can deploy
-
-The deploy identity is equivalent to an administrator of the AWS account.
-Through CloudFormation it can create the two ECS roles with any inline policy
-and run tasks with them, so it is not a security boundary. Use the AWS target
-v1 only with trusted administrators, in an AWS account dedicated to Eden.
-[AWS permissions](./aws-permissions.md) has the deploy policy, the one-time
-account setup, what the policy does not limit, and the evidence behind this.
-
-## Before you start
-
-You need:
-
-- Eden on Node 24.22 or later on the 24 line, or 26.12 or later on the 26
-  line, with the 12 AWS SDK packages it was tested with. Eden does not
-  depend on them; install them where Eden runs from
-  ([AWS SDK](./install.md#aws-sdk)). An Eden installed in a project loads
-  that project's SDK; a global Eden loads the global one, installed with npm
-  or Bun. When one is missing, older than tested, or on another major
-  version, the AWS target answers `EVE_AWS_SDK_MISSING` with the install
-  line for where Eden runs from: the project's npm or pnpm, or the global
-  npm. A newer one still runs, with the warning
-  `EVE_AWS_SDK_UNTESTED`. An SDK added with `pnpm add --global` cannot be
-  loaded.
-- Docker running on the machine that deploys. Eden builds the linux/amd64
-  image there and has that same daemon push it to ECR.
-- An Eve project that uses the compiled Postgres World,
-  `@workflow/world-postgres`, paired with its Eve version.
-- A Postgres database for this target alone. The URL must be direct, not a
-  transaction pooler, use TLS with `sslmode=verify-full`, and be reachable
-  over IPv4 from both subnets. The World needs `LISTEN` and `NOTIFY`. Each
-  deploy runs the World schema setup on it, which can create and change the
-  World's tables. Back the database up before you deploy.
-- An AWS account and region with the
-  [one-time account setup](./aws-permissions.md#one-time-account-setup) done,
-  and an identity with the
-  [deploy policy](./aws-permissions.md#deploy-policy) attached.
-- A VPC with two public subnets in different availability zones. Each needs
-  an active `0.0.0.0/0` route to the VPC's internet gateway. Routes to S3 or
-  DynamoDB gateway endpoints are fine.
-- A hostname you control DNS for. Use a subdomain, such as
-  `agent.example.com`: Eden returns a CNAME record, and a CNAME cannot sit at
-  a zone apex.
-- A classic public Amazon Trust Services server certificate that ACM issued
-  for that hostname, in the same account and region. Amazon N2, imported and
-  private-CA certificates are refused.
-
-Eden does not create or change the VPC, the subnets, the certificate or
-DNS. It does not create the database, and destroy does not delete it; deploy
-runs the World schema setup on it.
-
-## The AWS config
-
-Eden reads the account details from a JSON file passed with `--aws-config`.
-It holds no secrets.
-
-```json
-{
-  "profile": "eden-deploy",
-  "account": "123456789012",
-  "region": "us-east-1",
-  "vpc": "vpc-0abc1234",
-  "subnets": ["subnet-0aaa1111", "subnet-0bbb2222"],
-  "hostname": "agent.example.com",
-  "certificateArn": "arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-4333-8444-555555555555"
-}
-```
-
-- `profile` names the AWS profile Eden uses. Without it, Eden uses only
-  credentials from the environment or a workload role (ECS, EC2 or web
-  identity) and refuses `AWS_PROFILE`. It never picks the `[default]`
-  profile of your AWS files on its own; to use that profile, set
-  `"profile": "default"`. Eden always refuses AWS endpoint and proxy
-  overrides in the environment.
-- The AWS credential, config and web-identity files must be outside the
-  project, which Eden copies into the image. With a `profile` Eden resolves
-  the same chain the AWS SDK resolves: the shared credentials file, the
-  config file, and every `web_identity_token_file` and `credential_process`
-  file the profile reaches through `source_profile` entries, in either file.
-  When the chain uses SSO or `login_session`, the SDK's token cache
-  directory joins the set (`~/.aws/sso/cache`, or
-  `AWS_LOGIN_CACHE_DIRECTORY` if set, otherwise `~/.aws/login/cache`):
-  the directory itself must resolve outside the project and every file in
-  it is protected. Preflight and deploy stop with
-  `EVE_AWS_CREDENTIALS_IN_PROJECT` when one of
-  them, `AWS_WEB_IDENTITY_TOKEN_FILE` or
-  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` resolves inside the project, and
-  again at capture time when a project file is the same file as one of them —
-  a hard link or a link through a symlinked path. A file in the set that is
-  missing or unreadable stops the run with `EVE_AWS_CREDENTIALS_UNREADABLE`.
-  Destroy still runs. Eden never copies a `.aws/credentials` or
-  `.aws/config` file into the image, whatever the target.
-- `dbSecurityGroup` is optional: a security group with no inbound rules that
-  your database already allows. Eden attaches it to the tasks.
-
-AWS v1 passes no CloudFormation service role: the config has no field for
-one. A `cfnRoleArn` set in the JSON file is refused, whatever its value and
-before any other field is checked, with `EVE_AWS_CONFIG_INVALID`. Only a
-config that cannot be read, is over 16 KiB or is not one JSON object fails
-first, with its own message. Remove the field; CloudFormation always uses
-the selected credentials.
-
-## Deploy, update and destroy
-
-```sh
-eden preflight --target aws --project . --aws-config aws.json --env-file ~/.config/my-agent/aws.env --env preview --name my-agent
-eden deploy --target aws --project . --aws-config aws.json --env-file ~/.config/my-agent/aws.env --env preview --name my-agent
-```
-
-Run them in the project directory, with a global `eden` or with
-`npx -- @moinulmoin/eden` in a project that has Eden installed. Keep the env
-file outside the project. `--project`, `--env` and `--name` are
-required; Eden keeps the target's state file under the project, so destroy
-must name the same project.
-
-The env file must set `WORKFLOW_POSTGRES_URL`. Eden stores the whole file as
-one Secrets Manager secret, and the tasks read it from there. Preflight makes
-no AWS change and no connection to your database.
-
-A successful deploy prints the origin, `https://<hostname>`, and a CNAME
-record for the hostname whose value is the load balancer's DNS name. Add
-that record as DNS only (not proxied). Until the hostname resolves to the
-load balancer, deploy answers with the warning `EVE_AWS_DNS_PENDING`. The
-deployment still works through the load balancer.
-
-Deploy again to update. An update stops the running release before it starts
-the new one: the agent is offline for minutes during an update or a secrets
-change (see [How long it takes](#how-long-it-takes)), and every stream it
-serves ends — clients reconnect when the new task is serving. An Eve version
-upgrade strands existing sessions: they return HTTP 409 `session_stranded`,
-and users start new ones.
-
-Run one deploy at a time per target. The lock serializes commands in one
-project folder, not across machines or checkouts; a deploy that detects a
-newer one mid-flight stops without writing and answers `EVE_AWS_SUPERSEDED`,
-but the small gap between its check and its write is not closable without it.
-
-### Destroy
-
-Use the image repository only for Eden. Destroy deletes every image in it,
-including images other writers pushed.
-
-Destroy needs the same `--project`, `--env` and `--name` as the deploy, and
-no env file. Run it from the project directory, like the two above:
-
-```sh
-eden destroy --target aws --project . --aws-config aws.json --env preview --name my-agent
-```
-
-### The target state file
-
-Eden keeps one file per target at
-`.eden/eve-deploy/providers/aws/targets/<env>-<name>/target.json`, written
-atomically and validated on every command. It pins what live AWS reads cannot
-prove on their own: the birth instance the resource names embed, the network,
-certificate and hostname the deployment was created with, the database
-fingerprint, the live stack's id, the retained storage with its creation
-times, and the last proved serving deployment. There is no journal of
-in-flight writes; the one exception is a first create whose answer never
-arrived, which the file marks pending. The mark never expires: age is no
-proof a create did not land. While it stands, destroy never certifies
-absence — it refuses with `DEPLOY_INDETERMINATE` and names the two ways
-out. Run deploy again: it finds or creates the stack and pins its ARN at
-the first read, whatever phase the create is in, after which destroy works
-on the pinned identity. Or check the stack yourself with the
-`aws cloudformation describe-stacks` command the refusal prints, and when
-the stack is genuinely not there, remove the target file the refusal
-names. A command interrupted at any point —
-network loss, a killed process, a write AWS never answered — is continued by
-running the same command again, which re-reads the live AWS state and picks
-up from what it finds. Keep the file. A file that does not parse or does not
-validate stops every AWS command with `EVE_AWS_TARGET_STATE_INVALID` before
-the target's own stack is read or anything written. A changed network, hostname, certificate or database
-in the config is refused against the pins before any write; to change them,
-destroy first. [Recover an interrupted AWS
-operation](./troubleshooting.md#recover-an-interrupted-aws-operation) has the
-recovery steps.
-
-## What Eden creates
-
-One CloudFormation stack named `eden-` and a digest, with:
-
-- a private ECR repository with immutable tags;
-- an ECS cluster, one service at one task, and two task definitions: the
-  service and a database migration;
-- two IAM roles: one for ECS to pull the image, write logs and read the
-  secret, one for the task to mount its file system;
-- one Secrets Manager secret holding the env file;
-- an encrypted EFS file system, one access point and two mount targets, for
-  the conversation files in
-  `/workspace/.eve/sandbox-cache/just-bash/sessions`;
-- a CloudWatch log group, created with seven-day retention;
-- three security groups, an internet-facing load balancer, an HTTPS
-  listener, one routing rule for the hostname and `/eve/v1/*`, and one target
-  group.
-
-The serving task is Fargate Linux x86_64, platform 1.4.0, 0.25 vCPU and
-1 GiB, with a public IPv4 address for egress. The migration job runs on
-0.25 vCPU and 512 MiB. No NAT gateway is created.
-
-Use the image repository only for Eden. Destroy deletes every image in it,
-including images other writers pushed: the template sets `EmptyOnDelete`, so
-CloudFormation empties the repository when the stack goes.
-
-## What destroy keeps
-
-Destroy deletes the stack and lists what is left in `retained`, with the
-warning `EVE_AWS_DATA_RETAINED`:
-
-- **The EFS file system** holds the conversation files. AWS bills it by the
-  GiB stored, about $0.30 per GiB-month in us-east-1. In Eden's live run 11
-  on 2026-12-19 it held 67 KB after destroy. That is one measurement, not a
-  typical size: it grows with the files your agent writes.
-- **The log group** holds the task logs. Stored log data is billed by the
-  GB. The template gives it seven-day retention when it creates it. Destroy
-  does not check the current setting, so if someone changed or removed it,
-  the events can stay longer and keep billing. Read it with the name destroy
-  listed; `None` means the events never expire:
-
-  ```sh
-  aws logs describe-log-groups --log-group-name-prefix /eden/aws/eden-0123456789abcdef01234567/11111111-2222-4333-8444-555555555555 --query 'logGroups[].[logGroupName,retentionInDays]' --output text
-  ```
-
-- Inactive task definitions and stopped task records. AWS does not bill
-  them.
-- The database. Eden does not provision or delete it; each deploy ran the
-  World schema setup on it.
-- Everything Eden never changed: the VPC, subnets, client security group,
-  certificate and DNS record.
-
-Destroy lists the file system and the log group with `createdAt`, the
-creation time AWS reported for them, in UTC. When the log group's name
-resolves to a group whose creation time is not the one destroy recorded, a
-same-name replacement, the entry still names it but says Eden cannot verify
-it is the one Eden created, and prints no `createdAt`.
-
-The list covers every member the target state still records, across births:
-each destroy merges its own inventory into the entries the state carried,
-and an entry leaves the state when a read shows the member gone. Storage you
-never delete stays listed on every later destroy. It stays, and the file
-system keeps billing, until you delete it.
-
-### Delete retained storage
-
-Run these commands with an identity that may call `tag:GetResources` and
-delete the resources, such as an administrator; the deploy policy grants
-neither. They need the AWS CLI v2 and Node.js. Name the profile and region
-on every command, and check the account first. Set them to the account and
-region in your AWS config:
-
-```sh
-profile=eden-admin
-region=us-east-1
-account=123456789012
-test "$(aws sts get-caller-identity --profile "$profile" --region "$region" --query Account --output text)" = "$account" && echo "account ok"
-```
-
-Stop if it does not print `account ok`. To list every file system and log
-group in the region that carries Eden's tags:
-
-```sh
-aws resourcegroupstaggingapi get-resources --profile "$profile" --region "$region" --tag-filters Key=dev.eden.manager,Values=eden Key=dev.eden.provider,Values=aws --resource-type-filters elasticfilesystem:file-system logs:log-group --query 'ResourceTagMappingList[].ResourceARN' --output text
-```
-
-Tags do not prove ownership: anyone can set them. A name does not either:
-a log group deleted and created again keeps its name. Delete only a file
-system or log group that a destroy listed in `retained`, and only when a
-fresh read shows the same ID and the same `createdAt`. Keep that destroy
-output until you are done. A resource deleted recently can still be listed
-for a while.
-
-Each command below checks the account, reads the resource again, compares
-its creation time with the `createdAt` destroy printed, and deletes only if
-both match. The check and the delete are two requests. AWS deletes a log
-group by name only, so a writer that deletes the log group and creates it
-again between them loses the new one. Run these only while you are the only
-writer of Eden's resources in the account, the same rule as for the
-[image repository](./aws-permissions.md#what-was-not-checked-on-aws). Set
-`id` or `name` and `created` from the destroy output:
-
-```sh
-id=fs-0123456789abcdef0
-created=2026-12-19T10:00:00.000Z
-test "$(aws sts get-caller-identity --profile "$profile" --region "$region" --query Account --output text)" = "$account" &&
-  seen=$(aws efs describe-file-systems --profile "$profile" --region "$region" --file-system-id "$id" --query 'FileSystems[0].CreationTime' --output text) &&
-  test "$(node -e 'console.log(new Date(process.argv[1]).toISOString())' "$seen")" = "$created" &&
-  aws efs delete-file-system --profile "$profile" --region "$region" --file-system-id "$id"
-```
-
-```sh
-name=/eden/aws/eden-0123456789abcdef01234567/11111111-2222-4333-8444-555555555555
-created=2026-12-19T10:00:00.000Z
-test "$(aws sts get-caller-identity --profile "$profile" --region "$region" --query Account --output text)" = "$account" &&
-  seen=$(aws logs describe-log-groups --profile "$profile" --region "$region" --log-group-name-prefix "$name" --query "logGroups[?logGroupName=='$name'].creationTime" --output text) &&
-  test "$(node -e 'console.log(new Date(Number(process.argv[1])).toISOString())' "$seen")" = "$created" &&
-  aws logs delete-log-group --profile "$profile" --region "$region" --log-group-name "$name"
-```
-
-Stop if a command deletes nothing. Then the account, the ID or the creation
-time did not match, or AWS could not be read; that resource is not proved
-to be the one destroy listed. If destroy printed no `createdAt` for it,
-identity cannot be proved this way; do not delete it.
-
-A later deploy with the same `--env` and `--name` creates a new file system
-and log group; it does not reuse these.
-
-## How long it takes
-
-Measured on 2026-12-22 in us-east-1, in one start-to-finish harness run of
-one small application through the public CLI. Each deploy duration includes
-the local build and the image upload:
-
-- A first deploy took 567 seconds end to end.
-- An update took 406 seconds end to end, and the agent was down for 203
-  seconds of it, from the running task's drain to the replacement serving
-  again.
-- A secrets change — the same sequence with a new secret version — took 379
-  seconds end to end, with the agent down for 208 seconds of it.
-- A destroy took 277 seconds; run again right after, it answered `absent`
-  in 3 seconds.
-- A first deploy's task answered 408 seconds after the load balancer
-  appeared: 259 seconds while the load balancer's DNS name still did not
-  resolve, then 149 seconds of 503 and 502 answers until the registered
-  target passed health. Every task in the run became healthy 20 seconds
-  after its registration.
-
-An update or a secrets change takes the agent offline for minutes; every
-stream it serves ends when the running task stops, and clients reconnect
-when the new task is serving.
-
-Measured in Eden's live runs on 2026-12-19, in us-east-1, including the
-local build and the image upload. Those runs still ran a separate
-connectivity job, drained for 300 seconds and used slower target-group
-health checks than the current template:
-
-- A first deploy took about 18 minutes (1,090 and 1,109 seconds).
-- An update took about 22 to 24 minutes (1,322 to 1,437 seconds). The agent
-  was down for 14 to 16 minutes of it, from the stop request to the new
-  task's steady state.
-- Stopping the serving task took about 6 minutes. Those runs drained
-  connections for 300 seconds, then ECS sent `SIGTERM`. The target group now
-  drains for 15 seconds. ECS waits up to 30
-  seconds; Eve closes its server within 25, and the wrapper keeps the
-  database lock until Eve has exited. Each stop the live runs recorded ended
-  with exit code 0.
-- A new task became ready 150 to 227 seconds after its image was pulled.
-  Eden waits up to 300 seconds for it.
-
-Eden waits up to 15 minutes for each stack operation and up to 300 seconds
-for the new task to serve. These limits bound how long Eden waits for proof,
-not the command's total time: a read already in flight finishes within its
-own request timeout.
+The server never sleeps.
 
 ## What it costs
 
-AWS list prices in us-east-1 for 730 hours, at the default size:
+- **$12 a month** for the server. That is the Lightsail `small_3_0` bundle:
+  2 GB memory, 2 vCPUs, 60 GB SSD, 3 TB transfer.
+- **Automatic daily snapshots**: $0.05 per GB-month of disk used. Worst case
+  about $3 a month for a full 60 GB disk, less for a mostly empty one.
+- **Manual snapshots**: if anyone in the account creates one, it bills at
+  $0.05 per GB-month until someone deletes it. Eden never deletes them.
+- **Transfer beyond 3 TB a month**: AWS's published per-GB price.
 
-| Item | Monthly |
-| --- | --- |
-| Fargate task, 0.25 vCPU and 1 GiB | about $10.63 |
-| Task public IPv4 address | $3.65 |
-| Load balancer | about $16.43, plus $0.008 per LCU-hour |
-| Load balancer's two public IPv4 addresses | about $7.30 |
-| Secrets Manager secret | about $0.40 |
-| EFS and ECR, 1 GiB each | about $0.30 and $0.10 |
-| **Total** | **about $38.81** |
+Eden prints the price before the first create, every time:
 
-The database, log data, data transfer, DNS and backups are extra. These are
-estimates from the price lists, not a measured bill.
+```text
+This creates a Lightsail server (2 GB memory, 60 GB disk) for $12/month in
+your AWS account, plus automatic daily snapshots at $0.05 per GB-month of
+disk (worst case about $3/month, less for a mostly empty disk). The static
+IP is free while attached and is released on destroy.
+```
 
-## AWS failure codes
+There is no Eden fee and nothing billed by anyone but AWS.
 
-Each failure prints a code and the next step. The
-[troubleshooting guide](./troubleshooting.md#aws-codes) has the
-details.
+## What you need
 
-| Code | Next step |
-| --- | --- |
-| `EVE_AWS_SDK_MISSING` | Run the printed install command, then rerun the same command. When Eden runs from the project's `node_modules`, it prints the project's `npm install --save-dev --save-exact` or `pnpm add -D --save-exact` line, and says to set any package the project declares in `dependencies`, `optionalDependencies` or `peerDependencies` in that section; otherwise the global line. |
-| `EVE_AWS_SDK_UNTESTED` | A warning: an SDK package is newer than tested. The command runs; a newer SDK can lead to `EVE_AWS_OWNERSHIP_UNPROVEN`. To use the tested versions, run the printed install line. |
-| `EVE_AWS_CONFIG_INVALID` | Correct the named field in the AWS config and retry. For `cfnRoleArn`, remove the field: a CloudFormation service role is not supported. |
-| `EVE_AWS_ACCESS_FAILED` | Restore the selected AWS credentials and local Docker access, then rerun preflight. Unset any proxy variables Eden names. A permission denial is `EVE_AWS_ACCESS_DENIED`, not this failure. |
-| `EVE_AWS_ACCESS_DENIED` | AWS denied the exact action the message names. Grant it to the selected identity as the documented deploy policy allows, then run the same command again. |
-| `EVE_AWS_TARGET_STATE_INVALID` | The target state file is not one Eden wrote. Restore it, or remove it only when the live stack is gone. |
-| `EVE_AWS_SCOPE_MISMATCH` | Select the account and region the target state file records before retrying. |
-| `EVE_AWS_CERTIFICATE_UNSUPPORTED` | Request a public Amazon-issued ACM certificate for the hostname in the same account and region, set `certificateArn`, and rerun preflight. |
-| `EVE_AWS_NETWORK_INVALID` | Correct the VPC, public subnets, client security group or certificate, then rerun preflight. |
-| `EVE_AWS_PUBLIC_ACCESS_BLOCKED` | VPC Block Public Access blocks internet ingress to the VPC or subnets. Eden never changes it. The account owner turns the region's block off or adds an `allow-bidirectional` exclusion for the VPC or both subnets; then rerun preflight. |
-| `EVE_AWS_WORLD_REQUIRED` | Configure the compiled `@workflow/world-postgres` paired with Eve and rerun preflight. |
-| `EVE_AWS_POSTGRES_UNAVAILABLE` | Supply a direct TLS Postgres URL reachable from both subnets, then deploy again. |
-| `EVE_AWS_OWNERSHIP_UNPROVEN` | Keep the AWS target state and follow the exact-resource checks in the troubleshooting guide before retrying. |
-| `EVE_AWS_UPDATE_ROLLED_BACK` | CloudFormation rolled the update back. Deploy again, or destroy. |
-| `EVE_AWS_CREATE_ROLLED_BACK` | CloudFormation rolled the first create back and kept the file system and log group. Delete a retained resource only when it holds a name the next deploy needs. The log group does: unless you want its logs, run destroy to list it with its `createdAt`, then delete it as [Delete retained storage](#delete-retained-storage) shows; until then deploy answers `EVE_AWS_CREATE_ROLLED_BACK` for the occupied name. The file system holds the agent's sandbox data and has no name; do not delete it as a step to deploy again. Then deploy again. |
-| `EVE_AWS_FENCE_FAILED`, `EVE_AWS_FENCE_REFUSED`, `EVE_AWS_FENCE_LOST` | The task could not hold its database lock. For a serving task, Eden quiesced the candidate to desired 0 before answering (diagnostic `AWS-QUIESCED`). Keep the service down, check the named task and the direct Postgres endpoint, then deploy or destroy. |
-| `EVE_HEALTH_FAILED` | The new task did not become the healthy backend in time, or ECS no longer meant to keep it running. Eden stopped it (desired 0) before answering, so it is not serving; the target state file keeps naming the previous serving deployment, when there was one. The load balancer and storage remain and can still cost money. Check the ECS task, target health and the HTTPS endpoint, then deploy again or destroy. |
-| `DEPLOY_INDETERMINATE` | AWS did not prove the outcome. Keep the target state and run the same command again; the rerun re-reads the live state and continues. When the message says the service may still serve and bill, a deploy stopped after its activation was sent and Eden could not prove the new task stopped: the activation's outcome was not proved, the quiesce failed, or the drain never settled. Run deploy, or destroy, with the same config and selectors soon; either stops the exact candidate first. |
-| `EVE_DEPLOY_BUSY` | Another command holds the target. Wait for it; never remove its lock while it runs. |
-| `EVE_AWS_DNS_PENDING` (warning) | Add the returned DNS-only CNAME and check the hostname. |
-| `EVE_AWS_DATA_RETAINED` (warning) | Review the listed file system, logs and external resources; remove them separately when no longer needed. |
+1. **macOS or Linux, Node `^24.22.0 || ^26.12.0`, Docker** on the machine
+   that deploys, and the system ssh client. ssh is already there on macOS
+   and Linux.
+2. **An Eve project** set up for the Postgres World. The project needs
+   `@workflow/world-postgres` at the version paired with its Eve version,
+   selected in the project — see
+   [Postgres World setup](./deploy.md#durable-state-postgres-world). The
+   project also needs everything the other targets need: one npm or
+   exact-pinned pnpm lockfile, `just-bash` selected in the sandbox module,
+   and a real Eve authenticator. `eve init`'s placeholder auth rejects every
+   caller; preflight does not catch it on this target. Make those edits
+   before the first deploy.
+3. **An env file** outside the project, holding the model key, the agent's
+   auth token and whatever the agent reads. It must not define
+   `WORKFLOW_POSTGRES_URL`: the database is included and Eden refuses a file
+   that points elsewhere (`EVE_SERVER_EXTERNAL_DATABASE`).
+4. **AWS credentials** for the account the server belongs in: access keys in
+   the environment, or a named profile passed with `--profile`. An ambient
+   `AWS_PROFILE` in the environment is refused, never honored silently. The
+   identity needs the deploy policy in
+   [aws-policy/lightsail.json](./aws-policy/lightsail.json), attached by an
+   administrator of the account. Before attaching it, replace
+   `AWS_ACCOUNT_ID` in the file with the account's 12-digit id and
+   `AWS_REGION` with the region you deploy to. The policy scopes the server
+   and address mutations to instance and static-IP ARNs where AWS allows
+   it, and binds the actions AWS cannot scope — `GetInstance`, `GetStaticIp`
+   and `EnableAddOn` — to that one region with an `aws:RequestedRegion`
+   condition, so the substitution must be the region you actually deploy to.
+5. **A region.** Pass `--region`, set `AWS_REGION` or `AWS_DEFAULT_REGION`,
+   or set `region` in the AWS config file for the selected profile. There is
+   never a silent default; with none of them the command refuses with
+   `EVE_AWS_REGION_MISSING` before anything else.
+
+### Know before the first deploy
+
+- **It is one server. There is no failover.** If the server or its
+  availability zone is down, the agent is down. The database lives and dies
+  with the server. OS security updates apply themselves and the containers
+  restart on boot, but neither ever updates the Eve, Postgres or Caddy
+  images — only a new `eden deploy` does.
+- **Every deploy ships the whole image.** There is no registry, so every
+  deploy uploads the compressed image again, changed or not. The old version
+  keeps serving throughout the upload; the agent is offline only for the few
+  seconds of the swap. See [Measured figures](#measured-figures) for the numbers and
+  where they were measured.
+- **The deploying machine's port 22 opens during every command.** The
+  server's firewall opens ssh for your current public IPv4 only, for the
+  duration of the command, and the closure is read back before the command
+  ends. Port 22's rule also carries the `lightsail-connect` source — AWS's
+  own ssh infrastructure, never a cidr — right after the server is first
+  created and during every command's connection cycle. Lightsail collects
+  the host keys over port 22 itself, so without that source no session
+  could ever verify the server. If the laptop dies or loses its network
+  mid-command,
+  port 22 can stay open for that IPv4 until the next command — or close it
+  in the Lightsail console at once (instance → Networking: ports 80 and 443
+  open to the world, everything else closed).
+- **Secrets sit on the server.** The env file's values travel over the
+  verified ssh session into root-only files the containers read. Whoever can
+  administer Docker on the server can read them. Whoever can make or read a
+  disk snapshot in the account can read them. Do not deploy secrets the
+  account's administrators must not see.
+- **Eden touches nothing it cannot prove it created.** The proof is a random
+  birth value recorded before the first write and carried in the server's
+  tags, then the resource ARNs. A record of it lives in the project's
+  `.eden` folder. Lose that folder and Eden changes nothing: it names what
+  exists under the target's fixed names, says it may still bill, and points
+  at the folder, another `--name`, or the Lightsail console. Keep `.eden`
+  out of git and never delete it; updates, backup, restore and destroy all
+  need it.
+
+## Preflight
+
+```sh
+eden preflight --target aws --name my-agent --env-file ~/agent.env --region us-east-1
+```
+
+Preflight builds the image with the same build process a deploy uses and
+proves it boots in a disposable container with a probe database. It verifies
+the AWS credentials against STS and reads what exists in the account for
+this target: a foreign resource occupying the fixed names is reported,
+never adopted. It prints the price of a first deploy. It writes nothing to
+AWS: no instance, no static IP, nothing. Run it until it passes before the
+first deploy.
+
+## First deploy
+
+```sh
+eden deploy --target aws --name my-agent --env-file ~/agent.env --region us-east-1
+```
+
+Eden checks every input — the env file, the project, the build, the domain,
+the AWS selection — and builds the image before anything paid exists. Then
+it prints the price, creates one instance and one static IP, installs
+Docker, the three containers and your agent, and verifies HTTPS health.
+Without `--domain` the site is `https://<ip>.sslip.io`, for trying out only.
+Certificate issuance for it was measured at about 14 seconds; see
+[Measured figures](#measured-figures).
+
+The first run takes minutes: the image uploads whole. Later runs reuse the
+server and skip the create.
+
+Resource names are fixed per target: `eden-<name>-<env>` for the instance
+and `eden-<name>-<env>-ip` for the static IP. Lightsail names are unique per
+account and region, so the create is the claim: two folders cannot make two
+servers under one name, and a foreign resource occupying a name is refused,
+never adopted.
+
+## A domain
+
+With `--domain`, pass it on the command that creates the server; the target
+remembers it, and every later deploy keeps serving the same address — an
+update without `--domain` never moves the agent to the sslip.io address.
+Pass `--domain` with another name only when the address should change.
+
+```sh
+eden deploy --target aws --name my-agent --env-file ~/agent.env --region us-east-1 --domain agent.example.com
+```
+
+The first run builds everything and creates the server, then ends in the
+waiting state: exit 0, not a failure. It prints the server's static IP and
+the one DNS record to add:
+
+```text
+eden deploy: the server is ready at <static-ip>.
+Add one DNS record, then run the same command again: agent.example.com A <static-ip>
+```
+
+Add the A record at your DNS provider, then run the same command again. It
+resumes; the server is not recreated. Nothing is installed before the name
+points at the server, because the certificate cannot issue before then. A
+wait for DNS never rebuilds the server and never costs extra. While it
+waits, ssh is open only to Lightsail itself — never to any address — so the
+service can witness the host keys the resumed command pins; the closure is
+read back once that command connects, and only then is port 22 closed.
+
+## Update
+
+Ship a change by running the same deploy again, with the same selectors.
+The address stays what the target already serves — `--domain` is needed
+only to change it:
+
+```sh
+eden deploy --target aws --name my-agent --env-file ~/agent.env --region us-east-1
+```
+
+The image streams to the server while the old version keeps serving — or
+the upload is skipped when the same image content is already there.
+Then one server-side transaction stops Eve, writes a verified backup pair,
+migrates, starts the new version, proves health and promotes it. The agent
+is offline for seconds during the swap. An interrupted update is never
+half-finished: a lost ssh connection does not stop a step, and the next
+deploy finishes from the server's own record. Always rerun the same command;
+never repair steps on the server by hand.
+
+Before an Eve version upgrade, know this: sessions on the Postgres World do
+not survive it. After the upgrade, messages to old sessions return HTTP 409
+`session_stranded` and users start new sessions. Tell the users before you
+upgrade Eve. See
+[the troubleshooting entry](./troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade).
+
+## Backup and restore
+
+```sh
+eden backup --target aws --name my-agent --region us-east-1
+```
+
+A backup writes one verified pair on the server: the database dump plus the
+session files, and it takes the agent offline for seconds while the pair is
+written. Verification means `pg_restore --list` and a full tar listing pass
+before the pair is marked complete. The server keeps the newest three
+complete pairs; writing a new pair can prune the oldest one.
+
+Lightsail's automatic daily snapshots complement the pairs. They die with
+the instance. They are a rollback of the whole server, never a backup of the
+data alone.
+
+**A restore takes the agent offline while it runs, and everything written
+after the pair was taken is gone.** Restore recreates the whole database
+from the dump and replaces the session files. Keep the pair paths `eden
+backup` prints: they are the only listing.
+
+```sh
+eden restore --target aws --name my-agent --region us-east-1
+```
+
+The default pair is the newest one whose version served healthily. An
+update writes its pair before the migration, while the old version still
+serves healthily, so that pair can be the default even when the update
+itself failed — it is the rollback point. `--pair` takes the full path
+exactly as `eden backup` prints it, for an older one. The `pairs` list is
+complete in the `--json` output; copy one entry into a shell variable, then
+restore:
+
+```sh
+PAIR=/srv/eden/backups/20261223T040000-1798219200123   # one entry of the pairs list in the backup's --json output
+eden restore --target aws --name my-agent --region us-east-1 --pair "$PAIR"
+```
+
+### If the server itself is lost
+
+If the instance is deleted or its disk dies, the database and every backup
+pair die with it. The copies that survive are manual snapshots in the
+account. A server created from a snapshot boots with ssh open to the world
+and new host keys: close port 22 or restrict it in the Lightsail console
+(instance → Networking) before doing anything else, and do not trust the
+old server's identity. There is no automatic repair.
+
+## Remove
+
+**This deletes the server, everything on its disk — the database, the
+session files, the backup pairs — and its automatic snapshots, permanently.
+There is no undo.**
+
+```sh
+eden destroy --target aws --name my-agent --region us-east-1 --delete-data
+```
+
+`--delete-data` is required; without it the command refuses. Destroy deletes
+by verified identity, never by name alone, releases the static IP, and
+proves each recorded resource gone before it answers. A repeated destroy
+answers `absent`. Manual snapshots, if any exist, are listed with their
+size: they survive the server, keep billing at $0.05 per GB-month, and are
+never deleted — delete them in the Lightsail console when they are no longer
+needed.
+
+## What can go wrong
+
+- **A failure after the price is printed.** Every input is checked and the
+  image is built before anything paid exists, so most failures cost nothing.
+  After creation has begun, a failed command says what may still bill —
+  the instance, the static IP — and prints the exact `eden destroy` command
+  that removes it. Run that command; do not delete resources in the console
+  by hand while `.eden` still records them.
+- **The `.eden` folder is gone.** Eden changes nothing. It names what exists
+  under the target's fixed names and says it may still bill. Recover the
+  folder if you can. Otherwise inspect the named resources in the Lightsail
+  console and remove by hand only what you do not need. The database is on
+  the server either way.
+- **Something already uses the name.** Lightsail names are unique per
+  account and region. A resource at the target's fixed name that Eden cannot
+  prove it created is refused with `EVE_LS_CANDIDATE_UNRESOLVED` — never
+  adopted, never deleted, and it may be billing. Choose another `--name`, or
+  inspect it in the console first.
+- **A command dies mid-way.** Rerun the same command. A terminal close or
+  Ctrl-C mid-create leaves the operation lock behind; since its process is
+  gone, the next command reclaims it on its own — only a lock whose command
+  is still running, here or on another machine sharing the folder, refuses
+  with `EVE_DEPLOY_BUSY`. The server keeps its own operation record; every
+  interrupted update, backup or restore is finished forward from it. One
+  caveat: after a crash, port 22 can stay open for your IPv4 until the next
+  command repairs it — or close it in the console.
+- **AWS denies an action.** The error names the exact Lightsail action
+  (`EVE_LS_ACCESS_DENIED`). Compare it with
+  [aws-policy/lightsail.json](./aws-policy/lightsail.json): the identity is
+  missing that permission, or the policy's region and account placeholders
+  were not substituted.
+
+Every failure code and its fix is in
+[AWS codes](./troubleshooting.md#aws-codes).
+
+## Limits
+
+- One server, no failover. The database lives and dies with it.
+- One target per server. `--env preview` and `--env production` are separate
+  targets and need separate servers.
+- No external database. `WORKFLOW_POSTGRES_URL` in the env file is refused.
+- No registry and no layer reuse: every deploy uploads the whole image.
+- Every update and restore takes the agent offline for seconds.
+- Sessions on the Postgres World do not survive an Eve upgrade.
+- The sandbox limits are the same as on every target: `just-bash` is a
+  simulated shell; `python`, `git` and `npm` do not run in it.
+
+## Measured figures
+
+The numbers below are everything the docs quote. None is a promise: the
+end-to-end figures are ranges over the validation runs of the full agent
+on real Lightsail, the smaller Lightsail figures come from a live test of
+the cloud operations, and the interrupted-run and memory figures from an
+emulation of the exact server-side order on a machine of the server's
+size. Deploy and update times depend on the uplink, because every deploy
+ships the whole image; upload time is not measured separately.
+
+| Figure | Value | Where measured |
+| --- | --- | --- |
+| First deploy, end to end | 235–434 s | Live runs on Lightsail |
+| Update, end to end | 154–380 s | Live runs on Lightsail |
+| Agent offline during an update | 5.7–9.1 s | Live runs on Lightsail; the outage is the stop-and-swap only |
+| Agent offline during a backup | about 2–3 s, one measurement | Live run on Lightsail; a single measurement, an observation and not a promise |
+| Agent offline during a restore | 4.7–5.7 s | Live runs on Lightsail |
+| Reboot to HTTPS back | 24–26 s | Live runs on Lightsail; both containers return on their restart policies |
+| Destroy, end to end | 16–17 s | Live runs on Lightsail |
+| Compressed image size | 156.9 MB | Emulation of the update order on a 2 GB machine (design experiment 1) |
+| Same update with the image already uploaded | about 13 s end to end | Same emulation |
+| Interrupted update recovered by the next deploy | 2.0–8.6 s once the image was on the server | Same emulation, 14 interrupted runs including a reboot mid-migration; no conversation lost |
+| Memory headroom | peak 477 MB of 2 GB anonymous in the emulation, plus 382 MB measured on the real host; no out-of-memory kill in either | Emulation over 73 minutes; live test of an empty server |
+| Server ready for ssh | about 50 s after the create call | Live Lightsail test |
+| Certificate issuance for `<ip>.sslip.io` | about 14 s after Caddy starts | Live Lightsail test; the certificate persists across restarts and reboots |
+| Instance rebuilt from a manual snapshot | 14 s to running, static IP moved in 5.8 s | Live Lightsail test |
+
+## The retired Fargate target
+
+Before the small server, `--target aws` built a Fargate service behind a
+load balancer with EFS, Secrets Manager and an external database, driven by
+an `--aws-config` file, in Eden 0.18.0 and older. That target is retired.
+This version refuses `--aws-config`, and any project that still carries its
+state in `.eden/eve-deploy/providers/aws`, before anything is built or
+created, with `EVE_AWS_LEGACY_TARGET`. The refusal is deliberate: its
+resources may still be billing, and missing local files do not prove
+otherwise.
+
+Only Eden **0.18.0** can still manage that deployment. Its syntax differs
+from today's in three ways: every option except `--json` is required, it has
+no `--region`, `--profile` or `--delete-data`, and it has no backup or
+restore at all. Run it with the original project's `.eden` folder in place
+and the values the original deploy used — the config file path, the project
+path, the environment and the name:
+
+```sh
+AWS_CONFIG=~/aws-config.json   # the --aws-config file the deploy used
+npx @moinulmoin/eden@0.18.0 destroy --target aws \
+  --aws-config "$AWS_CONFIG" --project . --env preview --name my-agent --json
+```
+
+Its `deploy` and `preflight` take the same required options plus
+`--env-file`. When the refusal can tell which deployment yours was — from
+your own `--env` and `--name`, or because the project carries exactly one —
+it prints the exact destroy command with those values; when it cannot, it
+lists the records it found and prints no command rather than a wrong one.
+
+Eden 0.18.0's destroy keeps the EFS file system and the log group and lists
+them in `retained`: they still hold the conversations and still bill. Its
+AWS target also needs the 12 AWS SDK packages installed where 0.18.0 runs
+and the account setup its own docs describe — read them at the 0.18.0 tag:
+[Deploy to AWS (0.18.0)](https://github.com/moinulmoin/eden/blob/v0.18.0/docs/aws.md),
+in particular its
+[Permissions section](https://github.com/moinulmoin/eden/blob/v0.18.0/docs/aws.md#permissions).
+Never delete `.eden/eve-deploy/providers/aws` to get past the refusal: it is
+the only local proof of what the old deployment was.
+
+## State
+
+The project keeps a small record in `.eden/eve-deploy/providers/lightsail/`
+and `.eden/eve-deploy/providers/server/`: the birth value, the ARNs, the
+static IP, and the operation locks. The record carries no secrets. Add
+`.eden` to the project's `.gitignore` and never delete it.
 
 Return to the [documentation index](./README.md).

@@ -12,11 +12,13 @@ IP address, headers other than `content-type` and `content-length`, or the
 user agent. `cloudflare.config.ts` turns off `workers.dev`, Preview URLs,
 and Workers Logs.
 
-It accepts only the failure codes in
+It accepts the failure codes in
 `packages/cli/src/failure-codes.ts`, the list the CLI sends from, bundled
-into the Worker at build. After you add a code there, deploy the collector
-before you release a CLI that sends it; until then the collector refuses
-those events.
+into the Worker at build, plus the retired Fargate AWS target's codes of
+0.18.0, kept in `src/index.ts`: users keep running that version to manage
+and destroy its deployments, so its events stay readable. After you add a
+code to the CLI's list, deploy the collector before you release a CLI that
+sends it; until then the collector refuses those events.
 
 ## Deploy
 

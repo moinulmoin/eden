@@ -25,9 +25,10 @@ downtime, and where your data lives:
   $5/month plus usage.
 - **Docker**: one always-on machine you own. Eden adds no hosting fee, the
   URL is loopback, and nothing sleeps.
-- **AWS**: a public HTTPS endpoint inside your own AWS account. An update
-  takes the agent offline for minutes, and the deploy identity is equivalent
-  to an account administrator; see [What it costs](./docs/aws.md#what-it-costs).
+- **AWS**: one always-on server in your own AWS account — an HTTPS endpoint
+  on your own hostname, the database included, nothing else to install.
+  It is one server with no failover, and an update takes the agent offline
+  for seconds; see [What it costs](./docs/aws.md#what-it-costs).
 
 [Choose a target](./docs/targets.md) has the full comparison table.
 
@@ -68,24 +69,28 @@ update and destroy.
 
 ### AWS
 
-`--target aws` runs one Eve service on ECS Fargate behind an Application
-Load Balancer in your AWS account, with conversation files on EFS and
-workflows in your own Postgres database. An administrator sets up the
-account once and attaches the documented deploy policy. Install Eden in the
-project with its npm or pnpm (`pnpm add -D --save-exact @moinulmoin/eden`);
-the first AWS command prints the line, for the same manager, that installs
-the tested AWS SDK there. Run it, then rerun the same command. Every option
-is explicit, and the env file stays outside the project:
+`--target aws` runs your Eve agent on one small Lightsail server in your
+AWS account: a public HTTPS endpoint on your own hostname, Caddy with a
+Let's Encrypt certificate, and the Postgres database on the same server.
+You need AWS access keys with the documented Lightsail policy, ssh, and a
+local Docker engine — nothing else to install and no config file:
 
 ```sh
-npm install --save-dev --save-exact @moinulmoin/eden
-npx -- @moinulmoin/eden deploy --target aws --aws-config aws.json \
+npx -- @moinulmoin/eden deploy --target aws \
   --project . --env preview --name my-agent \
-  --env-file ~/.config/my-agent/aws.env --json
+  --env-file ~/.config/my-agent/aws.env --region us-east-1 --json
 ```
 
-[Deploy to AWS](./docs/aws.md) covers the prerequisites, the config file,
-the policy, what destroy keeps, timing and cost.
+`--region` picks the AWS region; without it the command reads `AWS_REGION`,
+`AWS_DEFAULT_REGION` or the selected profile's region key, and refuses when
+none is set — there is no silent default.
+
+The first deploy prints the price before it creates anything. Without
+`--domain` the site is `https://<ip>.sslip.io`, for trying out. With
+`--domain` the first run ends waiting for your DNS A record; run the same
+command again once DNS is in.
+[Deploy to AWS](./docs/aws.md) covers the access keys and policy, deploy,
+update, backup, restore, destroy, timing and cost.
 
 ## Install
 
@@ -171,7 +176,7 @@ by its `remediation`, repeat until clean, then deploy.
   the Eve project already needs
 
 For `--target docker`, see the [Docker requirements](./docs/reference.md#docker-target).
-For `--target aws`, see [Deploy to AWS](./docs/aws.md#before-you-start).
+For `--target aws`, see [Deploy to AWS](./docs/aws.md).
 
 Bun project lockfiles and native Windows are not supported yet.
 
@@ -374,8 +379,8 @@ The sandbox limits apply to all three targets. The state, schedule, and scale
 details below are for Cloudflare. Docker is loopback-only and never sleeps —
 see [Deploy to Docker](./docs/docker.md) and the
 [Docker reference](./docs/reference.md#docker-target).
-AWS never sleeps, serves your own hostname, and its deploy identity is
-equivalent to an account administrator — see [Deploy to AWS](./docs/aws.md).
+AWS never sleeps, serves your own hostname, and includes the database on
+the server — see [Deploy to AWS](./docs/aws.md).
 
 - **Sandbox:** the agent's shell is `just-bash`, a simulated shell, not a real
   Linux VM like Vercel Sandbox. Files, `grep`/`sed`/`jq`/`sqlite3`, and `curl`
@@ -437,10 +442,12 @@ Things that differ from Vercel, and what Eden does about each:
 | `eden deploy` | Deploy an Eve project to one exact target, or update a target Eden owns in place |
 | `eden destroy` | Remove one exact Eden-owned Eve deployment |
 | `eden preflight` | Build and check an Eve project without publishing it |
+| `eden backup` | Take one verified paired backup on the AWS small server (`--target aws` only) |
+| `eden restore` | Restore one backup pair on the AWS small server (`--target aws` only) |
 | `eden skill` | Print the coding-agent skill for this CLI version |
 
 `preflight`, `deploy`, and `destroy` accept `--target docker` and
-`--target aws`. Omit `--target` or use `--target cloudflare` for Cloudflare.
+`--target aws`; `backup` and `restore` exist on AWS only. Omit `--target` or use `--target cloudflare` for Cloudflare.
 
 Run `eden <command> --help` for options and `eden --version` for the installed
 version.
@@ -448,7 +455,8 @@ version.
 ## Telemetry
 
 Eden sends one anonymous usage event when `eden preflight`, `eden deploy`,
-or `eden destroy` ends. It is on by default. It tells the maintainer which
+`eden destroy`, `eden backup` or `eden restore` ends. It is on by default.
+It tells the maintainer which
 commands people run, which ones fail and with which code, and which Eden,
 Eve, and Node versions are still in use. `--help`, `--version`, and
 `eden skill` send nothing.
@@ -478,7 +486,7 @@ The event has exactly these fields:
 | --- | --- |
 | `schema` | `1`, the version of this event shape |
 | `installId` | A random UUID made the first time Eden sends, kept in `$XDG_CONFIG_HOME/eden/telemetry.json` (`~/.config/eden/telemetry.json` when `XDG_CONFIG_HOME` is unset or not an absolute path). It is not derived from anything, but it stays the same, so it links the events from one machine. Delete the file to get a new one |
-| `command` | `preflight`, `deploy`, or `destroy` |
+| `command` | `preflight`, `deploy`, `destroy`, `backup`, or `restore` |
 | `edenVersion` | The Eden version, such as `0.15.2` |
 | `exitCode` | `0` or `1` |
 | `failureCode` | One of Eden's own failure codes, such as `EVE_PREFLIGHT_FAILED`, from a fixed list the collector shares; `other` for any other code; `null` when the command succeeded |
@@ -487,7 +495,7 @@ The event has exactly these fields:
 | `arch` | `arm64`, `x64`, or `other` |
 | `nodeMajor` | The major version of Node, such as `24` |
 | `eveVersion` | The Eve version the command itself resolved, as the project declares it: from the build for preflight and deploy, from the deployment record for destroy, such as `1.3.0` or `1.0.0-rc.7`. It is sent only when it is a plain release, or a prerelease labeled `alpha`, `beta`, `rc`, `canary`, `next`, or `preview`, with numbers of at most three digits. Any other version, and a command that stopped before resolving one, sends `other` |
-| `world` | `cloudflare`, `postgres`, `local`, or `other`: the World the preflight or deploy build selected. `other` for any other World, for destroy, and for a command that stopped before the build |
+| `world` | `cloudflare`, `postgres`, `local`, or `other`: the World the preflight or deploy build selected. `other` for any other World, for backup, restore and destroy, and for a command that stopped before the build |
 | `ci` | `true` when one of `CI`, `CONTINUOUS_INTEGRATION`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `TRAVIS`, `JENKINS_URL`, `TEAMCITY_VERSION`, `TF_BUILD`, `BITBUCKET_BUILD_NUMBER`, or `CODEBUILD_BUILD_ID` is set to anything but an empty value, `0`, or `false`. No value is sent |
 
 Eden never sends project, target, or Worker names, Cloudflare account or
@@ -538,8 +546,8 @@ The landing page at eden.ideaplexa.com lives in `site/` (Astro). Run it with
   exact cleanup, durability, and current limits
 - [Deploy to Docker](./docs/docker.md): the database, deploy, verify, update
   and destroy on a local Docker engine
-- [Deploy to AWS](./docs/aws.md): prerequisites, config, deploy, timing, cost
-  and failure codes
+- [Deploy to AWS](./docs/aws.md): access, deploy, update, backup, restore,
+  destroy, timing and cost
 - [How Eden works](./docs/how-it-works.md): the Worker, Durable Object, and
   Container, deploy steps, sleep and wake, updates, and where data lives
 - [Security](./docs/security.md): secrets, what is public, the sandbox,

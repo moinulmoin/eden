@@ -199,19 +199,21 @@ Commands:
   preflight  Build and inspect a local Eve candidate without publishing
   deploy     Deploy the selected Eve project to the exact named target
   destroy    Remove the exact owned Eve target
+  backup     Take one verified paired backup on the AWS server
+  restore    Restore one backup pair on the AWS server
   skill      Print the bundled Eden skill for coding agents
 
 preflight and deploy default to the current directory, the preview
-environment, and a target name derived from package.json. destroy and
---env production always require an explicit --name.
-Use --target docker for a local Docker Engine, or --target aws with
---aws-config for your AWS account. The default is --target cloudflare.
-Run eden <preflight|deploy|destroy> --help for command-specific options.
+environment, and a target name derived from package.json. destroy, backup,
+restore and --env production always require an explicit --name.
+Use --target docker for a local Docker Engine, or --target aws for one
+small server in your AWS account. The default is --target cloudflare.
+Run eden <preflight|deploy|destroy|backup|restore> --help for command-specific options.
 Run eden --version to print the installed version.
 
-Telemetry: preflight, deploy, and destroy each send one anonymous usage
-event when they end. EDEN_TELEMETRY=0 or DO_NOT_TRACK=1 turns it off. The
-Telemetry section of the README lists every field.
+Telemetry: preflight, deploy, destroy, backup, and restore each send one
+anonymous usage event when they end. EDEN_TELEMETRY=0 or DO_NOT_TRACK=1
+turns it off. The Telemetry section of the README lists every field.
 `;
 
 /** Reads the version from this package's manifest, which npm always ships next to dist/. */
@@ -442,11 +444,11 @@ export async function runEdenCli(
       typeof value === "string" ? redactEveRuntimeOutput(value) : value));
   };
   const stderr = options.stderr ?? defaultStderr;
+  const cwd0 = options.cwd ?? process.cwd();
   const startedAt = Date.now();
   let telemetryCommand: EveCliExecutionRequest["command"] | undefined;
   let resolved: { readonly eveVersion?: string; readonly world?: string } = {};
   let failure: unknown;
-  let awsFailureCode: string | undefined;
   try {
     if (
       args.length === 0 ||
@@ -506,14 +508,70 @@ export async function runEdenCli(
       return 0;
     }
     if (aws) {
+      // The retired Fargate target's only flag is refused before anything is parsed, built or created: its
+      // resources may still be billing, and the exact replacement command names the last supporting version.
+      if (args.some((argument) => argument === "--aws-config" || argument.startsWith("--aws-config="))) {
+        const { legacyAwsConfigFailure } = await import("./eve-aws-small.js");
+        const rawValue = (flag: string) => {
+          const position = args.findIndex((entry) => entry === flag || entry.startsWith(`${flag}=`));
+          if (position === -1) return undefined;
+          const argument = args[position] as string;
+          return argument.startsWith(`${flag}=`) ? argument.slice(flag.length + 1) : args[position + 1];
+        };
+        const value = rawValue("--aws-config");
+        // The printed 0.18.0 command must work pasted from any folder: its --project is the caller's own
+        // --project value, absolute against this command's working directory.
+        const projectValue = rawValue("--project");
+        const project = resolve(cwd0, typeof projectValue === "string" ? projectValue : ".");
+        // Only what the user typed is a selector: the parser's preview default is not, and a destroyed
+        // deployment is worse than no printed command.
+        const environment = rawValue("--env");
+        const name = rawValue("--name");
+        throw await legacyAwsConfigFailure(typeof value === "string" ? value : undefined, project, {
+          ...(typeof environment === "string" ? { environment } : {}),
+          ...(typeof name === "string" ? { name } : {}),
+        });
+      }
       requireNode();
-      const { runEveAwsCli } = await import("./eve-aws-cli.js");
-      const code = await runEveAwsCli(args, {}, {
-        stdout: (chunk) => { for (const line of chunk.replace(/\n$/u, "").split("\n")) writeStdout(line); },
-        stderr: (chunk) => { for (const line of chunk.replace(/\n$/u, "").split("\n")) stderr(line); },
-        onFailure: (failureCode) => { awsFailureCode = failureCode; },
-      });
-      return code;
+      const parsedAws = parseEveArguments(args);
+      if (parsedAws.kind === "help") {
+        telemetryCommand = undefined;
+        stdout(eveHelpText(parsedAws.scope, "aws"));
+        if (json) flushJson();
+        return 0;
+      }
+      if (parsedAws.target !== "aws") {
+        throw new EveCliError({
+          code: "EVE_TARGET_INVALID",
+          message: `eden ${parsedAws.command} with --target aws requires --target aws.`,
+        });
+      }
+      const { runEveAwsSmallCommand } = await import("./eve-aws-small.js");
+      const projectRoot = await selectedEveProjectRoot(parsedAws.projectRoot, cwd0);
+      // The retired-target refusal names the user's own selectors only: what was typed, never the parser's
+      // preview default and never the derived name.
+      const explicitEnvironment = args.some((argument) => argument === "--env" || argument.startsWith("--env="));
+      let name = parsedAws.name;
+      // The data commands never derive a target name: a wrong guess touches the wrong server's data, so
+      // backup, restore and destroy require the explicit flag, which the command layer enforces.
+      const derivesName = parsedAws.command === "preflight" || parsedAws.command === "deploy";
+      const derivedName = name === undefined && derivesName;
+      if (derivedName) {
+        name = await derivedEveTargetName(projectRoot);
+      }
+      const outcome = await runEveAwsSmallCommand(
+        {
+          invocation: { ...parsedAws, ...(name === undefined ? {} : { name }) },
+          cwd: cwd0, projectRoot,
+          ...(explicitEnvironment ? { explicitEnvironment: true } : {}),
+          ...(derivedName ? { derivedName: true } : {}),
+        },
+        (line) => writeStdout(line),
+        (line) => stderr(line),
+      );
+      failure = outcome.error;
+      resolved = outcome.resolved;
+      return failure === undefined ? 0 : 1;
     }
     let parsed: ParsedEveInvocation;
     try {
@@ -572,11 +630,11 @@ export async function runEdenCli(
       await sendTelemetry({
         command: telemetryCommand,
         edenVersion,
-        failureCode: awsFailureCode ?? (failure === undefined
+        failureCode: failure === undefined
           ? undefined
           : failure instanceof EveCliError || failure instanceof EveRuntimeConfigError
             ? failure.code
-            : "EVE_EXECUTION_FAILED"),
+            : "EVE_EXECUTION_FAILED",
         durationMs: Date.now() - startedAt,
         eveVersion: resolved.eveVersion,
         world: resolved.world,

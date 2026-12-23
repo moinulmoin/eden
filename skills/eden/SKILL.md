@@ -124,89 +124,130 @@ See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/t
 
 ## AWS target
 
+The AWS target is one small server in the user's AWS account: a Lightsail
+instance (2 GB, 60 GB, $12 a month) running Eve, Postgres and Caddy in
+Docker, database included. There is no config file and nothing extra to
+install beyond AWS credentials, Docker and the system ssh.
+
 1. Follow [Deploy to AWS](https://github.com/moinulmoin/eden/blob/main/docs/aws.md)
-   for the prerequisites: the 12 AWS SDK packages next to Eden, Docker, the
-   compiled Postgres World paired with Eve, a direct TLS Postgres database
-   for this target alone, a VPC with two public subnets, and a classic public
-   ACM certificate that Amazon issued for the hostname. An administrator does
-   the one-time account setup and attaches the deploy policy; ask the user,
-   never do it yourself.
+   for what to know before deploying: one server with no failover, updates
+   offline for seconds, secrets readable by whoever controls the server or
+   its disk snapshots. Tell the user these facts. The credentials need the
+   small deploy policy in `docs/aws-policy/lightsail.json` — the file's ARN
+   fields carry the literal placeholders `AWS_ACCOUNT_ID` and `AWS_REGION`,
+   which the administrator substitutes before attaching; an administrator
+   attaches it — ask the user, never do it yourself.
    For the project itself, follow the shared setup in
    [Project setup](#project-setup): the Node and lockfile rules, the
    `JustBashSandbox` module, a real Eve authenticator, the model key, and
    the Postgres World the guide pairs with the project's Eve version. The
    `EVE_AUTH_SCAFFOLD` warning is Cloudflare-specific: AWS preflight does
    not catch generated auth, so make the real-authenticator edit and keep
-   the auth token in the env file.
-2. Write the nonsecret AWS config file the user gives you. Do not add
-   `cfnRoleArn`: Eden refuses it, whatever the value, with
-   `EVE_AWS_CONFIG_INVALID`; remove it.
-3. Install Eden in the project with its package manager: `npm install
-   --save-dev --save-exact @moinulmoin/eden`, or `pnpm add -D --save-exact
-   @moinulmoin/eden` in a pnpm project. The first AWS command answers
-   `EVE_AWS_SDK_MISSING` with the same manager's line and the tested
-   versions of the missing packages. Run it as printed in the project. For a
-   package the project already declares in `dependencies`,
-   `optionalDependencies` or `peerDependencies`, do the step it names for
-   that section instead. Then rerun the same command. A global `eden` prints a global line
-   instead; rerun with the global `eden`.
-4. Pass every option explicitly. Keep the env file outside the project.
-   Get the user's explicit go-ahead before a production deploy. Preflight
-   makes no AWS change and no connection to the database:
+   the auth token in the env file. The env file must NOT define
+   `WORKFLOW_POSTGRES_URL` — the database is included; a file that does is
+   refused with `EVE_SERVER_EXTERNAL_DATABASE`.
+2. AWS selection is explicit. The region comes from `--region`, or
+   `AWS_REGION`/`AWS_DEFAULT_REGION`, or the selected profile's region key
+   in the AWS config files — there is never a silent default, and without
+   one the command refuses with `EVE_AWS_REGION_MISSING`. `--profile` names
+   the profile; without it, an ambient `AWS_PROFILE` in the environment is
+   refused rather than honored. Ask the user which profile or credentials to
+   use and pass them explicitly.
+3. Preflight writes nothing to AWS — no instance, no static IP — and prints
+   what a first deploy costs. Run it until it passes:
 
    ```sh
-   npx -- @moinulmoin/eden preflight --target aws --aws-config aws.json \
-     --project . --env preview --name my-agent --env-file ~/.config/my-agent/aws.env --json
-   npx -- @moinulmoin/eden deploy --target aws --aws-config aws.json \
-     --project . --env preview --name my-agent --env-file ~/.config/my-agent/aws.env --json
+   npx -- @moinulmoin/eden preflight --target aws --project . --env preview --name my-agent --env-file ~/agent.env --region us-east-1 --json
    ```
 
-5. Deploy prints the origin and a CNAME record. The user adds the CNAME as
-   DNS only. `EVE_AWS_DNS_PENDING` is a warning until the name resolves.
-   Then prove the agent works with a real authenticated message over the
-   origin. Load the channel's bearer token without printing it:
+4. Deploy. Get the user's explicit go-ahead before a production deploy.
+   Eden checks every input and builds the image before anything paid exists,
+   prints the server price before the first create, and installs nothing
+   until DNS is ready. After a failure it says what may still bill and
+   prints the exact `eden destroy` command that removes it — tell the user
+   both, and never delete AWS resources by hand while `.eden` records them.
+   A static IP is tied to the target only by the allocate reply confirmed in
+   the command itself: `EVE_LS_CANDIDATE_UNRESOLVED` naming an address means
+   an allocate reply was lost or someone else holds the fixed name. Retries
+   refuse on purpose; the fix is the Lightsail console step the failure
+   prints — the user releases the address there, then the same command
+   allocates a fresh one:
 
    ```sh
-   ORIGIN="https://<hostname>"
-   curl -sS "$ORIGIN/eve/v1/health"   # expect "status":"ready"
-   printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
-     curl -sS "$ORIGIN/eve/v1/session" -H @- \
-       -H 'Content-Type: application/json' \
-       -d '{"message":"Reply with one word: ready"}'
+   npx -- @moinulmoin/eden deploy --target aws --project . --env preview --name my-agent --env-file ~/agent.env --region us-east-1 --json
    ```
 
-   Set `SESSION_ID` to the returned `sessionId`, then read the reply with
-   the token on stdin again, and stop at `turn.settled`:
+   With `--domain agent.example.com`, the first run can end in the waiting
+   state — exit 0, `deployment.status` `waiting-dns`, printing the server's
+   address and the one A record to add. That is not a failure: the user adds
+   the record, you run the same command again, and it resumes. The target
+   remembers the domain, so updates never need it again and never lose the
+   address; `--domain` with another name changes it. Without any `--domain`
+   the site is `<ip>.sslip.io`, for trying out only.
+5. Prove the agent works with a real authenticated message over the origin,
+   exactly as [Verify](#verify) shows: health,
+   session create with the bearer token on stdin, stream to `turn.settled`.
+6. Deploy again to update. The agent is offline for seconds while the new
+   version swaps in; a changed image ships whole while the old
+   version serves, so an update over a slow link takes minutes overall.
+   An Eve version upgrade strands existing Postgres-World sessions: they
+   return HTTP 409 `session_stranded` and users start new ones. Tell the
+   user before upgrading.
+7. Backup and restore are theirs to ask for:
 
    ```sh
-   printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
-     curl -sSN "$ORIGIN/eve/v1/session/$SESSION_ID/stream" -H @-
+   npx -- @moinulmoin/eden backup --target aws --project . --env preview --name my-agent --region us-east-1 --json
+   npx -- @moinulmoin/eden restore --target aws --project . --env preview --name my-agent --region us-east-1 --json
    ```
 
-   See [Verify](#verify) for the stream format.
-6. Deploy again to update. The agent is down during an update. An Eve
-   version upgrade strands existing Postgres-World sessions: they return
-   HTTP 409 `session_stranded` and users start new ones. Tell the user
-   before upgrading.
-7. Destroy is its own step, only on the user's explicit go-ahead. Use the
-   same `--project`, `--env` and `--name` as the deploy that created the
-   target, taken from its record, and confirm the three with the user:
-   without `--env` the command means `preview`, and another environment or
-   name is another target. It deletes the agent immediately and every
-   image in its ECR repository, keeps the EFS file system and the log
-   group, and lists them in `retained`. Tell the user they keep billing
-   until they delete them. A later destroy lists storage an earlier
-   destroy kept until a read shows it gone:
+   A backup writes one verified pair on the server, which keeps the newest
+   three — writing a new pair can prune the oldest one, possibly the only
+   pre-corruption pair, so never run `eden backup` just to list pairs. The
+   `pairs` list in the backup output is the only listing; keep it. A backup
+   takes the agent offline for seconds while the pair is written. A restore
+   takes the agent offline; `--pair` takes the full path exactly as the
+   output printed it — the same directory spelled any other way, a trailing
+   slash included, is refused — and the default is the newest pair whose
+   version served healthily. A restore refuses itself when this exact
+   pair's data was already extracted and recorded — running it again
+   would discard everything since, and the fence survives a crash or a
+   reboot of the server. If the data is restored but the agent does not
+   answer, `--again` is the override; a deploy or a backup clears the
+   fence. Backup, restore and destroy need the exact `--name`;
+   they never derive one.
+8. Destroy is its own step, only on the user's explicit go-ahead, and it
+   requires `--delete-data`: the server, its whole disk — database, session
+   files, backup pairs — and its automatic snapshots are deleted
+   permanently. Confirm `--project`, `--env` and `--name` with the user as
+   on the other targets. Manual snapshots, if any, are listed in
+   `retainedSnapshots`; they keep billing and are never deleted — tell the
+   user:
 
    ```sh
-   npx -- @moinulmoin/eden destroy --target aws --aws-config aws.json \
-     --project . --env preview --name my-agent --json
+   npx -- @moinulmoin/eden destroy --target aws --project . --env preview --name my-agent --region us-east-1 --delete-data --json
    ```
 
-`--json` prints exactly one object with `target: "aws"`. Check the exit code
-and `ok`, then `checks`, `warnings` and `error`. See the
-[AWS JSON contract](https://github.com/moinulmoin/eden/blob/main/docs/reference.md#aws-results)
-and the AWS notes under [When something fails](#when-something-fails).
+9. The retired Fargate target: `--aws-config` and any project with state in
+   `.eden/eve-deploy/providers/aws` are refused before anything is built or
+   created with `EVE_AWS_LEGACY_TARGET`. Its resources may still be billing.
+   Only Eden 0.18.0 manages that deployment, and its syntax differs from
+   today's: every option except `--json` is required, there is no
+   `--region`, `--profile` or `--delete-data`, and there is no backup or
+   restore at all. The destroy form is:
+
+   ```sh
+   AWS_CONFIG=~/aws-config.json   # the --aws-config file the deploy used
+   npx @moinulmoin/eden@0.18.0 destroy --target aws \
+     --aws-config "$AWS_CONFIG" --project . --env preview --name my-agent --json
+   ```
+
+   with the original config file, selectors and the project's `.eden` folder
+   in place. Adjust `--project`, `--env` and `--name` to the original
+   deploy's values. 0.18.0 also needs the 12 AWS SDK packages installed
+   where it runs; its own docs at the `v0.18.0` tag explain that. Never work
+   around the refusal by deleting the state directory.
+
+
 
 ## The loop
 
@@ -247,8 +288,8 @@ and the AWS notes under [When something fails](#when-something-fails).
   login, which Eden 0.14 and earlier used. A new `cf` login also asks for
   billing read and write access, which Eden never uses; an existing login
   keeps its scopes.
-- Eden sends one anonymous usage event when preflight, deploy, or destroy
-  ends, and prints a three-line notice about it on stderr the first time.
+- Eden sends one anonymous usage event when preflight, deploy, destroy,
+  backup or restore ends, and prints a three-line notice about it on stderr the first time.
   The notice is not an error, and `--json` stdout is unchanged. If the user
   wants it off, set `EDEN_TELEMETRY=0` or `DO_NOT_TRACK=1`. The README's
   Telemetry section lists every field.
@@ -500,17 +541,16 @@ On Docker:
 
 On AWS:
 
-- The agent never sleeps, but an update or secrets change takes it offline
-  for minutes — measured about 3.5 minutes down — and ends every stream it
-  serves. Clients reconnect.
-- The deploy identity is equivalent to an administrator of the AWS account;
-  use a dedicated account. Only a classic public Amazon Trust Services server
-  certificate issued by ACM works; Amazon N2, imported and private-CA
-  certificates are not supported.
-- Destroy keeps the EFS file system and the log group; they keep billing
-  until the user deletes them. It deletes every image in the ECR
-  repository, including images other writers pushed, so that repository is
-  for Eden alone.
+- It is one server with no failover, and the database lives and dies with
+  it. An update takes the agent offline for seconds; every deploy ships the
+  whole image (measured 156.9 MB compressed) while the old version keeps
+  serving.
+- Secrets in the env file land in root-only files on the server: Docker
+  administrators there and anyone who can snapshot its disk in the AWS
+  account can read them.
+- Destroy requires `--delete-data` and deletes the database and backup
+  pairs with the server. Manual snapshots keep billing at $0.05 per
+  GB-month and are never deleted; destroy lists them.
 
 ## When something fails
 
@@ -563,114 +603,53 @@ On AWS:
   says. For a target's first deploy the remediation also names
   `eden destroy` as the way to remove it instead. Never delete a Worker
   yourself.
-- For an AWS `DEPLOY_INDETERMINATE`, keep the
-  target state file and run the same command again with the same config and
-  selectors: the rerun re-reads the live stack, secret, image and task state
-  and continues from whatever the interruption left. Use the steps in
-  [AWS troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#recover-an-interrupted-aws-operation).
-  A lost reply is not a refusal. Do not replay a request yourself or start
-  the old task. For the
-  diagnostic `AWS-READ-FAILED`, a native read failed; the diagnostic names
-  the read and the error kind with its HTTP status. A transport error or
-  throttling was retried twice first; a 4xx refusal was not. Check the
-  host's reachability to AWS for the former and the exact-resource checks
-  for the latter, then rerun the same command.
-- `EVE_AWS_UPDATE_ROLLED_BACK` means CloudFormation rolled the update back:
-  the events for the request's own token carry both the update's start and
-  the rollback's completion, and the stack is back on its previous committed
-  state: after a candidate update the previous committed revision is
-  restored as it was — at desired 1 when the deploy started serving, where
-  it may still serve and bill, or at desired 0 on a stack already quiesced —
-  after the first deploy's candidate the stack is back on its first create
-  at desired 0, and after an activation the candidate is back
-  quiesced at desired 0; whenever the rollback ends at desired 0 Eden proves
-  the task network drained before it says nothing serves, and when the drain
-  is not proved the answer is `DEPLOY_INDETERMINATE` saying the candidate
-  may still serve and bill. Run deploy again
-  or destroy; do not resend or send
-  `ContinueUpdateRollback`. `EVE_AWS_CREATE_ROLLED_BACK` means a rolled-back
-  first create was deleted under its ownership proof; remove the resources
-  the `AWS-RETAINED` diagnostics name when they hold the next deploy's
-  names, only as docs/aws.md "Delete retained storage" shows (destroy lists
-  each with its `createdAt`; a fresh read must match the account, the ID and
-  that creation time before the delete) (deploy answers `EVE_AWS_CREATE_ROLLED_BACK` until then; once
-  promoted, deploy's result, and destroy and its rerun, list the retained
-  storage until a read shows it gone), then run deploy again.
-  For `DEPLOY_INDETERMINATE` with
-  `AWS-STACK-STATUS`, the rollback failed, was still running, or its events
-  do not carry the request's token (`AWS-STACK-EVENT` lists what was seen);
-  run the same command again and keep the target state.
-- An AWS `DEPLOY_INDETERMINATE` with `AWS-WRITE-FAILED` means an AWS write
-  got no AWS answer; the diagnostic names the action and the failure's kind,
-  and the message carries the request's client token in parentheses.
-  Eden resends only an `UpdateStack` or `PutSecretValue`, at most once under
-  the same token, and only when reads prove the first send did not land. If
-  the message names a later failure's code (a refused guard, credentials, a
-  failing read), fix that as its remediation says; the write may still land.
-  Keep the target state and run the same command again; it reads the live
-  state and never assumes a write did not land.
-  For other actions, follow that action's row in docs/troubleshooting.md.
-- An AWS `EVE_HEALTH_FAILED` quiesces the candidate to desired 0 before it
-  answers; the target state keeps naming the previous serving deployment,
-  when there was one. Inspect the named task and
-  target health, then deploy again or destroy. Any other failure after
-  activation also quiesces first and adds `AWS-QUIESCED`. A
-  `DEPLOY_INDETERMINATE` that says the service may still serve and bill
-  means Eden could not stop it; run destroy or deploy with the same config
-  and selectors soon.
-- AWS destroy keeps proved `destroyed` or `absent` status when
-  local cleanup fails. It still reports `ok: false`, exit 1 and
-  `CLEANUP_UNVERIFIED`. Recover the exact local artifact or operation lock;
-  do not repeat an AWS write to clean it up.
-- AWS v1 accepts only classic public
-  Amazon-issued ACM server certificates on the Amazon Trust Services chain.
-  Imported certificates, even publicly trusted ones, private-CA certificates,
-  Amazon N2 and unproved metadata are unsupported. For
-  `EVE_AWS_CERTIFICATE_UNSUPPORTED`, request a public Amazon-issued ACM
-  certificate for the configured hostname in the selected account and region,
-  set `certificateArn` to its ARN, then rerun `eden preflight --target aws`.
-  Preflight and the pre-quiesce recheck enforce this accepted v1 limit.
-  Add no custom roots, trust settings or grants. Explicit destroy remains
-  available after this refusal.
-- If AWS reports `EVE_AWS_ACCESS_FAILED` and names ambient proxy
-  variables, unset them and rerun preflight with direct AWS access.
-  If the read could not complete, retry the same preflight; check service
-  availability and the selected credentials if it still fails. Do not
-  change the network based on an unreadable response. A permission denial
-  is instead the definitive `EVE_AWS_ACCESS_DENIED`, naming the exact IAM
-  action: check it against the documented deploy policy in docs/aws-policy
-  and restore that permission, then rerun the same command. For the diagnostic
-  `AWS-CREDENTIALS-REJECTED`, refresh the selected credentials and allow
-  `sts:GetCallerIdentity`. For `AWS-CREDENTIALS-UNAVAILABLE`, restore them.
-  For `AWS-STS-UNREACHABLE`, check that this host reaches AWS STS over
-  HTTPS. For `AWS-STS-REFUSED`, check AWS STS service health for the
-  selected region. Then rerun preflight.
-- If AWS reports `EVE_ENV_RESERVED_VARIABLE` for a Postgres override
-  such as `PGAPPNAME` or `PGSSLNEGOTIATION`, remove it from `--env-file` and
-  use only `WORKFLOW_POSTGRES_URL` for the database. Remove the wrapper's
-  reserved Node.js, trust store and loader settings from that file too.
-- For AWS `EVE_AWS_SUPERSEDED`, a newer deploy took over the exact stack
-  while this command ran, and this command wrote nothing more. Run one
-  deploy at a time per target: never start a second deploy of the same
-  `--project`, `--env` and `--name` from another machine or checkout while
-  one is running. Check the newer deploy's outcome before doing anything
-  else; if it is still finishing, let it end.
-- For AWS `EVE_AWS_POSTGRES_UNAVAILABLE`, use a direct DNS Postgres
-  URL with `sslmode=verify-full`. Give `sslrootcert` as an absolute path or
-  omit it. Write `sslmode` and `sslrootcert` in lower case and encode a
-  literal `%` as `%25`. Remove `sslnegotiation`, `keepAlive` and
-  `keepAliveInitialDelayMillis` URL options, then rerun preflight.
-- For AWS `EVE_AWS_PUBLIC_ACCESS_BLOCKED`, VPC Block Public Access
-  blocks or cannot prove internet ingress to the configured VPC or subnets.
-  Do not change the block or add an exclusion yourself: the account owner
-  decides. Report the message to them, then rerun preflight. Nothing was
-  written to AWS.
-- For AWS `EVE_AWS_FENCE_REFUSED` (exit 75) or `EVE_AWS_FENCE_LOST` (exit 76),
-  keep the service down. For exit 75, check the named task's wrapper log for
-  the env, config, init, connect, keepalive, pooled or busy marker in the
-  remediation. A pooled marker needs the direct Postgres endpoint. A pooler
-  can end a holder with lost-fence exit 76 and keep its old session locked;
-  a direct retry can then report busy until that session closes. Wait for
-  its configured server lifetime or arrange a safe pooler restart. Then run
-  deploy again or destroy with the same selectors. Do not steal the lock.
+- On AWS, every interrupted operation is finished forward by rerunning the
+  same command with the same `--project`, `--env` and `--name`: the server
+  keeps its own record, a lost ssh connection never interrupts a step, and a
+  killed script or a server reboot is resumed, never restarted. Never
+  replay a step by hand on the server, and never delete the `.eden/` folder:
+  it is the ownership proof.
+- `EVE_AWS_REGION_MISSING`: pass `--region`, set `AWS_REGION`, or set
+  `region` in the AWS config file for the selected profile.
+- `EVE_LS_ACCESS_FAILED` after naming `AWS_PROFILE`: the ambient profile is
+  never honored silently. Unset it or pass `--profile` explicitly.
+- `EVE_LS_ACCESS_DENIED` names the exact Lightsail action: check it against
+  `docs/aws-policy/lightsail.json` and restore that permission, then rerun.
+- `EVE_LS_CANDIDATE_UNRESOLVED`: a resource with the target's fixed name
+  exists that Eden cannot prove it created, and it may be billing. Eden
+  changes nothing. Use the folder that holds the target's `.eden` directory,
+  choose another `--name`, or have the user remove the resource in the
+  Lightsail console. Never delete it yourself to make room.
+- `EVE_LS_SERVER_GONE`: the recorded server is gone from the account.
+  Destroy with the same selectors to remove what remains, or deploy under a
+  new name.
+- `EVE_LS_FIREWALL_UNPROVEN` or `EVE_LS_SESSION_FAILED`: rerun the same
+  command — it repairs the firewall and fetches fresh credentials. If it
+  repeats, close port 22 in the Lightsail console and check the instance.
+- `EVE_SERVER_BUSY`: another operation is in progress or crashed. Rerun the
+  same command; it finishes or resumes the interrupted one first. Never run
+  two commands for one target in parallel.
+- `EVE_SERVER_UPDATE_FAILED`, `EVE_SERVER_MIGRATION_FAILED` or
+  `EVE_SERVER_HEALTH_FAILED`: rerun the same deploy after fixing the cause
+  the message names. After the migration intent is recorded the update only
+  goes forward; the old version never restarts.
+- `EVE_SERVER_LOW_DISK`: the disk cannot hold the staged image. Rerun the
+  same command — it removes only unused images Eden owns — or resize the
+  server in the Lightsail console.
+- `EVE_SERVER_NOT_DEPLOYED` on backup or restore: the record is absent, not
+  necessarily the server — one may still bill. Without the `.eden` folder
+  Eden changes nothing; it names what exists. Use the folder that holds the
+  target's `.eden`, or have the user inspect the named resources in the
+  Lightsail console. Deploy first only when nothing was ever deployed.
+- `EVE_SERVER_EXTERNAL_DATABASE`: remove `WORKFLOW_POSTGRES_URL` from the
+  env file; the database is included.
+- A deploy stuck in `waiting-dns` is not a failure: the A record is missing
+  or wrong. Print the server's address and the expected record from the
+  result, have the user fix DNS, and run the same command again.
+- `EVE_AWS_LEGACY_TARGET`: the retired Fargate target's flag or state. Its
+  resources may still be billing. Only Eden 0.18.0 manages that deployment —
+  with its own required `--aws-config` and explicit selectors, not this
+  version's flags; see step 9 of the AWS target section for the exact form —
+  and you never work around the refusal by deleting state.
+
 - Look up any other code in `docs/troubleshooting.md`.

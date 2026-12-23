@@ -162,28 +162,28 @@ const tabs = [
             <span class="node__step mono">02 · local docker</span>
           </div>
           <h3 class="node__title mono">Eden builder</h3>
-          <p class="node__detail">Eve's own build, pushed to your ECR.</p>
+          <p class="node__detail">Eve's own build, shipped to the server over ssh.</p>
         </li>
         <li class="flow flow--wire diagram__wire" aria-hidden="true"></li>
         <li class="zone zone--aws">
-          <span class="zone__label mono"><AwsLogo class="zone__aws-logo" /> Your AWS account · one CloudFormation stack</span>
+          <span class="zone__label mono"><AwsLogo class="zone__aws-logo" /> Your AWS account · one Lightsail server</span>
           <ol class="zone__row">
             <li class="node card">
               <div class="node__top">
                 <span class="icon-tile"><Scale class="icon" aria-hidden="true" /></span>
                 <span class="node__step mono">03 · https</span>
               </div>
-              <h3 class="node__title mono">Load balancer</h3>
-              <p class="node__detail">Your hostname, your ACM certificate.</p>
+              <h3 class="node__title mono">Caddy</h3>
+              <p class="node__detail">Your domain, certificates issued and renewed on the server.</p>
             </li>
             <li class="flow flow--wire diagram__wire diagram__wire--short" aria-hidden="true"></li>
             <li class="node card node--hot">
               <div class="node__top">
                 <span class="icon-tile"><Container class="icon" aria-hidden="true" /></span>
-                <span class="node__step mono">04 · fargate</span>
+                <span class="node__step mono">04 · docker</span>
               </div>
-              <h3 class="node__title mono">Eve on ECS</h3>
-              <p class="node__detail">0.25 vCPU, 1 GiB. Always on. Files on EFS, env in Secrets Manager.</p>
+              <h3 class="node__title mono">Eve + Postgres</h3>
+              <p class="node__detail">2 GB, 60 GB. Always on. Database included, files on the server's disk.</p>
             </li>
           </ol>
         </li>

@@ -1,829 +1,777 @@
+/* global AbortController, AbortSignal, Buffer, clearTimeout, console, fetch, process, setTimeout, TextDecoder, URL */
+
+// Live validation of the AWS target on real AWS, through the public CLI only: preflight, deploy, one message
+// to the model with a marker, update, secrets change, server reboot, backup, mutation, restore, destroy twice.
+// Nothing exists outside the target: no probe server. The name-uniqueness premise is proven against the
+// target's own instance and IP after the deploy, by asking Lightsail for a second one of each.
+//
+//   node validation/live-aws/run.mjs --account <12 digits> --region us-east-1 --profile eden-test --env-file <file>
+//
+// The env file holds AI_GATEWAY_API_KEY=<key>. The account and region are compared with STS before any write
+// and never printed; --profile is the profile the CLI is told to use. A full run takes well under an hour:
+// the $12/month instance prorates to cents, far under the approved one-dollar ceiling. See docs/validation.md.
+
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
-import { appendFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, statfs, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { basename, delimiter, extname, join, resolve } from "node:path";
-import process from "node:process";
-import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath, pathToFileURL, URL } from "node:url";
-import { promisify } from "node:util";
-import { engine } from "../live-docker/engine.mjs";
-import { assertCleanImage, assertCleanRecords, assertNoSecrets, watchDockerArgv } from "../live-docker/secrets.mjs";
-import { createAws, entrypoint, expiryKey, harnessTags, managerKey, managerValue, pinScope, readConfig, runKey } from "./aws.mjs";
-import {
-  assertLookalikes, createLookalike, fixtureCa, readDatabase, removeDatabase, removeLookalike,
-  startDatabase, writeRuntimeFiles,
-} from "./fixture.mjs";
-import {
-  capture, definition, localImage, manifestDigest, proveDestroyed, pullPushedImage, restart, restartWindow, taskInventory,
-  withSecondary,
-} from "./native.mjs";
-import * as probes from "./probes.mjs";
-import { deleteOrphan, deleteRunStack, logArn, readFileSystem, readLogGroup, sweep } from "./sweep.mjs";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("../..", import.meta.url));
-const internal = join(root, "packages", "cli", "dist", "eve-aws-cli.js");
-const invocation = promisify(execFile);
-const environment = "preview";
-const awsRecords = join(".eden", "eve-deploy", "providers", "aws");
-const blockedNodeEnv = new Set(["NODE_TLS_REJECT_UNAUTHORIZED", "NODE_OPTIONS"]);
-// Eden's serving task size; the trial measures it, it does not choose it.
-const SERVING_MEMORY_MIB = 1024;
-const { measure, scanLogs } = probes;
-const instructions = {
-  CONFIG: "Pass --live and --config with the approved sandbox profiles, VPC, subnets and certificate.",
-  SCOPE: "Select distinct fixture and deploy principals in the approved sandbox account and region.",
-  SETUP: "Use a private scratch directory and a region represented in the bundled RDS roots.",
-  START_SWEEP: "Run sweep.mjs with --config in dry-run mode and inspect the reported identities.",
-  FIXTURE: "Check the fixture role, DB class availability and the exact fixture stack before retrying.",
-  DOCKER: "Select a local Docker context with no ambient endpoint overrides.",
-  PREFLIGHT_SCOPE: "Check the AWS preflight scope refusal against the internal CLI contract.",
-  PREFLIGHT_DB: "Check the AWS preflight refusal for a missing direct Postgres URL.",
-  PREFLIGHT_ABSENCE: "Inspect the exact stack, EFS and log groups after both preflight refusals.",
-  DEPLOY: "Build Eden with the internal AWS provider and inspect its stable deploy result before retrying.",
-  HEALTH: "Check the exact serving task, target group and ACM hostname via the ALB address.",
-  SESSION: "Check unauthenticated and bearer-authenticated session admission at the ALB.",
-  PERSISTENCE: "Check the fixture's TLS connection and the exact admitted run in Postgres.",
-  SSE: "Check that the ALB forwards paced SSE frames from one connection for more than 30 seconds.",
-  SENTINEL: "Check that the serving task can write only the fixture sentinel in the EFS session mount.",
-  UPDATE: "Inspect the replacement's digest, task, stack, origin and retained EFS before retrying.",
-  UPDATE_PERSISTENCE: "Check the sentinel and the admitted run through the replacement task.",
-  MEMORY: "Inspect the exact task exits, boot timings and one-second Eve/EFS samples before choosing a size.",
-  RESTART: "Check the exact stopped task and the healthy same-revision replacement before proceeding.",
-  SECRETS: "Check ECS environment and secret names, the image config and fixture logs without printing runtime values.",
-  DESTROY: "Reconcile the exact AWS provider state and retry destroy without the env file.",
-  DESTROY_REPEAT: "Check the target state's retained entries and fresh native proof, then retry destroy.",
-  ABSENCE: "Inspect native identities, task exits and the two expected retained resources.",
-  FOREIGN_SURVIVAL: "Inspect the original look-alike log groups and private fixture DB by exact identity.",
-  CLEANUP: "Inspect the remaining fixture or provider resources. Remove only resources you can prove belong to this run.",
-  RECOVER: "Pass --live --recover with the cleanup.recovery directory a run reported, and keep that directory until destroy answers.",
-};
-
-function problem(id, detail) {
-  return {
-    code: "AWS_LIVE_" + id, message: `The ${id.toLowerCase().replaceAll("_", " ")} step did not complete with proof.`,
-    remediation: instructions[id], ...detail,
-  };
+const usage = "Usage: node validation/live-aws/run.mjs --account <12 digits> --region <region> --profile <name> --env-file <path>\n" +
+  "The env file must hold AI_GATEWAY_API_KEY=<key>. The expected account and region are compared with STS before any\n" +
+  "write; the account is never printed. --profile is required and is the profile the CLI uses.";
+const inputFailure = (message) => { console.error(message + "\n\n" + usage); process.exit(2); };
+const options = {};
+for (let index = 2; index < process.argv.length; index++) {
+  const argument = process.argv[index];
+  if (["--account", "--region", "--profile", "--env-file"].includes(argument) && process.argv[index + 1] !== undefined) {
+    options[argument.slice(2)] = process.argv[++index];
+  } else if (argument === "--help" || argument === "-h") { console.log(usage); process.exit(0); }
+  else inputFailure("Unknown or incomplete option; pass --account, --region, --profile and --env-file each as separate arguments.");
 }
+for (const [key, pattern, message] of [
+  ["account", /^\d{12}$/u, "--account must be the expected 12-digit AWS account."],
+  ["region", /^(?:[a-z]{2}|eusc)(?:-[a-z][a-z0-9]*)+-[1-9]\d*$/u, "--region must be an AWS region name, for example us-east-1."],
+  ["profile", /^[A-Za-z0-9][A-Za-z0-9 ._+=,@-]{0,127}$/u, "--profile must name the validation AWS profile."],
+]) if (!pattern.test(options[key] ?? "")) inputFailure(message);
+if (typeof options["env-file"] !== "string" || !existsSync(options["env-file"])) inputFailure("--env-file must be a readable file holding AI_GATEWAY_API_KEY=<key>.");
+if ((process.env.AWS_ACCOUNT ?? "").trim() !== "" && process.env.AWS_ACCOUNT !== options.account) {
+  inputFailure("AWS_ACCOUNT in the environment disagrees with --account; unset it or pass the same value.");
+}
+const account = options.account, region = options.region, profile = options.profile;
+const modelKey = (readFileSync(options["env-file"], "utf8").split(/\r?\n/u)
+  .find((line) => line.startsWith("AI_GATEWAY_API_KEY=")) ?? "AI_GATEWAY_API_KEY=").slice("AI_GATEWAY_API_KEY=".length).trim();
+if (modelKey.length === 0) inputFailure(options["env-file"] + " has no AI_GATEWAY_API_KEY=<key> line.");
 
-export async function launchProvider({ args, options, project, env }, entry = internal) {
-  if (!existsSync(entry)) return { unavailable: true };
-  const source = `import { runEveAwsCli } from ${JSON.stringify(pathToFileURL(entry).href)};
-process.exitCode = await runEveAwsCli(process.argv.slice(2), JSON.parse(process.argv[1]));`;
-  const argv = ["--input-type=module", "-e", source, "--", JSON.stringify(options), ...args];
+const repo = fileURLToPath(new URL("../..", import.meta.url)); const cli = join(repo, "packages", "cli", "dist", "index.js");
+// The AWS SDK versions are the CLI's own dependencies: the harness tests what Eden ships, never a second copy.
+const require = createRequire(join(repo, "packages", "cli", "package.json")); const lsModule = require("@aws-sdk/client-lightsail");
+const stsModule = require("@aws-sdk/client-sts");
+const { fromIni } = require("@aws-sdk/credential-provider-ini");
+
+const name = "edenlive" + randomBytes(4).toString("hex"); // 8 hex chars, inside Lightsail's name rules
+const instanceName = `eden-${name}-preview`, staticIpName = `${instanceName}-ip`;
+const tokens = { original: randomBytes(24).toString("hex"), rotated: randomBytes(24).toString("hex") };
+const secrets = [modelKey, tokens.original, tokens.rotated, account]; const steps = [];
+const summary = { ok: false, target: "aws", name, region, steps, cleanup: { ok: false } };
+const startTime = Date.now(), deadline = startTime + 90 * 60_000;
+let scratch, project, cliEnv, ls, origin, ipv4, baseline, interrupted = false, deployStarted = false, destroyDone = false;
+// Handlers stay installed for the process's whole life: a second or third Ctrl-C never bypasses cleanup.
+// Writes already in flight settle; every further AWS write refuses once the run is interrupted.
+process.on("SIGINT", () => { interrupted = true; });
+process.on("SIGTERM", () => { interrupted = true; });
+
+const redact = (message) => secrets.reduce((text, value) => text.replaceAll(value, "[redacted]"), String(message));
+const edenFix = "Read the eden error object, fix the cause its remediation names, and rerun the harness.";
+const sleep = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+const object = (value) => (value !== null && typeof value === "object" && !Array.isArray(value) ? value : {});
+const errorText = (error) => `${object(error).name ?? error?.name ?? ""} ${error?.message ?? ""}`;
+
+async function step(id, remediation, operation) {
+  const start = Date.now(); const seconds = () => Math.round((Date.now() - start) / 100) / 10;
+  const print = (mark) => console.error(`${mark} ${id.toLowerCase()} (${((Date.now() - start) / 1000).toFixed(1)}s)`);
   try {
-    const output = await invocation(process.execPath, argv, { cwd: project, env, timeout: 45 * 60_000, maxBuffer: 4 * 1024 * 1024 });
-    return { ...output, exit: 0 };
+    assert(!interrupted && Date.now() < deadline, "The run was interrupted or exceeded its 90-minute ceiling."); const result = await operation();
+    assert(!interrupted, "The run was interrupted.");
+    steps.push({ step: id.toLowerCase(), ok: true, seconds: seconds() }); print("✓");
+    return result;
   } catch (error) {
-    return { stdout: error.stdout ?? "", stderr: error.stderr ?? "", exit: typeof error.code === "number" ? error.code : null };
-  }
-}
-
-async function prepare(scratch, region) {
-  const project = join(scratch, "project");
-  await cp(join(root, "validation", "eve-compat", "latest"), project, {
-    recursive: true, filter: (path) => !["node_modules", ".eden", ".eve", ".output", ".env"].includes(path.split("/").at(-1)),
-  });
-  await cp(new URL("./fixture/agent/", import.meta.url), join(project, "agent"), { recursive: true });
-  await writeFile(join(project, "rds-roots.crt"), await fixtureCa(region), { flag: "wx", mode: 0o644 });
-  return project;
-}
-
-async function localCli(scratch, needles) {
-  assert(!process.env.DOCKER_HOST && !process.env.DOCKER_CONTEXT);
-  const env = {
-    PATH: process.env.PATH, HOME: homedir(), TMPDIR: scratch, TMP: scratch, TEMP: scratch,
-    DOCKER_CONFIG: process.env.DOCKER_CONFIG ?? join(homedir(), ".docker"), EDEN_TELEMETRY: "off",
-  };
-  const docker = engine(env);
-  const bin = join(scratch, "bin");
-  const contexts = JSON.parse(await docker.docker(["context", "inspect"]));
-  const endpoint = contexts[0]?.Endpoints?.docker?.Host;
-  assert(contexts.length === 1 && typeof endpoint === "string" && /^unix:\/\//u.test(endpoint));
-  await mkdir(bin, { mode: 0o700 });
-  const watch = watchDockerArgv(bin, docker.executable, needles, env.DOCKER_CONFIG);
-  return {
-    env: { ...env, PATH: bin + delimiter + env.PATH }, docker, watch, endpoint,
-    free: async (dir) => { const disk = await statfs(dir); return disk.bavail * disk.bsize; },
-    scanImage: (id) => assertCleanImage(docker, id, watch.needles, env),
-  };
-}
-
-// Keeps the provider state where Eden wrote it: the target file and operation lock under .eden/eve-deploy. The project
-// id hashes the project path, and destroy needs the run's harness tags, so a copy elsewhere could not replay destroy.
-// recovery.json holds the exact destroy arguments and options `--recover` replays. The rest of scratch goes (the
-// harness's own secret files already left in teardown). Nothing in the project is ever deleted here: the state is kept
-// before any check, so a canary found later (`checkRecovery`) is reported, never a reason to drop it.
-async function keepRecovery(scratch, project, config, args, options, needles) {
-  const records = join(project, awsRecords);
-  if (!existsSync(records)) return;
-  assert((await lstat(records)).isDirectory() && await realpath(records) === join(await realpath(project), awsRecords));
-  assert(resolve(project, "..") === scratch && resolve(config, "..") === scratch);
-  const kept = new Set([basename(project), basename(config)]);
-  const left = [];
-  for (const entry of await readdir(scratch)) {
-    if (!kept.has(entry)) await rm(join(scratch, entry), { recursive: true, force: true }).catch(() => left.push(entry));
-  }
-  assert(left.length === 0, `scratch entries could not be removed: ${left.join(", ")}`);
-  const recovery = { project, args, options };
-  const text = JSON.stringify(recovery, null, 2) + "\n";
-  assertNoSecrets(text, needles, "AWS recovery arguments");
-  await writeFile(join(scratch, "recovery.json"), text, { mode: 0o600, flag: "wx" });
-  return { directory: scratch, ...recovery };
-}
-
-// Scans what recovery kept: the provider state under .eden and the config first, on their own, then the disposable build
-// material (the build trees inside .eden and the project sources). Each is its own cleanup, and neither deletes anything.
-async function checkRecovery({ directory, project }, needles, cleanup) {
-  // The walk itself can fail on an unreadable entry; it stays inside the cleanup so the run still reports what it kept.
-  let eden = [];
-  await cleanup("provider-state", async () => {
-    eden = await recoveryFiles(join(project, ".eden"));
-    await scanFiles(eden.filter(({ disposable }) => !disposable), needles);
-    assertNoSecrets(await readFile(join(directory, "aws.json"), "utf8"), needles, "AWS recovery config");
-  });
-  await cleanup("provider-build-scratch", async () => {
-    const sources = [];
-    for (const entry of await readdir(project)) {
-      if (entry !== ".eden") sources.push(...await recoveryFiles(join(project, entry), true));
-    }
-    await scanFiles([...eden.filter(({ disposable }) => disposable), ...sources], needles);
-  });
-}
-
-async function recoveryFiles(path, disposable = false) {
-  const stat = await lstat(path);
-  if (!stat.isDirectory()) return [{ path, stat, disposable }];
-  const found = [];
-  for (const entry of await readdir(path)) {
-    found.push(...await recoveryFiles(join(path, entry), disposable || skipDirectories.has(entry)));
-  }
-  return found;
-}
-
-async function scanFiles(files, needles) {
-  for (const { path, stat } of files) {
-    assertNoSecrets(path, needles, "AWS recovery paths");
-    if (stat.isSymbolicLink()) assertNoSecrets(await readlink(path), needles, "AWS recovery links");
-    else if (stat.isFile()) assertNoSecrets(await readFile(path), needles, "AWS recovery records");
-  }
-}
-
-const recoveryEnv = () => ({
-  PATH: process.env.PATH, HOME: homedir(), TMPDIR: tmpdir(), DOCKER_CONFIG: process.env.DOCKER_CONFIG ?? join(homedir(), ".docker"),
-  EDEN_TELEMETRY: "off",
-});
-
-// Replays the provider's destroy from the kept project, with the run's exact arguments and harness tags.
-export async function recoverDestroy(directory, entry = internal) {
-  const { project, args, options } = JSON.parse(await readFile(join(directory, "recovery.json"), "utf8"));
-  assert(resolve(project, "..") === resolve(directory) && existsSync(join(project, awsRecords)) && args[0] === "destroy" &&
-    args[args.indexOf("--project") + 1] === project && !args.includes("--env-file") && options?.harnessTags);
-  return launchProvider({ args, options, project, env: recoveryEnv() }, entry);
-}
-
-const redacted = "<redacted>";
-const skipExtensions = new Set([".tar", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".zip", ".gz", ".tgz", ".node"]);
-const skipDirectories = new Set(["container", "node_modules", ".output"]);
-
-export function redact(text, needles) {
-  let out = text;
-  for (const needle of [...needles].sort((a, b) => b.length - a.length)) out = out.split(needle).join(redacted);
-  return out;
-}
-
-async function copyRedacted(from, to, needles) {
-  const stat = await lstat(from);
-  if (stat.isDirectory()) {
-    if (skipDirectories.has(basename(from))) return;
-    await mkdir(to, { recursive: true, mode: 0o700 });
-    for (const entry of await readdir(from)) await copyRedacted(join(from, entry), join(to, redact(entry, needles)), needles);
-    return;
-  }
-  if (stat.isSymbolicLink()) return;
-  if (skipExtensions.has(extname(from).toLowerCase()) || stat.size > 8 * 1024 * 1024) return;
-  const original = await readFile(from);
-  await writeFile(to, redact(original.toString("utf8"), needles), { mode: 0o600 });
-}
-
-// Keeps what explains a failed provider call: Eden's parsed JSON result, its stdout and stderr, and the project
-// work folder including the target state under .eden/eve-deploy, without the container build tree. Every
-// needle (runtime auth, database URL and password) is replaced in every copied text file, so the evidence
-// survives a secret where assertCleanRecords would refuse it; the copy is then read back to prove it.
-async function preserveEvidence(runId, command, result, output, project, needles) {
-  const evidence = await mkdtemp(join(tmpdir(), `eden-live-aws-evidence-${runId.slice(0, 8)}-`));
-  try {
-    await writeFile(join(evidence, `eden-${command}.json`), redact(JSON.stringify(result ?? { unparsed: true }, null, 2), needles) + "\n", { mode: 0o600 });
-    await writeFile(join(evidence, `eden-${command}.stderr.log`), redact(output.stderr ?? "", needles), { mode: 0o600 });
-    await writeFile(join(evidence, `eden-${command}.stdout.log`), redact(output.stdout ?? "", needles), { mode: 0o600 });
-    await copyRedacted(project, join(evidence, "project"), needles);
-    await assertCleanRecords(evidence, [...needles]);
-    return evidence;
-  } catch (error) {
-    await rm(evidence, { recursive: true, force: true });
+    steps.push({ step: id.toLowerCase(), ok: false, code: "AWS_LIVE_" + id, seconds: seconds() }); print("✗");
+    summary.error = { code: "AWS_LIVE_" + id, message: redact(error instanceof Error ? error.message : String(error)), remediation };
     throw error;
   }
 }
 
-function providerCode(result) {
-  const code = result?.error?.code;
-  return typeof code === "string" && /^[A-Z][A-Z_0-9]{2,79}$/u.test(code) ? code : "UNRECOGNIZED_RESULT";
+function run(file, args, { cwd, env, timeout = 600_000 } = {}) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    // Every child leads its own process group: a terminal Ctrl-C reaches the harness's whole foreground
+    // group only, so an in-flight deploy settles instead of dying mid-write, and the cleanup destroy is
+    // never in the group the signal hits. Interrupting is a flag, never a forwarded signal.
+    const child = spawn(file, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const stdout = [], stderr = []; const killer = setTimeout(() => child.kill("SIGKILL"), timeout);
+    child.stdout.on("data", (chunk) => stdout.push(chunk)); child.stderr.on("data", (chunk) => stderr.push(chunk)); child.on("error", rejectPromise);
+    // Completion is exit plus both streams ended, with a short grace after exit: a stuck pipe must never hang the run.
+    let exited = null, outEnded = false, errEnded = false, grace;
+    const finish = () => {
+      clearTimeout(killer); clearTimeout(grace);
+      const [exit, signal] = exited ?? [null, null];
+      resolvePromise({ exit, signal, stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString() });
+    };
+    const maybeFinish = () => { if (exited !== null && outEnded && errEnded) finish(); };
+    child.on("exit", (exit, signal) => { exited = [exit, signal]; grace = setTimeout(finish, 5_000); maybeFinish(); });
+    child.stdout.on("end", () => { outEnded = true; maybeFinish(); });
+    child.stderr.on("end", () => { errEnded = true; maybeFinish(); });
+  });
 }
 
-function expectedRefusal(result, check, code) {
-  assert(result.ok === false && result.candidate === null && !result.deployment &&
-    result.checks.some((item) => item.id === check && item.status === "failed") &&
-    (providerCode(result) === code || result.error?.diagnostics?.some((item) => item.code === code)) &&
-    typeof result.error?.remediation === "string" && result.error.remediation.length > 0);
+// One eden command through the public CLI, asserting the one-JSON-object contract: exactly one object on
+// stdout, ok in step with the exit code, secrets nowhere. The CLI sees the same named profile the harness
+// verified: it is passed explicitly and ambient AWS_PROFILE never reaches the child.
+async function eden(command, extra = []) {
+  const result = await run(process.execPath, [
+    cli, command, "--target", "aws", "--project", project, "--env", "preview", "--name", name,
+    "--region", region, "--profile", profile, "--json", ...extra,
+  ], { cwd: project, env: cliEnv, timeout: 2_400_000 });
+  for (const value of secrets) assert(!(result.stdout + result.stderr).includes(value), "A runtime secret appeared in Eden's output.");
+  assert(result.exit === 0 || result.exit === 1, `eden ${command} did not exit 0 or 1 (exit ${result.exit}, signal ${result.signal ?? "none"}).`);
+  let json;
+  try {
+    json = JSON.parse(result.stdout);
+  } catch {
+    throw new Error(`eden ${command} stdout was not exactly one JSON object: ${redact(result.stdout.slice(0, 300))}`);
+  }
+  assert(json && typeof json === "object" && !Array.isArray(json) && json.command === "eden " + command &&
+    json.target === "aws" && json.environment === "preview" && json.name === name &&
+    Array.isArray(json.checks) && Array.isArray(json.warnings) && json.ok === (result.exit === 0),
+  `eden ${command} emitted an unexpected AWS result or a status that disagrees with its exit code.`);
+  return json;
 }
 
-function assertDeployment(result, scope) {
-  const d = result.deployment;
-  assert(d?.status === "deployed" && d.origin === "https://" + scope.hostname && manifestDigest.test(d.imageDigest) &&
-    typeof d.stackId === "string" && d.stackId && typeof d.taskArn === "string" && d.taskArn &&
-    typeof d.taskDefinitionArn === "string" && d.taskDefinitionArn &&
-    ["verified", "pending"].includes(d.dns?.status) && d.dns.record?.name === scope.hostname &&
-    d.dns.record.type === "CNAME" && typeof d.dns.record.value === "string" &&
-    /^[a-zA-Z0-9.-]+\.elb\.amazonaws\.com$/u.test(d.dns.record.value) &&
-    (d.dns.status === "verified" || result.warnings.some((warning) => warning.id === "EVE_AWS_DNS_PENDING")) &&
-    typeof result.candidate?.generationId === "string" && typeof result.candidate?.sourceDigest === "string" &&
-    typeof result.candidate?.outputDigest === "string" && Array.isArray(result.retained));
-  return d;
+// The harness's own AWS access: same profile, same SDK, same pinned identity and the same endpoint hygiene
+// as the CLI — configured endpoint URLs are ignored, never honored. Every send is bounded by an abort
+// deadline, so a stalled AWS request cannot outwait the run. An interrupted run settles the write in flight
+// and refuses every further one, so a Ctrl-C can never start a new mutation. The 90-minute ceiling guards
+// writes only: cleanup absence reads always run, inside the cleanup's own budget.
+function lsSend(Command, input, { write = false, force = false } = {}) {
+  assert(force || !interrupted || !write, "The run was interrupted; no further AWS write is made.");
+  if (write) assert(Date.now() < deadline, "The run exceeded its 90-minute ceiling.");
+  return ls.send(new Command(input), { abortSignal: AbortSignal.timeout(30_000) });
 }
 
-function assertRetention(result, inventory) {
-  const { efs, log } = inventory;
-  assert(Array.isArray(result.retained) && result.retained.every(({ id, reason }) =>
-    typeof id === "string" && id && typeof reason === "string" && reason) &&
-    result.retained.some(({ id }) => id === efs.id) &&
-    result.retained.some(({ id }) => id === log.id || id === log.name));
-}
-
-function memoryTaskOk(task) {
-  return task && !task.containers?.some(({ exitCode, reason }) => exitCode === 137 || /outofmemory|oomkilled/iu.test(reason ?? "")) &&
-    !/outofmemory|oomkilled/iu.test(task.stoppedReason ?? "");
-}
-
-function assertSafeNodeEnvironment(containers) {
-  for (const { environment = [], environmentFiles = [], secrets = [] } of containers) {
-    assert(Array.isArray(environmentFiles) && environmentFiles.length === 0 &&
-      Array.isArray(environment) && Array.isArray(secrets) &&
-      [...environment, ...secrets].every(({ name }) => typeof name === "string" && !blockedNodeEnv.has(name)));
+async function readEntity(Command, input, key) {
+  try {
+    return object((await lsSend(Command, input))[key]);
+  } catch (error) {
+    if (/not\s*found|does not exist|NotFoundException/iu.test(errorText(error))) return undefined;
+    throw error;
   }
 }
+const readInstance = () => readEntity(lsModule.GetInstanceCommand, { instanceName }, "instance");
+const readStaticIp = () => readEntity(lsModule.GetStaticIpCommand, { staticIpName }, "staticIp");
 
-async function observeStop(aws, context, signal) {
-  const cluster = context.out.ClusterArn;
-  const arn = context.active.taskArn;
-  while (!signal.aborted) {
-    const result = await aws.call("ecs", "describeTasks", { cluster, tasks: [arn] });
-    assert(result.tasks?.length === 1 && result.tasks[0].taskArn === arn && result.tasks[0].clusterArn === cluster &&
-      result.failures?.length === 0);
-    if (result.tasks[0].lastStatus === "STOPPED") return result.tasks[0];
-    await delay(750, undefined, { signal });
-  }
-  return null;
-}
-
-export async function runHarness(scope, {
-  aws, deployAws, launch = launchProvider, setupCli = localCli, app = probes, interrupted = () => false, absenceTimeout,
-}) {
-  const runId = randomUUID();
-  const name = "eden-aws-live-" + runId.replaceAll("-", "").slice(0, 16);
-  const expiresAt = new Date(Date.now() + 6 * 60 * 60_000).toISOString();
-  const tags = harnessTags(runId, expiresAt);
-  const auth = randomBytes(24).toString("hex");
-  const sentinel = randomBytes(16).toString("hex");
-  const needles = [auth];
-  const steps = [];
-  const tracks = { lookalikes: [] };
-  const contexts = [];
-  const observed = new Map();
-  const summary = { ok: false, target: "aws", fixture: "latest", runId, steps, trials: [], deployments: [] };
-  let scratch, project, cfg, cli, runtime, providerTouched, providerDestroyed, destroyStarted, startSwept, safeRetentions, noContextRetained, revision;
-  let providerFailure, sentinelWritten, providerAmbiguous;
-
-  // The harness's own evidence folder, listed next to the provider evidence once it holds something: the redacted cause of a
-  // failed step (the secrets step of run 76f698ff lost it) and the events of a log group before a sweep deletes it.
-  const harnessEvidence = join(tmpdir(), `eden-live-aws-evidence-${runId.slice(0, 8)}-harness`);
-  const keptHarnessEvidence = () => {
-    const evidence = (summary.evidence ??= []);
-    if (!evidence.some((item) => item.command === "harness")) evidence.push({ command: "harness", path: harnessEvidence });
+// Reads only: the account-wide inventory is the fence that makes an accidental extra resource visible,
+// compared by name — counts would hide a swap. Snapshots bill too, so they ride the same fence. Names of
+// resources the run itself created are the only ones ever printed, and only when they outlive cleanup.
+async function inventory() {
+  const names = async (Command, key) => {
+    const found = [];
+    let token;
+    for (;;) {
+      const page = await lsSend(Command, token === undefined ? {} : { pageToken: token });
+      for (const row of Array.isArray(page[key]) ? page[key] : []) {
+        if (typeof row?.name === "string") found.push(row.name);
+      }
+      token = typeof page.nextPageToken === "string" && page.nextPageToken !== "" ? page.nextPageToken : undefined;
+      if (token === undefined) return found.sort();
+    }
   };
-  // A needle inside a serialized string survives in its JSON-escaped form, so that form is redacted too.
-  const escapedNeedles = () => [...new Set(needles.flatMap((needle) => [needle, JSON.stringify(needle).slice(1, -1)]))]
-    .sort((a, b) => b.length - a.length);
-  const evidenceOptions = () => ({ exportTo: harnessEvidence, redact: (text) => redact(text, escapedNeedles()), exported: keptHarnessEvidence, runId });
-  // A failed step or cleanup keeps the redacted cause of its error, so the next failure names its assertion; the cause
-  // of a cleanup is kept like the cause of a step, under its cleanup name.
-  async function rememberCause(kind, name, cause) {
-    const text = redact(`${cause?.name ?? "Error"}: ${cause?.message ?? String(cause)}`, needles);
+  return {
+    instances: await names(lsModule.GetInstancesCommand, "instances"),
+    ips: await names(lsModule.GetStaticIpsCommand, "staticIps"),
+    snapshots: await names(lsModule.GetInstanceSnapshotsCommand, "instanceSnapshots"),
+  };
+}
+
+// The recorded state the deploy left in the project: the only proof a direct write may target this server.
+// The harness verifies the live instance against it before touching the firewall or opening ssh.
+function targetRecord() {
+  const path = join(project, ".eden", "eve-deploy", "providers", "lightsail", "targets", `preview-${name}`, "target.json");
+  assert(existsSync(path), "The project lost the Lightsail target record; the server is not proven.");
+  const record = JSON.parse(readFileSync(path, "utf8"));
+  assert(typeof record.birth === "string" && typeof record.instanceArn === "string" &&
+    typeof record.staticIpArn === "string" && typeof record.publicIp === "string" && record.publicIp === ipv4,
+    "The Lightsail target record does not pin the birth value, both ARNs and the recorded address.");
+  return record;
+}
+
+async function verifyRecordedServer() {
+  const record = targetRecord(); const instance = await readInstance();
+  const tags = {};
+  for (const tag of Array.isArray(instance?.tags) ? instance.tags : []) {
+    if (typeof tag?.key === "string" && typeof tag.value === "string") tags[tag.key] = tag.value;
+  }
+  assert(instance !== undefined && instance.name === instanceName && instance.arn === record.instanceArn &&
+    tags["eden-birth"] === record.birth && object(instance.state).name === "running" && instance.publicIpAddress === ipv4,
+  "The live instance is not the recorded server (name, ARN, birth tag, state or address differ); nothing is written.");
+  const ip = await readStaticIp();
+  assert(ip !== undefined && ip.arn === record.staticIpArn && ip.isAttached === true && ip.attachedTo === instanceName,
+    "The live static IP is not the recorded attached address; nothing is written.");
+}
+
+// The whole firewall set in one shape, for writes and for read-back comparison.
+const firewallSet = (caller) => [
+  { fromPort: 80, toPort: 80, protocol: "tcp", cidrs: ["0.0.0.0/0"], ipv6Cidrs: ["::/0"] },
+  { fromPort: 443, toPort: 443, protocol: "tcp", cidrs: ["0.0.0.0/0"], ipv6Cidrs: ["::/0"] },
+  ...(caller === undefined ? [] : [{ fromPort: 22, toPort: 22, protocol: "tcp", cidrs: [`${caller}/32`] }]),
+];
+
+async function firewallReadBack(caller) {
+  // Reads back until the whole set matches: 80 and 443 to the world, 22 exactly for the caller or absent.
+  const normalize = (ports) => ports.map((row) => `${row.fromPort}:${[...row.cidrs ?? []].sort().join(",")}|${[...row.ipv6Cidrs ?? []].sort().join(",")}`)
+    .sort().join(";");
+  const wanted = normalize(firewallSet(caller)); const end = Date.now() + 60_000;
+  for (;;) {
+    const instance = await readInstance();
+    assert(instance !== undefined && instance.name === instanceName, "The recorded server vanished while its firewall was read back.");
+    if (normalize(Array.isArray(object(instance.networking).ports) ? object(instance.networking).ports : []) === wanted) return;
+    assert(Date.now() < end, `The firewall never read back the intended set (22 ${caller === undefined ? "closed" : "open for the caller"}).`);
+    await sleep(2_000);
+  }
+}
+
+// One ssh exchange inside the open-and-close firewall cycle. The closure is always written and always read
+// back, even when ssh or the write fails. Read-only commands retry the connection drops of a server going
+// down; the reboot trigger itself ends in exactly such a drop, so it must never be retried.
+async function withSsh(caller, command, { readOnly = false } = {}) {
+  await verifyRecordedServer();
+  await lsSend(lsModule.PutInstancePublicPortsCommand, { instanceName, portInfos: firewallSet(caller) }, { write: true });
+  try {
+    await firewallReadBack(caller);
+    const details = object((await lsSend(lsModule.GetInstanceAccessDetailsCommand, { instanceName })).accessDetails);
+    assert(details.username === "ubuntu" && typeof details.privateKey === "string" && typeof details.certKey === "string" &&
+      Array.isArray(details.hostKeys) && details.hostKeys.length > 0, "AWS returned unusable SSH access details.");
+    const sessionDir = await mkdtemp(join(tmpdir(), "eden-live-aws-ssh-"));
     try {
-      await mkdir(harnessEvidence, { recursive: true, mode: 0o700 });
-      await appendFile(join(harnessEvidence, "step-causes.log"),
-        `${new Date().toISOString()} ${kind === "Step" ? "" : kind.toUpperCase() + " "}${name} ${text}\n`, { mode: 0o600 });
-      await assertCleanRecords(harnessEvidence, [...needles]);
-      keptHarnessEvidence();
-    } catch (error) {
-      process.stderr.write(redact(`${kind} ${name} failed; its cause could not be kept: ${error.message}\n`, needles));
-    }
-    process.stderr.write(`${kind} ${name} failed: ${text}\n`);
-  }
-  const rememberStepCause = (id, cause) => rememberCause("Step", id, cause);
-  const rememberCleanupCause = (name, cause) => rememberCause("Cleanup", name, cause);
-
-  async function step(id, operation) {
-    const started = Date.now();
-    providerFailure = undefined;
-    try {
-      assert(!interrupted());
-      const result = await operation();
-      assert(!interrupted());
-      steps.push({ step: id.toLowerCase(), ok: true, durationMs: Date.now() - started });
-      return result;
-    } catch (cause) {
-      const error = problem(id, providerFailure ? { providerCode: providerFailure } : undefined);
-      steps.push({ step: id.toLowerCase(), ok: false, code: error.code, durationMs: Date.now() - started });
-      summary.error = error;
-      await rememberStepCause(id, cause);
-      throw cause;
-    }
-  }
-
-  const edenArgs = (command, config, envFile) => [command, "--target", "aws", "--aws-config", config, "--project", project,
-    "--env", environment, "--name", name, "--json", ...(envFile ? ["--env-file", envFile] : [])];
-  const edenOptions = () => ({ harnessTags: { runId, expiresAt } });
-
-  async function eden(command, config, envFile) {
-    const args = edenArgs(command, config, envFile);
-    const options = edenOptions();
-    assertNoSecrets(JSON.stringify([args, options]), needles, "Eden argv");
-    const alreadyTouched = providerTouched;
-    if (command === "deploy") providerTouched = providerAmbiguous = true;
-    const output = await launch({ command, args, options, project, env: cli.env });
-    if (output.unavailable) {
-      providerTouched = alreadyTouched;
-      providerAmbiguous = false;
-      providerFailure = "INTERNAL_PROVIDER_NOT_BUILT";
-      throw new Error("Missing internal AWS provider entry.");
-    }
-    // Evidence first: a failed command whose output carries a secret is exactly the run to explain, so the
-    // redacted copy and the provider code are kept before the secret and shape checks refuse the output.
-    const stdout = typeof output.stdout === "string" ? output.stdout : "";
-    const stderr = typeof output.stderr === "string" ? output.stderr : "";
-    const parsed = (() => { try { return JSON.parse(stdout); } catch { return undefined; } })();
-    if (parsed?.ok === false) providerFailure = providerCode(parsed);
-    if (command !== "preflight" && output.exit !== 0) {
-      const evidence = await preserveEvidence(runId, command, parsed, { stdout, stderr }, project, needles).catch((error) => {
-        process.stderr.write(redact(`Eden ${command} failed (${providerFailure ?? "UNREADABLE_RESULT"}); evidence could not be kept: ${error.message}\n`, needles));
-        return undefined;
-      });
-      if (evidence !== undefined) {
-        (summary.evidence ??= []).push({ command, path: evidence });
-        process.stderr.write(redact(`Eden ${command} failed (${providerFailure ?? "UNREADABLE_RESULT"}); evidence kept at ${evidence}\n`, needles));
-      }
-    }
-    assertNoSecrets(stdout + stderr, needles, "Eden invocation output");
-    if (cli.watch) assert(!existsSync(cli.watch.leak));
-    assert(parsed?.command === "eden " + command && parsed.target === "aws" && parsed.environment === environment &&
-      parsed.name === name && typeof parsed.ok === "boolean" && Array.isArray(parsed.checks) && Array.isArray(parsed.warnings) &&
-      output.exit === (parsed.ok ? 0 : 1));
-    if (command === "deploy") providerAmbiguous = parsed.ok === false &&
-      ["DEPLOY_INDETERMINATE", "CLEANUP_UNVERIFIED", "EVE_AWS_OWNERSHIP_UNPROVEN", "EVE_DEPLOY_BUSY", "UNRECOGNIZED_RESULT"]
-        .some((code) => code === providerFailure || parsed.error?.diagnostics?.some((item) => item.code === code));
-    return parsed;
-  }
-
-  async function setRevision(next) {
-    const channel = join(project, "agent", "channels", "aws-live.ts");
-    const file = await readFile(channel, "utf8");
-    assert(file.includes(JSON.stringify(revision)));
-    await writeFile(channel, file.replace(JSON.stringify(revision), JSON.stringify(next)));
-    revision = next;
-  }
-
-  async function deploy() {
-    const result = await eden("deploy", cfg, runtime.env);
-    if (!result.ok && (providerFailure === "EVE_HEALTH_FAILED" || providerFailure === "EVE_DEPLOYMENT_FAILED" &&
-      result.error?.diagnostics?.some(({ code }) => code === "EVE_HEALTH_FAILED"))) providerFailure = "EVE_HEALTH_FAILED";
-    assert(result.ok);
-    const d = assertDeployment(result, scope);
-    const previous = contexts.at(-1);
-    const current = await capture(aws, scope, d, tags, name);
-    contexts.push(current);
-    if (previous) {
-      assert(d.stackId === previous.d.stackId && d.origin === previous.d.origin && d.taskArn !== previous.d.taskArn &&
-        d.imageDigest !== previous.d.imageDigest && d.taskDefinitionArn !== previous.d.taskDefinitionArn &&
-        current.efs.id === previous.efs.id && current.efs.birth === previous.efs.birth &&
-        current.log.id === previous.log.id && current.log.birth === previous.log.birth);
-    }
-    summary.deployments.push({
-      stackId: d.stackId, origin: d.origin, imageDigest: d.imageDigest, taskArn: d.taskArn, taskDefinitionArn: d.taskDefinitionArn,
-    });
-    return current;
-  }
-
-  async function rememberTasks(context) {
-    const tasks = await taskInventory(aws, scope, context);
-    for (const task of tasks) observed.set(task.taskArn, task);
-    return tasks;
-  }
-
-  async function secrets(context, memoryMiB) {
-    const observedTasks = await rememberTasks(context);
-    const definitions = new Set([...observedTasks.map((task) => task.taskDefinitionArn),
-      context.out.ServiceTaskDefinitionArn, context.out.MigrationTaskDefinitionArn]);
-    for (const id of definitions) {
-      const td = await definition(aws, scope, id);
-      assertSafeNodeEnvironment(td.containerDefinitions);
-      if (id === context.out.ServiceTaskDefinitionArn) {
-        const volume = td.volumes?.[0];
-        const container = td.containerDefinitions.find(({ name }) => name === "eve");
-        const mount = container?.mountPoints;
-        const secretPrefix = context.out.RuntimeSecretArn + ":";
-        assert(["WORKFLOW_POSTGRES_URL", "EVE_COMPAT_AUTH_TOKEN"].every((key) => container?.secrets?.some(({ name, valueFrom }) =>
-          name === key && valueFrom?.startsWith(secretPrefix + key + "::") && valueFrom.length > secretPrefix.length + key.length + 2)));
-        assert(Number(td.cpu) === 256 && Number(td.memory) === memoryMiB && td.volumes?.length === 1 &&
-          volume?.efsVolumeConfiguration?.fileSystemId === context.efs.id &&
-          volume.efsVolumeConfiguration.authorizationConfig?.accessPointId === context.out.AccessPointId &&
-          volume.efsVolumeConfiguration.authorizationConfig?.iam === "ENABLED" &&
-          volume.efsVolumeConfiguration.transitEncryption === "ENABLED" &&
-          mount?.length === 1 && mount[0].sourceVolume === volume.name &&
-          mount[0].containerPath === "/workspace/.eve/sandbox-cache/just-bash/sessions");
-      }
-      assertNoSecrets(JSON.stringify(td), needles, "ECS task definitions and argv");
-    }
-    for (const task of observedTasks) assertSafeNodeEnvironment(task.overrides?.containerOverrides ?? []);
-    assertNoSecrets(JSON.stringify(observedTasks), needles, "ECS task overrides");
-    assertNoSecrets(JSON.stringify([context.stack.row, context.members, context.efs.tags, context.log.tags]), needles, "AWS resource records");
-    assert(existsSync(cli.watch.seen) && !existsSync(cli.watch.leak));
-    await assertCleanRecords(join(project, awsRecords), needles);
-    const imageId = await localImage(aws, context);
-    const pulled = await pullPushedImage(aws, scope, cli, scratch, context, imageId);
-    let refused;
-    try {
-      const image = await cli.docker.inspect("image", imageId);
-      assert(image?.Id === imageId && image.RepoDigests?.includes(pulled.reference) && Array.isArray(image.Config?.Env) &&
-        image.Config.Env.every((entry) => typeof entry === "string" && !blockedNodeEnv.has(entry.split("=", 1)[0])));
-      await cli.scanImage(imageId);
-    } catch (cause) {
-      refused = cause;
-    }
-    try {
-      await pulled.remove();
-    } catch (cause) {
-      refused = refused === undefined ? cause : withSecondary(refused, cause);
-    }
-    if (refused) throw refused;
-    await scanLogs(aws, context.log, needles);
-  }
-
-  // One trial at Eden's serving size: two starts, each measured against the memory and boot gates.
-  async function trial() {
-    const started = Date.now();
-    const memoryMiB = SERVING_MEMORY_MIB;
-    const first = await step("DEPLOY", () => deploy());
-    const ready1 = await step("HEALTH", () => app.health(first.d, needles));
-    await step("SECRETS", () => secrets(first, memoryMiB));
-    const session = await step("SESSION", () => app.admit(first.d, auth, needles));
-    await step("PERSISTENCE", () => app.assertPersisted(first.d, session, auth, needles));
-    const stream = await step("SSE", () => app.pacedStream(first.d, auth, needles));
-    await step("SENTINEL", async () => {
-      if (sentinelWritten) await app.checkSentinel(first.d, auth, sentinel, revision, needles);
-      else {
-        await app.writeSentinel(first.d, auth, sentinel, needles);
-        sentinelWritten = true;
-      }
-    });
-    const m1 = await step("MEMORY", () => measure(aws, first, ready1, memoryMiB, needles));
-    // The trial is recorded with its first measurement before the update, so a failed update keeps that result.
-    const trial = { memoryMiB, stream, starts: [m1], ok: false };
-    summary.trials.push(trial);
-    const second = await step("UPDATE", async () => {
-      await setRevision("eden-aws-live-replacement");
-      return deploy();
-    });
-    const ready2 = await step("HEALTH", () => app.health(second.d, needles));
-    await step("SECRETS", () => secrets(second, memoryMiB));
-    await step("UPDATE_PERSISTENCE", async () => {
-      await app.checkSentinel(second.d, auth, sentinel, revision, needles);
-      await app.assertPersisted(second.d, session, auth, needles);
-    });
-    const m2 = await step("MEMORY", () => measure(aws, second, ready2, memoryMiB, needles));
-    trial.starts.push(m2);
-    const ok = await step("MEMORY", async () => {
-      const tasks = await rememberTasks(second);
-      const prior = observed.get(first.active.taskArn);
-      const expected = new Set(contexts.map(({ active }) => active.taskArn));
-      return m1.ok && m2.ok && prior?.lastStatus === "STOPPED" &&
-        tasks.filter((task) => (task.createdAt?.getTime() ?? Infinity) >= started).every((task) => memoryTaskOk(task) &&
-          (task.group?.startsWith("service:") ? expected.has(task.taskArn) :
-            task.lastStatus === "STOPPED" && task.containers?.length > 0 && task.containers.every(({ exitCode }) => exitCode === 0)));
-    });
-    trial.ok = ok;
-    return { ok, current: second };
-  }
-
-  // Every destroy result Eden answers with is kept: the rerun must answer `absent` for the same retained items.
-  function rememberDestroy(command, result) {
-    (summary.destroyResults ??= []).push({
-      command, status: result.status ?? null, ok: result.ok,
-      retained: Array.isArray(result.retained) ? result.retained.map(({ id }) => id) : null,
-    });
-  }
-
-  async function destroy() {
-    await Promise.all([runtime?.env, runtime?.withoutDb, cli.watch?.needles].filter(Boolean).map((path) => rm(path, { force: true })));
-    destroyStarted = true;
-    const last = contexts.at(-1);
-    const abort = new globalThis.AbortController();
-    const stopped = last ? observeStop(aws, last, abort.signal).catch(() => null) : null;
-    let stoppedTask;
-    try {
-      const destroyed = await eden("destroy", cfg);
-      rememberDestroy("destroy", destroyed);
-      // With no deployment context the provider never activated: when a rolled-back first create is cleaned
-      // up by Eden itself, nothing is left to destroy and the correct answer is `absent`, not `destroyed`.
-      assert(destroyed.ok && !destroyed.deployment);
-      if (last) assert(destroyed.status === "destroyed");
-      else assert(["destroyed", "absent"].includes(destroyed.status), `unexpected destroy status ${destroyed.status}`);
-      providerDestroyed = true;
-      if (last) {
-        assertRetention(destroyed, last);
-        stoppedTask = await Promise.race([stopped, delay(10_000, null, { signal: abort.signal })]);
-        assert(stoppedTask && memoryTaskOk(stoppedTask));
-        observed.set(stoppedTask.taskArn, stoppedTask);
-      } else {
-        // With no deployment context the provider never activated: a first create that rolled back is deleted with
-        // its retained storage policy intact, so the destroy answers the file system and log group the stack delete
-        // kept. The harness accepts exactly the list the CLI names, reads each one back live, and keeps only what
-        // carries this run's exact tags for the retention cleanup — an entry the reads cannot prove is a failure,
-        // never a silent skip. Entries that are neither a file system id nor a log group reference (the external
-        // network dependencies Eden never deletes) are not receipts.
-        assert(Array.isArray(destroyed.retained));
-        // The receipts collect before the list is accepted: a proof failure partway leaves the run unreconciled,
-        // with the verified few still deleted by the retention cleanup and the rest for the end-sweep.
-        const receipts = [];
-        for (const { id } of destroyed.retained) {
-          const isFile = /^fs-[0-9a-f]+$/u.test(id);
-          const isLog = id.startsWith("arn:aws:logs:") || id.startsWith("/");
-          if (!isFile && !isLog) continue;
-          const receipt = isFile ? await readFileSystem(aws, scope, id) : await readLogGroup(aws, scope, logArn(scope, id.replace(/^arn:aws:logs:[^:]+:[^:]+:log-group:/u, "")));
-          assert(receipt, `The destroy's retained ${id} did not read back.`);
-          assert(receipt.tags[runKey] === runId, `The destroy's retained ${id} is not tagged for this run.`);
-          receipts.push(receipt);
-        }
-        noContextRetained = receipts;
+      await writeFile(join(sessionDir, "key"), details.privateKey, { mode: 0o600 });
+      await writeFile(join(sessionDir, "key-cert.pub"), details.certKey, { mode: 0o600 });
+      // The API's host public key is bare base64 without the algorithm prefix; the line is rebuilt.
+      await writeFile(join(sessionDir, "known_hosts"),
+        details.hostKeys.map((row) => `${ipv4} ${row.algorithm} ${row.publicKey}`).join("\n") + "\n", { mode: 0o600 });
+      const end = Date.now() + 120_000;
+      for (;;) {
+        const attempt = await run("ssh", [
+          "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
+          "-o", `UserKnownHostsFile=${join(sessionDir, "known_hosts")}`, "-o", "GlobalKnownHostsFile=/dev/null",
+          "-o", "KnownHostsCommand=none", "-o", `IdentityFile=${join(sessionDir, "key")}`,
+          "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "-p", "22", `ubuntu@${ipv4}`, ...command,
+        ], { env: cliEnv, timeout: 30_000 });
+        const unreachable = /timed out|Connection refused|Permission denied|Host key verification failed/iu.test(attempt.stderr);
+        const dropped = readOnly && /Connection closed|Connection reset/iu.test(attempt.stderr) && attempt.exit !== 0;
+        if ((!unreachable && !dropped) || attempt.exit === 0) return attempt;
+        // The last non-empty line says why ssh failed; the first is noise like the missing-command complaint
+        // macOS prints for /bin/true, which hid the real reason in a live run.
+        const lastLine = attempt.stderr.trim().split("\n").filter((line) => line.trim() !== "").at(-1) ?? "";
+        assert(Date.now() < end, `ssh never reached the server: ${lastLine.slice(0, 160)}`);
+        await sleep(3_000);
       }
     } finally {
-      abort.abort();
+      await rm(sessionDir, { recursive: true, force: true }).catch(() => undefined);
     }
-  }
-
-  async function proveAbsence() {
-    return await proveDestroyed(aws, scope, contexts, absenceTimeout === undefined ? {} : { timeout: absenceTimeout });
-  }
-
-  async function repeatDestroy() {
-    const again = await eden("destroy", cfg);
-    rememberDestroy("destroy-rerun", again);
-    assert(again.ok && again.status === "absent" && !again.deployment);
-    assertRetention(again, contexts.at(-1));
-    const ids = (command) => [...summary.destroyResults.find((item) => item.command === command).retained].sort();
-    assert.deepEqual(ids("destroy-rerun"), ids("destroy"), "The destroy rerun did not list the same retained ids.");
-  }
-
-  try {
-    await step("SCOPE", async () => {
-      assert(await pinScope(aws, scope) !== await pinScope(deployAws, scope));
-    });
-    await step("SETUP", async () => {
-      scratch = await mkdtemp(join(tmpdir(), "eden-live-aws-"));
-      project = await prepare(scratch, scope.region);
-      revision = "eden-aws-live-initial";
-    });
-    await step("START_SWEEP", async () => {
-      summary.startSweep = await sweep(aws, scope, { apply: true });
-      assert(summary.startSweep.ok);
-      startSwept = true;
-    });
-    const db = await step("FIXTURE", async () => {
-      const fixture = await startDatabase(aws, scope, tracks, runId, tags);
-      needles.push(...fixture.needles);
-      summary.fixtureStackId = tracks.stack.id;
-      await createLookalike(aws, scope, tracks, `/eden/${name}-foreign-manager`, { [managerKey]: managerValue });
-      await createLookalike(aws, scope, tracks, `/eden/${name}-foreign-expiry`, { [expiryKey]: "2000-01-01T00:00:00.000Z" });
-      runtime = await writeRuntimeFiles(scratch, auth, fixture.dbUrl);
-      return fixture;
-    });
-    await step("DOCKER", async () => { cli = await setupCli(scratch, needles); });
-    cfg = join(scratch, "aws.json");
-    const {
-      profile, account, region, vpc, subnets, hostname, certificateArn,
-    } = scope;
-    const providerConfig = { profile, account, region, vpc, subnets, hostname, certificateArn, dbSecurityGroup: db.clientGroup };
-    await writeFile(cfg, JSON.stringify(providerConfig), { mode: 0o600, flag: "wx" });
-    const bad = join(scratch, "wrong-account.json");
-    const other = account === "000000000000" ? "999999999999" : "000000000000";
-    await writeFile(bad, JSON.stringify({
-      ...providerConfig, account: other, certificateArn: certificateArn.replace(":" + account + ":", ":" + other + ":"),
-    }), { mode: 0o600, flag: "wx" });
-    const before = await step("PREFLIGHT_ABSENCE", async () => {
-      const inventory = await sweep(aws, scope, { runId });
-      assert(inventory.ok);
-      return inventory.runResources.map(({ id }) => id).sort();
-    });
-    await step("PREFLIGHT_SCOPE", async () =>
-      expectedRefusal(await eden("preflight", bad, runtime.env), "AWS-ACCESS", "EVE_AWS_SCOPE_MISMATCH"));
-    await step("PREFLIGHT_DB", async () =>
-      expectedRefusal(await eden("preflight", cfg, runtime.withoutDb), "AWS-NETWORK", "EVE_AWS_POSTGRES_UNAVAILABLE"));
-    await step("PREFLIGHT_ABSENCE", async () => {
-      const inventory = await sweep(aws, scope, { runId });
-      assert(inventory.ok);
-      assert.deepEqual(inventory.runResources.map(({ id }) => id).sort(), before);
-    });
-    const selected = await trial();
-    await step("MEMORY", () => assert(selected.ok));
-    summary.memoryMiB = SERVING_MEMORY_MIB;
-    await step("RESTART", async () => {
-      const existing = new Set((await rememberTasks(selected.current)).map(({ taskArn }) => taskArn));
-      const window = await restartWindow(aws, scope, selected.current);
-      const replacement = await restart(aws, scope, selected.current, { window });
-      const context = { ...selected.current, active: replacement };
-      contexts.push(context);
-      await app.health(context.d, needles);
-      await app.checkSentinel(context.d, auth, sentinel, revision, needles);
-      const restarted = await rememberTasks(context);
-      assert(restarted.every(({ taskArn }) => existing.has(taskArn) || taskArn === replacement.taskArn) &&
-        memoryTaskOk(observed.get(selected.current.active.taskArn)) && memoryTaskOk(observed.get(replacement.taskArn)));
-      await untilRestartLogs(context);
-      summary.restart = { before: selected.current.active.taskArn, after: replacement.taskArn, window };
-    });
-    await step("DESTROY", destroy);
-    await step("DESTROY_REPEAT", repeatDestroy);
-    await step("ABSENCE", async () => {
-      safeRetentions = await proveAbsence();
-      summary.retained = [safeRetentions.efs.id, safeRetentions.log.id];
-    });
-    await step("SECRETS", async () => {
-      await scanLogs(aws, safeRetentions.log, needles);
-      assert(!existsSync(cli.watch.leak));
-      await assertCleanRecords(join(project, awsRecords), needles);
-    });
-    await step("FOREIGN_SURVIVAL", async () => {
-      await assertLookalikes(aws, scope, tracks);
-      const db = await readDatabase(aws, scope, tracks.stack.name);
-      assert(db?.DbiResourceId === tracks.stack.databaseResource && db?.DBInstanceStatus === "available");
-    });
-    summary.ok = true;
-  } catch {
-    summary.error ??= problem("SETUP");
   } finally {
-    const failures = [];
-    const remaining = [];
-    let recovery;
-    async function cleanup(name, operation) {
-      try { await operation(); return true; } catch (cause) {
-        failures.push(name);
-        await rememberCleanupCause(name, cause);
-        return false;
-      }
+    // The close is a write an interrupted run still performs — leaving 22 open is the worse outcome — but only
+    // onto the recorded server: the identity is verified again before the write, and if it no longer matches,
+    // nothing is written (a replacement under the same name must never be touched).
+    const verified = await verifyRecordedServer().then(() => true, () => false);
+    if (verified) {
+      await lsSend(lsModule.PutInstancePublicPortsCommand, { instanceName, portInfos: firewallSet(undefined) }, { write: true, force: true });
+      await firewallReadBack(undefined);
     }
-    // The harness's own secret files go first, whatever happens later: they are never part of what recovery keeps.
-    if (runtime !== undefined) await cleanup("harness-secrets", async () => {
-      for (const file of [runtime.env, runtime.withoutDb]) await rm(file, { force: true });
-    });
-    if (providerTouched && !providerAmbiguous && !destroyStarted) await cleanup("provider-destroy", async () => {
-      await destroy();
-      if (contexts.length) {
-        await repeatDestroy();
-        safeRetentions = await proveAbsence();
-      }
-    });
-    // A destroy that never activated reconciles through the retained list the CLI named, not the absence proof:
-    // the proof needs a deployment context the rolled-back create never produced.
-    if (providerTouched && !safeRetentions && noContextRetained === undefined) {
-      failures.push("provider-reconciliation");
-      // Eden's own proof of deletion stands on its own: the provider is listed as remaining only when Eden never proved it
-      // gone, while every native resource the harness's own proof still found stays listed whatever Eden answered.
-      if (!providerDestroyed) {
-        remaining.push({ kind: "provider", selector: environment + "/" + name, ...(contexts.length && { id: contexts.at(-1).stack.id }) });
-      }
-      await cleanup("provider-recovery", async () => {
-        recovery = await keepRecovery(scratch, project, cfg, edenArgs("destroy", cfg), edenOptions(), needles);
-      });
-      if (recovery) await checkRecovery(recovery, needles, cleanup);
-    }
-    // The receipts the retention cleanup deletes come from Eden's own absence proof on a deployed run, or from the
-    // destroy's retained list on a run that never activated: both were read back live and proved tagged for this run.
-    const retentions = safeRetentions ? [safeRetentions.efs, safeRetentions.log] : (noContextRetained ?? []);
-    for (const receipt of retentions) {
-      if (!await cleanup("provider-retention", () => deleteOrphan(aws, scope, receipt, evidenceOptions()))) {
-        remaining.push({ kind: receipt.kind, id: receipt.id });
-      }
-    }
-    // An ambiguous provider's service can still run with the fixture's client security group on its task interfaces, so the
-    // fixture stack's delete would fail; this run's Eden stack goes first, by its proved tags.
-    const runStackGone = !(providerTouched && providerAmbiguous && tracks.stack?.id) || await cleanup("provider-stack", async () => {
-      const removed = await deleteRunStack(aws, deployAws, scope, { runId, except: tracks.stack.id, ...evidenceOptions() });
-      summary.providerStackRemoved = removed;
-      const left = remaining.filter((item) => item.kind === "provider" || !removed.some(({ id }) => id === item.id));
-      remaining.splice(0, remaining.length, ...left);
-    });
-    if (tracks.stack) {
-      const receipt = tracks.stack;
-      // A refused Eden-stack cleanup leaves its service holding the fixture's network, so the fixture stack stays too.
-      if (!runStackGone || !await cleanup("fixture-stack", () => removeDatabase(aws, scope, receipt))) {
-        remaining.push({ kind: "stack", id: receipt.id ?? receipt.name });
-      }
-    }
-    if (startSwept) await cleanup("end-sweep", async () => {
-      summary.endSweep = await sweep(aws, scope, { apply: true, runId, ...evidenceOptions() });
-      remaining.push(...(summary.endSweep.runResources ?? []).filter(({ id }) => !remaining.some((item) => item.id === id)));
-      assert(summary.endSweep.ok && summary.endSweep.runResources.length === 0);
-      await assertLookalikes(aws, scope, tracks);
-    });
-    for (const receipt of tracks.lookalikes) {
-      if (!await cleanup("look-alike", () => removeLookalike(aws, scope, receipt))) {
-        remaining.push({ kind: "logs", id: receipt.id });
-      }
-    }
-    // The only replayable provider state is never deleted while Eden has not proved the target gone.
-    const kept = providerTouched && !safeRetentions && project && existsSync(join(project, awsRecords));
-    if (scratch && !recovery && !kept) await cleanup("scratch", () => rm(scratch, { recursive: true, force: true }));
-    summary.exits = [...observed.values()].filter((task) => task.lastStatus === "STOPPED").map((task) => ({
-      taskArn: task.taskArn, code: task.stopCode, exits: task.containers?.map(({ exitCode }) => exitCode),
-    }));
-    summary.cleanup = failures.length ? { ok: false, ...problem("CLEANUP"), failures, remaining, ...(recovery && { recovery }) } : { ok: true };
-    summary.ok &&= summary.cleanup.ok;
-    if (!summary.cleanup.ok) summary.error ??= problem("CLEANUP");
-  }
-  try { assertNoSecrets(JSON.stringify(summary), needles, "harness summary"); } catch {
-    const directory = summary.cleanup.recovery?.directory;
-    const kept = typeof directory === "string" && (() => { try { assertNoSecrets(directory, needles, "recovery path"); return true; } catch { return false; } })();
-    return { ok: false, error: problem("SECRETS"),
-      ...(summary.cleanup.ok ? { cleanup: { ok: true } } : kept ? { cleanup: { ok: false, recovery: { directory } } } : {}) };
-  }
-  return summary;
-
-  async function untilRestartLogs(context) {
-    const id = context.active.taskArn.split("/").at(-1);
-    const end = Date.now() + 60_000;
-    do {
-      const events = await scanLogs(aws, context.log, needles);
-      if (events.some(({ logStreamName, message }) => logStreamName.endsWith("/" + id) &&
-        message.startsWith("EDEN_AWS_LIVE_SAMPLE "))) return;
-      await delay(1500);
-    } while (Date.now() < end);
-    throw new Error("Missing ECS restart logs.");
   }
 }
 
-if (entrypoint(import.meta.url) && process.argv[3] === "--recover") {
-  const [enable, , directory, ...extra] = process.argv.slice(2);
-  let output;
-  try {
-    assert(enable === "--live" && directory && !extra.length);
-    output = existsSync(internal) ? await recoverDestroy(resolve(directory)) : { unavailable: true };
-  } catch {
-    output = undefined;
-  }
-  if (output?.unavailable || output === undefined || !output.stdout) {
-    process.stdout.write(JSON.stringify({ ok: false, error: problem("RECOVER",
-      output?.unavailable ? { providerCode: "INTERNAL_PROVIDER_NOT_BUILT" } : undefined) }) + "\n");
-    process.exitCode = 1;
-  } else {
-    process.stdout.write(output.stdout.endsWith("\n") ? output.stdout : output.stdout + "\n");
-    process.exitCode = output.exit === 0 ? 0 : 1;
-  }
-} else if (entrypoint(import.meta.url)) {
-  let result;
-  try {
-    const [enable, flag, config, ...extra] = process.argv.slice(2);
-    assert(enable === "--live" && flag === "--config" && config && !extra.length);
-    const scope = await readConfig(resolve(config), true);
-    if (!existsSync(internal)) {
-      result = { ok: false, error: problem("DEPLOY", { providerCode: "INTERNAL_PROVIDER_NOT_BUILT" }) };
-    } else {
-      let aws, deployAws;
-      try {
-        aws = await createAws(scope, scope.fixtureProfile);
-        deployAws = await createAws(scope, scope.profile);
-      } catch {
-        result = { ok: false, error: problem("SCOPE") };
+async function health() {
+  const response = await fetch(origin + "/eve/v1/health", { redirect: "error", signal: AbortSignal.timeout(8_000) });
+  const body = JSON.parse(await response.text());
+  assert(response.ok && body?.ok === true && body.status === "ready", `Eve did not report ready health (HTTP ${response.status}).`);
+}
+
+const authorized = (token) => ({ authorization: "Bearer " + token, "content-type": "application/json" });
+
+async function admit(token, expected) {
+  const response = await fetch(origin + "/eve/v1/session", {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
+    ...(token === undefined ? {} : { headers: { authorization: "Bearer " + token } }),
+  });
+  assert(response.status === expected, `Expected HTTP ${expected} from session admission, got ${response.status}.`);
+  if (expected !== 202) return undefined;
+  const { sessionId } = JSON.parse(await response.text());
+  assert(typeof sessionId === "string" && /^wrun_[A-Z0-9]+$/iu.test(sessionId), "Session admission did not return a valid wrun_ id.");
+  return sessionId;
+}
+
+// The stream replays the whole session from the start and then follows it live — it is the database's copy
+// of what the model did, and it does not close. readStreamFacts consumes it incrementally with a bounded
+// lease: closing the read is the caller's end, never the server's.
+async function readStreamFacts(sessionId, token, accept, timeoutMs) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const control = new AbortController();
+    const timer = setTimeout(() => control.abort(), Math.max(1_000, end - Date.now()));
+    try {
+      const response = await fetch(`${origin}/eve/v1/session/${sessionId}/stream`, {
+        headers: authorized(token ?? tokens.original), signal: control.signal,
+      });
+      if (response.status !== 200) {
+        control.abort();
+        await sleep(2_000);
+        continue;
       }
-      if (!result) {
-        let stopped = false;
-        process.on("SIGINT", () => { stopped = true; });
-        process.on("SIGTERM", () => { stopped = true; });
-        result = await runHarness(scope, { aws, deployAws, interrupted: () => stopped });
+      const decoder = new TextDecoder();
+      let buffered = "";
+      for await (const chunk of response.body) {
+        buffered += decoder.decode(chunk, { stream: true });
+        const lines = buffered.split("\n");
+        buffered = lines.pop();
+        for (const line of lines) {
+          if (!line.includes('"facts"')) continue;
+          for (const fact of JSON.parse(line).facts) {
+            if (accept(fact) === true) return;
+          }
+        }
+      }
+    } catch (error) {
+      if (!control.signal.aborted && !/terminated|fetch failed|ECONNRESET/u.test(String(error?.cause ?? error))) throw error;
+    } finally {
+      clearTimeout(timer);
+      control.abort();
+    }
+    await sleep(2_000);
+  }
+  throw new Error("The stream did not produce the expected facts in time.");
+}
+
+// Reads the stream until the turn for deliveryId settles; the proof is the tool's own output, never the
+// model's wording. A model that ignores the request gets two more tries.
+async function readTurn(sessionId, deliveryId, token, timeoutMs = 240_000) {
+  const turn = { turnId: undefined, calls: [], outcome: undefined, errors: [], ended: false };
+  await readStreamFacts(sessionId, token, (fact) => {
+    const data = fact.data ?? {};
+    if (fact.type === "turn.started" && data.cause?.deliveryId === deliveryId) turn.turnId = data.turnId;
+    if (fact.type === "session.ended") turn.ended = true;
+    if (data.error?.message !== undefined && !turn.errors.includes(data.error.message)) turn.errors.push(data.error.message);
+    if (turn.turnId === undefined || fact.scope?.turnId !== turn.turnId) return false;
+    if (fact.type === "call.requested" && typeof data.callId === "string") {
+      turn.calls.push({ callId: data.callId, capability: data.capability, input: data.input ?? {}, output: {} });
+    }
+    if (fact.type === "call.settled") {
+      const call = turn.calls.find((entry) => entry.callId === data.callId) ?? turn.calls.at(-1);
+      if (call !== undefined) call.output = data.output ?? {};
+    }
+    if (fact.type === "turn.settled") turn.outcome = data.outcome;
+    return turn.outcome !== undefined;
+  }, timeoutMs);
+  return turn;
+}
+
+// One full pass over the stream's replayed history: follow=false is Eve's bounded read, which closes after
+// replaying the past — the right shape for the marker checks after a disruption.
+async function streamText(sessionId, token) {
+  const response = await fetch(`${origin}/eve/v1/session/${sessionId}/stream?follow=false`, {
+    headers: authorized(token ?? tokens.original), signal: AbortSignal.timeout(20_000),
+  });
+  assert(response.status === 200, `The bounded session stream returned HTTP ${response.status}.`);
+  return response.text();
+}
+
+async function toolTurn(sessionId, message, accept, token) {
+  let last = "", id = sessionId;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const response = await fetch(origin + "/eve/v1/session" + (id === undefined ? "" : "/" + id), {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
+      headers: authorized(token ?? tokens.original), body: JSON.stringify({ message }),
+    });
+    const admitted = JSON.parse(await response.text());
+    assert(response.status === 202 && typeof admitted.sessionId === "string" && typeof admitted.deliveryId === "string",
+      `Expected HTTP 202 with a sessionId from a message post, got ${response.status}.`);
+    if (id !== undefined) assert(admitted.sessionId === id, "The session ID changed between posts.");
+    id = admitted.sessionId; const turn = await readTurn(id, admitted.deliveryId, token);
+    const proof = turn.calls.map((call) => accept({ input: call.input, output: call.output })).find((value) => value !== undefined);
+    if (turn.outcome === "completed" && proof !== undefined) return { ...turn, sessionId: id, proof };
+    last = `outcome ${turn.outcome}, errors ${JSON.stringify(turn.errors)}, results ${JSON.stringify(turn.calls).slice(0, 300)}`;
+    if (turn.ended) {
+      assert(sessionId === undefined, `Session ${sessionId} ended. Last: ${last}`);
+      id = undefined;
+    }
+  }
+  throw new Error("No turn produced the expected tool result. Last: " + last);
+}
+
+// The proof accepts only a call whose REQUESTED input is exactly the command the message dictated, correlated
+// to its settled output by call id: an echo, a paraphrase or a recreated file does not prove the state.
+const bashPrints = (command, text) => (call) =>
+  typeof call.input?.command === "string" && call.input.command.trim() === command &&
+  call.output?.exitCode === 0 && typeof call.output?.stdout === "string" && call.output.stdout.includes(text) ? text : undefined;
+
+const markerFile = "/workspace/live-check-marker";
+const m1 = "edenlive-m1-" + randomBytes(8).toString("hex"), m2 = "edenlive-m2-" + randomBytes(8).toString("hex");
+const writeFileCommand = (marker) => "echo " + marker + " > " + markerFile + " && cat " + markerFile;
+const catFileCommand = "cat " + markerFile;
+const writeFileTurn = (marker) => "Use the bash tool to run exactly this command: " + writeFileCommand(marker) + "\nThen reply with the file content.";
+const catFileTurn = "Use the bash tool to run exactly this command: " + catFileCommand + "\nThen reply with the file content.";
+
+// The proof after a disruption: the database replays the first turn's marker exactly once and the file reads
+// back its expected content through a fresh model turn.
+async function proveState(sessionId, expectFile, { absentMarker, token } = {}) {
+  const stream = await streamText(sessionId, token);
+  assert(stream.includes(m1), "The session stream lost the first marker turn; the database state is broken.");
+  if (absentMarker !== undefined) {
+    assert(!stream.includes(absentMarker), "The session stream still carries the post-backup turn; the restore did not restore the database.");
+  }
+  const turn = await toolTurn(sessionId, catFileTurn, bashPrints(catFileCommand, expectFile), token);
+  assert(turn.sessionId === sessionId, "The marker-file read opened a new session.");
+}
+
+// Health is polled once a second while work runs; the longest contiguous failing window is the
+// agent-offline duration users care about. watching() wraps one disruption in that measurement.
+async function watching(operation) {
+  const stop = { done: false };
+  const state = { longestMs: 0, samples: 0 };
+  const loop = (async () => {
+    let failingSince;
+    while (!stop.done) {
+      let up = false;
+      try {
+        up = (await fetch(origin + "/eve/v1/health", { redirect: "error", signal: AbortSignal.timeout(5_000) })).ok;
+      } catch { up = false; }
+      state.samples += 1;
+      if (!up && failingSince === undefined) failingSince = Date.now();
+      if (up && failingSince !== undefined) {
+        state.longestMs = Math.max(state.longestMs, Date.now() - failingSince); failingSince = undefined;
+      }
+      await sleep(1_000);
+    }
+    if (failingSince !== undefined) state.longestMs = Math.max(state.longestMs, Date.now() - failingSince);
+  })();
+  try {
+    return { result: await operation(), state };
+  } finally {
+    stop.done = true; await loop;
+  }
+}
+
+function ipv4Pattern(value) {
+  const parts = value.split(".");
+  return parts.length === 4 && parts.every((part) => /^\d{1,3}$/u.test(part) && Number(part) <= 255 && (part === "0" || !part.startsWith("0")));
+}
+
+try {
+  await step("SETUP", "Install and build the workspace, sign in the validation profile, and free the disk space docs/validation.md lists.", async () => {
+    assert(existsSync(cli), "Build the workspace with pnpm run build first."); scratch = realpathSync(mkdtempSync(join(tmpdir(), "eden-live-aws-")));
+    project = join(scratch, "project"); mkdirSync(join(scratch, "tmp"));
+    cpSync(join(repo, "validation", "eve-compat", "latest"), project, {
+      recursive: true,
+      filter: (path) => !["node_modules", ".eden", ".eve"].includes(path.split("/").at(-1)),
+    });
+    // The child keeps the real HOME so the named profile, its config and its SSO cache resolve exactly as they
+    // do for the harness. Ambient profile selection, endpoint overrides, proxies and loose TLS never reach it:
+    // the CLI refuses them, and the harness refuses to test a CLI they could corrupt.
+    const environment = { ...process.env };
+    for (const key of Object.keys(environment)) {
+      if (/^(?:(?:https?|all|no)_proxy|node_use_(?:env_)?proxy)$/iu.test(key) ||
+          /^(?:AWS_ENDPOINT_URL(?:_|$)|AWS_EC2_METADATA_SERVICE_ENDPOINT$|^NODE_TLS_REJECT_UNAUTHORIZED$)/u.test(key) ||
+          key === "AWS_PROFILE" || key === "AWS_DEFAULT_PROFILE") {
+        delete environment[key];
       }
     }
-  } catch {
-    result = { ok: false, error: problem("CONFIG") };
+    cliEnv = { ...environment, TMPDIR: join(scratch, "tmp"), TMP: join(scratch, "tmp"), TEMP: join(scratch, "tmp"), EDEN_TELEMETRY: "off" };
+    assert(cliEnv.AWS_PROFILE === undefined, "AWS_PROFILE must not reach Eden.");
+    assert(typeof cliEnv.HOME === "string" && cliEnv.HOME.length > 0, "HOME is required for the AWS profile files.");
+    // The Mac this runs on has little disk: the build needs room for the project copy, two image builds inside
+    // the Docker VM and the image transfer staging. 3 GiB free on the workspace filesystem is the floor.
+    const free = statfsSync(scratch).bfree * statfsSync(scratch).bsize;
+    assert(free >= 3 * 1024 ** 3, `Only ${Math.round(free / 1024 ** 3)} GiB free; free at least 3 GiB before running.`);
+    assert((await run("ssh", ["-V"], { env: cliEnv, timeout: 10_000 })).exit === 0, "A local ssh client is required.");
+    assert((await run("docker", ["version", "--format", "{{.Server.Version}}"], { env: cliEnv, timeout: 30_000 })).exit === 0,
+      "A running local Docker engine is required for the image build.");
+    // The one identity decision of the run: the named profile, verified through STS before any write, compared
+    // with the expected account and never printed. The CLI receives the same profile name on every command.
+    const credentials = fromIni({ profile });
+    await credentials();
+    // The same client configuration the CLI uses, so the harness can never verify one endpoint while the
+    // CLI writes to another.
+    const clientConfig = {
+      region, credentials, ignoreConfiguredEndpointUrls: true, useDualstackEndpoint: false, useFipsEndpoint: false,
+      maxAttempts: 1, requestHandler: { connectionTimeout: 5_000, requestTimeout: 15_000 },
+    };
+    ls = new lsModule.LightsailClient(clientConfig);
+    const identity = await new stsModule.STSClient(clientConfig).send(new stsModule.GetCallerIdentityCommand({}), { abortSignal: AbortSignal.timeout(20_000) });
+    assert(identity.Account === account, "The profile's credentials do not belong to the expected account; nothing was written.");
+    baseline = await inventory();
+  });
+
+  await step("PREFLIGHT", edenFix, async () => {
+    writeFileSync(join(scratch, "runtime.env"), `AI_GATEWAY_API_KEY=${modelKey}\nEVE_COMPAT_AUTH_TOKEN=${tokens.original}\n`, { mode: 0o600 });
+    const result = await eden("preflight", ["--env-file", join(scratch, "runtime.env")]);
+    assert(result.ok, `eden refused preflight (${result.error?.code ?? "unknown"}): ${redact(result.error?.message ?? "")}`);
+    const price = result.checks.find((entry) => entry.id === "AWS-PRICE" && entry.status === "passed");
+    assert(price !== undefined, "Preflight did not print the price of what a first deploy creates.");
+    console.error("  price: " + redact(typeof price.message === "string" ? price.message : JSON.stringify(price)));
+  });
+
+  const envFile = join(scratch, "runtime.env"); const rotatedEnvFile = join(scratch, "runtime-rotated.env");
+  writeFileSync(rotatedEnvFile, `AI_GATEWAY_API_KEY=${modelKey}\nEVE_COMPAT_AUTH_TOKEN=${tokens.rotated}\nFEATURE_ENABLED=1\n`, { mode: 0o600 });
+
+  let first;
+  await step("DEPLOY", edenFix, async () => {
+    deployStarted = true; first = await eden("deploy", ["--env-file", envFile]);
+    assert(first.ok, `eden refused the first deploy (${first.error?.code ?? "unknown"}): ${redact(first.error?.message ?? "")}`);
+    assert(first.deployment?.status === "deployed", "The first deploy did not report deployed.");
+    // The whole address is parsed strictly: <ipv4>.sslip.io exactly, every octet 0-255 without padding.
+    const host = /^https:\/\/((?:\d{1,3}\.){3}\d{1,3})\.sslip\.io$/u.exec(first.deployment.origin ?? "")?.[1];
+    assert(host !== undefined && ipv4Pattern(host), `The origin is not the sslip.io form: ${first.deployment?.origin ?? "absent"}.`);
+    ipv4 = host; origin = first.deployment.origin; assert(typeof first.deployment.imageId === "string", "The deploy did not report an image id.");
+    assert(targetRecord().publicIp === ipv4, "The recorded address is not the deployed origin's address.");
+  });
+
+  await step("DUP_REFUSAL", "Lightsail must refuse duplicate names; investigate the account before any further run.", async () => {
+    // The premise the ownership model stands on, proven against the target's own names after they exist:
+    // a second server and a second address under the exact same names must be refused as duplicates. Both
+    // requests are otherwise valid (zone, blueprint, bundle), so the refusal can only be the name. An
+    // unexpected acceptance means the premise is broken: the run stops and keeps everything, and cleanup
+    // names the resource without deleting it — it is not the recorded server.
+    const duplicateError = (error) =>
+      /AlreadyExists/iu.test(errorText(error)) ||
+      (/InvalidInputValue/iu.test(errorText(error)) && /already\s+exist/iu.test(errorText(error))) ||
+      (/InvalidInputException/iu.test(errorText(error)) && /already in use/iu.test(errorText(error)));
+    // The probes are functions called inside the loop, one after the other: started eagerly in the array,
+    // a refusal of the second while the first is still in flight would be an unhandled rejection that exits
+    // the process without cleanup and leaves the server billing.
+    for (const [kind, send] of [
+      ["instance", () => lsSend(lsModule.CreateInstancesCommand, {
+        instanceNames: [instanceName], availabilityZone: region + "a", blueprintId: "ubuntu_24_04", bundleId: "small_3_0",
+      }, { write: true })],
+      ["static IP", () => lsSend(lsModule.AllocateStaticIpCommand, { staticIpName }, { write: true })],
+    ]) {
+      try {
+        await send();
+        throw new Error(`accepted-${kind}`);
+      } catch (error) {
+        if (error?.message === `accepted-${kind}`) {
+          throw new Error(`Lightsail accepted a second ${kind} under the target's own name; the ownership premise is broken. ` +
+            `The project stays and the duplicate is named in the cleanup report; it is not removed.`);
+        }
+        assert(duplicateError(error),
+          `The duplicate-${kind} refusal was not a recognized Lightsail name-conflict error: ` +
+          `${redact(error?.name ?? "unknown")}: ${redact(error?.message ?? "no message")}`);
+        // AWS's real refusal text goes on the record exactly as AWS worded
+        // it: the premise stands on what Lightsail actually says, and a
+        // wording change is visible in the next run's output.
+        console.error(`  duplicate-${kind} refusal: ${redact(error?.name ?? "unknown")}: ${redact(error?.message ?? "no message")}`);
+      }
+    }
+  });
+
+  let sessionId;
+  await step("TALK", "Check the deployment's health and auth behavior by hand, then destroy with the printed command.", async () => {
+    // health() is HTTPS from outside with the publicly trusted certificate: any TLS failure fails the step.
+    await health(); await admit(undefined, 401); sessionId = await admit(tokens.original, 202);
+    assert(sessionId !== undefined, "Session admission failed.");
+    // One real message to the model with a marker: the agent writes the marker into the session's file through
+    // its bash tool. The proof is the tool's own output. Admission already proved the included Postgres.
+    const turn = await toolTurn(sessionId, writeFileTurn(m1), bashPrints(writeFileCommand(m1), m1));
+    assert(turn.sessionId === sessionId, "The marker turn opened a different session.");
+  });
+
+  let second;
+  await step("UPDATE", edenFix, async () => {
+    writeFileSync(join(project, "agent", "instructions.md"),
+      readFileSync(join(project, "agent", "instructions.md"), "utf8") + "\nValidation update marker.\n");
+    const measured = await watching(() => eden("deploy", ["--env-file", envFile])); second = measured.result;
+    assert(second.ok, `eden refused the update (${second.error?.code ?? "unknown"}): ${redact(second.error?.message ?? "")}`);
+    assert(second.deployment?.status === "updated", `The update reported ${second.deployment?.status ?? "nothing"} instead of updated.`);
+    assert(second.deployment.origin === first.deployment.origin, "The update changed the origin.");
+    assert(second.deployment.imageId !== first.deployment.imageId, "The update kept the same image id; the project change did not rebuild.");
+    summary.update = { offlineSeconds: Math.round(measured.state.longestMs / 100) / 10, samples: measured.state.samples };
+    await health(); await proveState(sessionId, m1);
+  });
+
+  await step("SECRETS", edenFix, async () => {
+    const rotated = await eden("deploy", ["--env-file", rotatedEnvFile]);
+    assert(rotated.ok, `eden refused the secrets-change deploy (${rotated.error?.code ?? "unknown"}).`);
+    assert(rotated.deployment?.origin === origin, "The secrets-change deploy changed the origin."); await health(); await admit(tokens.original, 401);
+    assert(await admit(tokens.rotated, 202) !== undefined, "Session admission with the rotated token failed.");
+  });
+
+  await step("REBOOT", "Open the Lightsail console, reboot the instance by hand, and check the firewall ports.", async () => {
+    // Only actions the documented deploy policy already grants: open 22 for the caller, short-lived ssh
+    // credentials, sudo reboot, close 22. A reboot counts only when a NEW boot id is read back over ssh.
+    const reply = await fetch("https://checkip.amazonaws.com", { signal: AbortSignal.timeout(10_000) });
+    const caller = (await reply.text()).trim();
+    assert(ipv4Pattern(caller), `checkip.amazonaws.com did not return the caller's IPv4: ${caller.slice(0, 60)}`);
+    const before = await withSsh(caller, ["cat", "/proc/sys/kernel/random/boot_id"], { readOnly: true });
+    const bootIdBefore = before.stdout.trim();
+    assert(/^[0-9a-f-]{36}$/iu.test(bootIdBefore), `No boot id before the reboot: ${bootIdBefore.slice(0, 80)}`);
+    // The outage measurement spans the whole reboot, not just the trigger: health can still answer in the
+    // first seconds after sudo reboot, before the server actually goes down.
+    const stop = { done: false };
+    const state = { longestMs: 0, samples: 0 };
+    const sampling = (async () => {
+      let failingSince;
+      while (!stop.done) {
+        let up = false;
+        try {
+          up = (await fetch(origin + "/eve/v1/health", { redirect: "error", signal: AbortSignal.timeout(5_000) })).ok;
+        } catch { up = false; }
+        state.samples += 1;
+        if (!up && failingSince === undefined) failingSince = Date.now();
+        if (up && failingSince !== undefined) {
+          state.longestMs = Math.max(state.longestMs, Date.now() - failingSince); failingSince = undefined;
+        }
+        await sleep(1_000);
+      }
+      if (failingSince !== undefined) state.longestMs = Math.max(state.longestMs, Date.now() - failingSince);
+    })();
+    try {
+      await withSsh(caller, ["sudo", "reboot"]);
+      // Recovery within the same ten minutes: a different boot id read back over ssh proves the reboot
+      // happened, and health ready proves the agent serves again. Both are required; the first successes
+      // while the server is still going down settle nothing.
+      const end = Date.now() + 600_000;
+      let newBootId, healthy = false;
+      for (;;) {
+        if (newBootId === undefined) {
+          const reading = await withSsh(caller, ["cat", "/proc/sys/kernel/random/boot_id"], { readOnly: true }).catch(() => undefined);
+          if (reading !== undefined && reading.exit === 0 && /^[0-9a-f-]{36}$/iu.test(reading.stdout.trim()) && reading.stdout.trim() !== bootIdBefore) {
+            newBootId = reading.stdout.trim();
+          }
+        }
+        if (newBootId !== undefined && !healthy) healthy = await health().then(() => true, () => false);
+        if (newBootId !== undefined && healthy) break;
+        assert(Date.now() < end, "The agent did not come back with a new boot id within ten minutes of the reboot.");
+        await sleep(3_000);
+      }
+    } finally {
+      stop.done = true;
+      await sampling;
+    }
+    summary.reboot = { offlineSeconds: Math.round(state.longestMs / 100) / 10, samples: state.samples };
+    const instance = await readInstance();
+    assert(instance !== undefined && object(instance.state).name === "running", "The instance is not running after the reboot.");
+    await proveState(sessionId, m1, { token: tokens.rotated });
+  });
+
+  let pair;
+  await step("BACKUP", edenFix, async () => {
+    // The backup stops the agent for the pairing, like the update's swap: the
+    // outage is measured the same way, and ok must mean the agent answers
+    // again — the step proves health after the command reports done.
+    const measured = await watching(() => eden("backup", []));
+    const backup = measured.result;
+    assert(backup.ok, `eden refused the backup (${backup.error?.code ?? "unknown"}): ${redact(backup.error?.message ?? "")}`);
+    assert(typeof backup.backup?.pair === "string" && backup.backup.pair.length > 0, "The backup did not report its pair.");
+    assert(Array.isArray(backup.backup.pairs) && backup.backup.pairs.includes(backup.backup.pair), "The backup pair is not in the retained list.");
+    summary.backup = { offlineSeconds: Math.round(measured.state.longestMs / 100) / 10, samples: measured.state.samples };
+    pair = backup.backup.pair;
+    await health();
+  });
+
+  await step("MUTATE", "The mutation step only changes what the backup captured; investigate the session.", async () => {
+    // Between backup and restore BOTH halves change: the session file gets a new marker and the conversation
+    // gets a new turn. A restore that does nothing — or restores one half without the other — fails the step.
+    const turn = await toolTurn(sessionId, writeFileTurn(m2), bashPrints(writeFileCommand(m2), m2), tokens.rotated);
+    assert(turn.sessionId === sessionId, "The mutation opened a different session."); const stream = await streamText(sessionId, tokens.rotated);
+    assert(stream.includes(m2), "The mutation turn never reached the session stream.");
+  });
+
+  await step("RESTORE", edenFix, async () => {
+    const measured = await watching(() => eden("restore", ["--pair", pair])); const restored = measured.result;
+    assert(restored.ok, `eden refused the restore (${restored.error?.code ?? "unknown"}): ${redact(restored.error?.message ?? "")}`);
+    assert(restored.restore?.pair === pair, "The restore did not report the requested pair.");
+    summary.restore = { offlineSeconds: Math.round(measured.state.longestMs / 100) / 10 };
+    await health();
+    // The restore is proven in both places, not reported: the conversation carries the first marker and NOT
+    // the post-backup one, and the session file reads back the first marker through a fresh model turn.
+    await proveState(sessionId, m1, { absentMarker: m2, token: tokens.rotated });
+    await admit(tokens.rotated, 202);
+  });
+
+  await step("DESTROY_REFUSAL", "Destroy without consent must refuse; investigate if it did anything else.", async () => {
+    const refused = await eden("destroy", []);
+    assert(!refused.ok && refused.error?.code === "EVE_LS_DELETE_DATA_REQUIRED",
+      `Destroy without --delete-data did not refuse with EVE_LS_DELETE_DATA_REQUIRED (${refused.error?.code ?? "no error"}).`);
+    assert(typeof refused.error.remediation === "string" && refused.error.remediation.includes("--delete-data"),
+      "The refusal does not name --delete-data in its remediation.");
+  });
+
+  await step("DESTROY", "Run the printed destroy retry command, then inspect the account in the Lightsail console.", async () => {
+    const result = await eden("destroy", ["--delete-data"]);
+    assert(result.ok && result.status === "destroyed", `Destroy did not report destroyed (${result.error?.code ?? result.status ?? "unknown"}).`);
+    destroyDone = true; const again = await eden("destroy", ["--delete-data"]);
+    assert(again.ok && again.status === "absent", "A repeated destroy did not report absent.");
+  });
+
+  summary.ok = true;
+} catch (error) {
+  summary.error ??= {
+    code: "AWS_LIVE_INPUT",
+    message: redact(error instanceof Error ? error.message : String(error)),
+    remediation: "Check the harness scratch directory and the printed step, then rerun.",
+  };
+} finally {
+  // Cleanup, whenever a deploy was started and however the run ended — failure, interrupt, anything: destroy
+  // with the recorded state, then independent proof. Nothing is proved by the destroy's own report alone.
+  const failures = []; let provenGone = false;
+  // Cleanup carries its own twenty-minute budget, independent of the run's 90-minute ceiling: however late
+  // the run failed, recovery gets its full window and no more.
+  const cleanupEnd = Date.now() + 20 * 60_000;
+  if (deployStarted && project !== undefined) {
+    for (let attempt = 1; attempt <= 2 && !provenGone && Date.now() < cleanupEnd; attempt += 1) {
+      try {
+        const cleanup = await run(process.execPath, [
+          cli, "destroy", "--target", "aws", "--project", project, "--env", "preview", "--name", name,
+          "--region", region, "--profile", profile, "--json", "--delete-data",
+        ], { cwd: project, env: cliEnv, timeout: 900_000 });
+        if (cleanup.exit !== 0 && !destroyDone) failures.push(`destroy exit ${cleanup.exit}`);
+        // Independent absence reads: the instance and the static IP must read as not-found, and the
+        // account-wide inventory must hold no instance, static IP or snapshot beyond the baseline taken
+        // before the first write. Anything new is named for the operator, never deleted by the harness.
+        // The project folder is the way back to the server, so proof is strict: a destroy attempt must have
+        // succeeded AND the instance and static IP must read as absent AND the inventory must hold nothing
+        // beyond the baseline. Absence alone after a failed or cut-off destroy never deletes the folder.
+        const destroySucceeded = cleanup.exit === 0 || destroyDone;
+        if ((await readInstance().catch(() => "unreadable")) === undefined &&
+            (await readStaticIp().catch(() => "unreadable")) === undefined) {
+          const after = await inventory().catch(() => undefined);
+          if (after !== undefined) {
+            const fresh = [
+              ...after.instances.filter((entry) => !baseline.instances.includes(entry)),
+              ...after.ips.filter((entry) => !baseline.ips.includes(entry)),
+              ...after.snapshots.filter((entry) => !baseline.snapshots.includes(entry)),
+            ];
+            if (fresh.length === 0 && destroySucceeded) provenGone = true;
+            else if (fresh.length > 0) failures.push("new resources beyond the baseline: " + fresh.join(", "));
+          } else failures.push("the inventory read failed");
+        } else failures.push("the instance or the static IP still reads as present");
+      } catch { failures.push("cleanup reads"); }
+    }
   }
-  process.stdout.write(JSON.stringify(result) + "\n");
-  process.exitCode = result.ok ? 0 : 1;
+  // Interrupts are over: the summary and the exit code are decided now, never by a late signal.
+  process.removeAllListeners("SIGINT"); process.removeAllListeners("SIGTERM"); let kept;
+  if (deployStarted && !provenGone) {
+    // The project folder is the only way back to the server: its .eden records are what destroy needs.
+    kept = scratch;
+  } else {
+    try {
+      if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
+    } catch {
+      failures.push("scratch directory"); kept = scratch;
+    }
+  }
+  if (failures.length > 0 || (deployStarted && !provenGone)) {
+    const quote = (value) => "'" + String(value).replaceAll("'", "'\\''") + "'";
+    const retry = "eden destroy --target aws --project " + quote(project ?? "<kept project>") + " --env preview --name " + quote(name) +
+      " --region " + quote(region) + " --profile " + quote(profile) + " --delete-data";
+    summary.cleanup = {
+      ok: false,
+      code: "AWS_LIVE_CLEANUP",
+      message: "The harness could not prove the server and its address are gone: " + [...new Set(failures)].join("; ") + ".",
+      remediation: `Run the destroy retry command, then check the console: ${retry}. ` +
+        `The resource names are ${instanceName} and ${staticIpName}.`,
+      ...(kept === undefined ? {} : { project: join(kept, "project") }),
+    };
+    if (kept !== undefined) {
+      console.error(`! cleanup unproven — the project folder is kept at ${join(kept, "project")}; the resource names are ${instanceName} and ${staticIpName}.`);
+    }
+  } else {
+    summary.cleanup = { ok: true };
+  }
+  summary.ok = summary.ok === true && summary.cleanup.ok && !interrupted;
+  if (interrupted && summary.error === undefined) {
+    summary.error = { code: "AWS_LIVE_INTERRUPTED", message: "The run was interrupted.", remediation: "Rerun the harness; cleanup already ran." };
+  }
+  summary.minutes = Math.round((Date.now() - startTime) / 6_000) / 10; console.log(JSON.stringify(summary)); process.exitCode = summary.ok ? 0 : 1;
 }

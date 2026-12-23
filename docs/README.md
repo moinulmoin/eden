@@ -19,9 +19,9 @@ account. Start with [installation](./install.md), then
   World).
 - [Deploy to Docker](./docker.md): the database, the env file, deploy,
   update, verify and destroy on a local Docker engine.
-- [Deploy to AWS](./aws.md): prerequisites, the config file, deploy,
-  update and destroy, what Eden creates and keeps, timing, cost and failure
-  codes.
+- [Deploy to AWS](./aws.md): one small server with the database included —
+  access, preflight, deploy, backup, restore, destroy, cost, and the retired
+  Fargate target.
 
 ## Understand Eden
 
@@ -30,8 +30,6 @@ account. Start with [installation](./install.md), then
   where your data lives; limits.
 - [Security](./security.md): how secrets travel, what is public, the sandbox,
   and what Eden can change in your Cloudflare or AWS account.
-- [AWS permissions](./aws-permissions.md): the deploy policy, what it does
-  not limit, and the evidence behind the dedicated-account advice.
 - [FAQ](./faq.md): targets, plans and cost, project changes, secrets, deploy
   and wake times, and how Eden compares to other setups.
 

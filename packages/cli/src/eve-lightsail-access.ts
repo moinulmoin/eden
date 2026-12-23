@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { AwsApi, AwsData, AwsClock } from "./eve-aws-api.js";
-import { beforeDeadline, object } from "./eve-aws-api.js";
+import { AwsRequestFailure, beforeDeadline, object } from "./eve-aws-api.js";
 import { awsFailure } from "./eve-aws-contract.js";
 import { EveCliError } from "./eve.js";
 import { LS_SESSION_PREFIX } from "./eve-lightsail-contract.js";
@@ -56,7 +56,12 @@ export function systemSshRunner(): EveLightsailSshRunner {
         if (stderr.length < 4096) stderr += chunk;
       });
       child.on("error", rejectPromise);
-      child.on("close", (code) => resolvePromise({ code, stderr: stderr.trim().split("\n")[0]?.slice(0, 200) ?? "" }));
+      // The last non-empty line, never the first: ssh prints transport and authentication noise before the line
+      // that says why the connection failed, and the first line alone hid the real reason in a live run.
+      child.on("close", (code) => {
+        const lines = stderr.trim().split("\n").filter((line) => line.trim() !== "");
+        resolvePromise({ code, stderr: (lines[lines.length - 1] ?? "").slice(0, 200) });
+      });
     }),
   };
 }
@@ -73,11 +78,18 @@ function sessionFailure(message: string): never {
   throw awsFailure("EVE_LS_SESSION_FAILED", message);
 }
 
-// Read and strictly validate one access-details reply. Every field the ssh session depends on must be present and
-// shaped; expiresAt is never trusted (it never populates) and never read.
-export async function fetchAccessDetails(
+// How long the access-details read waits for Lightsail to witness the host keys before giving up: the keys
+// appear within seconds once port 22 is reachable for Lightsail and sshd is up, so two minutes is generous.
+export const LS_HOST_KEY_BUDGET_MS = 120_000;
+
+// Read one access-details reply and strictly validate it, returning undefined while the host keys are merely
+// unwitnessed: Lightsail collects them over port 22 itself, so an empty list is the service's own lag, never a
+// session failure. Every other field the ssh session depends on must be present and shaped on the first reply;
+// expiresAt is never trusted (it never populates) and never read. Nothing in a failure message carries the
+// certificate or the key material: the certificate's key id can contain the account number.
+async function readAccessDetailsOnce(
   api: AwsApi, instanceName: string, ip: string,
-): Promise<EveLightsailAccessDetails> {
+): Promise<EveLightsailAccessDetails | undefined> {
   const reply = object((await api.read("GetInstanceAccessDetails", { instanceName })).accessDetails);
   const details = reply as AwsData | undefined;
   if (details === undefined) sessionFailure("AWS did not return SSH access details for the server.");
@@ -85,13 +97,21 @@ export async function fetchAccessDetails(
   const privateKey = details.privateKey;
   const certKey = details.certKey;
   const hostKeys = details.hostKeys;
-  if (user !== "ubuntu" || typeof privateKey !== "string" || !privateKey.includes("PRIVATE KEY") ||
-      typeof certKey !== "string" || !certKey.includes("ssh-")) {
+  if (user !== "ubuntu" || typeof privateKey !== "string" || !privateKey.includes("PRIVATE KEY")) {
     sessionFailure("AWS returned SSH access details that are not the expected Ubuntu key and certificate.");
   }
-  if (!Array.isArray(hostKeys) || hostKeys.length === 0) {
-    sessionFailure("AWS returned no host keys to pin for the server.");
+  // The certificate is any OpenSSH certificate line: a key type ending in -cert-v01@openssh.com followed by the
+  // base64 blob. The real one is ecdsa-sha2-nistp256-cert-v01@openssh.com, which no "ssh-" substring check passes.
+  if (typeof certKey !== "string") {
+    sessionFailure("AWS returned SSH access details that are not the expected Ubuntu key and certificate.");
   }
+  const certFields = certKey.trim().split(/\s+/u);
+  if (certFields.length < 2 ||
+      !/^[a-z0-9-]+-cert-v01@openssh\.com$/u.test(certFields[0] ?? "") ||
+      !/^[A-Za-z0-9+/]+={0,2}$/u.test(certFields[1] ?? "")) {
+    sessionFailure("AWS returned an SSH certificate that is not an OpenSSH certificate line.");
+  }
+  if (!Array.isArray(hostKeys) || hostKeys.length === 0) return undefined;
   const lines: string[] = [];
   for (const hostKey of hostKeys) {
     const row = object(hostKey);
@@ -107,13 +127,37 @@ export async function fetchAccessDetails(
   return { user: user as string, privateKey: privateKey as string, certKey: certKey as string, hostKeyLines: lines };
 }
 
+// The access-details read with its bounded wait: host keys appear only after Lightsail's own probe of port 22
+// reaches sshd, which is why the firewall carries the lightsail-connect alias whenever this runs. An unconfirmed
+// transport blip on one read retries like every other settle poll; denials and validation failures fail at once.
+export async function fetchAccessDetails(
+  api: AwsApi, clock: AwsClock, instanceName: string, ip: string,
+): Promise<EveLightsailAccessDetails> {
+  const details = await beforeDeadline(clock, LS_HOST_KEY_BUDGET_MS, async () => {
+    const once = await readAccessDetailsOnce(api, instanceName, ip).catch((error: unknown) => {
+      if (error instanceof AwsRequestFailure && error.response.kind === "unknown") return undefined;
+      throw error;
+    });
+    return once;
+  });
+  if (details === undefined) {
+    sessionFailure(
+      `AWS returned no host keys to pin within ${Math.round(LS_HOST_KEY_BUDGET_MS / 1000)} seconds. ` +
+      "Lightsail witnesses them over port 22 itself; check the instance's firewall in the Lightsail console " +
+      "(instance, Networking): port 22 must be open for the lightsail-connect source while a command runs, " +
+      "then run the same command again.");
+  }
+  return details;
+}
+
 function sshArgs(session: Omit<EveLightsailSession, "close">, extra: readonly string[]): string[] {
   return [
     "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
     // Host trust comes from exactly one source: the keys the API returned. The user file replaces the whole user
-    // list; the global files point at /dev/null; any KnownHostsCommand is replaced by one that outputs nothing.
+    // list; the global files point at /dev/null; any KnownHostsCommand is replaced by "none" — never /bin/true:
+    // macOS has no /bin/true, and ssh printed its stat failure ahead of every real reason a connection failed.
     "-o", "StrictHostKeyChecking=yes", "-o", `UserKnownHostsFile=${session.userKnownHostsFile}`,
-    "-o", "GlobalKnownHostsFile=/dev/null", "-o", "KnownHostsCommand=/bin/true",
+    "-o", "GlobalKnownHostsFile=/dev/null", "-o", "KnownHostsCommand=none",
     "-o", `IdentityFile=${session.identityFile}`, "-o", `ControlPath=${session.controlPath}`,
     "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10",
     "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",

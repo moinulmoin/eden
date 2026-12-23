@@ -9,8 +9,8 @@ unchanged, on one of three targets:
   account, with a small Worker in front of it.
 - **Docker**: as one container on a local Docker engine; see
   [Docker target](#docker-target).
-- **AWS**: as one ECS Fargate service behind a load balancer in your AWS
-  account; see [AWS transaction](#aws-transaction).
+- **AWS**: as Eve, Postgres and Caddy containers on one Lightsail server in
+  your AWS account; see [AWS small server](#aws-small-server).
 
 The Worker and Container sections describe Cloudflare. For commands
 and flags see the [reference](./reference.md). For a walkthrough see
@@ -676,327 +676,91 @@ settle. It exits with status 1 if shutdown takes longer than 7.5 seconds.
 A replacement starts fenced from validated committed receipts. It does not
 apply or delete staged writes left behind by an interrupted broker.
 
-## AWS transaction
+## AWS small server
 
-Eden pins a birth instance ID in the target state file before it renders or
-sends anything. The instance is what ownership hangs on: the instance-scoped
-resource names embed it and the stack's identity tags carry it, so a live
-stack whose tags name the recorded instance is this target's own birth, and
-one whose tags do not is foreign to it whatever its name says. With no state
-file, a live stack whose identity tags are complete is adopted as the target;
-one that is missing them, or whose tags do not match, is foreign and the
-command refuses before any write. With neither file nor stack, the command
-mints a fresh instance.
+The AWS target is one Lightsail instance in your account, created and owned
+by exact identity: the fixed names `eden-<name>-<env>` and
+`eden-<name>-<env>-ip` are the claim (Lightsail names are unique per account
+and region, so a second folder cannot create a second server under one
+name), a random birth value recorded before the first create and carried in
+the server's tags is the proof of ownership after a lost reply, and the
+resource ARNs pin it afterwards. A static IP carries no tags, so its only
+proof is the allocate reply confirmed inside the command that created it;
+an address whose reply was lost — or anyone else's address under the fixed
+name, however new — is refused by name and never attached or released. Eden
+never adopts, never deletes, and never creates over a resource it cannot
+prove it created — a foreign resource occupying the fixed name is a refusal
+that names what exists and that it bills. Destroy compares the ARN again
+right before it releases the address and never reports a target destroyed
+while the address still exists or its absence is unproved. Deploy, destroy
+and connect serialize per target through a lock file that records its
+process and machine: a lock whose process is gone from the machine is
+reclaimed by the next command, so a killed run never strands the server,
+while a lock a live command holds — here or on another machine sharing the
+folder — refuses with `EVE_DEPLOY_BUSY`.
 
-### The target state file
+Three containers share one Docker network on the server: Eve, Postgres 16
+and Caddy. Eve and Postgres have no public port; Caddy alone listens on 80
+and 443, terminating TLS and blocking the internal queue routes. The
+database is included: no external Postgres, no `WORKFLOW_POSTGRES_URL` in
+the env file. OS security updates apply themselves, and containers restart
+on boot; neither ever updates the images — only a new deploy does.
 
-The only local state is one JSON document per target at
-`.eden/eve-deploy/providers/aws/targets/<env>-<name>/target.json`. Every
-write is atomic: the whole document to a temporary sibling, fsync, rename,
-fsync the directory, so a reader sees the old state or the new one, never a
-part of either. Every read validates the whole document against the schema,
-the selector and the pinned formats; a file that does not parse or validate
-refuses the command with `EVE_AWS_TARGET_STATE_INVALID` before the target's
-own stack is read and before anything is written, and Eden never operates on
-pins it cannot read. The credential verification and network reads of the
-preflight run before it, since they do not depend on the pins.
+### The update transaction
 
-The file pins what live AWS reads cannot prove on their own:
+An update is one server-side, resumable transaction. The image — the whole
+image, every time, since there is no registry — streams to the server as a
+compressed `docker save` over the verified ssh session while the old version
+keeps serving, its ID checked on both ends. Then one detached script on the
+server takes the operation lock, stops Eve and proves it stopped, writes a
+verified paired backup (database dump plus session files), records its
+intent, migrates, starts the new version, proves health, and promotes. The
+laptop only watches: a lost ssh connection never interrupts a step, a killed
+script is detected from its lock within seconds, and a server reboot
+mid-transaction is finished forward from the server's own record by the next
+deploy. Before the intent record the old version may resume; after it, the
+transaction goes forward or a restore is explicit — the old version never
+restarts.
 
-- the account, region and birth instance;
-- the network the deployment was created with — VPC, subnets, hostname,
-  certificate and database client security group — so a config that no longer
-  matches the deployment it would change is refused before any write, since
-  the live stack embeds the birth network and an update must never silently
-  migrate it;
-- the database fingerprint, checked the same way;
-- the live stack's id, or null once its delete is proved;
-- the retained storage — file system, log group, task metadata — with the
-  creation times recorded before the stack delete, so a same-name replacement
-  reads as a different group, never as Eden's own;
-- the last proved serving deployment, and the proved destroy itself. A
-  destroy records the delete it proved; only a file that carries it starts
-  the next deploy on a fresh instance, answering to the network and database
-  the config carries now. Anything else — a create that never landed, a
-  rolled-back one — keeps the recorded instance, so the retained log group
-  of that birth still occupies its name and the collision is what surfaces
-  for the operator.
+### SSH and the firewall
 
-There is no journal of in-flight writes. Nothing a command sent is recorded
-locally, because the proof of what landed is always read back from AWS. An
-interrupted command — network loss, a killed process, a write AWS never
-answered — is continued by running the same command again, which recomputes
-each step's preconditions from the live stack.
+Access is the system's ssh with Lightsail-issued key-and-certificate
+material valid 13 minutes, fetched fresh before every new connection and
+deleted once the session stands. Host keys are pinned from the AWS API as
+`<ip> <algorithm> <key>` known_hosts lines; there is no fallback to
+unverified keys. Lightsail collects those host keys over port 22 itself, so
+port 22's rule carries the `lightsail-connect` source — AWS's own ssh
+infrastructure, never a cidr — right after the server is first created and
+during every command's connection cycle, and the key read waits for them
+within a bounded time. The firewall opens port 22 for the caller's current
+public IPv4 /32 only, for the duration of a command, and the closure is
+read back before the command ends. A server rebuilt from a snapshot is the
+exception:
+it boots with the default firewall — ssh open to the world — and with new
+host keys, and nothing repairs that automatically. Close or restrict port 22
+in the Lightsail console before anything else on such a server, and do not
+trust the old identity.
 
-### The live state machine
+### Backup and restore
 
-Before any write, deploy and destroy read the live stack the target name
-resolves to:
+A backup is one verified pair on the server: `pg_dump -Fc` of the whole
+database — the dump owns all three schemas — plus the session files, proven
+by `pg_restore --list` and a full tar listing before the pair is marked
+complete. The server keeps the newest three complete pairs. A restore
+recreates the whole database with `pg_restore --exit-on-error`, then the
+session files, with the agent offline throughout. Lightsail's automatic
+daily snapshots are on and die with the instance; manual snapshots survive
+it, keep billing at $0.05 per GB-month, and destroy lists them without ever
+deleting them.
 
-- A create, update, rollback or rollback-cleanup in progress is still
-  settling either way: the command answers `EVE_DEPLOY_BUSY` and writes
-  nothing. A delete in progress settles on its own once started, so the
-  command waits it out read-only and proceeds when the name is free.
-- A rolled-back first create has no service and cannot be updated. The
-  command deletes it under its ownership proof — creation times of the
-  retained members read before the delete — merges the retained entries into
-  the target state and proceeds.
-- A stable stack proceeds.
-- A rollback that itself failed, a failed delete, or any other failed-stable
-  status is `DEPLOY_INDETERMINATE` with the diagnostic `AWS-STACK-STATUS`:
-  Eden cannot drive CloudFormation out of it, and the troubleshooting guide
-  names the account owner's part.
+### Destroy
 
-Every AWS write follows one shape: a guard that re-reads the preconditions,
-one send under a fresh client request token, then reads until they prove the
-outcome or the deadline passes. A token never repeats inside one command. A
-send whose answer never arrived may be resent exactly once under the same
-token — which CloudFormation and Secrets Manager deduplicate — and only when
-reads prove the first one did not land: for an update, the stack settled on
-a nonce that is not this update's own — the create, the candidate update and
-the activation each carry their own nonce, so a dropped send always reads
-different from its predecessor — and for the secret write, the version still
-absent. A first create and the migration run
-are never resent. A write whose outcome no read can show ends the command
-`DEPLOY_INDETERMINATE`; the request's client token is in CloudTrail and on
-the stack's lifecycle events, so the account owner or AWS Support can tell
-whether it landed, and an answer that carries the token names it. Missing
-events and quiet time are never proof that a write did not
-land.
-
-A read that fails on a transport error or throttling is retried twice, never
-once the observation deadline has passed. The deadlines — 15 minutes for a
-stack operation, 10 minutes for a drain, 300 seconds for the serving proof —
-bound how long Eden waits for proof, not the command's total time: a read
-already in flight finishes within its own request timeout.
-
-### The deploy sequence
-
-The state file is written before the first create, so an interruption never
-leaves a stack the file does not know; it is corrected again as soon as the
-stack's id is proved. The image publication and the runtime secret publish
-before the quiesce: neither touches the serving service, and the candidate
-update they feed is the one update that both quiesces and replaces the task
-definitions.
-
-1. Create or reuse the foundation. A fresh birth creates the stack with the
-   service absent. A create that rolls back is deleted under its ownership
-   proof, its retained members are merged into the state, and the command
-   answers `EVE_AWS_CREATE_ROLLED_BACK` with the rollback events of the
-   request's own token.
-2. Publish the image. The exact pinned local image is pushed by the Docker
-   daemon the build already used, through a disposable Docker configuration;
-   the proof is the manifest read back from ECR, whose config must be the
-   verified local image.
-3. Put the secret value, under a fresh random version id. Tasks read the
-   version their task definition names, so staging it changes nothing live.
-4. Recheck the exact ACM certificate's status, validity, hostname match and
-   accepted public-server trust metadata. A refusal here leaves the serving
-   release untouched: nothing after it has run.
-5. Quiesce and replace in one update: the candidate template at desired
-   count 0. The commit proof is the update committed on this command's
-   operation nonce at the quiesced count. A rollback answers
-   `EVE_AWS_UPDATE_ROLLED_BACK` with the events of the request's token, and
-   the previous committed state stands.
-6. Wait for the drain: no deployment wanting a task, every task stopped, the
-   target group empty. What ECS reports decides, not what the parameter asked
-   for; a drain that never settles within the deadline is
-   `DEPLOY_INDETERMINATE`, and nothing runs while the network is not empty.
-7. Run the migration as one task under its own client token, once, and read
-   its exit. A failure is `EVE_AWS_FENCE_FAILED` or the wrapper's fence exit,
-   and serving never starts.
-8. Activate: the same template at desired count 1. Give the new task up to
-   300 seconds to be the sole healthy backend behind the load balancer and
-   pass TLS health through it. A task counts as serving only when ECS
-   reports both its desired and last status `RUNNING`; a slower start fails
-   as `EVE_HEALTH_FAILED`. The service carries a health-check grace period
-   of 120 seconds, so the load balancer's verdict cannot stop the task
-   while its first two minutes run. Without it, the previous settings let
-   ECS stop tasks in their first minute — observed live on 2026-12-21, when
-   freshly activated tasks passed their first health checks, then failed
-   them for twenty-plus seconds and were stopped inside thirty seconds; why
-   those checks failed after passing is not known. In the same day's harness
-   run with these settings, a registered target answered 502 for 6.6 to
-   17.6 seconds until the task's server listened, no task's event loop ever
-   stalled, and no task was stopped by a health check anywhere in the run.
-   The target group declares a running task unhealthy after three
-   consecutive failed checks at ten second intervals, never two.
-9. Record the deployment in the target state — only now, when serving is
-   proved, may the file name it.
-
-Measured on 2026-12-22, one small application, through the public CLI: a
-full update ran end to end in 406 seconds, with the agent down for 203
-seconds of it. A secrets change — the same sequence with a new secret
-version — measured 379 seconds end to end, with the agent down for 208
-seconds of it. The outage an update causes is inherent to the sequence:
-serving stops when the service quiesces for the migration and resumes when
-the replacement task passes health, so every stream the agent serves ends
-at an update — clients reconnect when the new task is serving.
-
-Every step's write is fresh per command: the release tag, the secret version
-and the operation nonces are new random values each time, so a redriven update
-is never a no-op and needs no memory of which earlier attempt landed. A
-migration whose outcome the interruption left unproved runs again on the
-rerun, as a fresh task; Eden never infers success from a task ECS no longer
-describes. A serving-but-unpromoted candidate is never adopted: the rerun
-quiesces everything and goes through the full sequence again. If a proved
-migration task stops with a wrapper fence exit, Eden names
-the task and exit and directs the operator to the wrapper's startup markers
-for exit 75 without reading the task log.
-
-### Failure after the activation
-
-From the activation's send until the deployment is recorded, every exit
-answers for the candidate. Any failure — `EVE_HEALTH_FAILED`, a serving
-fence exit, a changed env file or any other — first re-proves the exact
-candidate, then proves its task network drained: by a quiescing update when
-the stack still reads desired 1, or by reads alone when it already reads
-desired 0. Then the command returns the original code with the diagnostic
-`AWS-QUIESCED`, so a revision that was never promoted does not keep serving.
-The load balancer and storage
-remain until the next deploy or destroy. If Eden cannot re-prove the
-candidate, or its drain is never proved within the deadline, it changes
-nothing more and answers
-`DEPLOY_INDETERMINATE`: the message says the service may still serve and
-bill, names the last state it proved, and the diagnostics name the original
-failure. Eden says the candidate was quiesced only after the drain is
-proved. A failure CloudFormation already rolled back needs no quiescing
-write of its own: the rollback puts the candidate back at desired 0, and
-the answer then still depends on the drain proof — Eden says nothing serves
-only once the drained task network is proved, and otherwise answers
-`DEPLOY_INDETERMINATE`, saying the candidate may still serve and bill.
-
-Live runs on 2026-12-19 measured 150 to 227 seconds from the image pull's
-end to the first admitted request at 512 MiB and 1 GiB alike; those runs
-still used slower target-group health checks than the current template. The
-serving task runs on 0.25
-vCPU with 1 GiB of memory; at 512 MiB a live run measured 82% and 85% of the
-limit (Eve plus the Fargate EFS supervisor), at 1 GiB 35%. The migration job
-runs on 0.25 vCPU with 512 MiB.
-
-### Retained storage
-
-Storage that a rolled-back first create retained stays listed until a read
-shows it gone: deploy's result once it is promoted, destroy and its rerun
-read every file system and log group again and list a member only when the
-target state recorded it and a fresh read still finds it. A resource the
-name resolves to with a different creation time is not the member the state
-recorded: it is listed as unverified, with no creation time.
-
-Destroy's retained list covers every birth the target state still records:
-each destroy merges its own inventory into the entries the state carried,
-across births, and the list is whatever fresh reads still find. An entry
-leaves the state when a read shows the member gone, so storage stays listed
-for as long as it stays there — which is what the operator removes it by.
-
-Both lists also name the external Postgres database. Deploy's entry says it
-ran the World schema setup there, in the migration job. Destroy's says Eden
-does not delete the database.
-
-The first CreateStack of a birth is preceded by a fresh `DescribeSubnets`
-read: each configured subnet must be a /27 or larger with at least 8 free
-IPv4 addresses, as AWS asks for a load balancer, or Eden answers
-`EVE_AWS_NETWORK_INVALID`. An existing stack skips that check: its load
-balancer already holds its addresses. The refusal sends no CreateStack. One
-write can come before it: when the target held a rolled-back first create,
-its owned recovery DeleteStack goes first.
-
-Eden sends each stack phase as an inline CloudFormation template and
-refuses one over CloudFormation's 51,200-byte limit before any write. The
-template carries the task entry once, in a mapping that the serving and
-migration entry points reference.
-
-Native ownership reads use each service's tag shape. ECR returns its
-`tags` list with `Key` and `Value` members. ECS uses `key` and `value`;
-CloudWatch Logs uses a string map.
-
-During deploy, Eden polls for the exact migration task to stop with an exit
-code. A task the stopped inventory itself listed may expire from
-`DescribeTasks` with reason `MISSING`; any other miss is unexplainable and
-refuses. AWS documents stopped tasks as readable for at least one hour.
-
-AWS preflight requires a direct Postgres URL with a DNS hostname, nonempty
-credentials and `sslmode=verify-full`. It rejects raw non-ASCII characters,
-a `%` not followed by two hex digits, `sslmode` or `sslrootcert` keys in any
-case but lower case, and SSL negotiation or keepalive URL overrides. It also rejects the fence wrapper's Postgres,
-Node.js, trust store and loader environment overrides.
-
-A failed network read names the AWS action and asks the operator to retry.
-It is not reported as evidence of invalid network configuration.
-
-AWS preflight reads the network before any AWS write; deploy runs the same
-checks before it quiesces anything. It reads the region's VPC Block Public
-Access options and, when a block is on, its exclusions. It refuses with
-`EVE_AWS_PUBLIC_ACCESS_BLOCKED` unless the block is off or a completed
-`allow-bidirectional` exclusion covers the VPC or both subnets. For the
-route tables, it checks only one thing: the table in effect for each subnet
-must have exactly one active IPv4 `0.0.0.0/0` route, to the same internet
-gateway for both subnets. Every other route is outside what preflight proves
-— Eden never changes routes — and edge route tables are not analyzed at all;
-[the troubleshooting guide](./troubleshooting.md#aws-routes-eden-accepts)
-lists exactly what is and is not checked. A
-structured ACM `ResourceNotFoundException` for the configured certificate
-asks for a corrected `certificateArn`; other certificate read failures keep
-the retry guidance.
-
-AWS v1 accepts only classic public ACM server certificates issued by Amazon
-on the Amazon Trust Services chain. This is an accepted v1 limit. Imported
-certificates, including publicly trusted imports, private-CA certificates,
-Amazon N2 certificates and unproved metadata are refused in preflight and
-again before quiescing. Eden uses the existing DescribeCertificate read:
-`Type` must be `AMAZON_ISSUED`; `CertificateAuthorityArn`,
-`RootHierarchyType` and `CertificateUsage` must be absent. Extended key usage
-must include `TLS_WEB_SERVER_AUTHENTICATION` with OID
-`1.3.6.1.5.5.7.3.1`. N2 also uses
-`AMAZON_ISSUED`, so type alone is not enough.
-Eden adds no custom roots, trust settings or IAM grants for this check.
-Explicit destroy does not require an accepted certificate.
-
-Eden publishes the exact pinned local image by asking the Docker daemon it
-already trusts for the build to push it: `docker image tag` onto the release
-reference, then `docker push`. The only credential is ECR's own authorization
-token, written into a `config.json` inside a fresh temporary `DOCKER_CONFIG`
-directory that deploy removes whether the push lands, fails, or stays
-unproved. The user's own Docker configuration is never read or written, no
-`docker login` runs, and the token never reaches the output. The manifest
-digest the push produced is only known afterwards, from ECR's
-`DescribeImages` read-back. Before the digest is pinned, the manifest itself
-is read back through `BatchGetImage` and its config must be the verified
-local image; a manifest whose config is anything else is not the image
-preflight proved, and the publication is refused. The temporary
-`DOCKER_CONFIG` never sits inside the project — when the system temporary
-directory resolves inside it, the directory goes to the user cache instead —
-and it is removed even when a signal interrupts the push; a removal that
-fails is a cleanup failure, never silent. The repository's tags are
-immutable: a tag that already exists is never reused, and an interrupted
-publication is never repushed or reconciled — the rerun publishes under a
-fresh release tag, because the tag is a fresh random value per command.
-
-If probe cleanup and image cleanup both fail, it keeps the probe recovery
-instructions and adds the image cleanup diagnostic.
-If boot failed first, its error and remediation stay primary. Probe and
-image cleanup failures are appended in text and JSON. A cleanup-only failure
-after successful boot remains the primary error.
-After a proved destroy, a local lock cleanup failure keeps the terminal
-`destroyed` or `absent` status, but reports `ok: false` and exits 1.
-
-Destroy quiesces the service if it still wants a task, proves the network
-drained, reads the creation times of the file system and log group while they
-are still the exact stack members, inventories the retained members — the
-storage and the stopped-task records — and deletes the stack. CloudFormation
-retries the security group deletion until the stopped tasks' interfaces are
-gone. The delete is proved by the stack's own `DELETE_COMPLETE`: the service
-reports it only after every resource handler confirmed its deletion, and the
-retained members are in the tombstone list, not claimed gone. The tombstone
-write to the target state comes before the verification reads: once the
-delete is proved the state already says the stack is gone, so a failure
-afterwards never repeats the delete. Then the retained listing is read back
-and emitted. The same environment and name can then be deployed again with a
-newly pinned instance: a fresh file system and log group, not the retained
-ones. Destroy checks the retained log group's identity, not its current log
-retention setting. A destroy of a target adopted from its identity tags
-writes a retention-only state file: the pins it can prove, without a
-database fingerprint.
+Destroy requires `--delete-data` and deletes by verified identity: the
+recorded instance (always with `forceDeleteAddOns`, because a server that
+ever had automatic snapshots refuses deletion otherwise), its released
+static IP, and the proof that each recorded resource is gone. Deleting the
+instance deletes its disk, which is the database, the session files and the
+backup pairs — the superset of any server-side cleanup.
 
 ## Limits
 
@@ -1017,51 +781,9 @@ database fingerprint.
 - **Docker:** loopback only, one host, no idle sleep. No public URL or route
   filtering without your own reverse proxy; see the
   [Docker security boundary](./security.md#docker-security-boundary).
-- **AWS:** Amazon-issued public ACM certificates only, one task per service,
-  no horizontal scaling. The deploy identity is equivalent to an account
-  administrator; see [AWS permissions](./aws-permissions.md).
-
-## AWS container fence
-
-The AWS task entry point uses the same verified image as the other targets.
-It runs the installed Eve CLI or World setup with the current Node
-executable's absolute path. It does not use the image's shell shim or look
-up a launcher on `PATH`.
-Before it runs Eve or the Postgres World setup script, it takes a fixed
-session lock in the target database and holds it for at least 15 seconds.
-Use a direct Postgres connection. A transaction pooler can hand a task a
-server session that still holds another task's lock.
-Before taking the lock, the wrapper claims a fresh session with a random
-nonce. It refuses a session that already has a nonce or the lock. It
-checks the nonce and backend before every lock attempt.
-Before the migration runs, the job proves on a second connection that both
-sessions speak TLS to distinct PostgreSQL backends and that
-`LISTEN`/`NOTIFY` round-trips in both directions; a failed proof ends the
-task with `EDEN_AWS_FENCE_CONNECT` before any table change.
-The wrapper enables client TCP keepalive and sets and checks server-side
-keepalive while claiming the session. The server settings target
-about 15 seconds to notice a dead connection, so a disconnected holder does
-not wait for the server's default timeout. They cannot bound a stopped server.
-It checks the backend, nonce, and lock every two seconds in one query. A
-failed check or a five-second query timeout kills the child process group.
-Both task definitions enable the container init. The wrapper checks that it
-reaps an orphaned process before starting Eve or setup. On normal stop it
-keeps the lock until the kernel reports that the child process group is gone.
-Each task container has a 30-second ECS stop timeout. Eve
-gives its server 25 seconds to close, so a clean stop ends before ECS kills
-the task.
-
-Ordinary traffic through a transaction pooler can send a running holder's
-heartbeat to a different Postgres session. The wrapper then stops the child
-and exits 76 with `EDEN_AWS_FENCE_LOST`, even if Postgres is healthy. After you
-switch to a direct endpoint, the old pooled session may still hold the lock.
-If the lock outlasts the admission window, the replacement reports
-`EDEN_AWS_FENCE_BUSY`. Wait for the pooler to close the session at the end of
-its configured server lifetime, or arrange a safe pooler restart.
-
-Give each target its own database and conversation storage. This is not a
-hard distributed fence: if a task cannot run its wrapper long enough to
-notice a lost lock, it may still be writing when another task starts.
-Processes outside the wrapper do not participate in the lock.
+- **AWS:** one server, no failover; the database lives and dies with it;
+  every deploy ships the whole image. Secrets are readable by whoever
+  controls the server or its disk snapshots; see the
+  [AWS security boundary](./security.md#aws-security-boundary).
 
 Return to the [documentation index](./README.md).

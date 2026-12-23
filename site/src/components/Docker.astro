@@ -18,8 +18,8 @@ const deploy = String.raw`npx -- @moinulmoin/eden deploy --target docker --name 
       <p class="section-intro">
         Run the same Eve agent in one always-on container on your own machine or a VPS.
         No Cloudflare account needed. Needs a stable local Docker Engine 28 or later, on macOS or Linux.
-        AWS is the third target: <a href={links.awsGuide}>Deploy to AWS</a> runs Eve on ECS Fargate
-        behind a load balancer in your own AWS account.
+        AWS is the third target: <a href={links.awsGuide}>Deploy to AWS</a> runs Eve, Postgres and
+        Caddy on one small Lightsail server in your own AWS account.
       </p>
     </div>
 

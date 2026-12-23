@@ -23,9 +23,6 @@ export type Target = {
 
 export const cloudflarePreflight = "npx @moinulmoin/eden preflight --name my-agent";
 
-// Cloudflare and Docker omit --project . and --env preview: they are the
-// CLI's defaults for every target. AWS deploy requires every option (CLI
-// help), so it spells them all out.
 export const targets = [
   {
     id: "cloudflare",
@@ -66,18 +63,18 @@ export const targets = [
     // changes them everywhere (hero, cards, table and mobile stacks).
     id: "aws",
     name: "AWS",
-    command: "eden deploy --target aws --project . --aws-config aws.json --env preview --name my-agent --env-file ~/agent.env",
-    destroyCommand: "eden destroy --target aws --project . --aws-config aws.json --env preview --name my-agent",
-    destroyDetail: "Deletes the stack and every image in its ECR repository. Keeps EFS, the log group and your Postgres — destroy lists them.",
-    caption: "Set it up once. No idle sleep.",
-    urlShape: "https://<hostname you control>",
-    price: "About $39/mo",
-    priceNote: "list prices, before the database",
-    bestFor: "A public HTTPS hostname in your own AWS account.",
-    firstNeed: "AWS SDKs beside Eden, one-time account setup, two public subnets, a classic public Amazon-issued ACM certificate, TLS Postgres.",
-    cost: "About $39 a month at list prices, before the database.",
-    update: "Offline for minutes — 203s in the one measured update. Every stream ends; clients reconnect.",
-    data: "EFS for conversation files, Secrets Manager for the env file, your Postgres for workflow state.",
+    command: "npx @moinulmoin/eden deploy --target aws --name my-agent --env-file ~/agent.env",
+    destroyCommand: "npx @moinulmoin/eden destroy --target aws --name my-agent --delete-data",
+    destroyDetail: "Deletes the server, its disk and its automatic snapshots permanently. Lists manual snapshots, which keep billing.",
+    caption: "One small server. No idle sleep.",
+    urlShape: "https://<your-domain> or https://<ip>.sslip.io",
+    price: "$12/mo",
+    priceNote: "database included, plus snapshots",
+    bestFor: "A public HTTPS endpoint in your own AWS account, database included.",
+    firstNeed: "AWS credentials, Docker for the build, and ssh — nothing else to install, no config file.",
+    cost: "$12 a month for the server, plus a few dollars for automatic daily snapshots.",
+    update: "Offline 5.7–9.1 s measured while the new version swaps in; every deploy ships the whole image while the old one serves.",
+    data: "Postgres and conversation files on the server's disk; backup pairs on the server; manual snapshots in the account.",
     sleep: "Always on. No idle sleep.",
   },
 ] as const satisfies readonly Target[];

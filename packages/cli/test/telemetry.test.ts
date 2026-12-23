@@ -346,18 +346,21 @@ test("a closed stderr leaves the exit code and stdout of a failed and a successf
 test("an AWS command sends its own failure code", async () => {
   const where = await machine();
   const server = await endpoint();
-  await writeFile(join(where.root, "aws.env"), "WORKFLOW_POSTGRES_URL=postgres://user:pass@db.example.test:5432/eden?sslmode=verify-full\n");
+  // No AWS region is configured anywhere on this machine, so resolution refuses deterministically
+  // before any credential lookup: the failure code must survive into both the one result object and the event.
+  const envFile = join(where.root, "agent.env");
+  await writeFile(envFile, "EVE_COMPAT_AUTH_TOKEN=unit-test-secret-token\n");
   const result = await eden(["preflight", "--target", "aws", "--project", where.project, "--env", "preview",
-    "--name", "agent", "--env-file", join(where.root, "aws.env"), "--json"], environment(where, server.url));
+    "--name", "agent", "--env-file", envFile, "--json"], environment(where, server.url));
   expect(result.code).toBe(1);
-  expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, target: "aws", error: { code: "EVE_AWS_CONFIG_INVALID" } });
-  expect(server.bodies.map((body) => (JSON.parse(body) as { failureCode: unknown }).failureCode)).toEqual(["EVE_AWS_CONFIG_INVALID"]);
+  expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, target: "aws", error: { code: "EVE_AWS_REGION_MISSING" } });
+  expect(server.bodies.map((body) => (JSON.parse(body) as { failureCode: unknown }).failureCode)).toEqual(["EVE_AWS_REGION_MISSING"]);
 });
 
-test("every AWS code in the troubleshooting guide is sent and stored as itself, not as other", async () => {
+test("every AWS, Lightsail and server code in the troubleshooting guide is sent and stored as itself, not as other", async () => {
   const guide = await readFile(fileURLToPath(new URL("../../../docs/troubleshooting.md", import.meta.url)), "utf8");
-  const codes = [...new Set([...guide.matchAll(/^\| `(EVE_AWS_[A-Z_]+)`/gmu)].map((match) => match[1]!))].sort();
-  expect(codes).toContain("EVE_AWS_CERTIFICATE_UNSUPPORTED");
+  const codes = [...new Set([...guide.matchAll(/^\| `(EVE_(?:AWS|LS|SERVER)_[A-Z_]+)`/gmu)].map((match) => match[1]!))].sort();
+  expect(codes).toContain("EVE_LS_DELETE_DATA_REQUIRED");
   const where = await machine();
   const script = join(where.root, "stand-in-codes.mjs");
   await writeFile(script, [

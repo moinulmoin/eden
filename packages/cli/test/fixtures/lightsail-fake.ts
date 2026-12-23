@@ -11,8 +11,11 @@ import type { EveLightsailSshRunner } from "../../src/eve-lightsail-access.js";
 // - CreateInstances: the instance appears pending and reaches running about 33 seconds later; the default firewall
 //   is 80 and 22 open to the world on both families, no 443.
 // - GetInstanceAccessDetails: every call returns FRESH key and certificate material valid exactly 13 minutes;
-//   expiresAt never populates; host keys are present from the very first call and their publicKey is bare base64
-//   without the algorithm prefix; the username is ubuntu.
+//   expiresAt never populates; host keys are EMPTY until Lightsail itself reaches sshd to witness them, which the
+//   live run measured needs port 22 open for the cidrListAliases entry lightsail-connect or the world, plus the
+//   booted sshd being up (about forty seconds after creation); once witnessed the keys stay returned, the
+//   certificate is the real ECDSA shape ecdsa-sha2-nistp256-cert-v01@openssh.com, the publicKey of every host key
+//   is bare base64 without the algorithm prefix, and the username is ubuntu.
 // - PutInstancePublicPorts replaces the whole set; a v4-only rule reads back with an empty ipv6Cidrs list.
 // - Static IPs carry no tags; identity is name plus ARN.
 // - Any historical AutoSnapshot enablement, even disabled, blocks DeleteInstance without forceDeleteAddOns.
@@ -76,6 +79,10 @@ interface FakeInstance {
   ports: AwsData[];
   addOns: AwsData[];
   issuances: { at: number; material: string }[];
+  /** Lightsail witnessed the host keys over ssh at this time; keys stay witnessed until a restore. */
+  keysWitnessedAt?: number;
+  /** sshd counts as up this long after the creation or the restore; witnessing before then is impossible. */
+  witnessBaseAt: number;
 }
 
 interface FakeStaticIp {
@@ -106,6 +113,9 @@ export interface FakeLightsailControl {
   readonly deny: Set<string>;
   /** Milliseconds after which a created instance turns running; 33_000 matches the live measurement. */
   bootMs: number;
+  /** Milliseconds after creation or restore before sshd is up for Lightsail's own witness probe; the live run
+   * measured host keys appearing within seconds once the firewall let the probe through after sshd was up. */
+  sshdUpMs: number;
   /** Milliseconds after the instance deletion before its static IPs detach; 0 detaches inside the delete write. */
   detachMs: number;
   /** Emit static IP reads without the attachment fields, as an AWS reply missing them would look. */
@@ -162,6 +172,7 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
     readOutage: new Set(),
     deny: new Set(),
     bootMs: 33_000,
+    sshdUpMs: 45_000,
     detachMs: 0,
     omitAttachmentFields: false,
     foreignDetach() {
@@ -179,7 +190,7 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
       instances.set(name, {
         name, arn: `arn:aws:lightsail:${FAKE_REGION}:${FAKE_ACCOUNT}:Instance/foreign-0000-0000-0000`,
         tags: [], createdAt: clock.now() - 300_000,
-        ports: defaultPorts(), addOns: [], issuances: [],
+        ports: defaultPorts(), addOns: [], issuances: [], witnessBaseAt: clock.now() - 300_000,
       });
     },
     preplantForeignIp(name) {
@@ -222,7 +233,7 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
       instances.set(name, {
         ...instance,
         arn: `arn:aws:lightsail:${FAKE_REGION}:${FAKE_ACCOUNT}:Instance/restored-${randomUUID()}`,
-        ports: defaultPorts(), issuances: [],
+        ports: defaultPorts(), issuances: [], keysWitnessedAt: undefined, witnessBaseAt: clock.now(),
       });
     },
   };
@@ -314,17 +325,32 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
           const material = `${instance.name}-key-${instance.issuances.length + 1}`;
           instance.issuances.push({ at: clock.now(), material });
           const attached = [...staticIps.values()].find((ip) => ip.attachedTo === instance.name);
+          // Lightsail witnesses the host keys over port 22 itself: only while a port-22 rule covers the
+          // lightsail-connect alias or the world, and only once sshd is up. Once witnessed the keys stay
+          // witnessed for the volume's lifetime — a restore brings fresh keys that witness the same way.
+          if (instance.keysWitnessedAt === undefined &&
+              clock.now() - instance.witnessBaseAt >= control.sshdUpMs &&
+              instance.ports.some((port) => {
+                if (port.fromPort !== 22 || port.toPort !== 22) return false;
+                const cidrs = port.cidrs as string[] | undefined;
+                const aliases = port.cidrListAliases as string[] | undefined;
+                return (Array.isArray(cidrs) && cidrs.includes("0.0.0.0/0")) ||
+                  (Array.isArray(aliases) && aliases.includes("lightsail-connect"));
+              })) {
+            instance.keysWitnessedAt = clock.now();
+          }
+          const witnessed = instance.keysWitnessedAt;
           return {
             accessDetails: {
               instanceName: instance.name,
               username: "ubuntu",
               ipAddress: attached?.address,
               privateKey: `-----BEGIN PRIVATE KEY-----\nFAKE-KEY-MATERIAL ${material}\n-----END PRIVATE KEY-----\n`,
-              certKey: `ssh-rsa-cert-v01@openssh.com AAAACERTFAKE ${material}`,
-              hostKeys: hostKeysOf(instance.arn).map((key) => ({
+              certKey: `ecdsa-sha2-nistp256-cert-v01@openssh.com AAAACERTFAKE ${material}`,
+              hostKeys: witnessed === undefined ? [] : hostKeysOf(instance.arn).map((key) => ({
                 algorithm: key.algorithm, publicKey: key.publicKey,
                 fingerprintSHA256: `SHA256:fake-${key.algorithm}`,
-                witnessedAt: new Date(instance.createdAt),
+                witnessedAt: new Date(witnessed),
               })),
             },
           };
@@ -347,7 +373,7 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
                 name,
                 arn: `arn:aws:lightsail:${FAKE_REGION}:${FAKE_ACCOUNT}:Instance/${randomUUID()}`,
                 tags, createdAt: clock.now(),
-                ports: defaultPorts(), addOns: [], issuances: [],
+                ports: defaultPorts(), addOns: [], issuances: [], witnessBaseAt: clock.now(),
               });
             }
           });
