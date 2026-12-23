@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { lstat, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -416,7 +416,10 @@ async function buildAwsServerCandidate(
     const injection = await prepareEveRuntimeInjection(runtimeConfig, { mode: "preflight" });
     let imageId: string | undefined;
     let retained = false;
-    const probeEvidence = { engineId: engine.id, nonce: generationId, writer };
+    // The probe evidence is validated as 32 hex characters, which no
+    // generation id shape can guarantee — "aws-preflight" is eight letters.
+    // It is its own random nonce, never derived from the generation.
+    const probeEvidence = { engineId: engine.id, nonce: randomBytes(16).toString("hex"), writer };
     try {
       await withEveDockerPostgresProbe(engine.socket, input.projectRoot, probeEvidence, async (probeEnv) => {
         await engine.assertPinned();

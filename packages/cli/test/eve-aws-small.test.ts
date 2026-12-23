@@ -62,14 +62,19 @@ vi.mock("../src/eve-candidate.js", async (original) => {
   };
 });
 
+const probeEvidenceSeen = vi.hoisted(() => ({ nonces: [] as string[] }));
+
 vi.mock("../src/eve-docker-postgres.js", async (original) => {
   const actual = await original<typeof import("../src/eve-docker-postgres.js")>();
   return {
     ...actual,
     withEveDockerPostgresProbe: async (
-      _socket: unknown, _root: unknown, _evidence: unknown,
+      _socket: unknown, _root: unknown, evidence: { nonce?: string },
       run: (probe: { network: string; postgresUrl: string }) => Promise<unknown>,
-    ) => run({ network: "fake", postgresUrl: "postgres://fake" }),
+    ) => {
+      probeEvidenceSeen.nonces.push(typeof evidence?.nonce === "string" ? evidence.nonce : "");
+      return run({ network: "fake", postgresUrl: "postgres://fake" });
+    },
   };
 });
 
@@ -559,6 +564,14 @@ test("preflight proves the build and credentials and writes nothing to AWS", asy
   }));
   expect(result.error).toBeUndefined();
   expect(result.json).toMatchObject({ ok: true, command: "eden preflight", target: "aws" });
+  // The probe evidence accepts exactly 32 hex characters: the generation id
+  // "aws-preflight" can never be one, so the nonce is proof it was minted
+  // randomly rather than derived from the id.
+  expect(probeEvidenceSeen.nonces.length).toBeGreaterThan(0);
+  for (const nonce of probeEvidenceSeen.nonces) {
+    expect(nonce).toMatch(/^[a-f0-9]{32}$/u);
+  }
+  probeEvidenceSeen.nonces.length = 0;
   expect(setup.aws.writes).toHaveLength(0);
   // The promised read-only target-state check runs: the fixed names are inspected, never written.
   expect([...setup.aws.reads].sort()).toEqual(["GetInstance", "GetStaticIp"]);

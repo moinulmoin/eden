@@ -353,9 +353,12 @@ export async function runEveServerCommand(
       if (input.command === "restore" && input.pair !== undefined) {
         const listed = await listEveServerPairs(link);
         if (!listed.includes(input.pair)) {
+          const held = listed.length === 0
+            ? "The server holds no complete backup pairs. Run eden backup first, then rerun the same command."
+            : `The server holds these complete pairs: ${listed.join(", ")}. Pass one exactly with --pair, or omit --pair for the newest pair whose version served healthily.`;
           throw serverFailure("EVE_SERVER_RESTORE_FAILED",
             `The pair ${input.pair} is not one of the server's complete backup pairs.`,
-            `Run eden server backup first or check the exact pair name with eden server status, then rerun the same command.`);
+            held);
         }
       }
       const args = input.command === "restore"
@@ -468,7 +471,10 @@ export async function runEveServerCommand(
         writeEvidence: () => Promise.resolve(),
         promote: () => Promise.resolve(""),
       };
-      const probeEvidence = { engineId: engine.id, nonce: generationId.slice("server-".length).replaceAll("-", "").slice(0, 32), writer: preparationWriter };
+      // The probe evidence is validated as 32 hex characters, which only a
+      // random nonce guarantees — a caller-minted generation id of any other
+      // shape must never reach the probe's identity checks.
+      const probeEvidence = { engineId: engine.id, nonce: randomBytes(16).toString("hex"), writer: preparationWriter };
       const prepared = await buildEveCandidate(request, {
         generationId,
         builder: createDockerEveProjectBuilder({
