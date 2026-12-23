@@ -600,7 +600,7 @@ describe("top-level Eden Deploy commands", () => {
   });
 
   test.each(["preflight", "deploy", "destroy", "backup", "restore"] as const)(
-    "the retired --aws-config flag on eden %s is refused before parsing with the replacement command",
+    "the retired --aws-config flag on eden %s is refused before parsing, printing no command without certain selectors",
     async (command) => {
       const output: string[] = [];
       const errors: string[] = [];
@@ -611,8 +611,24 @@ describe("top-level Eden Deploy commands", () => {
       const result = JSON.parse(output[0] as string) as { error?: { code?: string; remediation?: string; message?: string } };
       expect(result.error?.code).toBe("EVE_AWS_LEGACY_TARGET");
       expect(result.error?.message).toContain("may still be billing");
-      expect(result.error?.remediation).toContain("npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config");
+      // A bare --aws-config names no deployment with certainty, so the refusal lists no destroy command:
+      // pasting it in 0.18.0 destroys whatever it names, and a wrong name is worse than no command.
+      expect(result.error?.remediation).toContain("no destroy command is printed");
+      expect(result.error?.remediation).not.toContain("--env 'preview'");
       expect(result.error?.remediation).toContain("https://github.com/moinulmoin/eden/blob/v0.18.0/docs/aws.md");
+
+      const selectedOutput: string[] = [];
+      await expect(runEdenCli([
+        command, "--target", "aws", "--aws-config", "aws.json",
+        "--env", "production", "--name", "billing", "--json",
+      ], {
+        stdout: (line) => selectedOutput.push(line), stderr: () => undefined, cfVersion: null,
+      })).resolves.toBe(1);
+      const selected = JSON.parse(selectedOutput[0] as string) as { error?: { remediation?: string } };
+      // The user's own typed selectors can never point at the wrong deployment, so the command names them.
+      expect(selected.error?.remediation).toContain("npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config");
+      expect(selected.error?.remediation).toContain("--env 'production'");
+      expect(selected.error?.remediation).toContain("--name 'billing'");
     },
   );
 

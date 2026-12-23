@@ -32,10 +32,13 @@ times depend on the uplink, because every deploy ships the whole image:
   and the whole-image upload.
 - An update passed in 154 to 380 seconds end to end, with the agent
   offline 5.7 to 9.1 seconds of it.
-- A restore of one backup pair passed with the agent offline 5.7 seconds.
+- A backup passed with the agent offline about 2 to 3 seconds, measured
+  once on a real server; an observation, not a promise.
+- A restore of one backup pair passed with the agent offline 4.7 to 5.7
+  seconds.
 - A reboot of the server had HTTPS back in 24 to 26 seconds, both
   containers returning on their restart policies.
-- A destroy passed in about 16 seconds.
+- A destroy passed in 16 to 17 seconds.
 
 ## Eve 1.25.0 as the latest tested Eve (2026-12-23)
 
