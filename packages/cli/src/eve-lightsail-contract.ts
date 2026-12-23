@@ -8,9 +8,8 @@ import { awsFailure } from "./eve-aws-contract.js";
 
 // The Lightsail small-server target: one instance, one static IP, automatic snapshots. Nothing here is reachable
 // from the public CLI yet; the wiring lands with the server engine. Resource names are fixed per target, so the
-// create write itself is the cross-folder, cross-person claim on the target; a random birth value in the server's
-// tags, recorded before the first write, is the proof of ownership after a lost reply. Facts behind every
-// behavior: reports/EDEN-131.md (live Lightsail test, 2026-12-22).
+// create write itself is the cross-folder claim; a random birth value in the server's tags, recorded before the
+// first write, is the proof of ownership after a lost reply. Facts: reports/EDEN-131.md (live test, 2026-12-22).
 
 export const LS_BLUEPRINT_ID = "ubuntu_24_04";
 export const LS_BUNDLE_ID = "small_3_0";
@@ -92,9 +91,8 @@ export interface EveLightsailNames {
   readonly staticIp: string;
 }
 
-// One fixed name per target per resource, derived from the selectors alone. Lightsail resource names must be
-// unique within each AWS Region in the account (AWS Lightsail User Guide, "Create Linux/Unix instances"), so the
-// create write itself is the shared claim: the service refuses a second server under the same name.
+// One fixed name per target per resource, derived from the selectors alone. Lightsail resource names must be unique
+// within each AWS Region in the account (AWS Lightsail User Guide), so the create write itself is the shared claim.
 export function lightsailNames(selector: { readonly environment: string; readonly name: string }): EveLightsailNames {
   const instance = `eden-${selector.name}-${selector.environment}`;
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{1,100}$/u.test(instance)) invalid("The Lightsail target name is not a valid Lightsail resource name.");

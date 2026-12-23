@@ -215,7 +215,9 @@ function verifyInstance(instance: AwsData, state: EveLightsailTargetState, confi
   return arn;
 }
 
-function verifyStaticIp(ip: AwsData, state: EveLightsailTargetState, config: EveLightsailConfig, name: string): string {
+function verifyStaticIp(
+  ip: AwsData, state: EveLightsailTargetState, config: EveLightsailConfig, name: string, instanceCreatedAt: number | undefined,
+): string {
   if (ip.name !== name) lsOwnership("AWS returned a static IP whose name is not the target's one.");
   const arn = ip.arn;
   if (!lightsailArnInScope(arn, config, "StaticIp")) {
@@ -228,11 +230,14 @@ function verifyStaticIp(ip: AwsData, state: EveLightsailTargetState, config: Eve
     }
     return arn;
   }
-  // Static IPs carry no tags: the proof is the fixed name (unique per region, so only our own create can have
-  // taken it while the record stands) plus a creation time not before the recorded start of the first write.
-  if (createdAtMs(ip.createdAt, "the static IP") < Date.parse(state.createStartedAt)) {
+  // Static IPs carry no tags: the proof is the fixed name plus a creation time not before the server's own —
+  // Amazon's times compared with each other, never ours with theirs (a fast local clock would lock the target out
+  // forever). Without the server there is no anchor: allocate runs only after the server is proven ours.
+  if (instanceCreatedAt === undefined || createdAtMs(ip.createdAt, "the static IP") < instanceCreatedAt) {
     candidateUnresolvable("A static IP", [
-      { code: "AWS-CANDIDATE", source: "aws", message: `${name} exists but was created before the recorded start` },
+      { code: "AWS-CANDIDATE", source: "aws", message: instanceCreatedAt === undefined
+        ? `${name} exists but the server that would anchor its creation time is absent`
+        : `${name} exists but was created before the server` },
     ]);
   }
   return arn;
@@ -397,7 +402,7 @@ async function connectOnceLocked(
     verifyInstance(instance, state, context.config, instanceName);
     const ip = await readStaticIp(context.api, context.names.staticIp);
     if (ip === undefined) lsOwnership("The recorded static IP vanished before the session could open.");
-    verifyStaticIp(ip, state, context.config, context.names.staticIp);
+    verifyStaticIp(ip, state, context.config, context.names.staticIp, createdAtMs(instance.createdAt, "the instance"));
     if (ip.isAttached !== true || ip.attachedTo !== instanceName || ip.ipAddress !== publicIp) {
       lsOwnership("The static IP is no longer attached to the recorded server with the recorded address.");
     }
@@ -581,13 +586,13 @@ async function probeFirewallExposure(api: AwsApi, instanceName: string): Promise
 }
 
 // A failure after a create write may have landed says what may be billing and how to remove it.
-function withBillingNotice(error: unknown, instanceName: string): never {
+function withBillingNotice(error: unknown, resource: string): never {
   if (error instanceof EveCliError) {
     throw new EveCliError({
       code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws",
       diagnostics: [...error.diagnostics, {
         code: "AWS-BILLING", source: "aws",
-        message: `The server ${instanceName} may exist and keeps billing about $12/month plus usage-based snapshot cost. ` +
+        message: `The ${resource} may exist and keeps billing. ` +
           "Run destroy with --delete-data and the same selectors to remove it, or inspect it in the Lightsail console.",
       }],
     });
@@ -625,11 +630,12 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
       if (instance !== undefined || ip !== undefined) {
         noRecordRefusal(instance !== undefined, ip, instanceName, staticIpName);
       }
-      state = initialLightsailState(input.config, lightsailBirth(), new Date(clock.now()).toISOString());
+      state = initialLightsailState(input.config, lightsailBirth());
       await context.write(state);
     }
     // The state is defined from here on; TypeScript cannot keep the narrowing across the reassignments and closures.
     let current: EveLightsailTargetState = state;
+    const serverBilling = `server ${instanceName} (about $12/month plus snapshots)`;
 
     // Instance: adopt the fixed name when present and verified, create it when absent. A pinned ARN whose
     // resource is gone means stop before any create.
@@ -655,18 +661,22 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
       // landed even when its reply, the settle reads and the retry all fail.
       instance = await writeAndSettle(clock,
         () => lsWrite("CreateInstances", () => api.write("CreateInstances", request)),
-        () => readInstance(api, instanceName)).catch((error: unknown) => withBillingNotice(error, instanceName));
+        () => readInstance(api, instanceName)).catch((error: unknown) => withBillingNotice(error, serverBilling));
       if (instance === undefined) {
-        withBillingNotice(
-          awsFailure("EVE_LS_OWNERSHIP_UNPROVEN", "The server create never reached a confirmed outcome."), instanceName);
+        withBillingNotice(awsFailure("EVE_LS_OWNERSHIP_UNPROVEN", "The server create never reached a confirmed outcome."), serverBilling);
       }
     }
+    const arnUnpinnedAtStart = state.instanceArn === null;
     const instanceArn = verifyInstance(instance, current, input.config, instanceName);
     if (current.instanceArn !== instanceArn) {
       current = { ...current, instanceArn };
-      await context.write(current);
+      // The server exists and is proven ours: this write is inside the billing scope like everything after it.
+      if (created || arnUnpinnedAtStart) {
+        await context.write(current).catch((error: unknown) => withBillingNotice(error, serverBilling));
+      } else {
+        await context.write(current);
+      }
     }
-    const arnUnpinnedAtStart = state.instanceArn === null;
     let address = "";
     try {
       await waitRunning(context, current);
@@ -682,10 +692,13 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
           throw awsFailure("EVE_LS_SERVER_GONE",
             `The recorded static IP ${staticIpName} is gone from the account and its ARN is pinned, so no replacement is allocated: the server ${instanceName} remains and keeps billing about $12/month. ${GONE_RECOVERY}`);
         }
+        const allocateBilling = `static IP ${staticIpName} ($0.005/hour while unattached)`;
         ip = await writeAndSettle(clock,
           () => lsWrite("AllocateStaticIp", () => api.write("AllocateStaticIp", { staticIpName })),
-          () => readStaticIp(api, staticIpName));
-        if (ip === undefined) lsOwnership("The static IP could not be allocated, and none carries the target's fixed name.");
+          () => readStaticIp(api, staticIpName)).catch((error: unknown) => withBillingNotice(error, allocateBilling));
+        if (ip === undefined) {
+          withBillingNotice(awsFailure("EVE_LS_OWNERSHIP_UNPROVEN", "The static IP allocation never reached a confirmed outcome."), allocateBilling);
+        }
       }
       // Never attach an address that is attached anywhere else: attaching mutates wherever it is attached now.
       const attachedToUs = ip.isAttached === true && ip.attachedTo === instanceName;
@@ -699,7 +712,7 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
             { name: "isAttached", value: ip.isAttached });
         }
       }
-      const ipArn = verifyStaticIp(ip, current, input.config, staticIpName);
+      const ipArn = verifyStaticIp(ip, current, input.config, staticIpName, createdAtMs(instance.createdAt, "the instance"));
       if (current.staticIpArn !== ipArn) {
         current = { ...current, staticIpArn: ipArn };
         await context.write(current);
@@ -739,7 +752,7 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
 
       await ensureAutoSnapshot(context);
     } catch (error: unknown) {
-      if (created || arnUnpinnedAtStart) withBillingNotice(error, instanceName);
+      if (created || arnUnpinnedAtStart) withBillingNotice(error, serverBilling);
       throw error;
     }
 
@@ -778,7 +791,7 @@ export async function findLightsailServer(
       const ip = await readStaticIp(api, context.names.staticIp);
       if (instance === undefined || ip === undefined) return { kind: "missing" };
       verifyInstance(instance, state, input.config, instanceName);
-      verifyStaticIp(ip, state, input.config, context.names.staticIp);
+      verifyStaticIp(ip, state, input.config, context.names.staticIp, createdAtMs(instance.createdAt, "the instance"));
       if (ip.isAttached !== true || ip.attachedTo !== instanceName || ip.ipAddress !== state.publicIp) {
         lsOwnership("The static IP is not attached to the recorded server with the recorded address.");
       }
@@ -860,7 +873,8 @@ async function destroyLightsailServerLocked(input: EveLightsailDestroyInput, dep
     // asynchronously, and a missing field means unknown, never detached. Attached anywhere else: never released.
     const ip = await readStaticIp(api, staticIpName);
     if (ip !== undefined) {
-      verifyStaticIp(ip, state, input.config, staticIpName);
+      verifyStaticIp(ip, state, input.config, staticIpName,
+        instance === undefined ? undefined : createdAtMs(instance.createdAt, "the instance"));
       if (ip.isAttached === true && ip.attachedTo !== undefined && ip.attachedTo !== instanceName) {
         warnings.push(`The recorded static IP is attached to another resource (${String(ip.attachedTo)}); it was not released and keeps billing. Detach it in the Lightsail console, then run destroy again.`);
       } else {

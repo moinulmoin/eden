@@ -75,7 +75,7 @@ test("first deploy creates one server, pins the record, shows the price and conn
   // The record pins the birth value, the verified ARNs and the attachment — never the names, which are fixed.
   const pinned = await state();
   expect(Object.keys(pinned).sort()).toEqual([
-    "account", "birth", "createStartedAt", "instanceArn", "publicIp", "region", "schemaVersion", "staticIpArn",
+    "account", "birth", "instanceArn", "publicIp", "region", "schemaVersion", "staticIpArn",
   ]);
   expect(pinned).toMatchObject({ schemaVersion: 1, publicIp: first.handle.publicIp });
   expect(pinned.instanceArn).toBe(aws.instance(INSTANCE)?.arn);
@@ -520,11 +520,11 @@ test("a failure after the create landed names the billing server and the recover
   aws.control.deny.add("AllocateStaticIp");
   const failure = await errorOf(ensureLightsailServer(input, deps));
   expect(failure.code).toBe("EVE_LS_ACCESS_DENIED");
-  const billing = failure.diagnostics.find((diagnostic) => diagnostic.code === "AWS-BILLING");
-  expect(billing).toBeDefined();
-  expect(billing!.message).toContain("$12/month");
-  expect(billing!.message).toContain(INSTANCE);
-  expect(billing!.message).toContain("--delete-data");
+  // Both the server and the just-attempted address are named: the server certainly bills, the address may.
+  const serverBilling = failure.diagnostics.find((diagnostic) => diagnostic.code === "AWS-BILLING" && diagnostic.message.includes("$12/month"));
+  expect(serverBilling).toBeDefined();
+  expect(serverBilling!.message).toContain(INSTANCE);
+  expect(serverBilling!.message).toContain("--delete-data");
   expect(aws.instanceNames()).toHaveLength(1);
 });
 
@@ -753,6 +753,79 @@ test("every failure while port 22 is open carries the exposure diagnostic, and t
   const firewallFailure = await errorOf(findLightsailServer(dedup.input, dedup.deps));
   expect(firewallFailure.code).toBe("EVE_LS_FIREWALL_UNPROVEN");
   expect(firewallFailure.diagnostics.some((diagnostic) => diagnostic.code === "AWS-EXPOSURE")).toBe(false);
+});
+
+test("a lost allocate reply with unreadable settlement says the address may exist and bill, never that none does", async () => {
+  const { aws, input, deps } = await fixture();
+  aws.control.lose.add("AllocateStaticIp");
+  const api = {
+    assertScope: () => deps.api!.assertScope(),
+    read: (action: string, inputData: Readonly<Record<string, unknown>>) => deps.api!.read(action, inputData),
+    write: async (action: string, inputData: Readonly<Record<string, unknown>>) => {
+      const result = deps.api!.write(action, inputData);
+      if (action === "AllocateStaticIp") aws.control.readOutage.add("GetStaticIp");
+      return result;
+    },
+  };
+  const failure = await errorOf(ensureLightsailServer(input, { ...deps, api: api as never }));
+  // The allocate landed but its reply was lost and no settle read could confirm it: the failure never claims
+  // absence, and it names the address, what it bills, and how to remove it.
+  expect(failure.code).toBe("EVE_LS_OWNERSHIP_UNPROVEN");
+  expect(failure.message).not.toContain("none carries");
+  const billing = failure.diagnostics.find((diagnostic) => diagnostic.code === "AWS-BILLING");
+  expect(billing).toBeDefined();
+  expect(billing!.message).toContain(STATIC_IP);
+  expect(billing!.message).toContain("$0.005/hour");
+  expect(billing!.message).toContain("--delete-data");
+  expect(aws.staticIpNames()).toHaveLength(1);
+});
+
+test("a record write that fails right after the create still carries the billing server", async () => {
+  const { aws, input, deps, statePath } = await fixture();
+  // The create lands, then the record file is replaced by a directory so the ARN-pinning write cannot rename over it.
+  const api = {
+    assertScope: () => deps.api!.assertScope(),
+    read: (action: string, inputData: Readonly<Record<string, unknown>>) => deps.api!.read(action, inputData),
+    write: async (action: string, inputData: Readonly<Record<string, unknown>>) => {
+      const result = await deps.api!.write(action, inputData);
+      if (action === "CreateInstances") {
+        await rm(statePath);
+        await mkdir(statePath, { recursive: true });
+      }
+      return result;
+    },
+  };
+  const failure = await errorOf(ensureLightsailServer(input, { ...deps, api: api as never }));
+  const billing = failure.diagnostics.find((diagnostic) => diagnostic.code === "AWS-BILLING");
+  expect(billing).toBeDefined();
+  expect(billing!.message).toContain(INSTANCE);
+  expect(billing!.message).toContain("$12/month");
+  expect(aws.instanceNames()).toHaveLength(1);
+});
+
+test("the address proof compares Amazon's times: older than the server is never adopted, younger is adopted on retry", async () => {
+  // Older: a foreign IP created before the server occupies the fixed name and is refused even though nothing
+  // about it is foreign but its age — the birth-value server it predates is the anchor.
+  const older = await fixture();
+  older.aws.control.preplantForeignIp(STATIC_IP);
+  older.aws.staticIp(STATIC_IP)!.attachedTo = undefined as never;
+  delete (older.aws.staticIp(STATIC_IP) as { attachedTo?: string }).attachedTo;
+  const olderFailure = await errorOf(ensureLightsailServer(older.input, older.deps));
+  expect(olderFailure.code).toBe("EVE_LS_CANDIDATE_UNRESOLVED");
+  expect(olderFailure.message).toContain("billing");
+  expect(older.aws.writes.filter(({ action }) => action === "AllocateStaticIp")).toHaveLength(0);
+  expect(older.aws.staticIp(STATIC_IP)?.arn).toContain("foreign-ip");
+
+  // Younger: a lost allocate reply settles by read-back, and the retry adopts the address because Amazon says it
+  // was created after the server carrying our birth value — the local clock never enters the comparison.
+  const younger = await fixture();
+  younger.aws.control.lose.add("AllocateStaticIp");
+  const first = await ensureLightsailServer(younger.input, younger.deps);
+  expect(first.handle.publicIp).toMatch(/^\d+\./u);
+  const retry = await ensureLightsailServer(younger.input, younger.deps);
+  expect(retry.created).toBe(false);
+  expect(younger.aws.staticIpNames()).toHaveLength(1);
+  expect(younger.aws.writes.filter(({ action }) => action === "AllocateStaticIp").length).toBeLessThanOrEqual(2);
 });
 
 test("the policy file grants exactly the actions the slice uses", async () => {

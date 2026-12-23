@@ -10,22 +10,18 @@ import { acquireEveTargetLock, eveTargetFoldersLocal, releaseEveTargetLock, type
 import { EveCliError } from "./eve.js";
 
 // The one durable record of a Lightsail server target: a single JSON document per environment and name, written
-// atomically. The resource names are fixed per target and derived from the selectors, so the record never carries
-// them; it pins what live reads cannot prove on their own: the random birth value the server's birth tag must carry,
-// the time the first create write started, the resource ARNs (a static IP has no tags, so its ARN is its only
-// verified identity) and the attachment between them. A create or allocate whose reply was lost is settled by
-// reading the fixed-named resource back and checking its scope, birth tag and creation time, and a name that stays
-// absent through the bounded poll means the write never landed, since duplicate names are the service's own proof.
+// atomically. The resource names are fixed per target, so the record never carries them; it pins what live reads
+// cannot prove on their own: the random birth value the server's birth tag must carry, the resource ARNs (a static
+// IP has no tags, so its ARN is its only verified identity) and the attachment between them. A write whose reply was
+// lost is settled by reading the fixed-named resource back; a name absent through the bounded poll never landed.
 
 export interface EveLightsailTargetState {
   readonly schemaVersion: 1;
   readonly account: string;
   readonly region: string;
   /** The random birth value, recorded before the first write. The server is ours only while its birth tag carries
-   * exactly this value; the static IP is ours only when it was created not before the recorded start. */
+   * exactly this value; the static IP is ours only when Amazon says it was created not before the server. */
   readonly birth: string;
-  /** Canonical UTC time the first create write was sent, recorded before it. */
-  readonly createStartedAt: string;
   /** Null until the resource's ARN has been verified in scope and pinned. */
   readonly instanceArn: string | null;
   readonly staticIpArn: string | null;
@@ -124,11 +120,10 @@ function validStateShape(value: unknown): value is EveLightsailTargetState {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const state = value as EveLightsailTargetState;
   return exactKeys(state, ["schemaVersion", "account", "region", "birth",
-    "instanceArn", "staticIpArn", "publicIp", "destroyed", "createStartedAt"]) &&
+    "instanceArn", "staticIpArn", "publicIp", "destroyed"]) &&
     state.schemaVersion === 1 &&
     /^\d{12}$/u.test(state.account) && typeof state.region === "string" && state.region.length > 0 &&
     LS_BIRTH_VALUE.test(state.birth) &&
-    typeof state.createStartedAt === "string" && Number.isFinite(Date.parse(state.createStartedAt)) &&
     nullableString(state.instanceArn) && nullableString(state.staticIpArn) &&
     (state.publicIp === null || (typeof state.publicIp === "string" && strictIpv4(state.publicIp))) &&
     (state.destroyed === undefined || state.destroyed === true);
@@ -189,13 +184,12 @@ export async function writeLightsailTargetState(
   }
 }
 
-// The initial state, written before the first write: birth value and start time pinned, nothing else yet.
+// The initial state, written before the first write: the birth value pinned, nothing else yet.
 export function initialLightsailState(
-  config: EveLightsailConfig, birth: string, createStartedAt: string,
+  config: EveLightsailConfig, birth: string,
 ): EveLightsailTargetState {
   return {
     schemaVersion: 1, account: config.account, region: config.region, birth,
     instanceArn: null, staticIpArn: null, publicIp: null,
-    createStartedAt,
   };
 }

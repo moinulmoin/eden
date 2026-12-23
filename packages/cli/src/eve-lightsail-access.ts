@@ -111,8 +111,7 @@ function sshArgs(session: Omit<EveLightsailSession, "close">, extra: readonly st
   return [
     "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
     // Host trust comes from exactly one source: the keys the API returned. The user file replaces the whole user
-    // list by ssh semantics; the global files are pointed at /dev/null; and any configured KnownHostsCommand is
-    // replaced by one that outputs nothing, so no other source can ever validate a key.
+    // list; the global files point at /dev/null; any KnownHostsCommand is replaced by one that outputs nothing.
     "-o", "StrictHostKeyChecking=yes", "-o", `UserKnownHostsFile=${session.userKnownHostsFile}`,
     "-o", "GlobalKnownHostsFile=/dev/null", "-o", "KnownHostsCommand=/bin/true",
     "-o", `IdentityFile=${session.identityFile}`, "-o", `ControlPath=${session.controlPath}`,
