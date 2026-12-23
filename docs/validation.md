@@ -90,9 +90,11 @@ Sign in the validation account's named AWS profile first. The profile is
 required, and it is the same profile the harness passes to every Eden
 command. Its credentials need the documented deploy policy in
 [aws-policy/lightsail.json](./aws-policy/lightsail.json) plus read-only
-`lightsail:GetInstances` and `lightsail:GetStaticIps`: the harness counts
-every instance and static IP in the account before the first write and
-after cleanup, and that inventory fence is what proves nothing leaked.
+`lightsail:GetInstances`, `lightsail:GetStaticIps` and
+`lightsail:GetInstanceSnapshots`: the harness records the names of every
+instance, static IP and snapshot in the account before the first write and
+compares them after cleanup, and that inventory fence is what proves
+nothing leaked.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -104,9 +106,10 @@ node validation/live-aws/run.mjs --account <12 digits> --region us-east-1 --prof
 region. Both are compared with STS before any write, and a mismatch refuses
 the run before anything exists; the account number is never printed. The
 env file holds one line, `AI_GATEWAY_API_KEY=<key>`; the harness adds its
-own session tokens. Never run the harness against an account with other
-workloads: the inventory fence counts everything, and a foreign instance
-appearing or vanishing during the run fails it.
+own session tokens. Never run the harness against an account whose
+workloads change during the run: the inventory fence compares names, and
+an instance, static IP or snapshot appearing during the run fails it and
+is never deleted by it.
 
 What it does, in order. Each step prints `✓` or `✗` with its seconds on
 stderr; stdout holds exactly one JSON object at the end, with `ok`, the
@@ -116,13 +119,16 @@ target name, every step, and the measured offline windows.
    fixture into a scratch project, and checks the local tools and disk.
 2. Runs `eden preflight` and `eden deploy` without `--domain`, so the
    server serves `<ip>.sslip.io` over HTTPS with a publicly trusted
-   certificate. The result must carry the price check, because nothing
-   existed before.
+   certificate. The preflight must carry the price check, because nothing
+   existed before, and the harness prints that price.
 3. Proves the name-uniqueness premise the target is built on, against the
    target's own names: it asks Lightsail for a second instance and a second
    static IP under the exact same names — both requests otherwise valid —
-   and expects the duplicate refusal. Nothing extra ever exists: either AWS
-   refuses, or the run fails and cleanup removes what the refusal leaked.
+   and expects the duplicate refusal (`AlreadyExists`, or `InvalidInput*`
+   naming the collision). No other error counts, and the refusal's real
+   error name and message are printed. If AWS unexpectedly accepts a
+   duplicate, the run stops there, keeps the project folder, and names the
+   extra resource; cleanup never deletes it.
 4. Talks to the agent: health over HTTPS from outside, 401 without a
    token, then one real message to the model. The message asks the agent to
    write a marker into a file in its session through the bash tool, and the
@@ -138,10 +144,13 @@ target name, every step, and the measured offline windows.
 7. Reboots the server: the harness opens port 22 for its own address only,
    fetches the short-lived ssh credentials, reads the boot id, runs
    `sudo reboot`, and closes the port again — writing and reading back the
-   whole firewall set both times. A reboot counts only when a new boot id
-   is read back over ssh afterward. It measures how long health was
-   unreachable, and the marker turn must still replay, which proves the
-   server restarts its containers and its database on its own.
+   whole firewall set both times, and the recorded server ARN is verified
+   again before the closing write. Health is sampled through the whole
+   reboot, and the reboot counts only when a different boot id is read
+   over ssh and health answers ready again, both within the same ten
+   minutes. The summary carries how long health was unreachable, and the
+   marker turn must still replay, which proves the server restarts its
+   containers and its database on its own.
 8. Runs `eden backup`, then changes both halves of the state — a new
    marker in the session file and a new turn in the conversation — and runs
    `eden restore` of that pair. The restore is proven, not reported: the
@@ -158,10 +167,12 @@ Safety:
   Lightsail's name rules). There is no option to choose it.
 - However the run ends once a deploy has started — a failed step, any
   number of Ctrl-C presses — cleanup runs `eden destroy --delete-data` with
-  the recorded state, then proves independently that the instance and the
-  static IP read as absent and the account-wide inventory is back at the
-  count taken before the first write. A second or later Ctrl-C never
-  bypasses cleanup; only SIGKILL can, and SIGKILL cleans up nothing.
+  the recorded state in its own process group and on its own time budget,
+  then proves independently that the instance and the static IP read as
+  absent and the account-wide inventory holds no instance, static IP or
+  snapshot beyond the names recorded before the first write. Anything new
+  is named in the failure and never deleted. A second or later Ctrl-C
+  never bypasses cleanup; only SIGKILL can, and SIGKILL cleans up nothing.
 - When anything is not proved gone, the run keeps the project folder,
   prints its path and the resource names (`eden-<name>-preview` and
   `eden-<name>-preview-ip`), prints the destroy retry command, and exits

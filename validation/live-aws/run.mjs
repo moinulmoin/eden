@@ -1,4 +1,4 @@
-/* global AbortSignal, Buffer, clearInterval, clearTimeout, console, fetch, process, setInterval, setTimeout, URL */
+/* global AbortController, AbortSignal, Buffer, clearTimeout, console, fetch, process, setTimeout, TextDecoder, URL */
 
 // Live validation of the AWS target on real AWS, through the public CLI only: preflight, deploy, one message
 // to the model with a marker, update, secrets change, server reboot, backup, mutation, restore, destroy twice.
@@ -31,7 +31,7 @@ for (let index = 2; index < process.argv.length; index++) {
   if (["--account", "--region", "--profile", "--env-file"].includes(argument) && process.argv[index + 1] !== undefined) {
     options[argument.slice(2)] = process.argv[++index];
   } else if (argument === "--help" || argument === "-h") { console.log(usage); process.exit(0); }
-  else inputFailure("Unknown or incomplete option " + argument + ".");
+  else inputFailure("Unknown or incomplete option; pass --account, --region, --profile and --env-file each as separate arguments.");
 }
 for (const [key, pattern, message] of [
   ["account", /^\d{12}$/u, "--account must be the expected 12-digit AWS account."],
@@ -56,15 +56,14 @@ const { fromIni } = require("@aws-sdk/credential-provider-ini");
 const name = "edenlive" + randomBytes(4).toString("hex"); // 8 hex chars, inside Lightsail's name rules
 const instanceName = `eden-${name}-preview`, staticIpName = `${instanceName}-ip`;
 const tokens = { original: randomBytes(24).toString("hex"), rotated: randomBytes(24).toString("hex") };
-const secrets = [modelKey, tokens.original, tokens.rotated]; const steps = [];
+const secrets = [modelKey, tokens.original, tokens.rotated, account]; const steps = [];
 const summary = { ok: false, target: "aws", name, region, steps, cleanup: { ok: false } };
 const startTime = Date.now(), deadline = startTime + 90 * 60_000;
 let scratch, project, cliEnv, ls, origin, ipv4, baseline, interrupted = false, deployStarted = false, destroyDone = false;
 // Handlers stay installed for the process's whole life: a second or third Ctrl-C never bypasses cleanup.
 // Writes already in flight settle; every further AWS write refuses once the run is interrupted.
-const children = new Set();
-process.on("SIGINT", () => { interrupted = true; for (const entry of children) if (!entry.indomitable) entry.child.kill("SIGINT"); });
-process.on("SIGTERM", () => { interrupted = true; for (const entry of children) if (!entry.indomitable) entry.child.kill("SIGKILL"); });
+process.on("SIGINT", () => { interrupted = true; });
+process.on("SIGTERM", () => { interrupted = true; });
 
 const redact = (message) => secrets.reduce((text, value) => text.replaceAll(value, "[redacted]"), String(message));
 const edenFix = "Read the eden error object, fix the cause its remediation names, and rerun the harness.";
@@ -87,21 +86,18 @@ async function step(id, remediation, operation) {
   }
 }
 
-function run(file, args, { cwd, env, timeout = 600_000, indomitable = false } = {}) {
+function run(file, args, { cwd, env, timeout = 600_000 } = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(file, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
-    children.add({ child, indomitable });
+    // Every child leads its own process group: a terminal Ctrl-C reaches the harness's whole foreground
+    // group only, so an in-flight deploy settles instead of dying mid-write, and the cleanup destroy is
+    // never in the group the signal hits. Interrupting is a flag, never a forwarded signal.
+    const child = spawn(file, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true });
     const stdout = [], stderr = []; const killer = setTimeout(() => child.kill("SIGKILL"), timeout);
-    // An interrupted run stops waiting for grandchildren but always lets a cleanup destroy finish: killing it
-    // mid-write is exactly what the harness exists to protect against.
-    const interrupter = indomitable ? undefined : setInterval(() => { if (interrupted) child.kill("SIGINT"); }, 250);
     child.stdout.on("data", (chunk) => stdout.push(chunk)); child.stderr.on("data", (chunk) => stderr.push(chunk)); child.on("error", rejectPromise);
     // Completion is exit plus both streams ended, with a short grace after exit: a stuck pipe must never hang the run.
     let exited = null, outEnded = false, errEnded = false, grace;
     const finish = () => {
-      children.forEach((entry) => { if (entry.child === child) children.delete(entry); });
       clearTimeout(killer); clearTimeout(grace);
-      if (interrupter !== undefined) clearInterval(interrupter);
       const [exit, signal] = exited ?? [null, null];
       resolvePromise({ exit, signal, stdout: Buffer.concat(stdout).toString(), stderr: Buffer.concat(stderr).toString() });
     };
@@ -115,11 +111,11 @@ function run(file, args, { cwd, env, timeout = 600_000, indomitable = false } = 
 // One eden command through the public CLI, asserting the one-JSON-object contract: exactly one object on
 // stdout, ok in step with the exit code, secrets nowhere. The CLI sees the same named profile the harness
 // verified: it is passed explicitly and ambient AWS_PROFILE never reaches the child.
-async function eden(command, extra = [], { indomitable = false } = {}) {
+async function eden(command, extra = []) {
   const result = await run(process.execPath, [
     cli, command, "--target", "aws", "--project", project, "--env", "preview", "--name", name,
     "--region", region, "--profile", profile, "--json", ...extra,
-  ], { cwd: project, env: cliEnv, indomitable, timeout: 2_400_000 });
+  ], { cwd: project, env: cliEnv, timeout: 2_400_000 });
   for (const value of secrets) assert(!(result.stdout + result.stderr).includes(value), "A runtime secret appeared in Eden's output.");
   assert(result.exit === 0 || result.exit === 1, `eden ${command} did not exit 0 or 1 (exit ${result.exit}, signal ${result.signal ?? "none"}).`);
   let json;
@@ -135,12 +131,15 @@ async function eden(command, extra = [], { indomitable = false } = {}) {
   return json;
 }
 
-// The harness's own AWS access: same profile, same SDK, same pinned identity. An interrupted run settles the
-// write in flight and refuses every further one, so a Ctrl-C can never start a new mutation.
+// The harness's own AWS access: same profile, same SDK, same pinned identity and the same endpoint hygiene
+// as the CLI — configured endpoint URLs are ignored, never honored. Every send is bounded by an abort
+// deadline, so a stalled AWS request cannot outwait the run. An interrupted run settles the write in flight
+// and refuses every further one, so a Ctrl-C can never start a new mutation. The 90-minute ceiling guards
+// writes only: cleanup absence reads always run, inside the cleanup's own budget.
 function lsSend(Command, input, { write = false, force = false } = {}) {
   assert(force || !interrupted || !write, "The run was interrupted; no further AWS write is made.");
-  assert(Date.now() < deadline, "The run exceeded its 90-minute ceiling.");
-  return ls.send(new Command(input));
+  if (write) assert(Date.now() < deadline, "The run exceeded its 90-minute ceiling.");
+  return ls.send(new Command(input), { abortSignal: AbortSignal.timeout(30_000) });
 }
 
 async function readEntity(Command, input, key) {
@@ -154,19 +153,27 @@ async function readEntity(Command, input, key) {
 const readInstance = () => readEntity(lsModule.GetInstanceCommand, { instanceName }, "instance");
 const readStaticIp = () => readEntity(lsModule.GetStaticIpCommand, { staticIpName }, "staticIp");
 
-// Reads only: the account-wide count is the fence that makes an accidental extra resource visible. The names
-// are never printed; only the totals ride the summary.
+// Reads only: the account-wide inventory is the fence that makes an accidental extra resource visible,
+// compared by name — counts would hide a swap. Snapshots bill too, so they ride the same fence. Names of
+// resources the run itself created are the only ones ever printed, and only when they outlive cleanup.
 async function inventory() {
-  const count = async (Command, key) => {
-    let total = 0, token;
+  const names = async (Command, key) => {
+    const found = [];
+    let token;
     for (;;) {
       const page = await lsSend(Command, token === undefined ? {} : { pageToken: token });
-      total += Array.isArray(page[key]) ? page[key].length : 0;
+      for (const row of Array.isArray(page[key]) ? page[key] : []) {
+        if (typeof row?.name === "string") found.push(row.name);
+      }
       token = typeof page.nextPageToken === "string" && page.nextPageToken !== "" ? page.nextPageToken : undefined;
-      if (token === undefined) return total;
+      if (token === undefined) return found.sort();
     }
   };
-  return { instances: await count(lsModule.GetInstancesCommand, "instances"), ips: await count(lsModule.GetStaticIpsCommand, "staticIps") };
+  return {
+    instances: await names(lsModule.GetInstancesCommand, "instances"),
+    ips: await names(lsModule.GetStaticIpsCommand, "staticIps"),
+    snapshots: await names(lsModule.GetInstanceSnapshotsCommand, "instanceSnapshots"),
+  };
 }
 
 // The recorded state the deploy left in the project: the only proof a direct write may target this server.
@@ -217,8 +224,9 @@ async function firewallReadBack(caller) {
 }
 
 // One ssh exchange inside the open-and-close firewall cycle. The closure is always written and always read
-// back, even when ssh or the write fails.
-async function withSsh(caller, command) {
+// back, even when ssh or the write fails. Read-only commands retry the connection drops of a server going
+// down; the reboot trigger itself ends in exactly such a drop, so it must never be retried.
+async function withSsh(caller, command, { readOnly = false } = {}) {
   await verifyRecordedServer();
   await lsSend(lsModule.PutInstancePublicPortsCommand, { instanceName, portInfos: firewallSet(caller) }, { write: true });
   try {
@@ -241,8 +249,9 @@ async function withSsh(caller, command) {
           "-o", "KnownHostsCommand=/bin/true", "-o", `IdentityFile=${join(sessionDir, "key")}`,
           "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "-p", "22", `ubuntu@${ipv4}`, ...command,
         ], { env: cliEnv, timeout: 30_000 });
-        const refused = /timed out|Connection refused|Permission denied|Host key verification failed/iu.test(attempt.stderr);
-        if (!refused || attempt.exit === 0) return attempt;
+        const unreachable = /timed out|Connection refused|Permission denied|Host key verification failed/iu.test(attempt.stderr);
+        const dropped = readOnly && /Connection closed|Connection reset/iu.test(attempt.stderr) && attempt.exit !== 0;
+        if ((!unreachable && !dropped) || attempt.exit === 0) return attempt;
         assert(Date.now() < end, `ssh never reached the server: ${attempt.stderr.slice(0, 160)}`);
         await sleep(3_000);
       }
@@ -250,9 +259,14 @@ async function withSsh(caller, command) {
       await rm(sessionDir, { recursive: true, force: true }).catch(() => undefined);
     }
   } finally {
-    // The close is a write an interrupted run still performs: leaving 22 open is the worse outcome.
-    await lsSend(lsModule.PutInstancePublicPortsCommand, { instanceName, portInfos: firewallSet(undefined) }, { write: true, force: true });
-    await firewallReadBack(undefined);
+    // The close is a write an interrupted run still performs — leaving 22 open is the worse outcome — but only
+    // onto the recorded server: the identity is verified again before the write, and if it no longer matches,
+    // nothing is written (a replacement under the same name must never be touched).
+    const verified = await verifyRecordedServer().then(() => true, () => false);
+    if (verified) {
+      await lsSend(lsModule.PutInstancePublicPortsCommand, { instanceName, portInfos: firewallSet(undefined) }, { write: true, force: true });
+      await firewallReadBack(undefined);
+    }
   }
 }
 
@@ -276,40 +290,78 @@ async function admit(token, expected) {
   return sessionId;
 }
 
-// The stream replays the whole session from the start: it is the database's copy of what the model did.
-async function readStream(sessionId, token) {
-  const response = await fetch(`${origin}/eve/v1/session/${sessionId}/stream`, {
-    headers: authorized(token ?? tokens.original), signal: AbortSignal.timeout(15_000),
-  });
-  assert(response.status === 200, `The session stream returned HTTP ${response.status}.`);
-  return response.text();
+// The stream replays the whole session from the start and then follows it live — it is the database's copy
+// of what the model did, and it does not close. readStreamFacts consumes it incrementally with a bounded
+// lease: closing the read is the caller's end, never the server's.
+async function readStreamFacts(sessionId, token, accept, timeoutMs) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const control = new AbortController();
+    const timer = setTimeout(() => control.abort(), Math.max(1_000, end - Date.now()));
+    try {
+      const response = await fetch(`${origin}/eve/v1/session/${sessionId}/stream`, {
+        headers: authorized(token ?? tokens.original), signal: control.signal,
+      });
+      if (response.status !== 200) {
+        control.abort();
+        await sleep(2_000);
+        continue;
+      }
+      const decoder = new TextDecoder();
+      let buffered = "";
+      for await (const chunk of response.body) {
+        buffered += decoder.decode(chunk, { stream: true });
+        const lines = buffered.split("\n");
+        buffered = lines.pop();
+        for (const line of lines) {
+          if (!line.includes('"facts"')) continue;
+          for (const fact of JSON.parse(line).facts) {
+            if (accept(fact) === true) return;
+          }
+        }
+      }
+    } catch (error) {
+      if (!control.signal.aborted && !/terminated|fetch failed|ECONNRESET/u.test(String(error?.cause ?? error))) throw error;
+    } finally {
+      clearTimeout(timer);
+      control.abort();
+    }
+    await sleep(2_000);
+  }
+  throw new Error("The stream did not produce the expected facts in time.");
 }
 
 // Reads the stream until the turn for deliveryId settles; the proof is the tool's own output, never the
 // model's wording. A model that ignores the request gets two more tries.
 async function readTurn(sessionId, deliveryId, token, timeoutMs = 240_000) {
-  const end = Date.now() + timeoutMs;
-  while (Date.now() < end) {
-    const stream = await readStream(sessionId, token).catch(() => undefined);
-    if (stream !== undefined) {
-      const turn = { turnId: undefined, calls: [], outcome: undefined, errors: [], ended: false };
-      for (const line of stream.split("\n")) {
-        if (!line.includes('"facts"')) continue;
-        for (const fact of JSON.parse(line).facts) {
-          const data = fact.data ?? {};
-          if (fact.type === "turn.started" && data.cause?.deliveryId === deliveryId) turn.turnId = data.turnId;
-          if (fact.type === "session.ended") turn.ended = true;
-          if (data.error?.message !== undefined && !turn.errors.includes(data.error.message)) turn.errors.push(data.error.message);
-          if (turn.turnId === undefined || fact.scope?.turnId !== turn.turnId) continue;
-          if (fact.type === "call.settled") turn.calls.push(data.output ?? {});
-          if (fact.type === "turn.settled") turn.outcome = data.outcome;
-        }
-      }
-      if (turn.outcome !== undefined) return turn;
+  const turn = { turnId: undefined, calls: [], outcome: undefined, errors: [], ended: false };
+  await readStreamFacts(sessionId, token, (fact) => {
+    const data = fact.data ?? {};
+    if (fact.type === "turn.started" && data.cause?.deliveryId === deliveryId) turn.turnId = data.turnId;
+    if (fact.type === "session.ended") turn.ended = true;
+    if (data.error?.message !== undefined && !turn.errors.includes(data.error.message)) turn.errors.push(data.error.message);
+    if (turn.turnId === undefined || fact.scope?.turnId !== turn.turnId) return false;
+    if (fact.type === "call.requested" && typeof data.callId === "string") {
+      turn.calls.push({ callId: data.callId, capability: data.capability, input: data.input ?? {}, output: {} });
     }
-    await sleep(2_000);
-  }
-  throw new Error("The turn did not settle in time.");
+    if (fact.type === "call.settled") {
+      const call = turn.calls.find((entry) => entry.callId === data.callId) ?? turn.calls.at(-1);
+      if (call !== undefined) call.output = data.output ?? {};
+    }
+    if (fact.type === "turn.settled") turn.outcome = data.outcome;
+    return turn.outcome !== undefined;
+  }, timeoutMs);
+  return turn;
+}
+
+// One full pass over the stream's replayed history: follow=false is Eve's bounded read, which closes after
+// replaying the past — the right shape for the marker checks after a disruption.
+async function streamText(sessionId, token) {
+  const response = await fetch(`${origin}/eve/v1/session/${sessionId}/stream?follow=false`, {
+    headers: authorized(token ?? tokens.original), signal: AbortSignal.timeout(20_000),
+  });
+  assert(response.status === 200, `The bounded session stream returned HTTP ${response.status}.`);
+  return response.text();
 }
 
 async function toolTurn(sessionId, message, accept, token) {
@@ -324,7 +376,7 @@ async function toolTurn(sessionId, message, accept, token) {
       `Expected HTTP 202 with a sessionId from a message post, got ${response.status}.`);
     if (id !== undefined) assert(admitted.sessionId === id, "The session ID changed between posts.");
     id = admitted.sessionId; const turn = await readTurn(id, admitted.deliveryId, token);
-    const proof = turn.calls.map((call) => accept(call)).find((value) => value !== undefined);
+    const proof = turn.calls.map((call) => accept({ input: call.input, output: call.output })).find((value) => value !== undefined);
     if (turn.outcome === "completed" && proof !== undefined) return { ...turn, sessionId: id, proof };
     last = `outcome ${turn.outcome}, errors ${JSON.stringify(turn.errors)}, results ${JSON.stringify(turn.calls).slice(0, 300)}`;
     if (turn.ended) {
@@ -335,23 +387,28 @@ async function toolTurn(sessionId, message, accept, token) {
   throw new Error("No turn produced the expected tool result. Last: " + last);
 }
 
-const bashPrints = (text) => (call) =>
-  call.exitCode === 0 && typeof call.stdout === "string" && call.stdout.includes(text) ? text : undefined;
+// The proof accepts only a call whose REQUESTED input is exactly the command the message dictated, correlated
+// to its settled output by call id: an echo, a paraphrase or a recreated file does not prove the state.
+const bashPrints = (command, text) => (call) =>
+  typeof call.input?.command === "string" && call.input.command.trim() === command &&
+  call.output?.exitCode === 0 && typeof call.output?.stdout === "string" && call.output.stdout.includes(text) ? text : undefined;
 
 const markerFile = "/workspace/live-check-marker";
 const m1 = "edenlive-m1-" + randomBytes(8).toString("hex"), m2 = "edenlive-m2-" + randomBytes(8).toString("hex");
-const writeFileTurn = (marker) => "Use the bash tool to run exactly this command: echo " + marker + " > " + markerFile + " && cat " + markerFile + "\nThen reply with the file content.";
-const catFileTurn = "Use the bash tool to run exactly this command: cat " + markerFile + "\nThen reply with the file content.";
+const writeFileCommand = (marker) => "echo " + marker + " > " + markerFile + " && cat " + markerFile;
+const catFileCommand = "cat " + markerFile;
+const writeFileTurn = (marker) => "Use the bash tool to run exactly this command: " + writeFileCommand(marker) + "\nThen reply with the file content.";
+const catFileTurn = "Use the bash tool to run exactly this command: " + catFileCommand + "\nThen reply with the file content.";
 
 // The proof after a disruption: the database replays the first turn's marker exactly once and the file reads
 // back its expected content through a fresh model turn.
 async function proveState(sessionId, expectFile, { absentMarker, token } = {}) {
-  const stream = await readStream(sessionId, token);
+  const stream = await streamText(sessionId, token);
   assert(stream.includes(m1), "The session stream lost the first marker turn; the database state is broken.");
   if (absentMarker !== undefined) {
     assert(!stream.includes(absentMarker), "The session stream still carries the post-backup turn; the restore did not restore the database.");
   }
-  const turn = await toolTurn(sessionId, catFileTurn, bashPrints(expectFile), token);
+  const turn = await toolTurn(sessionId, catFileTurn, bashPrints(catFileCommand, expectFile), token);
   assert(turn.sessionId === sessionId, "The marker-file read opened a new session.");
 }
 
@@ -421,8 +478,14 @@ try {
     // with the expected account and never printed. The CLI receives the same profile name on every command.
     const credentials = fromIni({ profile });
     await credentials();
-    ls = new lsModule.LightsailClient({ region, credentials });
-    const identity = await new stsModule.STSClient({ region, credentials }).send(new stsModule.GetCallerIdentityCommand({}));
+    // The same client configuration the CLI uses, so the harness can never verify one endpoint while the
+    // CLI writes to another.
+    const clientConfig = {
+      region, credentials, ignoreConfiguredEndpointUrls: true, useDualstackEndpoint: false, useFipsEndpoint: false,
+      maxAttempts: 1, requestHandler: { connectionTimeout: 5_000, requestTimeout: 15_000 },
+    };
+    ls = new lsModule.LightsailClient(clientConfig);
+    const identity = await new stsModule.STSClient(clientConfig).send(new stsModule.GetCallerIdentityCommand({}), { abortSignal: AbortSignal.timeout(20_000) });
     assert(identity.Account === account, "The profile's credentials do not belong to the expected account; nothing was written.");
     baseline = await inventory();
   });
@@ -431,8 +494,9 @@ try {
     writeFileSync(join(scratch, "runtime.env"), `AI_GATEWAY_API_KEY=${modelKey}\nEVE_COMPAT_AUTH_TOKEN=${tokens.original}\n`, { mode: 0o600 });
     const result = await eden("preflight", ["--env-file", join(scratch, "runtime.env")]);
     assert(result.ok, `eden refused preflight (${result.error?.code ?? "unknown"}): ${redact(result.error?.message ?? "")}`);
-    assert(result.checks.some((entry) => entry.id === "AWS-PRICE" && entry.status === "passed"),
-      "Preflight did not print the price of what a first deploy creates.");
+    const price = result.checks.find((entry) => entry.id === "AWS-PRICE" && entry.status === "passed");
+    assert(price !== undefined, "Preflight did not print the price of what a first deploy creates.");
+    console.error("  price: " + redact(typeof price.message === "string" ? price.message : JSON.stringify(price)));
   });
 
   const envFile = join(scratch, "runtime.env"); const rotatedEnvFile = join(scratch, "runtime-rotated.env");
@@ -443,8 +507,6 @@ try {
     deployStarted = true; first = await eden("deploy", ["--env-file", envFile]);
     assert(first.ok, `eden refused the first deploy (${first.error?.code ?? "unknown"}): ${redact(first.error?.message ?? "")}`);
     assert(first.deployment?.status === "deployed", "The first deploy did not report deployed.");
-    assert(first.checks.some((entry) => entry.id === "AWS-PRICE" && entry.status === "passed"),
-      "The first deploy did not print the price before creating the server.");
     // The whole address is parsed strictly: <ipv4>.sslip.io exactly, every octet 0-255 without padding.
     const host = /^https:\/\/((?:\d{1,3}\.){3}\d{1,3})\.sslip\.io$/u.exec(first.deployment.origin ?? "")?.[1];
     assert(host !== undefined && ipv4Pattern(host), `The origin is not the sslip.io form: ${first.deployment?.origin ?? "absent"}.`);
@@ -455,17 +517,32 @@ try {
   await step("DUP_REFUSAL", "Lightsail must refuse duplicate names; investigate the account before any further run.", async () => {
     // The premise the ownership model stands on, proven against the target's own names after they exist:
     // a second server and a second address under the exact same names must be refused as duplicates. Both
-    // requests are otherwise valid (zone, blueprint, bundle), so the refusal can only be the name.
+    // requests are otherwise valid (zone, blueprint, bundle), so the refusal can only be the name. An
+    // unexpected acceptance means the premise is broken: the run stops and keeps everything, and cleanup
+    // names the resource without deleting it — it is not the recorded server.
     const duplicateError = (error) =>
-      /AlreadyExists/iu.test(errorText(error)) || (/InvalidInputValue/iu.test(errorText(error)) && /already\s+exist/iu.test(errorText(error)));
-    await assert.rejects(
-      lsSend(lsModule.CreateInstancesCommand, {
+      /AlreadyExists/iu.test(errorText(error)) ||
+      (/InvalidInputValue/iu.test(errorText(error)) && /already\s+exist/iu.test(errorText(error))) ||
+      (/InvalidInputException/iu.test(errorText(error)) && /already in use/iu.test(errorText(error)));
+    for (const [kind, send] of [
+      ["instance", lsSend(lsModule.CreateInstancesCommand, {
         instanceNames: [instanceName], availabilityZone: region + "a", blueprintId: "ubuntu_24_04", bundleId: "small_3_0",
-      }, { write: true }),
-      duplicateError, "Lightsail accepted a second instance under the target's own name.");
-    await assert.rejects(
-      lsSend(lsModule.AllocateStaticIpCommand, { staticIpName }, { write: true }),
-      duplicateError, "Lightsail accepted a second static IP under the target's own name.");
+      }, { write: true })],
+      ["static IP", lsSend(lsModule.AllocateStaticIpCommand, { staticIpName }, { write: true })],
+    ]) {
+      try {
+        await send;
+        throw new Error(`accepted-${kind}`);
+      } catch (error) {
+        if (error?.message === `accepted-${kind}`) {
+          throw new Error(`Lightsail accepted a second ${kind} under the target's own name; the ownership premise is broken. ` +
+            `The project stays and the duplicate is named in the cleanup report; it is not removed.`);
+        }
+        assert(duplicateError(error),
+          `The duplicate-${kind} refusal was not a recognized Lightsail name-conflict error: ` +
+          `${redact(error?.name ?? "unknown")}: ${redact(error?.message ?? "no message")}`);
+      }
+    }
   });
 
   let sessionId;
@@ -475,7 +552,7 @@ try {
     assert(sessionId !== undefined, "Session admission failed.");
     // One real message to the model with a marker: the agent writes the marker into the session's file through
     // its bash tool. The proof is the tool's own output. Admission already proved the included Postgres.
-    const turn = await toolTurn(sessionId, writeFileTurn(m1), bashPrints(m1));
+    const turn = await toolTurn(sessionId, writeFileTurn(m1), bashPrints(writeFileCommand(m1), m1));
     assert(turn.sessionId === sessionId, "The marker turn opened a different session.");
   });
 
@@ -505,23 +582,53 @@ try {
     const reply = await fetch("https://checkip.amazonaws.com", { signal: AbortSignal.timeout(10_000) });
     const caller = (await reply.text()).trim();
     assert(ipv4Pattern(caller), `checkip.amazonaws.com did not return the caller's IPv4: ${caller.slice(0, 60)}`);
-    const before = await withSsh(caller, ["cat", "/proc/sys/kernel/random/boot_id"]); const bootIdBefore = before.stdout.trim();
+    const before = await withSsh(caller, ["cat", "/proc/sys/kernel/random/boot_id"], { readOnly: true });
+    const bootIdBefore = before.stdout.trim();
     assert(/^[0-9a-f-]{36}$/iu.test(bootIdBefore), `No boot id before the reboot: ${bootIdBefore.slice(0, 80)}`);
-    let rebootedAt;
-    const measured = await watching(async () => {
-      await withSsh(caller, ["sudo", "reboot"]); rebootedAt = Date.now();
-    });
-    const end = Date.now() + 600_000;
-    for (;;) {
-      try {
-        await health(); break;
-      } catch {
-        assert(Date.now() < end, "The agent did not serve again within ten minutes of the reboot."); await sleep(2_000);
+    // The outage measurement spans the whole reboot, not just the trigger: health can still answer in the
+    // first seconds after sudo reboot, before the server actually goes down.
+    const stop = { done: false };
+    const state = { longestMs: 0, samples: 0 };
+    const sampling = (async () => {
+      let failingSince;
+      while (!stop.done) {
+        let up = false;
+        try {
+          up = (await fetch(origin + "/eve/v1/health", { redirect: "error", signal: AbortSignal.timeout(5_000) })).ok;
+        } catch { up = false; }
+        state.samples += 1;
+        if (!up && failingSince === undefined) failingSince = Date.now();
+        if (up && failingSince !== undefined) {
+          state.longestMs = Math.max(state.longestMs, Date.now() - failingSince); failingSince = undefined;
+        }
+        await sleep(1_000);
       }
+      if (failingSince !== undefined) state.longestMs = Math.max(state.longestMs, Date.now() - failingSince);
+    })();
+    try {
+      await withSsh(caller, ["sudo", "reboot"]);
+      // Recovery within the same ten minutes: a different boot id read back over ssh proves the reboot
+      // happened, and health ready proves the agent serves again. Both are required; the first successes
+      // while the server is still going down settle nothing.
+      const end = Date.now() + 600_000;
+      let newBootId, healthy = false;
+      for (;;) {
+        if (newBootId === undefined) {
+          const reading = await withSsh(caller, ["cat", "/proc/sys/kernel/random/boot_id"], { readOnly: true }).catch(() => undefined);
+          if (reading !== undefined && reading.exit === 0 && /^[0-9a-f-]{36}$/iu.test(reading.stdout.trim()) && reading.stdout.trim() !== bootIdBefore) {
+            newBootId = reading.stdout.trim();
+          }
+        }
+        if (newBootId !== undefined && !healthy) healthy = await health().then(() => true, () => false);
+        if (newBootId !== undefined && healthy) break;
+        assert(Date.now() < end, "The agent did not come back with a new boot id within ten minutes of the reboot.");
+        await sleep(3_000);
+      }
+    } finally {
+      stop.done = true;
+      await sampling;
     }
-    summary.reboot = { offlineSeconds: Math.round((Date.now() - rebootedAt) / 100) / 10, pollSeconds: Math.round(measured.state.longestMs / 100) / 10 };
-    const after = await withSsh(caller, ["cat", "/proc/sys/kernel/random/boot_id"]);
-    assert(after.stdout.trim() !== bootIdBefore && /^[0-9a-f-]{36}$/iu.test(after.stdout.trim()), "The boot id did not change; the reboot did not happen.");
+    summary.reboot = { offlineSeconds: Math.round(state.longestMs / 100) / 10, samples: state.samples };
     const instance = await readInstance();
     assert(instance !== undefined && object(instance.state).name === "running", "The instance is not running after the reboot.");
     await proveState(sessionId, m1, { token: tokens.rotated });
@@ -539,8 +646,8 @@ try {
   await step("MUTATE", "The mutation step only changes what the backup captured; investigate the session.", async () => {
     // Between backup and restore BOTH halves change: the session file gets a new marker and the conversation
     // gets a new turn. A restore that does nothing — or restores one half without the other — fails the step.
-    const turn = await toolTurn(sessionId, writeFileTurn(m2), bashPrints(m2), tokens.rotated);
-    assert(turn.sessionId === sessionId, "The mutation opened a different session."); const stream = await readStream(sessionId, tokens.rotated);
+    const turn = await toolTurn(sessionId, writeFileTurn(m2), bashPrints(writeFileCommand(m2), m2), tokens.rotated);
+    assert(turn.sessionId === sessionId, "The mutation opened a different session."); const stream = await streamText(sessionId, tokens.rotated);
     assert(stream.includes(m2), "The mutation turn never reached the session stream.");
   });
 
@@ -582,21 +689,36 @@ try {
   // Cleanup, whenever a deploy was started and however the run ended — failure, interrupt, anything: destroy
   // with the recorded state, then independent proof. Nothing is proved by the destroy's own report alone.
   const failures = []; let provenGone = false;
+  // Cleanup carries its own twenty-minute budget, independent of the run's 90-minute ceiling: however late
+  // the run failed, recovery gets its full window and no more.
+  const cleanupEnd = Date.now() + 20 * 60_000;
   if (deployStarted && project !== undefined) {
-    for (let attempt = 1; attempt <= 2 && !provenGone; attempt += 1) {
+    for (let attempt = 1; attempt <= 2 && !provenGone && Date.now() < cleanupEnd; attempt += 1) {
       try {
         const cleanup = await run(process.execPath, [
           cli, "destroy", "--target", "aws", "--project", project, "--env", "preview", "--name", name,
           "--region", region, "--profile", profile, "--json", "--delete-data",
-        ], { cwd: project, env: cliEnv, timeout: 900_000, indomitable: true });
+        ], { cwd: project, env: cliEnv, timeout: 900_000 });
         if (cleanup.exit !== 0 && !destroyDone) failures.push(`destroy exit ${cleanup.exit}`);
         // Independent absence reads: the instance and the static IP must read as not-found, and the
-        // account-wide inventory must be back at the count taken before the first write.
+        // account-wide inventory must hold no instance, static IP or snapshot beyond the baseline taken
+        // before the first write. Anything new is named for the operator, never deleted by the harness.
+        // The project folder is the way back to the server, so proof is strict: a destroy attempt must have
+        // succeeded AND the instance and static IP must read as absent AND the inventory must hold nothing
+        // beyond the baseline. Absence alone after a failed or cut-off destroy never deletes the folder.
+        const destroySucceeded = cleanup.exit === 0 || destroyDone;
         if ((await readInstance().catch(() => "unreadable")) === undefined &&
             (await readStaticIp().catch(() => "unreadable")) === undefined) {
           const after = await inventory().catch(() => undefined);
-          if (after !== undefined && after.instances === baseline.instances && after.ips === baseline.ips) provenGone = true;
-          else if (after !== undefined) failures.push("inventory count differs from before the run");
+          if (after !== undefined) {
+            const fresh = [
+              ...after.instances.filter((entry) => !baseline.instances.includes(entry)),
+              ...after.ips.filter((entry) => !baseline.ips.includes(entry)),
+              ...after.snapshots.filter((entry) => !baseline.snapshots.includes(entry)),
+            ];
+            if (fresh.length === 0 && destroySucceeded) provenGone = true;
+            else if (fresh.length > 0) failures.push("new resources beyond the baseline: " + fresh.join(", "));
+          } else failures.push("the inventory read failed");
         } else failures.push("the instance or the static IP still reads as present");
       } catch { failures.push("cleanup reads"); }
     }
@@ -614,12 +736,14 @@ try {
     }
   }
   if (failures.length > 0 || (deployStarted && !provenGone)) {
+    const quote = (value) => "'" + String(value).replaceAll("'", "'\\''") + "'";
+    const retry = "eden destroy --target aws --project " + quote(project ?? "<kept project>") + " --env preview --name " + quote(name) +
+      " --region " + quote(region) + " --profile " + quote(profile) + " --delete-data";
     summary.cleanup = {
       ok: false,
       code: "AWS_LIVE_CLEANUP",
       message: "The harness could not prove the server and its address are gone: " + [...new Set(failures)].join("; ") + ".",
-      remediation: `Run the destroy retry command, then check the console: eden destroy --target aws --project ${project ?? "<kept project>"} ` +
-        `--env preview --name ${name} --region ${region} --profile ${profile} --delete-data. ` +
+      remediation: `Run the destroy retry command, then check the console: ${retry}. ` +
         `The resource names are ${instanceName} and ${staticIpName}.`,
       ...(kept === undefined ? {} : { project: join(kept, "project") }),
     };
