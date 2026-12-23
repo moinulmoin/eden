@@ -661,8 +661,9 @@ test.sequential(
 
       // Without credentials the command stops at AWS access after loading the shipped clients — proof the import
       // chain works in the installed package. Nothing reaches AWS, and the command never asks for an SDK install.
+      // --delete-data is present because input validation precedes the credential lookup by design.
       const access = await runAwsCli(npmConsumer,
-        ["destroy", "--target", "aws", "--project", ".", "--env", "preview", "--name", "probe", "--region", "us-east-1", "--json"],
+        ["destroy", "--target", "aws", "--project", ".", "--env", "preview", "--name", "probe", "--region", "us-east-1", "--delete-data", "--json"],
         "npm installed AWS entry without credentials");
       expect(access.error?.code, JSON.stringify(access.error)).toMatch(/^EVE_LS_ACCESS_FAILED$/u);
       expect(JSON.stringify(access)).not.toContain("EVE_AWS_SDK_MISSING");
