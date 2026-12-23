@@ -52,6 +52,22 @@ const REMEDIATIONS = {
   EVE_AWS_SCOPE_MISMATCH: "Select the recorded AWS account and region before retrying.",
   EVE_AWS_TARGET_STATE_INVALID: "The AWS target state file is not one Eden wrote. Inspect .eden/eve-deploy/providers/aws/targets; restore it or remove it only when the live stack is gone, then retry.",
   EVE_AWS_WORLD_REQUIRED: "Configure compiled @workflow/world-postgres paired with Eve and rerun preflight.",
+
+  // The Lightsail small-server slice. Codes of one target family never overlap; these belong to eve-lightsail-*.
+  EVE_LS_ACCESS_DENIED: "Grant the named Lightsail action to the selected AWS identity as the deploy policy in packages/cli/src/lightsail-policy.json documents it, then run the same command again.",
+  EVE_LS_ACCESS_FAILED: "Restore the selected AWS credentials, then run the same command again.",
+  EVE_LS_CALLER_IPV4_UNKNOWN: "The command opens SSH for the caller's own IPv4 only and never widens it. Set a network path with public IPv4 and run the same command again.",
+  EVE_LS_CANDIDATE_UNRESOLVED: "A resource with the recorded unique name exists but Eden cannot prove it is the one it created. Do not delete it: it may be billing. Inspect the named candidate in the Lightsail console, remove it by hand only when it is not needed, then run the same command again.",
+  EVE_LS_CONFIG_INVALID: "Correct the named field in the nonsecret AWS config and retry.",
+  EVE_LS_DELETE_DATA_REQUIRED: "Destroy removes the server and everything on it permanently. Rerun the same command with --delete-data.",
+  EVE_LS_FIREWALL_UNPROVEN: "The command could not prove the instance firewall matches the intended set. Port 22 may still be open: close it in the Lightsail console (instance, Networking) or run the same command again, which repairs the whole set.",
+  EVE_LS_OWNERSHIP_UNPROVEN: "Keep the target state. Use the exact resource names and ARNs it records to inspect the account in the Lightsail console, then retry the same command.",
+  EVE_LS_REFUSED: "AWS refused the operation the diagnostic names; it is permanent, not a lost reply. Correct the cause it names and run the same command again.",
+  EVE_LS_SCOPE_MISMATCH: "Select the recorded AWS account and region before retrying.",
+  EVE_LS_SERVER_GONE: "The recorded server no longer exists in the account. Run eden destroy with the same selectors to remove what remains, or deploy again for a fresh server.",
+  EVE_LS_SERVER_STOPPED: "The server exists but is not running. Start it in the Lightsail console, then run the same command again.",
+  EVE_LS_SESSION_FAILED: "The SSH session to the server could not be established or verified. Run the same command again; it fetches fresh credentials. If it keeps failing, check the instance in the Lightsail console.",
+  EVE_LS_STATE_INVALID: "The Lightsail target state file is not one Eden wrote. Inspect .eden/eve-deploy/providers/lightsail/targets; restore it or remove it only when the live resources are gone, then retry.",
 } as const;
 
 export type AwsCode = keyof typeof REMEDIATIONS;

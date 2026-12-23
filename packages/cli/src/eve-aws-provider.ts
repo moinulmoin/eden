@@ -138,7 +138,10 @@ async function loadAwsSdk() {
   const { name, version, devDependencies } = manifest(new URL("../package.json", import.meta.url)) as {
     readonly name: string; readonly version: string; readonly devDependencies: Readonly<Record<string, string>>;
   };
-  const pins = Object.entries(devDependencies).filter(([pin]) => pin.startsWith("@aws-sdk/"));
+  // The Lightsail small-server slice ships its client in this same manifest but is not part of the Fargate target:
+  // an installed Fargate user must never be asked for it. In the release that wires the small-server target the
+  // two clients become normal dependencies and this gate retires with Fargate.
+  const pins = Object.entries(devDependencies).filter(([pin]) => pin.startsWith("@aws-sdk/") && pin !== "@aws-sdk/client-lightsail");
   const project = projectSdk();
   const eden = `${name}@${version}`;
   const missing: [string, string][] = [];

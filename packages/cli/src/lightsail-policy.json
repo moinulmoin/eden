@@ -1,0 +1,52 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "VerifyIdentity",
+      "Effect": "Allow",
+      "Action": [
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ServerCreate",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:CreateInstances",
+        "lightsail:AllocateStaticIp"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ServerLifecycle",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:AttachStaticIp",
+        "lightsail:PutInstancePublicPorts",
+        "lightsail:EnableAddOn",
+        "lightsail:DeleteInstance",
+        "lightsail:GetInstance",
+        "lightsail:GetInstanceAccessDetails"
+      ],
+      "Resource": "arn:aws:lightsail:AWS_REGION:AWS_ACCOUNT_ID:Instance/*"
+    },
+    {
+      "Sid": "StaticIpLifecycle",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:GetStaticIp",
+        "lightsail:ReleaseStaticIp"
+      ],
+      "Resource": "arn:aws:lightsail:AWS_REGION:AWS_ACCOUNT_ID:StaticIp/*"
+    },
+    {
+      "Sid": "SnapshotReads",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:GetInstanceSnapshots"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
