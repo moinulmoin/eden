@@ -2,7 +2,7 @@
 
 This page lists every Eden command, flag, default, file format, environment
 variable, and resource name. The Cloudflare walkthrough is in
-[Deploy an existing Eve project](./deploy.md); installation is in
+[Deploy to Cloudflare](./deploy.md); installation is in
 [Install Eden](./install.md).
 
 ## Commands
@@ -11,7 +11,7 @@ Eden has four commands and two top-level switches.
 
 | Command | Purpose |
 | --- | --- |
-| `eden preflight` | Build and inspect a local Eve candidate without remote mutation |
+| `eden preflight` | Build and inspect a local Eve candidate without publishing. With the Postgres World, the Cloudflare preflight also runs the World's schema migration on the supplied database |
 | `eden deploy` | Deploy the selected Eve project to the exact named target |
 | `eden destroy` | Remove the exact owned Eve target |
 | `eden skill` | Print the bundled Eden skill verbatim for coding agents |
@@ -272,7 +272,7 @@ asks for an explicit `--name`.
 ### Preview and production
 
 `--env` accepts `preview` or `production`; anything else fails with
-`EVE_ENV_INVALID`. Both targets keep separate local ownership records for
+`EVE_ENV_INVALID`. All three targets keep separate local ownership records for
 each environment. For Cloudflare the environment is also part of the
 registry repository name.
 
@@ -350,7 +350,8 @@ See [Docker results](#docker-results) for the JSON shape and
 
 `--target aws` deploys to your AWS account. [Deploy to AWS](./aws.md) covers
 the prerequisites, the account setup, the deploy policy and the config file.
-Every option is explicit; nothing defaults:
+Every option is explicit; nothing defaults. Destroy deletes every image in
+the ECR repository, so use that repository for Eden alone:
 
 ```sh
 eden preflight --target aws --aws-config aws.json --project . --env preview --name my-agent --env-file ~/.config/my-agent/aws.env

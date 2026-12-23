@@ -5,29 +5,30 @@ import Trash from "@lucide/astro/icons/trash";
 import Braces from "@lucide/astro/icons/braces";
 import Copy from "@lucide/astro/icons/copy";
 import Check from "@lucide/astro/icons/check";
+import { links } from "../links";
+import { cloudflarePreflight, targets } from "../targets";
+import { commandUnits } from "../commands";
 
+const [cloudflare] = targets;
 const commands = [
   {
-    command: "eden preflight",
+    label: "Cloudflare preflight",
+    command: cloudflarePreflight,
     icon: SearchCheck,
-    detail:
-      "Checks your project and Cloudflare account without changing anything. Optional.",
-    preview: "# read-only: nothing on Cloudflare changes",
+    detail: "Builds and checks without publishing. With Postgres World, it can migrate your database. Back it up first.",
   },
   {
-    command: "eden deploy",
+    label: "Cloudflare deploy",
+    command: cloudflare.command,
     icon: Rocket,
-    detail:
-      "Ships your agent and checks it's healthy. Run it again to update in place.",
-    preview: "✓ deployed my-eve-agent-9e510242 (preview) → https://my-eve-agent-9e510242.<you>.workers.dev",
+    detail: "Ships your agent and checks its health. Deploy again to update the same target.",
   },
-  {
-    command: "eden destroy --name <target>",
+  ...targets.map((target) => ({
+    label: `${target.name} destroy`,
+    command: target.destroyCommand,
     icon: Trash,
-    detail:
-      "Removes only that deployment. Cloudflare may keep some registry objects.",
-    preview: "✓ destroyed my-eve-agent-9e510242 (preview) in 31s",
-  },
+    detail: target.destroyDetail,
+  })),
 ];
 ---
 
@@ -38,36 +39,43 @@ const commands = [
         <span class="tag tag--light">04 · The CLI</span>
         <h2 id="commands-title" class="section-title">Three commands to ship.</h2>
       </div>
-      <span class="json mono"><Braces class="icon" size={14} aria-hidden="true" /> these commands take --json</span>
+      <span class="json mono"><Braces class="icon" size={14} aria-hidden="true" /> every one takes --json</span>
     </div>
 
     <ul class="cmd-list">
       {
-        commands.map(({ command, icon: Icon, detail, preview }, i) => (
-          <li class="cmd-row" data-reveal style={`--i:${i}`} tabindex="0" data-copy-row={command}>
-            <div class="cmd-row__top">
-              <div class="cmd-row__cmd">
-                <span class="cmd-row__icon">
-                  <Icon class="icon" aria-hidden="true" />
-                </span>
-                <code class="mono">{command}</code>
-              </div>
-              <p class="cmd-row__detail">{detail}</p>
-              <button class="cmd-row__copy" type="button" data-copy={command} aria-label={`Copy ${command}`}>
-                <Copy class="icon icon-copy" aria-hidden="true" />
-                <Check class="icon icon-done" aria-hidden="true" />
-              </button>
+        commands.map(({ label, command, icon: Icon, detail }, i) => (
+          <li class="cmd-row" data-reveal style={`--i:${i}`}>
+            <span class="cmd-row__icon"><Icon class="icon" aria-hidden="true" /></span>
+            <div class="cmd-row__cmd">
+              <span class="mono">{label}</span>
+              <code class="mono">
+                {commandUnits(command).map((unit) =>
+                  unit.kind === "break" ? (
+                    <br />
+                  ) : (
+                    <>
+                      <span class:list={["cmd-row__u", unit.head && "cmd-row__u--head"]}>{unit.text}</span>{" "}
+                    </>
+                  ),
+                )}
+              </code>
             </div>
-            <div class="cmd-row__preview" aria-hidden="true">
-              <div class="cmd-row__preview-inner mono">
-                <span>{preview}</span>
-                <kbd>⏎ copy</kbd>
-              </div>
-            </div>
+            <p class="cmd-row__detail">{detail}</p>
+            <button class="cmd-row__copy" type="button" data-copy={command} aria-label={`Copy ${label} command`}>
+              <Copy class="icon icon-copy" aria-hidden="true" />
+              <Check class="icon icon-done" aria-hidden="true" />
+            </button>
           </li>
         ))
       }
     </ul>
+
+    <p class="cmd-note mono">
+      Run from the project root after setup. Use the same selectors as your deploy to destroy.
+      See <a href={`${links.deployGuide}#exact-cleanup`}>Cloudflare</a>,{" "}
+      <a href={links.dockerGuide}>Docker</a>, and <a href={`${links.awsGuide}#destroy`}>AWS</a>.
+    </p>
   </div>
 </section>
 
@@ -84,8 +92,7 @@ const commands = [
   }
 
   .cmd-list {
-    display: flex;
-    flex-direction: column;
+    display: grid;
     gap: 12px;
     margin: 0;
     padding: 0;
@@ -93,10 +100,13 @@ const commands = [
   }
 
   .cmd-row {
-    padding: 26px 28px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1.25fr) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 16px;
+    padding: 20px 24px;
     border: 1px solid var(--console-line);
     border-radius: 18px;
-    outline: none;
     transition:
       background 0.25s,
       border-color 0.25s,
@@ -105,68 +115,60 @@ const commands = [
       translate 0.6s var(--ease-out) calc(var(--i, 0) * 80ms);
   }
 
-  .cmd-row__top {
-    display: flex;
-    align-items: center;
-    gap: 40px;
+  .cmd-row__cmd {
+    display: grid;
+    gap: 5px;
   }
 
-  .cmd-row__cmd {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    width: 420px;
-    flex: none;
+  .cmd-row__cmd > span {
+    font-size: 16px;
+    font-weight: 600;
   }
 
   .cmd-row__cmd code {
-    font-size: 24px;
-    font-weight: 500;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--console-dim);
+  }
+
+  .cmd-row__u {
+    white-space: nowrap;
+  }
+
+  .cmd-row__icon,
+  .cmd-row__copy {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
   }
 
   .cmd-row__icon {
-    display: grid;
-    place-items: center;
-    width: 40px;
-    height: 40px;
-    flex: none;
-    border-radius: 12px;
     background: var(--console-line);
     transition: background 0.25s, color 0.25s;
   }
 
-  .cmd-row__icon .icon {
+  .cmd-row .icon {
     width: 18px;
     height: 18px;
   }
 
   .cmd-row__detail {
-    flex: 1;
     margin: 0;
-    font-size: 16px;
+    font-size: 15px;
     line-height: 1.55;
     color: var(--console-text);
   }
 
   .cmd-row__copy {
-    display: grid;
-    place-items: center;
-    width: 40px;
-    height: 40px;
-    flex: none;
-    border: 1px solid var(--console-line);
-    border-radius: 12px;
+    border: 1px solid var(--console-dim);
     background: transparent;
-    color: var(--console-dim);
-    opacity: 0.5;
+    color: var(--console-text);
     cursor: pointer;
-    transition: opacity 0.2s, border-color 0.2s, color 0.2s;
   }
 
-  .cmd-row__copy .icon-done {
-    display: none;
-  }
-
+  .cmd-row__copy .icon-done,
   .cmd-row__copy.is-copied .icon-copy {
     display: none;
   }
@@ -175,111 +177,44 @@ const commands = [
     display: block;
   }
 
-  .cmd-row__preview {
-    display: grid;
-    grid-template-rows: 0fr;
-    transition: grid-template-rows 0.3s var(--ease-out);
-  }
-
-  .cmd-row__preview-inner {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    min-height: 0;
-    overflow: hidden;
-    font-size: 13px;
-    color: var(--console-text);
-  }
-
-  .cmd-row__preview-inner span {
-    flex: 1;
-  }
-
-  .cmd-row__preview-inner kbd {
-    padding: 3px 8px;
-    border: 1px solid var(--console-line);
-    border-radius: 6px;
-    box-shadow: 0 2px 0 var(--console-line);
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--console-dim);
-  }
-
   .cmd-row:hover,
-  .cmd-row:focus-visible {
+  .cmd-row:focus-within {
     border-color: var(--accent);
     background: var(--graphite);
     box-shadow: 0 6px 0 var(--accent);
   }
 
   .cmd-row:hover .cmd-row__icon,
-  .cmd-row:focus-visible .cmd-row__icon {
+  .cmd-row:focus-within .cmd-row__icon {
     background: var(--accent);
     color: var(--ink);
   }
 
-  .cmd-row:hover .cmd-row__copy,
-  .cmd-row:focus-visible .cmd-row__copy {
-    opacity: 1;
-    border-color: var(--accent);
-    color: var(--accent);
+  .cmd-note {
+    margin: 20px 4px 0;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--console-dim);
   }
 
-  .cmd-row:hover .cmd-row__preview,
-  .cmd-row:focus-visible .cmd-row__preview {
-    grid-template-rows: 1fr;
-  }
-
-  .cmd-row:hover .cmd-row__preview-inner,
-  .cmd-row:focus-visible .cmd-row__preview-inner {
-    margin-top: 16px;
-    padding: 12px 16px;
-    border-radius: 12px;
-    background: var(--ink);
-  }
-
-  @media (max-width: 1100px) {
-    .cmd-row__cmd {
-      width: 320px;
-    }
+  .cmd-note a {
+    color: var(--console-text);
+    text-underline-offset: 3px;
   }
 
   @media (max-width: 900px) {
     .cmd-row {
-      padding: 18px 16px;
-    }
-
-    .cmd-row__top {
-      flex-direction: column;
-      align-items: flex-start;
+      grid-template-columns: auto minmax(0, 1fr) auto;
       gap: 12px;
-    }
-
-    .cmd-row__cmd {
-      width: auto;
-      gap: 12px;
-    }
-
-    .cmd-row__cmd code {
-      font-size: 18px;
-    }
-
-    .cmd-row__detail {
-      font-size: 15px;
+      padding: 16px;
     }
 
     .cmd-row__copy {
-      display: none;
+      grid-area: 1 / 3;
     }
 
-    .cmd-row__preview-inner {
-      font-size: 11px;
-      line-height: 1.5;
-      word-break: break-all;
-    }
-
-    .cmd-row__preview-inner kbd {
-      display: none;
+    .cmd-row__detail {
+      grid-column: 1 / -1;
     }
   }
 </style>

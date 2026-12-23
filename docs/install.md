@@ -9,7 +9,10 @@ Eden currently supports:
 
 - macOS or Linux
 - Node `^24.22.0 || ^26.12.0`
-- a Cloudflare account
+
+The account each target needs is covered below: Cloudflare sign-in for the
+Cloudflare target, nothing extra for the Docker target, and the AWS SDK plus
+the account setup in [Deploy to AWS](./aws.md) for the AWS target.
 
 Native Windows and Bun as the JavaScript runtime are not supported. Bun may
 install the package, but Eden itself always runs on Node.
@@ -77,7 +80,7 @@ script; there, add `workerd` to `pnpm.onlyBuiltDependencies` in
 `package.json` and run `pnpm rebuild workerd` instead. npm prints an
 install-script warning and still exits 0; Bun adds without any of this.
 
-## Authenticate with Cloudflare
+## Authenticate with Cloudflare (Cloudflare target)
 
 Deploying to Cloudflare uses Cloudflare's `cf` CLI, version `1.0.0-rc.9`, a
 release candidate. It is installed with Eden. The account must be on the
@@ -163,11 +166,10 @@ pnpm projects use their exact pin and frozen
 lockfile. `.npmrc` is excluded from the build, so private registries and project
 `.npmrc`-dependent installs are unsupported.
 
-Continue with [Deploy an existing Eve project](./deploy.md).
-
 ## AWS SDK
 
-The AWS target needs 12 AWS SDK packages, about 62 MB. Eden does not depend
+Only the AWS target needs this section; Cloudflare and Docker targets skip
+it. The AWS target needs 12 AWS SDK packages, about 62 MB. Eden does not depend
 on them, so Cloudflare and Docker users never download them, and a project
 that uses its own AWS SDK versions still installs Eden. The published package
 lists the exact versions Eden was tested with as development dependencies.
@@ -235,6 +237,9 @@ pnpm, an older `@aws-sdk/client-sts` in `dependencies` or
 `optionalDependencies` stayed in that section after the printed line, and
 the production-only install still had it.
 
+Continue with the target's guide: [Deploy to Cloudflare](./deploy.md),
+[Deploy to Docker](./docker.md), or [Deploy to AWS](./aws.md).
+
 ## Update Eden
 
 Use the same installer that owns the global command.
@@ -283,8 +288,8 @@ pnpm remove --global @moinulmoin/eden
 bun remove --global @moinulmoin/eden
 ```
 
-Uninstalling the CLI does not delete Cloudflare resources. Remove an Eve
-deployment with `eden destroy` first.
+Uninstalling the CLI does not delete what Eden deployed. Remove an Eve
+deployment with `eden destroy` first, for whichever target it is on.
 
 ## Package-manager setup and PATH
 
@@ -302,5 +307,8 @@ problem; ownership of updates and uninstallation becomes ambiguous.
 
 ## Next step
 
-- [Deploy an existing Eve project](./deploy.md)
+- Not sure which target: [Choose a target](./targets.md)
+- [Deploy to Cloudflare](./deploy.md)
+- [Deploy to Docker](./docker.md)
+- [Deploy to AWS](./aws.md)
 - All documentation: [Documentation index](./README.md)

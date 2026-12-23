@@ -29,27 +29,31 @@ async function copyText(text: string) {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
-    announce("Copy failed. Select the command and copy it manually.");
+    announce("Couldn't copy to the clipboard.");
     return false;
   }
 }
 
 const copyTimers = new WeakMap<HTMLElement, number>();
 
+function resetCopy(button: HTMLElement) {
+  button.classList.remove("is-copied");
+  const label = button.querySelector<HTMLElement>("[data-copy-label]");
+  if (label) label.textContent = "Copy";
+}
+
 async function copyFrom(button: HTMLElement) {
   const text = button.dataset.copy;
   if (!text || !(await copyText(text))) return;
+  announce(`Copied: ${text}`);
+  if (button.dataset.copy !== text) return;
   const label = button.querySelector<HTMLElement>("[data-copy-label]");
   button.classList.add("is-copied");
   if (label) label.textContent = "Copied";
-  announce(`Copied: ${text}`);
   window.clearTimeout(copyTimers.get(button));
   copyTimers.set(
     button,
-    window.setTimeout(() => {
-      button.classList.remove("is-copied");
-      if (label) label.textContent = "Copy";
-    }, 1600),
+    window.setTimeout(() => resetCopy(button), 1600),
   );
 }
 
@@ -58,13 +62,88 @@ document.addEventListener("click", (event) => {
   if (button) void copyFrom(button);
 });
 
-// Command rows: Enter copies the command.
-for (const row of document.querySelectorAll<HTMLElement>("[data-copy-row]")) {
-  row.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.target !== row) return;
+// Mobile navigation sheet.
+const nav = document.querySelector<HTMLElement>("[data-nav]");
+const navToggle = nav?.querySelector<HTMLButtonElement>("[data-nav-toggle]");
+const navSheet = nav?.querySelector<HTMLElement>("[data-nav-sheet]");
+if (nav && navToggle && navSheet) {
+  const setOpen = (open: boolean) => {
+    if (open) nav.setAttribute("data-open", "");
+    else nav.removeAttribute("data-open");
+    navToggle.setAttribute("aria-expanded", String(open));
+    navToggle.setAttribute("aria-label", open ? "Close navigation" : "Open navigation");
+    navSheet.hidden = !open;
+  };
+  navToggle.addEventListener("click", () => setOpen(navSheet.hidden));
+  navSheet.addEventListener("click", (event) => {
+    if ((event.target as Element).closest("a")) setOpen(false);
+  });
+  nav.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !navSheet.hidden) {
+      setOpen(false);
+      navToggle.focus();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (!navSheet.hidden && !(event.target as Element).closest("[data-nav]")) setOpen(false);
+  });
+  mobile.addEventListener("change", (event) => {
+    if (!event.matches) setOpen(false);
+  });
+}
+
+// The hero's three garden plots are a radio group: arrows move, the choice
+// rewrites the deploy command and its caption.
+const plots = document.querySelector<HTMLElement>("[data-plots]");
+if (plots) {
+  const buttons = [...plots.querySelectorAll<HTMLButtonElement>("[data-plot]")];
+  const heroCmd = document.querySelector<HTMLElement>("[data-hero-cmd]");
+  const variants = heroCmd ? [...heroCmd.querySelectorAll<HTMLElement>("[data-cmd-variant]")] : [];
+  const copyButton = heroCmd?.querySelector<HTMLElement>("[data-copy]") ?? null;
+  const caption = plots.querySelector<HTMLElement>("[data-plot-caption]");
+  const proofLink = document.querySelector<HTMLElement>("[data-hero-proof]");
+  const awsGuide = document.querySelector<HTMLElement>("[data-hero-aws-guide]");
+
+  const select = (button: HTMLButtonElement) => {
+    if (button.getAttribute("aria-checked") === "true") return;
+    for (const item of buttons) {
+      const active = item === button;
+      item.setAttribute("aria-checked", String(active));
+      item.tabIndex = active ? 0 : -1;
+    }
+    const command = button.dataset.command!;
+    for (const variant of variants) {
+      if (variant.dataset.cmdVariant === button.dataset.plot) variant.setAttribute("data-is-active", "");
+      else variant.removeAttribute("data-is-active");
+    }
+    if (copyButton) {
+      copyButton.dataset.copy = command;
+      copyButton.setAttribute("aria-label", `Copy the ${button.getAttribute("aria-label")} deploy command`);
+      resetCopy(copyButton);
+    }
+    if (caption) caption.textContent = button.dataset.caption!;
+    if (proofLink && awsGuide) {
+      proofLink.hidden = button.dataset.plot === "aws";
+      awsGuide.hidden = !proofLink.hidden;
+    }
+    announce(`${button.getAttribute("aria-label")} selected: ${command}`);
+  };
+
+  plots.addEventListener("click", (event) => {
+    const button = (event.target as Element).closest<HTMLButtonElement>("[data-plot]");
+    if (button) select(button);
+  });
+
+  plots.addEventListener("keydown", (event) => {
+    const index = buttons.findIndex((item) => item === document.activeElement);
+    if (index < 0) return;
+    const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
+    const backward = event.key === "ArrowLeft" || event.key === "ArrowUp";
+    if (!forward && !backward) return;
     event.preventDefault();
-    const button = row.querySelector<HTMLElement>("[data-copy]");
-    if (button) void copyFrom(button);
+    const next = buttons[(index + (forward ? 1 : buttons.length - 1)) % buttons.length]!;
+    select(next);
+    next.focus();
   });
 }
 
@@ -136,7 +215,12 @@ if (term) {
       tab.setAttribute("aria-selected", String(active));
       tab.tabIndex = active ? 0 : -1;
     }
-    for (const run of runs) run.hidden = run.dataset.termRun !== id;
+    for (const run of runs) {
+      const active = run.dataset.termRun === id;
+      run.classList.toggle("is-active", active);
+      if (active) run.removeAttribute("aria-hidden");
+      else run.setAttribute("aria-hidden", "true");
+    }
     play();
   };
 
@@ -148,6 +232,7 @@ if (term) {
   term.addEventListener("keydown", (event) => {
     const index = tabs.findIndex((item) => item === document.activeElement);
     if (index < 0 || (event.key !== "ArrowRight" && event.key !== "ArrowLeft")) return;
+    event.preventDefault();
     const next = tabs[(index + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]!;
     next.focus();
     show(next.dataset.termTab!);
@@ -165,6 +250,36 @@ if (term) {
     { threshold: 0.35 },
   );
   firstView.observe(term);
+}
+
+// "How it runs" per-target tabs.
+const howTabs = document.querySelector<HTMLElement>("[data-how-tabs]");
+if (howTabs) {
+  const tabs = [...howTabs.querySelectorAll<HTMLButtonElement>("[data-how-tab]")];
+  const panels = [...document.querySelectorAll<HTMLElement>("[data-how-panel]")];
+
+  const show = (id: string) => {
+    for (const tab of tabs) {
+      const active = tab.dataset.howTab === id;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    for (const panel of panels) panel.hidden = panel.dataset.howPanel !== id;
+  };
+
+  howTabs.addEventListener("click", (event) => {
+    const tab = (event.target as Element).closest<HTMLButtonElement>("[data-how-tab]");
+    if (tab) show(tab.dataset.howTab!);
+  });
+
+  howTabs.addEventListener("keydown", (event) => {
+    const index = tabs.findIndex((item) => item === document.activeElement);
+    if (index < 0 || (event.key !== "ArrowRight" && event.key !== "ArrowLeft")) return;
+    event.preventDefault();
+    const next = tabs[(index + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length]!;
+    next.focus();
+    show(next.dataset.howTab!);
+  });
 }
 
 // Scroll reveals.

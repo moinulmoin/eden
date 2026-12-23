@@ -75,6 +75,9 @@ const AWS_ACTION_SERVICE: Readonly<Record<string, string>> = {
   DescribeSecurityGroups: "ec2", DescribeVpcBlockPublicAccessOptions: "ec2", DescribeVpcBlockPublicAccessExclusions: "ec2",
   DescribeFileSystems: "elasticfilesystem", DescribeTargetHealth: "elasticloadbalancing", DescribeCertificate: "acm",
   GetCallerIdentity: "sts",
+  CreateInstances: "lightsail", AllocateStaticIp: "lightsail", AttachStaticIp: "lightsail",
+  PutInstancePublicPorts: "lightsail", EnableAddOn: "lightsail", DeleteInstance: "lightsail", ReleaseStaticIp: "lightsail",
+  GetInstance: "lightsail", GetStaticIp: "lightsail", GetInstanceAccessDetails: "lightsail", GetInstanceSnapshots: "lightsail",
 };
 
 export function awsActionName(action: string | undefined): string {

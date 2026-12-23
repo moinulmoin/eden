@@ -221,7 +221,7 @@ const distributionPackages = [
       "@moinulmoin/eden-runtime-cloudflare": releaseVersion,
       cf: expect.any(String),
     },
-    awsSdkPins: 12,
+    awsSdkPins: 13,
     bin: {
       eden: "./dist/index.js",
     },
@@ -621,7 +621,12 @@ test.sequential(
         expect(result.stdout.trimEnd().split("\n"), label).toHaveLength(1);
         return JSON.parse(result.stdout);
       };
-      const install = `npm install --global @moinulmoin/eden@${releaseVersion} ${awsSdkPins.map((pin) => pin.join("@")).join(" ")},`;
+      // The Fargate SDK gate requires every tested AWS pin except the Lightsail client, which the small-server
+      // slice ships in the same manifest but the old target never loads: installed Fargate users must not notice it.
+      const awsSdkGatePins = awsSdkPins.filter(([name]) => name !== "@aws-sdk/client-lightsail");
+      expect(awsSdkGatePins).toHaveLength(awsSdkPins.length - 1);
+      const install = `npm install --global @moinulmoin/eden@${releaseVersion} ${awsSdkGatePins.map((pin) => pin.join("@")).join(" ")},`;
+      expect(install).not.toContain("lightsail");
       expect(await runAwsEntry(npmConsumer, "npm installed AWS entry without the SDK")).toMatchObject({
         command: "eden destroy", ok: false, target: "aws", warnings: [],
         checks: [{ id: "AWS-ACCESS", status: "failed" }],
@@ -633,7 +638,7 @@ test.sequential(
       const npmDevInstall = ["install", "--save-dev", "--save-exact"];
       const inProject = await runAwsEntry(npmConsumer, "AWS entry without the SDK from inside the project", true, { inConsumer: true });
       expect(inProject.error).toMatchObject({ code: "EVE_AWS_SDK_MISSING",
-        remediation: expect.stringContaining(`npm ${[...npmDevInstall, ...pinSpecs(awsSdkPins)].join(" ")}. Then rerun the same command.`) });
+        remediation: expect.stringContaining(`npm ${[...npmDevInstall, ...pinSpecs(awsSdkGatePins)].join(" ")}. Then rerun the same command.`) });
       expect(inProject.error.remediation).not.toContain("--global");
       await writeFile(join(npmConsumer, "yarn.lock"), "");
       const ambiguous = await runAwsEntry(npmConsumer, "AWS entry in a project with a second lockfile", true, { inConsumer: true });
@@ -705,7 +710,7 @@ test.sequential(
       // A newer SDK runs with a warning; with no credentials the command stops at AWS access.
       expectSuccessfulPackageChild(await runNpm(
         ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--save-exact", `@aws-sdk/client-acm@>${testedAcm} <4`,
-          ...awsSdkPins.filter(([name]) => name !== "@aws-sdk/client-acm").map((pin) => pin.join("@"))],
+          ...awsSdkGatePins.filter(([name]) => name !== "@aws-sdk/client-acm").map((pin) => pin.join("@"))],
         sdkConsumer, { label: "npm install a newer AWS SDK" },
       ), "npm install a newer AWS SDK");
       const untested = await runAwsEntry(sdkConsumer, "AWS entry with a newer AWS SDK");
@@ -754,7 +759,7 @@ test.sequential(
       expectSuccessfulPackageChild(await runPnpm(
         ["install", "--prefer-offline", "--ignore-scripts"], pnpmSdkConsumer, { label: "pnpm install without the AWS SDK" },
       ), "pnpm install without the AWS SDK");
-      const pnpmDevInstall = ["add", "-D", "--save-exact", ...pinSpecs(awsSdkPins)];
+      const pnpmDevInstall = ["add", "-D", "--save-exact", ...pinSpecs(awsSdkGatePins)];
       const inPnpm = await runAwsEntry(pnpmSdkConsumer, "AWS entry without the SDK in a pnpm project", true, { inConsumer: true });
       expect(inPnpm.error).toMatchObject({ code: "EVE_AWS_SDK_MISSING",
         remediation: expect.stringContaining(`pnpm ${pnpmDevInstall.join(" ")}. Then rerun the same command.`) });

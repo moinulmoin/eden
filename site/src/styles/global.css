@@ -1,3 +1,27 @@
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/inter-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrainsmono-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Pixelify Sans";
+  src: url("/fonts/pixelifysans-latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 600 700;
+  font-display: swap;
+}
+
 :root {
   --paper: #f5f5f3;
   --paper-2: #ecece8;
@@ -223,16 +247,17 @@ button {
 /* Command box with copy */
 
 .cmd {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
-  height: 56px;
-  padding: 0 6px 0 18px;
+  column-gap: 1ch;
+  padding: 12px 10px 10px 18px;
   border-radius: 14px;
   background: var(--ink);
   box-shadow: 0 4px 0 var(--accent);
   font-family: var(--mono);
   font-size: 15px;
+  line-height: 1.6;
   color: var(--console-text);
   min-width: 0;
 }
@@ -242,13 +267,18 @@ button {
 }
 
 .cmd__text {
-  flex: 1;
+  /* One grid column of its own, beside the copy button's column: the text
+     wraps at the column edge and can never slide under the button. */
   min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  padding-left: 1.6ch;
+  text-indent: -1.6ch;
   transition: opacity 0.18s;
 }
+
+.cmd__u {
+  white-space: nowrap;
+}
+
 
 .cmd__text.is-swapping {
   opacity: 0;
@@ -396,15 +426,38 @@ button {
 [data-reveal] {
   opacity: 0;
   translate: 0 14px;
-  transition:
-    opacity 0.6s var(--ease-out) calc(var(--i, 0) * 80ms),
-    translate 0.6s var(--ease-out) calc(var(--i, 0) * 80ms);
 }
 
-[data-reveal].is-in,
+/* keyframes, not a transition: forwards fill keeps the end state without
+   needing the class change to animate through it */
+[data-reveal].is-in {
+  animation: reveal-in 0.6s var(--ease-out) calc(var(--i, 0) * 80ms) forwards;
+}
+
+@keyframes reveal-in {
+  to {
+    opacity: 1;
+    translate: none;
+  }
+}
+
 .no-js [data-reveal] {
   opacity: 1;
   translate: none;
+}
+
+@media (min-width: 901px) and (max-width: 1100px) {
+  .copy-btn {
+    padding: 0 13px;
+  }
+
+  .copy-btn__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
 }
 
 @media (max-width: 900px) {
@@ -435,11 +488,11 @@ button {
   }
 
   .cmd {
-    height: 52px;
-    padding: 0 5px 0 14px;
-    font-size: 13px;
-    gap: 8px;
+    padding: 10px 8px 8px 14px;
+    font-size: 12px;
+    gap: 6px 8px;
   }
+
 
   .copy-btn {
     height: 42px;
