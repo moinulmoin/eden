@@ -22,11 +22,9 @@ export function commandUnits(command: string): CommandUnit[] {
   const flush = () => {
     if (current.length === 0) return;
     const isHead = units.length === 0 && !current[0]!.startsWith("-");
-    if (isHead && current.length > 1) {
-      for (const word of current) units.push({ kind: "text", text: word, head: true });
-    } else {
-      units.push({ kind: "text", text: current.join(" "), head: isHead });
-    }
+    // The invocation head is one unit like any flag+value pair: wrapping may
+    // only happen between units, never inside the head either.
+    units.push({ kind: "text", text: current.join(" "), head: isHead });
     current = [];
   };
   for (const token of tokens) {

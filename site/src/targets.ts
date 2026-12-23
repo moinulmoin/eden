@@ -30,7 +30,7 @@ export const targets = [
   {
     id: "cloudflare",
     name: "Cloudflare",
-    command: "npx @moinulmoin/eden deploy --name my-agent --env-file ~/.config/my-agent/preview.env",
+    command: "npx @moinulmoin/eden deploy --name my-agent --env-file ~/agent.env",
     destroyCommand: "npx @moinulmoin/eden destroy --name my-agent",
     destroyDetail: "Deletes the Worker, containers and Cloudflare World state. Keeps your Postgres and local records.",
     caption: "Naps when idle. Wakes on request.",
@@ -38,7 +38,7 @@ export const targets = [
     price: "$5/mo",
     priceNote: "plus usage",
     bestFor: "A public URL with no server to run.",
-    firstNeed: "Workers Paid ($5/month) and a cf sign-in or CLOUDFLARE_API_TOKEN.",
+    firstNeed: "Workers Paid ($5/month), a cf sign-in or CLOUDFLARE_API_TOKEN, and Docker for the build.",
     cost: "$5 a month plus usage",
     update: "Same URL, conversation files carried over. A measured end-to-end update took 254–295s; downtime not measured.",
     data: "Container disk snapshots and Durable Object storage. Workflows: local disk, Durable Objects or your Postgres.",
@@ -47,7 +47,7 @@ export const targets = [
   {
     id: "docker",
     name: "Docker",
-    command: "npx @moinulmoin/eden deploy --target docker --name my-agent --env-file ~/.config/my-agent/docker.env",
+    command: "npx @moinulmoin/eden deploy --target docker --name my-agent --env-file ~/agent.env",
     destroyCommand: "npx @moinulmoin/eden destroy --target docker --name my-agent",
     destroyDetail: "Deletes the container and its conversation volume. Your Postgres is not touched.",
     caption: "A container on your machine.",
@@ -66,7 +66,7 @@ export const targets = [
     // changes them everywhere (hero, cards, table and mobile stacks).
     id: "aws",
     name: "AWS",
-    command: "eden deploy --target aws --project . --aws-config aws.json --env preview --name my-agent --env-file ~/.config/my-agent/aws.env",
+    command: "eden deploy --target aws --project . --aws-config aws.json --env preview --name my-agent --env-file ~/agent.env",
     destroyCommand: "eden destroy --target aws --project . --aws-config aws.json --env preview --name my-agent",
     destroyDetail: "Deletes the stack and every image in its ECR repository. Keeps EFS, the log group and your Postgres — destroy lists them.",
     caption: "Set it up once. No idle sleep.",

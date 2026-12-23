@@ -3,9 +3,9 @@ import CopyCommand from "./CopyCommand.astro";
 import { links } from "../links";
 
 const preflight = String.raw`npx -- @moinulmoin/eden preflight --target docker --name my-agent \
-  --env-file ~/.config/my-agent/docker.env --json`;
+  --env-file ~/agent.env --json`;
 const deploy = String.raw`npx -- @moinulmoin/eden deploy --target docker --name my-agent \
-  --env-file ~/.config/my-agent/docker.env --json`;
+  --env-file ~/agent.env --json`;
 ---
 
 <section class="section" id="docker" aria-labelledby="docker-title">

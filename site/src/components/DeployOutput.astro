@@ -3,6 +3,7 @@ import RotateCcw from "@lucide/astro/icons/rotate-ccw";
 import HeartPulse from "@lucide/astro/icons/heart-pulse";
 import { links } from "../links";
 import { targets } from "../targets";
+import { commandUnits } from "../commands";
 
 type Kind = "cmd" | "out" | "dim";
 type Run = {
@@ -113,7 +114,7 @@ const runs: Run[] = [
             style={`--lines:${run.lines.length}`}
           >
             <pre class="term__out mono">{run.lines.map(([kind, text], n) =>
-              <span class:list={["ln", `ln--${kind}`]} style={`--n:${n}`}>{kind === "cmd" && <span class="ln__pre" aria-hidden="true">› </span>}{text}{"\n"}</span>
+              <span class:list={["ln", `ln--${kind}`]} style={`--n:${n}`}>{kind === "cmd" && <span class="ln__pre" aria-hidden="true">› </span>}{kind === "cmd" ? commandUnits(text).map((unit) => unit.kind === "break" ? <br /> : <><span class:list={["ln__u", unit.head && "ln__u--head"]}>{unit.text}</span>{" "}</>) : text}{"\n"}</span>
             )}<span class="ln" style={`--n:${run.lines.length}`} aria-hidden="true"><span class="ln__pre">› </span><span class="caret"></span></span></pre>
             <div class="term__foot">
               <span class="term__track" aria-hidden="true"><span class="term__fill" /></span>
@@ -269,6 +270,10 @@ const runs: Run[] = [
 
   .ln {
     overflow-wrap: break-word;
+  }
+
+  .ln__u {
+    white-space: nowrap;
   }
 
   .ln {

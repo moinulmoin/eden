@@ -99,8 +99,14 @@ import { links } from "../links";
     padding: 8px 24px 12px;
   }
 
-  .tel__panel--side {
+  /* The export command is one atomic unit (`$ export EDEN_TELEMETRY=0`);
+     the side panel keeps enough of the row for it in every range. */
+  .tel__panel {
     flex: 1;
+  }
+
+  .tel__panel--side {
+    flex: 1.3;
     background: var(--paper-2);
   }
 
