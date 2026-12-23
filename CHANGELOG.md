@@ -34,7 +34,7 @@
   for your one DNS A record and prints it; the same command resumes.
   Without `--domain` the server serves `<ip>.sslip.io`, for trying out. An
   update replaces the containers in place and takes the agent offline for
-  seconds — 5.7 s measured in a live run on Lightsail. Know
+  seconds — 5.7 to 9.1 measured in the validation runs on Lightsail. Know
   before you start: it is one server with no failover, the database lives
   and dies with it, the image ships whole on every deploy (156.9 MB
   compressed in the measurement), and Docker administrators on the server

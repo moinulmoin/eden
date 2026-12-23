@@ -11,17 +11,18 @@ forever, and the access-details certificate check refused the real
 `ecdsa-sha2-nistp256-cert-v01@openssh.com` line. The firewall now carries
 the `lightsail-connect` source while the keys may need witnessing, the key
 read waits for them within a bounded time, and any OpenSSH certificate line
-is accepted. With those fixes every step from deploy to destroy passed,
-end to end:
+is accepted. With those fixes every step from deploy to destroy passed.
+The figures below are ranges over the validation runs; deploy and update
+times depend on the uplink, because every deploy ships the whole image:
 
-- A first deploy passed in 316 seconds, including the local build and the
-  whole-image upload.
-- An update passed in 380 seconds end to end from the measuring machine's
-  uplink, with the agent offline 5.7 seconds of it.
-- A restore of one backup pair passed in 5.7 seconds.
-- A reboot of the server had HTTPS back in 24.5 seconds, both containers
-  returning on their restart policies.
-- Destroy passed.
+- A first deploy passed in 235 to 434 seconds, including the local build
+  and the whole-image upload.
+- An update passed in 154 to 380 seconds end to end, with the agent
+  offline 5.7 to 9.1 seconds of it.
+- A restore of one backup pair passed with the agent offline 5.7 seconds.
+- A reboot of the server had HTTPS back in 24 to 26 seconds, both
+  containers returning on their restart policies.
+- A destroy passed in about 16 seconds.
 
 ## Eve 1.24.0 as the latest tested Eve (2026-12-22)
 

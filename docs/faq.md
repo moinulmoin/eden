@@ -120,10 +120,12 @@ runs:
 - **Cloudflare**, the 2026-12-03 release check: updates 255–295 seconds,
   destroy 44 seconds.
 - **Docker**, the GitHub-runner harness: deploy 148–191 seconds.
-- **AWS**, measured in a live run on Lightsail: a first deploy 316 seconds,
-  an update 380 seconds end to end with the agent offline 5.7 seconds of
-  it, a restore 5.7 seconds. The whole-image upload dominates: at 10 Mb/s
-  it alone adds about 135–142 seconds, while the old version keeps serving.
+- **AWS**, ranges over the validation runs on real Lightsail: a first
+  deploy 235–434 seconds, an update 154–380 seconds end to end with the
+  agent offline 5.7–9.1 seconds of it, a restore 5.7 seconds offline, a
+  destroy about 16 seconds. Deploy and update times depend on the uplink,
+  because every deploy ships the whole image while the old version keeps
+  serving.
 
 Cloudflare and Docker update downtime was not measured. The step-by-step
 times, with what each run included, are in the

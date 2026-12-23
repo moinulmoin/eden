@@ -207,7 +207,8 @@ eden backup --target aws --name my-agent --region us-east-1
 ```
 
 A backup writes one verified pair on the server: the database dump plus the
-session files. Verification means `pg_restore --list` and a full tar listing
+session files, and it takes the agent offline for seconds while it runs.
+Verification means `pg_restore --list` and a full tar listing
 pass before the pair is marked complete. The server keeps the newest three
 complete pairs; writing a new pair can prune the oldest one.
 
@@ -304,7 +305,7 @@ Every failure code and its fix is in
   targets and need separate servers.
 - No external database. `WORKFLOW_POSTGRES_URL` in the env file is refused.
 - No registry and no layer reuse: every deploy uploads the whole image.
-- Every update and restore takes the agent offline for seconds.
+- Every update, backup and restore takes the agent offline for seconds.
 - Sessions on the Postgres World do not survive an Eve upgrade.
 - The sandbox limits are the same as on every target: `just-bash` is a
   simulated shell; `python`, `git` and `npm` do not run in it.
@@ -312,20 +313,23 @@ Every failure code and its fix is in
 ## Measured figures
 
 The numbers below are everything the docs quote. None is a promise: the
-end-to-end figures come from a live run of the full agent on real
-Lightsail, the smaller Lightsail figures from a live test of the cloud
-operations, and the interrupted-run and memory figures from an emulation
-of the exact server-side order on a machine of the server's size.
+end-to-end figures are ranges over the validation runs of the full agent
+on real Lightsail, the smaller Lightsail figures come from a live test of
+the cloud operations, and the interrupted-run and memory figures from an
+emulation of the exact server-side order on a machine of the server's
+size. Deploy and update times depend on the uplink, because every deploy
+ships the whole image; upload time is not measured separately.
 
 | Figure | Value | Where measured |
 | --- | --- | --- |
-| First deploy, end to end | 316 s | Live run on Lightsail |
-| Update, end to end | 380 s | Live run on Lightsail, from the measuring machine's uplink |
-| Agent offline during an update | 5.7 s | Live run on Lightsail; the outage is the stop-and-swap only |
-| Restore of one pair | 5.7 s | Live run on Lightsail |
-| Reboot to HTTPS back | 24.5 s | Live run on Lightsail; both containers return on their restart policies |
+| First deploy, end to end | 235–434 s | Live runs on Lightsail |
+| Update, end to end | 154–380 s | Live runs on Lightsail |
+| Agent offline during an update | 5.7–9.1 s | Live runs on Lightsail; the outage is the stop-and-swap only |
+| Agent offline during a backup | BACKUP-OFFLINE-SECONDS s | Live runs on Lightsail; the figure lands here with the last validation run |
+| Agent offline during a restore | 5.7 s | Live runs on Lightsail |
+| Reboot to HTTPS back | 24–26 s | Live runs on Lightsail; both containers return on their restart policies |
+| Destroy, end to end | about 16 s | Live runs on Lightsail |
 | Compressed image size | 156.9 MB | Emulation of the update order on a 2 GB machine (design experiment 1) |
-| Image upload time | 135–142 s at 10 Mb/s; 15.0–15.6 s over an 86 Mbit/s uplink | Same emulation, throttled to 10 Mb/s; the faster figure from a live Lightsail upload test |
 | Same update with the image already uploaded | about 13 s end to end | Same emulation |
 | Interrupted update recovered by the next deploy | 2.0–8.6 s once the image was on the server | Same emulation, 14 interrupted runs including a reboot mid-migration; no conversation lost |
 | Memory headroom | peak 477 MB of 2 GB anonymous in the emulation, plus 382 MB measured on the real host; no out-of-memory kill in either | Emulation over 73 minutes; live test of an empty server |
