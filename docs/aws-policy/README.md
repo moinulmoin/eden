@@ -23,11 +23,19 @@ Then create the policy from `lightsail-substituted.json` and attach it to
 the identity (IAM console: Policies → Create policy → JSON, paste the file's
 contents, then attach it to the user or role).
 
-Three statements cannot be narrowed further: identity verification, the
+Some statements cannot be narrowed further: identity verification, the
 creation actions (`CreateInstances`, `AllocateStaticIp`) and the snapshot
-listing accept no resource scope, because AWS offers none. Within Lightsail
-the identity can create servers of any size; the policy is not a cost
-control.
+listing accept no resource scope, because AWS offers none. Three more —
+`GetInstance`, `GetStaticIp` and `EnableAddOn` — accept no resource scope
+either; for those the policy substitutes the only narrowing AWS offers, the
+`aws:RequestedRegion` condition bound to the same `AWS_REGION` you
+substitute, so they cannot be used in any other region. `AttachStaticIp`
+appears in two statements because AWS requires the permission on both the
+instance and the address. `TagResource` sits with the instance mutations
+because `CreateInstances` carries the server's birth tag, and AWS lists the
+tagging permission as a required dependent action of the create — without
+it the create itself is denied. Within Lightsail the identity can create
+servers of any size; the policy is not a cost control.
 
 Eden never attaches policies itself, and a denied action fails the command
 with `EVE_LS_ACCESS_DENIED` naming the exact action missing.

@@ -103,6 +103,15 @@
   the generation tag that travels inside the saved archive, the transfer is
   verified by the config digest byte-identical in both stores, and a
   truncated upload is refused before anything runs.
+- The deploy policy in `docs/aws-policy/lightsail.json` now works against
+  real AWS: `GetInstance`, `GetStaticIp` and `EnableAddOn` accept no
+  resource scope there, so they move to `Resource "*"` bound to the deploy
+  region by an `aws:RequestedRegion` condition instead of the ARN scopes
+  AWS always denied, `AttachStaticIp` is granted on both the instance
+  and the static-IP ARN, as AWS requires the permission on each, and
+  `TagResource` is granted on the instance ARN — AWS lists it as a required
+  dependent action of `CreateInstances`, so the tagged create was denied
+  without it.
 
 ## 0.18.0 — 2026-12-22
 

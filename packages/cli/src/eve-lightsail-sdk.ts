@@ -26,8 +26,11 @@ for (const action of reads.split(" ")) methods.set(action, { write: false, comma
 for (const action of writes.split(" ")) methods.set(action, { write: true, command: action });
 
 // The IAM actions behind the request set, for the least-permission policy file. A test proves the policy matches.
+// TagResource is never called on its own: CreateInstances carries the birth tag, and AWS's authorization
+// reference lists TagResource as a required dependent action of it — without the grant the create is denied.
 export const LIGHTSAIL_REQUEST_ACTIONS: readonly string[] = [
   "sts:GetCallerIdentity",
+  "lightsail:TagResource",
   ...[...reads.split(" "), ...writes.split(" ")].map((action) => `lightsail:${action}`),
 ];
 
