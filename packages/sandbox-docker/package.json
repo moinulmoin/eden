@@ -1,6 +1,6 @@
 {
   "name": "@moinulmoin/eden-sandbox-docker",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "description": "Eve sandbox provider for Eden's local Docker target.",
   "type": "module",
   "license": "Apache-2.0",

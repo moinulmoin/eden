@@ -2,68 +2,70 @@
 
 ## Unreleased
 
-`--target aws` becomes one small Lightsail server, and the Fargate target of
-0.18.0 is retired.
+## 0.19.0 — 2026-12-23
 
-- The website now compares Cloudflare, Docker, and AWS, shows what a deploy prints on each target, and has working install and navigation links on phones.
+Run your Eve agent on one AWS server for $12 a month, with backup and
+restore. If you deployed to AWS with 0.18.0, read the second section before
+you upgrade.
 
-### Added
+### Your agent on one AWS server
 
-- `eden backup` and `eden restore` for the AWS target: one verified paired
-  backup of the database dump and the session files, kept three pairs deep
-  on the server; restore rolls one pair back over both. `--pair` picks a
-  pair; the default is the newest complete one. A repeated restore of the
-  same pair is refused because the data may already be serving, and
-  `--again` is the explicit consent to roll it back again.
+- `eden deploy --target aws` now creates one small Lightsail server in your
+  AWS account: 2 GB memory and 60 GB disk. It runs your Eve agent, a Postgres
+  database and Caddy, which serves HTTPS with a Let's Encrypt certificate.
+- The server costs $12 a month. Automatic daily snapshots add $0.05 per
+  GB-month of disk used, at worst about $3 a month. The first deploy prints
+  the price before it creates anything.
+- You need AWS access keys with the policy in
+  `docs/aws-policy/lightsail.json`, a local ssh client, a local Docker
+  engine, and a project set up for the Postgres World. There is no config
+  file, certificate request or database to set up. The region comes from
+  `--region` or your AWS configuration.
+- With `--domain`, the first run prints one DNS A record to add, then you run
+  the same command again. Without it, the server uses `<ip>.sslip.io`, for
+  trying out only.
+- An update replaces the containers in place. The agent was offline 5.7 to
+  9.1 seconds in the measured runs.
+- `eden backup` saves the database and the session files as one verified
+  pair on the server, and keeps the newest three. The agent was offline 2.3
+  to 4.6 seconds in two measurements.
+- `eden restore` puts one pair back, the newest healthy one unless you pass
+  `--pair`. Everything written after that pair is lost. Restoring the same
+  pair twice needs `--again`.
+- `eden destroy` needs `--delete-data`. It deletes the server, its database,
+  its backup pairs and its automatic snapshots. Manual snapshots stay and
+  keep billing.
 
-### Changed
+Know before you start: it is one server with no failover. The database and
+backup pairs are lost with the server. Every deploy uploads the whole image.
+Anyone who administers Docker on the server, or can snapshot its disk, can
+read your secrets. See `docs/aws.md`.
 
-- The usage telemetry event now covers `eden backup` and `eden restore` too:
-  the same anonymous event as on the other commands, with no new field.
-  `EDEN_TELEMETRY=0` or `DO_NOT_TRACK=1` turns it off as before.
-- `--target aws` now deploys to one small Lightsail server in your AWS
-  account instead of the Fargate fleet: $12/month for the server bundle, 2
-  GB memory and 60 GB disk, the Postgres database included on the server,
-  Caddy with a Let's Encrypt certificate in front. It needs AWS access keys
-  carrying only the documented Lightsail policy (in
-  `docs/aws-policy/lightsail.json`), a local ssh client and a local Docker
-  engine — nothing else to install, no config file, no certificate to
-  request, no database to run. The region comes from `--region` or your AWS
-  configuration, never a silent default. The first deploy prints the price
-  before it creates anything. With `--domain` the first run ends waiting
-  for your one DNS A record and prints it; the same command resumes.
-  Without `--domain` the server serves `<ip>.sslip.io`, for trying out. An
-  update replaces the containers in place and takes the agent offline for
-  seconds — 5.7 to 9.1 measured in the validation runs on Lightsail. Know
-  before you start: it is one server with no failover, the database lives
-  and dies with it, the image ships whole on every deploy (156.9 MB
-  compressed in the measurement), and Docker administrators on the server
-  and anyone who can snapshot its disk can read the secrets on it. `destroy` requires
-  `--delete-data` and deletes the database and the backup pairs with the
-  server; manual snapshots keep billing at $0.05 per GB-month and are never
-  deleted.
-- Every install now brings the AWS clients for Lightsail and STS.
+### Changed for 0.18.0 AWS users
+
+- The Fargate target and its `--aws-config` file are removed. A project that
+  passes `--aws-config` or still holds Fargate state is refused with
+  `EVE_AWS_LEGACY_TARGET` before anything is built or created.
+- Your old deployment may still be billing. Only Eden 0.18.0 manages it, with
+  its own required flags. See "The retired Fargate target" in `docs/aws.md`
+  for the commands, and for what its destroy keeps.
+
+### Eve 1.25.0
+
 - Eve `1.25.0` is now the latest tested version, with Postgres World
-  `5.9.0`; Eve `1.24.0` remains accepted.
+  `5.9.0`. Eve `1.24.0` is still accepted.
 
-### Removed
+### Fixed and changed
 
-- The Fargate AWS target of 0.18.0 and its `--aws-config` file: the SDK
-  footprint drops from 12 packages to the STS and Lightsail clients, and
-  the VPC, certificate, database and account setup with it. A project that
-  passes `--aws-config` or still holds Fargate state is refused before
-  anything is built or created with `EVE_AWS_LEGACY_TARGET`; only Eden
-  0.18.0 manages the old deployment, with its own required flags — see the
-  retired-target section of `docs/aws.md` — and its resources may still be
-  billing.
-
-### Fixed
-
-- The `eden` help no longer calls preflight read-only toward remote
-  resources. With the Postgres World, the Cloudflare preflight runs the
-  World's schema migration on the supplied database; the help now says so
-  and says to back the database up first. The command's behavior is
-  unchanged.
+- The help for `eden preflight` no longer calls it read-only. With the
+  Postgres World, the Cloudflare preflight runs the World's schema migration
+  on your database, so back it up first. The behavior is unchanged.
+- Every install now includes the AWS clients for Lightsail and STS. You no
+  longer add AWS SDK packages yourself.
+- Usage telemetry now also covers `eden backup` and `eden restore`, with no
+  new field. `EDEN_TELEMETRY=0` or `DO_NOT_TRACK=1` turns it off.
+- The website now compares Cloudflare, Docker and AWS, and its install and
+  navigation links work on phones.
 
 ## 0.18.0 — 2026-12-22
 

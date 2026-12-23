@@ -1,8 +1,45 @@
 # Eve compatibility history
 
+## Validation of 0.19.0 (2026-12-23)
+
+Three live checks ran on 2026-12-23 on commit
+`301d7dc7ab61ddadab58ee5e52d7238ef3489a86`. Its tree equals that of
+`18b8767442ad909d14ad7c3e8d6134f35625bf7e`, the commit the release was cut
+from.
+
+**AWS.** One run on real Lightsail, us-east-1, in the maintainer's test
+account, with nothing patched. All 13 steps passed in 14.9 minutes:
+
+| Step | Seconds |
+| --- | --- |
+| Setup | 2.1 |
+| Preflight | 167.1 |
+| First deploy | 256.9 |
+| A duplicate server and static IP are refused | 1.9 |
+| A session runs bash and writes a file | 5.2 |
+| Update | 159.9 |
+| Secrets change | 152.3 |
+| Reboot | 49.2 |
+| Backup | 25.8 |
+| Change data after the backup | 5.8 |
+| Restore | 31.8 |
+| Destroy without `--delete-data` is refused | 0.5 |
+| Destroy, and again | 17.7 |
+
+The agent was offline 5.7 seconds for the update, 4.6 for the backup, 25.2
+for the reboot and 5.7 for the restore. Afterwards the account held no
+instance, static IP, instance snapshot or disk.
+
+**Cloudflare.** The live check passed 18 of 18 steps, upgrading a project
+from Eve `0.91.0` to `1.25.0`, and nothing of its target remained.
+
+**Docker.** The
+[Docker live check](https://github.com/moinulmoin/eden/actions/runs/51418722312)
+passed with that commit as the code under test.
+
 ## AWS validation of the Lightsail small server (2026-12-23)
 
-The AWS target of the unreleased small-server line was validated on
+The AWS target of the small-server line was validated on
 2026-12-23 on real Lightsail, in the maintainer's test account, through the
 public CLI exactly as a user runs it. The first attempts surfaced four
 faults no emulation had:
@@ -32,13 +69,13 @@ times depend on the uplink, because every deploy ships the whole image:
   and the whole-image upload.
 - An update passed in 154 to 380 seconds end to end, with the agent
   offline 5.7 to 9.1 seconds of it.
-- A backup passed with the agent offline about 2 to 3 seconds, measured
-  once on a real server; an observation, not a promise.
+- A backup passed with the agent offline 2.3–4.6 seconds, two
+  measurements on a real server; an observation, not a promise.
 - A restore of one backup pair passed with the agent offline 4.7 to 5.7
   seconds.
 - A reboot of the server had HTTPS back in 24 to 26 seconds, both
   containers returning on their restart policies.
-- A destroy passed in 16 to 17 seconds.
+- A destroy passed in 16 to 18 seconds.
 
 ## Eve 1.25.0 as the latest tested Eve (2026-12-23)
 
