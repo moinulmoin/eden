@@ -95,7 +95,7 @@ export interface EveServerCommandInput {
     readonly runtimeConfig: EveRuntimeConfig;
     readonly generationRoot: string;
   };
-  /** Restore only: the pair directory on the server; absent means the newest complete pair. */
+  /** Restore only: the pair directory on the server; absent means the newest pair whose version served healthily. */
   readonly pair?: string;
   /** Test hook: a fixed generation id. */
   readonly generationId?: string;

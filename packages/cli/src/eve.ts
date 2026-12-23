@@ -33,7 +33,7 @@ export interface EveCliInvocation {
   readonly profile?: string;
   /** AWS target destroy only: required consent to delete the server and its data permanently. */
   readonly deleteData?: boolean;
-  /** AWS target restore only: the backup pair name on the server; absent means the newest complete pair. */
+  /** AWS target restore only: the backup pair path on the server; absent means the newest pair whose version served healthily. */
   readonly pair?: string;
   /** When true the command prints the machine-readable result object. */
   readonly json?: boolean;
@@ -184,9 +184,11 @@ const AWS_OPTIONS = `Options:
   --target aws         Your AWS account (see docs/aws.md)
   --project <path>     Eve project root (default: current directory)
   --env <environment>  preview or production (default: preview)
-  --name <name>        Exact target name (default: derived from package.json)
   --region <region>    AWS region (default: AWS_REGION, AWS_DEFAULT_REGION or the AWS config file; never a silent default)
   --profile <name>     AWS profile (default: environment or workload credentials)`;
+
+const AWS_NAME_DERIVED = `  --name <name>        Exact target name (default: derived from package.json)`;
+const AWS_NAME_REQUIRED = `  --name <name>        Required exact target name; the data commands never derive one`;
 
 const AWS_FLAGS = `  --json               Print the machine-readable result object (default: human summary)
   --help               Show this help`;
@@ -201,6 +203,7 @@ Build the Eve candidate, prove it boots, and check the AWS credentials, region a
 It prints what a first deploy would cost before anything exists.
 
 ${AWS_OPTIONS}
+${AWS_NAME_DERIVED}
 ${AWS_ENV_FILE}
 ${AWS_FLAGS}
 `,
@@ -211,8 +214,10 @@ Deploy again to update; the agent is offline for a few seconds while the new ver
 With --domain, the first run prints the server's address and the one DNS record to add; the same command resumes.
 
 ${AWS_OPTIONS}
+${AWS_NAME_DERIVED}
 ${AWS_ENV_FILE}
-  --domain <domain>    Public HTTPS name for the agent (default: <ip>.sslip.io, for trying out only)
+  --domain <domain>    Public HTTPS name for the agent; remembered once set, so updates keep the address
+                      (default: <ip>.sslip.io, for trying out only)
 ${AWS_FLAGS}
 `,
   destroy: `Usage: eden destroy --target aws --name <name> --delete-data [--project <path>] [--env <preview|production>] [--region <region>] [--profile <name>] [--json]
@@ -221,6 +226,7 @@ Destroy the exact owned Lightsail server, its static IP and everything on its di
 Requires --delete-data. Manual snapshots, if any, are listed; they keep billing and are never deleted.
 
 ${AWS_OPTIONS}
+${AWS_NAME_REQUIRED}
   --delete-data        Required consent: the server, its disk and its automatic snapshots are deleted permanently
 ${AWS_FLAGS}
 `,
@@ -230,15 +236,17 @@ Take one verified paired backup on the server: the database dump plus the sessio
 The server keeps the newest three complete pairs.
 
 ${AWS_OPTIONS}
+${AWS_NAME_REQUIRED}
 ${AWS_FLAGS}
 `,
   restore: `Usage: eden restore --target aws --name <name> [--project <path>] [--env <preview|production>] [--region <region>] [--profile <name>] [--pair <pair>] [--json]
 
 Restore one backup pair over the whole database and the session files. The agent is offline during the restore.
-Default pair: the newest complete one on the server.
+Default pair: the newest one whose version served healthily.
 
 ${AWS_OPTIONS}
-  --pair <pair>        The backup pair name on the server (default: newest complete)
+${AWS_NAME_REQUIRED}
+  --pair <pair>        The full backup pair path exactly as backup prints it (default: newest healthily served)
 ${AWS_FLAGS}
 `,
 };

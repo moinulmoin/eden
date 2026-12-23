@@ -365,9 +365,9 @@ eden backup    --target aws --name my-agent --region us-east-1
 eden restore   --target aws --name my-agent --region us-east-1
 ```
 
-`--pair <pair>` on restore names an older pair; copy it exactly from the
-`pairs` list the backup output prints. The default is the newest complete
-pair, so the plain form above is the common one.
+`--pair <pair>` on restore takes the full pair path exactly as the backup
+output prints it, for an older pair. The default is the newest pair whose
+version served healthily, so the plain form above is the common one.
 
 **Destroy is permanent: it deletes the server, everything on its disk — the
 database, the session files and the backup pairs — and its automatic
@@ -383,9 +383,9 @@ eden destroy --target aws --name my-agent --delete-data --region us-east-1
 | `--region <region>` | AWS region (default: `AWS_REGION`, `AWS_DEFAULT_REGION`, or the profile's region key in the AWS config files; never a silent default) | all AWS commands |
 | `--profile <name>` | AWS profile (default: environment or workload credentials; an ambient `AWS_PROFILE` is refused, never honored silently) | all AWS commands |
 | `--env-file <path>` | required runtime environment file, without `WORKFLOW_POSTGRES_URL` — the database is included | preflight and deploy |
-| `--domain <domain>` | public HTTPS name for the agent (default: `<ip>.sslip.io`, for trying out only) | deploy only |
+| `--domain <domain>` | public HTTPS name for the agent; remembered once set, so updates keep the address (default: `<ip>.sslip.io`, for trying out only) | deploy only |
 | `--delete-data` | required consent: the server, its disk and its automatic snapshots are deleted permanently | destroy only, required |
-| `--pair <pair>` | the backup pair to restore (default: the newest complete pair on the server) | restore only |
+| `--pair <pair>` | the full backup pair path to restore, exactly as backup prints it (default: the newest pair whose version served healthily) | restore only |
 
 `--project`, `--env`, `--name` and `--json` behave as on the other targets;
 `--name` is required for backup, restore, destroy and production.

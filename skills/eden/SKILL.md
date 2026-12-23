@@ -174,8 +174,10 @@ install beyond AWS credentials, Docker and the system ssh.
    With `--domain agent.example.com`, the first run can end in the waiting
    state — exit 0, `deployment.status` `waiting-dns`, printing the server's
    address and the one A record to add. That is not a failure: the user adds
-   the record, you run the same command again, and it resumes. Without
-   `--domain` the site is `<ip>.sslip.io`, for trying out only.
+   the record, you run the same command again, and it resumes. The target
+   remembers the domain, so updates never need it again and never lose the
+   address; `--domain` with another name changes it. Without any `--domain`
+   the site is `<ip>.sslip.io`, for trying out only.
 5. Prove the agent works with a real authenticated message over the origin,
    exactly as [Verify](#verify) shows: health,
    session create with the bearer token on stdin, stream to `turn.settled`.
@@ -196,8 +198,10 @@ install beyond AWS credentials, Docker and the system ssh.
    three — writing a new pair can prune the oldest one, possibly the only
    pre-corruption pair, so never run `eden backup` just to list pairs. The
    `pairs` list in the backup output is the only listing; keep it. A restore
-   takes the agent offline; `--pair` picks the pair, copied exactly as the
-   output printed it, the default is the newest complete one.
+   takes the agent offline; `--pair` takes the full path exactly as the
+   output printed it, and the default is the newest pair whose version
+   served healthily. Backup, restore and destroy need the exact `--name`;
+   they never derive one.
 8. Destroy is its own step, only on the user's explicit go-ahead, and it
    requires `--delete-data`: the server, its whole disk — database, session
    files, backup pairs — and its automatic snapshots are deleted

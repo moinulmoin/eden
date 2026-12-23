@@ -27,6 +27,8 @@ export interface EveLightsailTargetState {
   readonly staticIpArn: string | null;
   /** The static IP address once it is attached to the recorded instance. */
   readonly publicIp: string | null;
+  /** The public HTTPS name the target serves, remembered so an update without --domain keeps it. */
+  readonly domain?: string;
   /** Set once the destroy is proved, whether this command sent the deletes or an earlier one did. */
   readonly destroyed?: true;
 }
@@ -120,12 +122,13 @@ function validStateShape(value: unknown): value is EveLightsailTargetState {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const state = value as EveLightsailTargetState;
   return exactKeys(state, ["schemaVersion", "account", "region", "birth",
-    "instanceArn", "staticIpArn", "publicIp", "destroyed"]) &&
+    "instanceArn", "staticIpArn", "publicIp", "domain", "destroyed"]) &&
     state.schemaVersion === 1 &&
     /^\d{12}$/u.test(state.account) && typeof state.region === "string" && state.region.length > 0 &&
     LS_BIRTH_VALUE.test(state.birth) &&
     nullableString(state.instanceArn) && nullableString(state.staticIpArn) &&
     (state.publicIp === null || (typeof state.publicIp === "string" && strictIpv4(state.publicIp))) &&
+    (state.domain === undefined || typeof state.domain === "string") &&
     (state.destroyed === undefined || state.destroyed === true);
 }
 

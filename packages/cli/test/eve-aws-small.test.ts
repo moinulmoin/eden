@@ -500,6 +500,37 @@ test("once the domain points exactly at the server the same command resumes and 
   expect(setup.serverCalls).toHaveLength(1);
 });
 
+test("an update without --domain keeps serving the remembered domain, never moving to sslip.io", async () => {
+  const setup = await fixture();
+  const address = () => setup.aws.staticIp("eden-agent-preview-ip")?.address ?? "";
+  const first = await run(
+    setup,
+    invocation({ envFile: setup.envFile, region: "us-east-1", domain: "agent.example.com" }),
+    { resolveDns: async () => [address()] },
+  );
+  expect(first.error).toBeUndefined();
+  expect((first.json?.deployment as { origin: string }).origin).toBe("https://agent.example.com");
+  // The record remembers the domain the target serves.
+  const state = JSON.parse(await readFile(
+    join(setup.projectRoot, ".eden", "eve-deploy", "providers", "lightsail", "targets", "preview-agent", "target.json"),
+    "utf8",
+  )) as { domain?: string };
+  expect(state.domain).toBe("agent.example.com");
+  // The update passes no --domain at all: the engine still receives the remembered one and the URL never moves.
+  const second = await run(
+    setup,
+    invocation({ envFile: setup.envFile, region: "us-east-1" }),
+    { resolveDns: async () => [address()] },
+  );
+  expect(second.error).toBeUndefined();
+  expect((second.json?.deployment as { origin: string }).origin).toBe("https://agent.example.com");
+  expect(setup.serverCalls.at(-1)).toMatchObject({ command: "deploy", domain: "agent.example.com" });
+  // Preflight says which address it will serve.
+  const preflight = await run(setup, invocation({ command: "preflight", envFile: setup.envFile, region: "us-east-1" }));
+  const rows = preflight.json?.checks as { id: string; message: string }[];
+  expect(rows.find((entry) => entry.id === "AWS-ADDRESS")?.message).toContain("https://agent.example.com");
+});
+
 test("deploy without --env-file is refused before any AWS write", async () => {
   const setup = await fixture();
   const result = await run(setup, invocation({ region: "us-east-1" }));

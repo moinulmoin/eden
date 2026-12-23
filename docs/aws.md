@@ -143,7 +143,10 @@ never adopted.
 
 ## A domain
 
-With `--domain`, pass it on the same command, every time:
+With `--domain`, pass it on the command that creates the server; the target
+remembers it, and every later deploy keeps serving the same address — an
+update without `--domain` never moves the agent to the sslip.io address.
+Pass `--domain` with another name only when the address should change.
 
 ```sh
 eden deploy --target aws --name my-agent --env-file ~/agent.env --region us-east-1 --domain agent.example.com
@@ -165,11 +168,12 @@ wait for DNS never rebuilds the server and never costs extra.
 
 ## Update
 
-Ship a change by running the same deploy again, with the same selectors and
-flags:
+Ship a change by running the same deploy again, with the same selectors.
+The address stays what the target already serves — `--domain` is needed
+only to change it:
 
 ```sh
-eden deploy --target aws --name my-agent --env-file ~/agent.env --region us-east-1 --domain agent.example.com
+eden deploy --target aws --name my-agent --env-file ~/agent.env --region us-east-1
 ```
 
 The whole image streams to the server while the old version keeps serving.
@@ -203,16 +207,18 @@ data alone.
 
 **A restore takes the agent offline while it runs, and everything written
 after the pair was taken is gone.** Restore recreates the whole database
-from the dump and replaces the session files. Keep the pair names `eden
+from the dump and replaces the session files. Keep the pair paths `eden
 backup` prints: they are the only listing.
 
 ```sh
 eden restore --target aws --name my-agent --region us-east-1
 ```
 
-The default pair is the newest complete one. `--pair` names an older one.
-Copy it exactly from the `pairs` list in the backup output into a shell
-variable, then restore:
+The default pair is the newest one whose version served healthily; a pair
+written by a deploy whose new version never served is never picked. `--pair`
+takes the full path exactly as `eden backup` prints it, for an older one.
+Copy it from the `pairs` list in the backup output into a shell variable,
+then restore:
 
 ```sh
 PAIR=/srv/eden/backups/20261223T040000-1798219200123   # one entry of the backup output's pairs list

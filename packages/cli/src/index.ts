@@ -542,11 +542,14 @@ export async function runEdenCli(
       const { runEveAwsSmallCommand } = await import("./eve-aws-small.js");
       const projectRoot = await selectedEveProjectRoot(parsedAws.projectRoot, cwd0);
       let name = parsedAws.name;
-      if (name === undefined) {
+      // The data commands never derive a target name: a wrong guess touches the wrong server's data, so
+      // backup, restore and destroy require the explicit flag, which the command layer enforces.
+      const derivesName = parsedAws.command === "preflight" || parsedAws.command === "deploy";
+      if (name === undefined && derivesName) {
         name = await derivedEveTargetName(projectRoot);
       }
       const outcome = await runEveAwsSmallCommand(
-        { invocation: { ...parsedAws, name }, cwd: cwd0, projectRoot },
+        { invocation: { ...parsedAws, ...(name === undefined ? {} : { name }) }, cwd: cwd0, projectRoot },
         (line) => writeStdout(line),
         (line) => stderr(line),
       );

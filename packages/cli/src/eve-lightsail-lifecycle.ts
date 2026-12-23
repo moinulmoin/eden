@@ -516,6 +516,9 @@ function verifiedAddress(instance: AwsData, ip: AwsData): string {
 export interface EveLightsailInput {
   readonly selector: AwsSelector;
   readonly config: EveLightsailConfig;
+  /** Deploy only: the public HTTPS name the target serves, remembered in the record so a later deploy without
+   * --domain keeps the same address. Absent means keep what the record remembers. */
+  readonly domain?: string | undefined;
 }
 
 interface LsRunContext {
@@ -794,6 +797,12 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
     } catch (error: unknown) {
       if (created || arnUnpinnedAtStart) withBillingNotice(error, serverBilling);
       throw error;
+    }
+
+    if (input.domain !== undefined && current.domain !== input.domain) {
+      // The address the target serves is part of its identity: a later deploy without --domain must keep it.
+      current = { ...current, domain: input.domain };
+      await context.write(current);
     }
 
     return {

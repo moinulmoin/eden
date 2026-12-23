@@ -63,8 +63,8 @@ export const targets = [
     // changes them everywhere (hero, cards, table and mobile stacks).
     id: "aws",
     name: "AWS",
-    command: "eden deploy --target aws --name my-agent --env-file ~/agent.env",
-    destroyCommand: "eden destroy --target aws --name my-agent --delete-data",
+    command: "npx @moinulmoin/eden deploy --target aws --name my-agent --env-file ~/agent.env",
+    destroyCommand: "npx @moinulmoin/eden destroy --target aws --name my-agent --delete-data",
     destroyDetail: "Deletes the server, its disk and its automatic snapshots permanently. Lists manual snapshots, which keep billing.",
     caption: "One small server. No idle sleep.",
     urlShape: "https://<your-domain> or https://<ip>.sslip.io",

@@ -538,6 +538,11 @@ export async function runEveAwsSmallCommand(
       throw awsFailure("EVE_LS_DELETE_DATA_REQUIRED",
         "Destroy removes the server and everything on it permanently. Nothing was read or written.");
     }
+    if ((invocation.command === "backup" || invocation.command === "restore" || invocation.command === "destroy") &&
+        (invocation.name === undefined || invocation.name === "")) {
+      throw awsFailure("EVE_LS_CONFIG_INVALID",
+        `eden ${invocation.command} --target aws requires --name: the data commands never derive a target name, because a wrong one touches the wrong server's data.`);
+    }
 
     // 3. Credentials, account and region. The project is copied into the image: every file the SDK can read
     // for credentials must live outside it, and their identities guard both builds below.
@@ -549,7 +554,7 @@ export async function runEveAwsSmallCommand(
     checks.push(check("AWS-ACCESS", "passed",
       `The AWS credentials are verified in the selected account and region ${config.region}${config.profile === undefined ? "" : ` (profile ${config.profile})`}.`));
     const selector = { projectRoot: input.projectRoot, environment: invocation.environment, name: invocation.name ?? "" };
-    const lsInput = { selector, config };
+    const lsInput: { selector: typeof selector; config: typeof config; domain?: string } = { selector, config };
     const names = lightsailNames({ environment: invocation.environment, name: invocation.name ?? "" });
     const evidence = billingEvidence(invocation.environment, invocation.name ?? "", config.region, config.profile, projectPath(input));
     const runServer = deps.runServer ?? runEveServerCommand;
@@ -577,6 +582,11 @@ export async function runEveAwsSmallCommand(
       deployState.destroyed !== true && deployState.instanceArn !== null;
     const creationPossible = !inspection.instancePresent && !deployPinnedGone;
 
+    // The address the target serves: an explicit --domain wins and replaces what the record remembers; without
+    // one, the remembered domain keeps the public URL stable across updates — never a silent move to sslip.io.
+    const rememberedDomain = deployState === undefined || deployState.destroyed === true ? undefined : deployState.domain;
+    const effectiveDomain = invocation.domain ?? rememberedDomain;
+
     if (invocation.command === "preflight") {
       // Preflight is read-only toward AWS: build proof, credential verification, the target-state read just
       // done, and the price of what a first deploy would create. Nothing is ever written.
@@ -598,6 +608,9 @@ export async function runEveAwsSmallCommand(
       } else {
         checks.push(check("AWS-TARGET-STATE", "passed", "No server exists for this target yet; nothing is billing for it."));
       }
+      checks.push(check("AWS-ADDRESS", "passed", effectiveDomain === undefined
+        ? "Deploy will serve the agent at the server's own <ip>.sslip.io address."
+        : `Deploy will serve the agent at https://${effectiveDomain}.`));
       const built = await buildAwsServerCandidate(input, checks, warnings, { deploy: false, credentialFiles });
       built.runtimeConfig.dispose();
       resolved = {
@@ -620,9 +633,12 @@ export async function runEveAwsSmallCommand(
           stderr(LS_PRICE_TEXT);
           checks.push(priceCheck());
         }
-        // 7. Only now may anything be created.
+        // 7. Only now may anything be created. The domain joins the record with the server, so every later
+        // deploy without --domain keeps serving the same public address.
         let createRisk = creationPossible;
-        const ensured = await ensureLightsailServer(lsInput, deps.lightsail ?? {}).catch((failure: unknown) => {
+        const ensured = await ensureLightsailServer(
+          effectiveDomain === undefined ? lsInput : { ...lsInput, domain: effectiveDomain },
+          deps.lightsail ?? {}).catch((failure: unknown) => {
           // A create write may have landed even when its reply never came back.
           throwWithBilling(failure, evidence, createRisk);
         });
@@ -635,8 +651,8 @@ export async function runEveAwsSmallCommand(
 
         // DNS waiting is not a failure: the server exists either way, and the same command resumes. Nothing is
         // installed while the name does not point at the server, because the certificate cannot issue before then.
-        if (invocation.domain !== undefined && !(await dnsPointsAt(deps, invocation.domain, handle.publicIp))) {
-          const dnsRecord = `${invocation.domain} A ${handle.publicIp}`;
+        if (effectiveDomain !== undefined && !(await dnsPointsAt(deps, effectiveDomain, handle.publicIp))) {
+          const dnsRecord = `${effectiveDomain} A ${handle.publicIp}`;
           result = {
             region: config.region,
             deployment: {
@@ -652,11 +668,14 @@ export async function runEveAwsSmallCommand(
                 profile: config.profile,
                 // The env file resolves against this command's working directory, like the run itself reads it.
                 envFile: invocation.envFile === undefined ? undefined : resolve(input.cwd, invocation.envFile),
-                domain: invocation.domain,
+                domain: effectiveDomain,
               }),
             },
           };
         } else {
+          checks.push(check("AWS-ADDRESS", "passed", effectiveDomain === undefined
+            ? `The agent will serve at the server's own ${handle.publicIp}.sslip.io address.`
+            : `The agent will serve at https://${effectiveDomain}.`));
           const outcome = await runServer({
             command: "deploy",
             connect: () => handle.connect(),
@@ -670,7 +689,7 @@ export async function runEveAwsSmallCommand(
               runtimeConfig: built.runtimeConfig,
               generationRoot: built.generationRoot,
             },
-            ...(invocation.domain === undefined ? {} : { domain: invocation.domain }),
+            ...(effectiveDomain === undefined ? {} : { domain: effectiveDomain }),
           });
           handoff = true; // the engine owns the config and the image from here, discard or not
           checks.push(...outcome.checks);
@@ -863,6 +882,13 @@ function writeAwsHuman(
   }
   if (output.deployment !== undefined) {
     stdout(`eden deploy: AWS target ${output.name} ${output.deployment.status} — ${output.deployment.origin ?? ""}`);
+  } else if (output.command === "eden preflight") {
+    // Preflight never creates anything: its service is the proof and the answer. The address row is part of
+    // that answer for humans as it is in the JSON object.
+    const address = output.checks.find((entry) => entry.id === "AWS-ADDRESS");
+    if (address !== undefined) stdout(address.message);
+    if (price !== undefined) stdout(price.message);
+    stdout(`${output.command}: AWS target ${output.name} passed.`);
   } else if (output.backup !== undefined) {
     stdout(`eden backup: AWS target ${output.name} — pair ${output.backup.pair} verified on the server (${output.backup.pairs.length} retained).`);
   } else if (output.restore !== undefined) {
@@ -872,9 +898,6 @@ function writeAwsHuman(
     for (const snapshot of output.retainedSnapshots ?? []) {
       stdout(`  manual snapshot kept: ${snapshot.name} (${snapshot.sizeInGb} GB, bills $0.05/GB-month)`);
     }
-  } else if (price !== undefined && output.command === "eden preflight") {
-    stdout(price.message);
-    stdout(`${output.command}: AWS target ${output.name} passed.`);
   } else {
     stdout(`${output.command}: AWS target ${output.name} passed.`);
   }
