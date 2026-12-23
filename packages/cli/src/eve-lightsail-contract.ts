@@ -24,6 +24,22 @@ export const LS_PRICE_TEXT =
 export const LS_AUTOSNAPSHOT_TIME_UTC = "03:00";
 export const LS_BIRTH_TAG_KEY = "eden-birth";
 
+// The target tags every server carries from creation: they are how a command whose local record was lost finds
+// its server again instead of creating a second one. The project tag is the project root's directory name; the
+// environment and name tags are the target selectors. Static IPs accept no tags, so only the instance carries them.
+export const LS_TARGET_PROJECT_TAG = "eden-target-project";
+export const LS_TARGET_ENVIRONMENT_TAG = "eden-target-environment";
+export const LS_TARGET_NAME_TAG = "eden-target-name";
+
+export function lightsailTargetTags(selector: { readonly projectRoot: string; readonly environment: string; readonly name: string }): readonly { readonly key: string; readonly value: string }[] {
+  const project = selector.projectRoot.replace(/\/+$/u, "").split("/").pop() ?? "";
+  return [
+    { key: LS_TARGET_PROJECT_TAG, value: project },
+    { key: LS_TARGET_ENVIRONMENT_TAG, value: selector.environment },
+    { key: LS_TARGET_NAME_TAG, value: selector.name },
+  ];
+}
+
 // The session directory prefix under the system temp root. Kept short on purpose: the ssh control socket path
 // must stay well under the unix socket length limit (~100 chars).
 export const LS_SESSION_PREFIX = "edl-";
@@ -31,8 +47,8 @@ export const LS_SESSION_PREFIX = "edl-";
 const ACCOUNT = /^\d{12}$/u;
 const REGION = /^(?:[a-z]{2}|eusc)(?:-[a-z][a-z0-9]*)+-[1-9]\d*$/u;
 const PROFILE = /^[A-Za-z0-9][A-Za-z0-9 ._+=,@-]{0,127}$/u;
-export const LS_NONCE = /^[a-f0-9]{8}$/u;
-export const LS_RESOURCE_NAME = /^eden-ls-[a-f0-9]{8}-(?:i|ip)$/u;
+export const LS_NONCE = /^[a-f0-9]{16}$/u;
+export const LS_RESOURCE_NAME = /^eden-ls-[a-f0-9]{16}-(?:i|ip)$/u;
 
 const CONFIG_FIELDS = new Set(["profile", "account", "region"]);
 

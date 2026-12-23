@@ -77,7 +77,7 @@ const AWS_ACTION_SERVICE: Readonly<Record<string, string>> = {
   GetCallerIdentity: "sts",
   CreateInstances: "lightsail", AllocateStaticIp: "lightsail", AttachStaticIp: "lightsail",
   PutInstancePublicPorts: "lightsail", EnableAddOn: "lightsail", DeleteInstance: "lightsail", ReleaseStaticIp: "lightsail",
-  GetInstance: "lightsail", GetStaticIp: "lightsail", GetInstanceAccessDetails: "lightsail", GetInstanceSnapshots: "lightsail",
+  GetInstance: "lightsail", GetInstances: "lightsail", GetStaticIp: "lightsail", GetInstanceAccessDetails: "lightsail", GetInstanceSnapshots: "lightsail",
 };
 
 export function awsActionName(action: string | undefined): string {

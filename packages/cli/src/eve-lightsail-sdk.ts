@@ -20,7 +20,7 @@ import { EveCliError } from "./eve.js";
 // would pull in the nine Fargate service clients this slice never uses, and the Fargate adapter is retired in the
 // release that ships this target.
 
-const reads = "GetInstance GetStaticIp GetInstanceAccessDetails GetInstanceSnapshots";
+const reads = "GetInstance GetInstances GetStaticIp GetInstanceAccessDetails GetInstanceSnapshots";
 const writes = "CreateInstances AllocateStaticIp AttachStaticIp PutInstancePublicPorts EnableAddOn DeleteInstance ReleaseStaticIp";
 
 const methods = new Map<string, { readonly write: boolean; readonly command: string }>();

@@ -25,6 +25,9 @@ export interface EveLightsailTargetState {
   /** The recorded unique names, written before the first write. */
   readonly instanceName: string;
   readonly staticIpName: string;
+  /** Canonical UTC time the first create write was sent, recorded before it. A candidate created before this
+   * instant is never the one this command created. */
+  readonly createStartedAt: string;
   /** Null until the resource's ARN has been verified in scope and pinned. */
   readonly instanceArn: string | null;
   readonly staticIpArn: string | null;
@@ -83,7 +86,7 @@ export async function verifyLightsailLayout(layout: EveLightsailLayout): Promise
 }
 
 export async function acquireLightsailTargetLock(
-  layout: EveLightsailLayout, operation: "deploy" | "destroy", operationNonce: string,
+  layout: EveLightsailLayout, operation: "deploy" | "destroy" | "connect", operationNonce: string,
 ): Promise<EveTargetLock> {
   await verifyLightsailLayout(layout);
   try {
@@ -123,10 +126,11 @@ function validStateShape(value: unknown): value is EveLightsailTargetState {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const state = value as EveLightsailTargetState;
   return exactKeys(state, ["schemaVersion", "account", "region", "nonce", "instanceName", "staticIpName",
-    "instanceArn", "staticIpArn", "publicIp", "destroyed"]) &&
+    "instanceArn", "staticIpArn", "publicIp", "destroyed", "createStartedAt"]) &&
     state.schemaVersion === 1 &&
     /^\d{12}$/u.test(state.account) && typeof state.region === "string" && state.region.length > 0 &&
     LS_NONCE.test(state.nonce) &&
+    typeof state.createStartedAt === "string" && Number.isFinite(Date.parse(state.createStartedAt)) &&
     LS_RESOURCE_NAME.test(state.instanceName) && state.instanceName === `eden-ls-${state.nonce}-i` &&
     LS_RESOURCE_NAME.test(state.staticIpName) && state.staticIpName === `eden-ls-${state.nonce}-ip` &&
     nullableString(state.instanceArn) && nullableString(state.staticIpArn) &&
@@ -189,11 +193,15 @@ export async function writeLightsailTargetState(
   }
 }
 
-// The initial state, written before the first write: unique names pinned, nothing else yet.
-export function initialLightsailState(config: EveLightsailConfig, nonce: string, names: EveLightsailNames): EveLightsailTargetState {
+// The initial state, written before the first write: unique names pinned, nothing else yet. The caller passes the
+// create-start time from its own clock so the adoption proof compares one consistent time source end to end.
+export function initialLightsailState(
+  config: EveLightsailConfig, nonce: string, names: EveLightsailNames, createStartedAt: string,
+): EveLightsailTargetState {
   return {
     schemaVersion: 1, account: config.account, region: config.region, nonce,
     instanceName: names.instance, staticIpName: names.staticIp,
     instanceArn: null, staticIpArn: null, publicIp: null,
+    createStartedAt,
   };
 }

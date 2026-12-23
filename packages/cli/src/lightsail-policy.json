@@ -41,10 +41,11 @@
       "Resource": "arn:aws:lightsail:AWS_REGION:AWS_ACCOUNT_ID:StaticIp/*"
     },
     {
-      "Sid": "SnapshotReads",
+      "Sid": "InventoryReads",
       "Effect": "Allow",
       "Action": [
-        "lightsail:GetInstanceSnapshots"
+        "lightsail:GetInstanceSnapshots",
+        "lightsail:GetInstances"
       ],
       "Resource": "*"
     }

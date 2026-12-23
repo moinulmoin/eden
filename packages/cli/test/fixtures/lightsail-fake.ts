@@ -51,11 +51,17 @@ export function fakeClock(start = Date.parse("2026-12-22T12:00:00.000Z")): AwsCl
   };
 }
 
-export const HOST_KEYS = [
-  { algorithm: "ecdsa-sha2-nistp256", publicKey: "AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYFAKEHOSTKEY1" },
-  { algorithm: "ssh-ed25519", publicKey: "AAAAC3NzaC1lZDI1NTE5FAKEHOSTKEY2" },
-  { algorithm: "ssh-rsa", publicKey: "AAAAB3NzaC1yc2UFAKEHOSTKEY3" },
-] as const;
+// Every instance gets its own host keys, derived from its name, because a replacement or a restored copy never
+// keeps the original keys — the live test measured new host keys after a restore. Sharing one global set would let
+// a session pin for one server authenticate another.
+export function hostKeysOf(arn: string): readonly { algorithm: string; publicKey: string }[] {
+  const suffix = Buffer.from(arn).toString("base64url").replace(/=+$/u, "").slice(0, 32);
+  return [
+    { algorithm: "ecdsa-sha2-nistp256", publicKey: `AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY${suffix}` },
+    { algorithm: "ssh-ed25519", publicKey: `AAAAC3NzaC1lZDI1NTE5${suffix}` },
+    { algorithm: "ssh-rsa", publicKey: `AAAAB3NzaC1yc2U${suffix}` },
+  ];
+}
 
 const KEY_VALIDITY_MS = 13 * 60 * 1000;
 
@@ -63,6 +69,7 @@ interface FakeInstance {
   name: string;
   arn: string;
   nonce: string | undefined;
+  tags: { key: string; value: string }[];
   createdAt: number;
   ports: AwsData[];
   addOns: AwsData[];
@@ -73,6 +80,7 @@ interface FakeStaticIp {
   name: string;
   arn: string;
   address: string;
+  createdAt: number;
   attachedTo?: string;
 }
 
@@ -110,16 +118,23 @@ export interface FakeLightsailControl {
   addAutoSnapshot(instanceName: string): void;
   /** Disable the auto-snapshot add-on after it was enabled. */
   disableAutoSnapshot(): void;
+  /** Replace the instance with a restored copy, as EDEN-131 measured a snapshot restore behaves: new ARN, new host
+   * keys, the boot-default firewall with 22 open to the world, and no credential material carried over. */
+  restoreInstance(name: string): void;
 }
 
 export interface FakeAws {
   readonly api: AwsApi;
   readonly control: FakeLightsailControl;
   readonly writes: readonly { action: string; input: AwsData }[];
+  /** Read action names in the order they were served, for freshness assertions. */
+  readonly reads: string[];
   instanceNames(): string[];
   staticIpNames(): string[];
   instance(name: string): FakeInstance | undefined;
   staticIp(name: string): FakeStaticIp | undefined;
+  /** The instance an address currently reaches: its attached static IP, or the ephemeral pre-attach address. */
+  instanceBehindAddress(address: string): FakeInstance | undefined;
   snapshots(): readonly FakeSnapshot[];
   /** The latest issued key material of an instance, for the ssh fake's expiry checks. */
   validKeyMaterial(instanceName: string, at: number): readonly string[];
@@ -130,6 +145,7 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
   const staticIps = new Map<string, FakeStaticIp>();
   const snapshots: FakeSnapshot[] = [];
   const writes: { action: string; input: AwsData }[] = [];
+  const reads: string[] = [];
   let staticIpCounter = 0;
 
   const control: FakeLightsailControl = {
@@ -143,7 +159,7 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
     },
     foreignSwap() {
       for (const [name, instance] of instances) {
-        instances.set(name, { ...instance, arn: `${instance.arn}-foreign`, nonce: undefined });
+        instances.set(name, { ...instance, arn: `${instance.arn}-foreign`, nonce: undefined, tags: [] });
       }
     },
     foreignAttach() {
@@ -152,14 +168,14 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
     preplantForeignInstance(name) {
       instances.set(name, {
         name, arn: `arn:aws:lightsail:${FAKE_REGION}:${FAKE_ACCOUNT}:Instance/foreign-0000-0000-0000`,
-        nonce: undefined, createdAt: clock.now() - 300_000,
+        nonce: undefined, tags: [], createdAt: clock.now() - 300_000,
         ports: defaultPorts(), addOns: [], issuances: [],
       });
     },
     preplantForeignIp(name) {
       staticIps.set(name, {
         name, arn: `arn:aws:lightsail:${FAKE_REGION}:${FAKE_ACCOUNT}:StaticIp/foreign-ip-0000`,
-        address: nextAddress(), attachedTo: "someone-elses-server",
+        address: nextAddress(), createdAt: clock.now() - 300_000, attachedTo: "someone-elses-server",
       });
     },
     addManualSnapshot(instanceName) {
@@ -186,6 +202,18 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
           if (addOn.name === "AutoSnapshot") addOn.status = "Disabled";
         }
       }
+    },
+    restoreInstance(name) {
+      const instance = instances.get(name);
+      if (instance === undefined) throw new Error("no such fake instance");
+      // The restore keeps name, tags and creation time — they are the volume's identity — but everything the
+      // boot decides fresh is fresh: the ARN, the host keys (they derive from the ARN), the firewall and the
+      // issued credentials.
+      instances.set(name, {
+        ...instance,
+        arn: `arn:aws:lightsail:${FAKE_REGION}:${FAKE_ACCOUNT}:Instance/restored-${randomUUID()}`,
+        ports: defaultPorts(), issuances: [],
+      });
     },
   };
 
@@ -221,7 +249,7 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
       createdAt: new Date(instance.createdAt),
       location: { regionName: FAKE_REGION, availabilityZone: `${FAKE_REGION}a` },
       resourceType: "Instance",
-      tags: instance.nonce === undefined ? [] : [{ key: "eden-birth", value: instance.nonce }],
+      tags: instance.tags.map((tag) => ({ ...tag })),
       blueprintId: "ubuntu_24_04",
       bundleId: "small_3_0",
       state: { name: running ? "running" : "pending" },
@@ -235,7 +263,8 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
     return {
       name: ip.name, arn: ip.arn, createdAt: new Date(),
       location: { regionName: FAKE_REGION }, resourceType: "StaticIp",
-      ipAddress: ip.address, ...(ip.attachedTo === undefined ? { isAttached: false } : { isAttached: true, attachedTo: ip.attachedTo }),
+      ipAddress: ip.address, createdAt: new Date(ip.createdAt),
+      ...(ip.attachedTo === undefined ? { isAttached: false } : { isAttached: true, attachedTo: ip.attachedTo }),
     };
   }
 
@@ -244,6 +273,7 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
     async read(action, input) {
       if (control.readOutage.has(action)) throw transportError();
       if (control.deny.has(action)) throw serviceError("AccessDeniedException", 403);
+      reads.push(action);
       switch (action) {
         case "GetInstance": {
           const instance = instances.get(String(input.instanceName));
@@ -268,13 +298,16 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
               ipAddress: attached?.address,
               privateKey: `-----BEGIN PRIVATE KEY-----\nFAKE-KEY-MATERIAL ${material}\n-----END PRIVATE KEY-----\n`,
               certKey: `ssh-rsa-cert-v01@openssh.com AAAACERTFAKE ${material}`,
-              hostKeys: HOST_KEYS.map((key) => ({
+              hostKeys: hostKeysOf(instance.arn).map((key) => ({
                 algorithm: key.algorithm, publicKey: key.publicKey,
                 fingerprintSHA256: `SHA256:fake-${key.algorithm}`,
                 witnessedAt: new Date(instance.createdAt),
               })),
             },
           };
+        }
+        case "GetInstances": {
+          return { instances: [...instances.values()].map((instance) => instanceView(instance)) };
         }
         case "GetInstanceSnapshots": {
           return { instanceSnapshots: snapshots.map((snapshot) => ({ ...snapshot, createdAt: new Date() })) };
@@ -289,11 +322,12 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
           return write(action, input, () => {
             for (const name of input.instanceNames as string[]) {
               if (instances.has(name)) throw serviceError("AlreadyExistsException");
-              const nonce = (input.tags as { key: string; value: string }[] | undefined)?.find((tag) => tag.key === "eden-birth")?.value;
+              const tags = [...(input.tags as { key: string; value: string }[] | undefined) ?? []];
+              const nonce = tags.find((tag) => tag.key === "eden-birth")?.value;
               instances.set(name, {
                 name,
                 arn: `arn:aws:lightsail:${FAKE_REGION}:${FAKE_ACCOUNT}:Instance/${randomUUID()}`,
-                nonce, createdAt: clock.now(),
+                nonce, tags, createdAt: clock.now(),
                 ports: defaultPorts(), addOns: [], issuances: [],
               });
             }
@@ -304,7 +338,7 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
             if (staticIps.has(name)) throw serviceError("AlreadyExistsException");
             staticIps.set(name, {
               name, arn: `arn:aws:lightsail:${FAKE_REGION}:${FAKE_ACCOUNT}:StaticIp/${randomUUID()}`,
-              address: nextAddress(),
+              address: nextAddress(), createdAt: clock.now(),
             });
           });
         case "AttachStaticIp":
@@ -371,10 +405,19 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
     api,
     control,
     writes,
+    reads,
     instanceNames: () => [...instances.keys()],
     staticIpNames: () => [...staticIps.keys()],
     instance: (name) => instances.get(name),
     staticIp: (name) => staticIps.get(name),
+    instanceBehindAddress: (address) => {
+      for (const instance of instances.values()) {
+        const attached = [...staticIps.values()].find((ip) => ip.attachedTo === instance.name);
+        if (attached?.address === address) return instance;
+        if (attached === undefined && address === "203.0.113.9") return instance;
+      }
+      return undefined;
+    },
     snapshots: () => [...snapshots],
     validKeyMaterial: (instanceName, at) => (instances.get(instanceName)?.issuances ?? [])
       .filter((issuance) => at - issuance.at <= KEY_VALIDITY_MS)
@@ -433,16 +476,21 @@ export function fakeSshRunner(
     } catch {
       return false;
     }
-    // Strict checking: the host's line must carry the exact algorithm and bare-base64 key the API pinned.
+    // Strict checking: the host's line must carry the exact algorithm and bare-base64 key of the instance that is
+    // actually behind this address right now — never the keys of some other instance, however related by name.
+    const behind = aws.instanceBehindAddress(host);
+    if (behind === undefined) return false;
     const line = hosts.split("\n").find((entry) => entry.startsWith(`${host} `));
     if (line === undefined) return false;
     const [, algorithm, key64] = line.split(" ");
-    if (!HOST_KEYS.some((hostKey) => hostKey.algorithm === algorithm && hostKey.publicKey === key64)) return false;
-    // Credentials authenticate only within 13 minutes of their issuance, on the exact instance they belong to.
+    if (!hostKeysOf(behind.arn).some((hostKey) => hostKey.algorithm === algorithm && hostKey.publicKey === key64)) return false;
+    // Credentials authenticate only within 13 minutes of their issuance, and only on the instance they were issued
+    // for — which must be the instance behind this address.
     const material = /FAKE-KEY-MATERIAL (\S+)/u.exec(key)?.[1];
     const certMaterial = /AAAACERTFAKE (\S+)/u.exec(cert)?.[1];
     if (material === undefined || material !== certMaterial) return false;
     const instanceName = material.replace(/-key-\d+$/u, "");
+    if (instanceName !== behind.name) return false;
     return aws.validKeyMaterial(instanceName, clock.now()).includes(material);
   }
 

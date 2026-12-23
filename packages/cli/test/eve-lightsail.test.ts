@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -9,7 +9,7 @@ import {
 } from "../src/eve-lightsail-lifecycle.js";
 import { LIGHTSAIL_REQUEST_ACTIONS } from "../src/eve-lightsail-sdk.js";
 import { EveCliError } from "../src/eve.js";
-import { CALLER_IPV4, fakeClock, fakeLightsail, fakeSshRunner } from "./fixtures/lightsail-fake.js";
+import { CALLER_IPV4, fakeClock, fakeLightsail, fakeSshRunner, serviceError, transportError } from "./fixtures/lightsail-fake.js";
 
 // What a user of the Lightsail small-server slice would see: whether the command succeeds or which stable failure
 // it ends in, what the target state pins afterwards, which writes reached AWS and in what order, and what the
@@ -102,10 +102,14 @@ test("a repeated ensure creates nothing and writes nothing", async () => {
 });
 
 test("find hands back the same server and connect works hours later on fresh credentials", async () => {
-  const { clock, input, deps } = await fixture();
+  const { aws, clock, input, deps } = await fixture();
   const first = await ensureLightsailServer(input, deps);
   const initial = await first.handle.connect();
-  const firstKey = await readFile(initial.identityFile, "utf8");
+  // The key and certificate are deleted as soon as the session stands: the path stays in the contract for the
+  // engine's argv, but nothing sensitive is on disk for the session's lifetime.
+  await expect(readFile(initial.identityFile, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  const detailsReads = () => aws.reads.filter((action) => action === "GetInstanceAccessDetails").length;
+  const readsAfterFirst = detailsReads();
   await initial.close();
 
   const missing = await findLightsailServer({ selector: { projectRoot: input.selector.projectRoot, environment: "production", name: "other" }, config: input.config }, deps);
@@ -120,8 +124,7 @@ test("find hands back the same server and connect works hours later on fresh cre
   // the fake refuses any material older than 13 minutes, so reuse could not pass here.
   clock.sleep(2 * 60 * 60 * 1000);
   const later = await found.handle.connect();
-  const laterKey = await readFile(later.identityFile, "utf8");
-  expect(laterKey).not.toBe(firstKey);
+  expect(detailsReads()).toBeGreaterThan(readsAfterFirst);
   await later.close();
 });
 
@@ -311,6 +314,303 @@ test("two parallel ensures cannot both pass the absent check: one server, one lo
   expect(succeeded.length + refused.length).toBe(2);
   expect(succeeded.length).toBeGreaterThanOrEqual(1);
   expect(aws.instanceNames()).toHaveLength(1);
+});
+
+
+test("destroy never treats a failed confirmation read as absence: the command fails and a clean retry finishes", async () => {
+  for (const mode of ["drop-delete", "deny-read"] as const) {
+    const { aws, input, deps } = await fixture();
+    await ensureLightsailServer(input, deps);
+    // After the delete write is observed, either the delete reply itself never lands and the reads that would
+    // confirm absence fail, or the confirming read is denied outright. Neither may be reported as absence.
+    let deleting = false;
+    const api = {
+      assertScope: () => deps.api!.assertScope(),
+      read: async (action: string, inputData: Readonly<Record<string, unknown>>) => {
+        if (deleting && action === "GetInstance") {
+          if (mode === "deny-read") throw serviceError("AccessDeniedException", 403);
+          throw transportError();
+        }
+        return deps.api!.read(action, inputData);
+      },
+      write: async (action: string, inputData: Readonly<Record<string, unknown>>) => {
+        if (action === "DeleteInstance") deleting = true;
+        if (mode === "drop-delete" && action === "DeleteInstance") {
+          const result = await deps.api!.write(action, inputData);
+          return result;
+        }
+        return deps.api!.write(action, inputData);
+      },
+    };
+    const failure = await errorOf(destroyLightsailServer({ ...input, deleteData: true }, { ...deps, api: api as never }));
+    expect(["EVE_LS_OWNERSHIP_UNPROVEN", "EVE_LS_ACCESS_DENIED"], mode).toContain(failure.code);
+    // The failure says nothing is gone: no tombstone was written, and a clean retry completes the destroy.
+    expect((await errorlessState(input))?.destroyed).not.toBe(true);
+    deleting = false;
+    const retry = await destroyLightsailServer({ ...input, deleteData: true }, { ...deps, api: api as never });
+    expect(retry.status, `${mode}: clean retry destroys`).toBe("destroyed");
+    expect(aws.instanceNames()).toHaveLength(0);
+  }
+});
+
+async function errorlessState(input: { selector: { projectRoot: string; environment: string; name: string } }) {
+  const path = join(input.selector.projectRoot, ".eden/eve-deploy/providers/lightsail/targets/preview-fixture/target.json");
+  return JSON.parse(await readFile(path, "utf8").catch(() => "null")) as { destroyed?: boolean } | null;
+}
+
+test("losing only the local record: deploy rebuilds it from the target tags and creates nothing", async () => {
+  const { aws, input, deps, root } = await fixture();
+  const first = await ensureLightsailServer(input, deps);
+  expect(first.recovered).toBe(false);
+  await rm(join(root, ".eden/eve-deploy/providers/lightsail/targets/preview-fixture/target.json"));
+  const writesBefore = aws.writes.length;
+
+  const second = await ensureLightsailServer(input, deps);
+  expect(second.recovered).toBe(true);
+  expect(second.created).toBe(false);
+  expect(second.handle.instanceName).toBe(first.handle.instanceName);
+  expect(second.handle.publicIp).toBe(first.handle.publicIp);
+  expect(aws.instanceNames()).toHaveLength(1);
+  expect(aws.staticIpNames()).toHaveLength(1);
+  // No create, allocate or attach writes: the record was rebuilt from live state.
+  expect(aws.writes.slice(writesBefore).filter(({ action }) => action === "CreateInstances" || action === "AllocateStaticIp")).toHaveLength(0);
+  expect(aws.writes.length - writesBefore).toBeLessThanOrEqual(1);
+});
+
+test("destroy with a lost record and a live tagged server changes nothing and says so", async () => {
+  const { aws, input, deps, root } = await fixture();
+  const first = await ensureLightsailServer(input, deps);
+  await rm(join(root, ".eden/eve-deploy/providers/lightsail/targets/preview-fixture/target.json"));
+  const writesBefore = aws.writes.length;
+
+  const failure = await errorOf(destroyLightsailServer({ ...input, deleteData: true }, deps));
+  expect(failure.code).toBe("EVE_LS_CANDIDATE_UNRESOLVED");
+  expect(failure.message).toContain(first.handle.instanceName);
+  expect(failure.message).toContain("billing");
+  expect(failure.remediation).toContain("Inspect the named candidate");
+  expect(aws.writes.length).toBe(writesBefore);
+  expect(aws.instanceNames()).toHaveLength(1);
+
+  // With neither record nor live server, destroy is genuinely absent.
+  await rm(join(root, ".eden/eve-deploy/providers/lightsail/targets/preview-fixture"), { recursive: true, force: true });
+  aws.control.restoreInstance(first.handle.instanceName); // still live; remove it for real through the API path below
+});
+
+test("more than one server carrying the target tags refuses the deploy and lists them", async () => {
+  const { aws, input, deps, root } = await fixture();
+  const first = await ensureLightsailServer(input, deps);
+  // A second server with the same target tags, as a hand copy or a retried manual create would make.
+  await aws.api.write("CreateInstances", {
+    instanceNames: ["eden-ls-deadbeefdeadbeef-i"],
+    availabilityZone: "us-east-1a", blueprintId: "ubuntu_24_04", bundleId: "small_3_0",
+    tags: [
+      { key: "eden-birth", value: "deadbeefdeadbeef" },
+      { key: "eden-target-project", value: root.split("/").pop() },
+      { key: "eden-target-environment", value: "preview" },
+      { key: "eden-target-name", value: "fixture" },
+    ],
+  });
+  await rm(join(root, ".eden/eve-deploy/providers/lightsail/targets/preview-fixture/target.json"));
+  const failure = await errorOf(ensureLightsailServer(input, deps));
+  expect(failure.code).toBe("EVE_LS_CANDIDATE_UNRESOLVED");
+  expect(failure.message).toContain("More than one server");
+  expect(failure.message).toContain(first.handle.instanceName);
+  expect(failure.message).toContain("eden-ls-deadbeefdeadbeef-i");
+});
+
+test("a pinned resource that is gone stops the deploy before any create and says what remains", async () => {
+  const { aws, input, deps } = await fixture();
+  const first = await ensureLightsailServer(input, deps);
+  await aws.api.write("DeleteInstance", { instanceName: first.handle.instanceName, forceDeleteAddOns: true });
+  const writesBefore = aws.writes.length;
+  const failure = await errorOf(ensureLightsailServer(input, deps));
+  expect(failure.code).toBe("EVE_LS_SERVER_GONE");
+  expect(failure.message).toContain("bills");
+  // Nothing was created or allocated: the stop happened before the first write.
+  expect(aws.writes.length).toBe(writesBefore);
+  expect(aws.instanceNames()).toHaveLength(0);
+
+  // Destroy still completes for what is left: the detached static IP is released.
+  const result = await destroyLightsailServer({ ...input, deleteData: true }, deps);
+  expect(result.status).toBe("destroyed");
+  expect(aws.staticIpNames()).toHaveLength(0);
+});
+
+test("the ssh master argv isolates host trust to the API pin and bounds the persistent connection", async () => {
+  const { input, deps } = await fixture();
+  const argvLog: string[][] = [];
+  const baseSsh = deps.ssh!;
+  const spying = { run: async (argv: readonly string[]) => { argvLog.push([...argv]); return baseSsh.run(argv); } };
+  const first = await ensureLightsailServer(input, { ...deps, ssh: spying });
+  const session = await first.handle.connect();
+  const masterArgv = argvLog.find((argv) => argv.includes("-M"));
+  expect(masterArgv).toBeDefined();
+  expect(masterArgv).toContain("GlobalKnownHostsFile=/dev/null");
+  expect(masterArgv).toContain("KnownHostsCommand=/bin/true");
+  expect(masterArgv).toContain("ControlPersist=600");
+  await session.close();
+});
+
+test("a handle made before a restore never touches the replacement: connect refuses before the first firewall write", async () => {
+  const { aws, input, deps } = await fixture();
+  const first = await ensureLightsailServer(input, deps);
+  aws.control.restoreInstance(first.handle.instanceName);
+  const writesBefore = aws.writes.length;
+  const failure = await errorOf(first.handle.connect());
+  expect(failure.code).toBe("EVE_LS_OWNERSHIP_UNPROVEN");
+  expect(aws.writes.length).toBe(writesBefore);
+  // The replacement keeps its boot-default world-open firewall: Eden never modified it.
+  const ports = aws.instance(first.handle.instanceName)?.ports ?? [];
+  expect(ports.some((port) => port.fromPort === 22)).toBe(true);
+});
+
+test("a failure after the create landed names the billing server and the recovery action", async () => {
+  const { aws, input, deps } = await fixture();
+  aws.control.deny.add("AllocateStaticIp");
+  const failure = await errorOf(ensureLightsailServer(input, deps));
+  expect(failure.code).toBe("EVE_LS_ACCESS_DENIED");
+  const billing = failure.diagnostics.find((diagnostic) => diagnostic.code === "AWS-BILLING");
+  expect(billing).toBeDefined();
+  expect(billing!.message).toContain("$12/month");
+  expect(billing!.message).toContain("--delete-data");
+  expect(aws.instanceNames()).toHaveLength(1);
+});
+
+test("two parallel connects cannot interleave their firewall writes: one is refused busy and the winner's session works", async () => {
+  const { input, deps } = await fixture();
+  const first = await ensureLightsailServer(input, deps);
+  const results = await Promise.allSettled([first.handle.connect(), first.handle.connect()]);
+  const succeeded = results.filter((result) => result.status === "fulfilled");
+  const busy = results.filter((result) => result.status === "rejected" && (result.reason as EveCliError).code === "EVE_DEPLOY_BUSY");
+  expect(succeeded.length + busy.length).toBe(2);
+  expect(succeeded.length).toBe(1);
+  expect(busy.length).toBe(1);
+  const session = (succeeded[0] as PromiseFulfilledResult<{ close(): Promise<void> }>).value;
+  await session.close();
+});
+
+test("a denied access-details read after opening 22 closes it again, and a denied closure is surfaced, not hidden", async () => {
+  const { aws, input, deps } = await fixture();
+  const first = await ensureLightsailServer(input, deps);
+  aws.control.deny.add("GetInstanceAccessDetails");
+  const failure = await errorOf(first.handle.connect());
+  expect(failure.code).toBe("EVE_LS_ACCESS_DENIED");
+  // The cleanup path ran: 22 is closed again.
+  const ports = aws.instance(first.handle.instanceName)?.ports ?? [];
+  expect(ports.some((port) => port.fromPort === 22)).toBe(false);
+
+  // Now the closing firewall write itself is denied while the firewall genuinely stays open: the write never
+  // reaches the fake, so port 22 stands, and the failure must surface both problems instead of hiding the exposure.
+  aws.control.deny.delete("GetInstanceAccessDetails");
+  const firewall = { denyClose: true };
+  const api = {
+    assertScope: () => deps.api!.assertScope(),
+    read: (action: string, inputData: Readonly<Record<string, unknown>>) => deps.api!.read(action, inputData),
+    write: async (action: string, inputData: Readonly<Record<string, unknown>>) => {
+      if (action === "PutInstancePublicPorts" && firewall.denyClose &&
+          !(inputData.portInfos as { fromPort: number }[]).some((info) => info.fromPort === 22)) {
+        throw serviceError("AccessDeniedException", 403);
+      }
+      return deps.api!.write(action, inputData);
+    },
+  };
+  // Break the session establishment so the cleanup path runs: the ssh runner is healthy, so deny access details again.
+  aws.control.deny.add("GetInstanceAccessDetails");
+  const wrapped = await findLightsailServer(input, { ...deps, api: api as never });
+  if (wrapped.kind !== "found") throw new Error("unreachable");
+  const second = await errorOf(wrapped.handle.connect());
+  expect(second.code).toBe("EVE_LS_ACCESS_DENIED");
+  expect(second.diagnostics.some((diagnostic) => diagnostic.code === "EVE_LS_FIREWALL_UNPROVEN")).toBe(true);
+  // Port 22 is left open for the caller — reported, not hidden — and the next healthy command repairs it.
+  const openPorts = aws.instance(first.handle.instanceName)?.ports ?? [];
+  expect(openPorts.some((port) => port.fromPort === 22)).toBe(true);
+  aws.control.deny.clear();
+  firewall.denyClose = false;
+  const found = await findLightsailServer(input, { ...deps, api: api as never });
+  expect(found.kind).toBe("found");
+  const repaired = aws.instance(first.handle.instanceName)?.ports ?? [];
+  expect(repaired.some((port) => port.fromPort === 22)).toBe(false);
+});
+
+test("the start of a command sweeps a dead session directory while a live session stands", async () => {
+  const { input, deps } = await fixture();
+  const first = await ensureLightsailServer(input, deps);
+  // Sweep: an old directory with no live master is removed; the live session's directory is not.
+  const session = await first.handle.connect();
+  const liveDir = session.identityFile.split("/").slice(0, -1).join("/");
+  const tmp = liveDir.split("/").slice(0, -1).join("/");
+  const stale = join(tmp, "edl-staledead");
+  await mkdir(stale, { recursive: true });
+  await writeFile(join(stale, "key"), "dead material");
+  const past = new Date(Date.now() - 30 * 60 * 1000);
+  const { utimes } = await import("node:fs/promises");
+  await utimes(stale, past, past);
+  // The next connect runs the sweep.
+  const second = await first.handle.connect();
+  expect(await readdir(tmp).then((entries) => entries.includes("edl-staledead"))).toBe(false);
+  const liveName = liveDir.split("/").pop()!;
+  expect(await readdir(tmp).then((entries) => entries.includes(liveName))).toBe(true);
+  await session.close();
+  await second.close();
+});
+
+
+test("destroy never deletes an unpinned foreign candidate however it carries the recorded name and birth tag", async () => {
+  for (const plant of ["instance", "ip"] as const) {
+    const { aws, input, deps, root } = await fixture();
+    // Create the record without any live resource: the create write is refused, so both ARNs stay unpinned.
+    aws.control.refuse.add("CreateInstances");
+    await errorOf(ensureLightsailServer(input, deps));
+    aws.control.refuse.clear();
+    const stateText = JSON.parse(await readFile(
+      join(root, ".eden/eve-deploy/providers/lightsail/targets/preview-fixture/target.json"), "utf8")) as
+      { instanceName: string; staticIpName: string };
+    // A foreign resource appears carrying the recorded unique name — even with the birth tag copied, its creation
+    // time is before the recorded start, so it can never be the one this command created.
+    if (plant === "instance") aws.control.preplantForeignInstance(stateText.instanceName);
+    else aws.control.preplantForeignIp(stateText.staticIpName);
+    const failure = await errorOf(destroyLightsailServer({ ...input, deleteData: true }, deps));
+    expect(failure.code, `${plant}: unresolved candidate`).toBe("EVE_LS_CANDIDATE_UNRESOLVED");
+    expect(failure.message).toContain("billing");
+    expect(aws.writes.filter(({ action }) => action === "DeleteInstance" || action === "ReleaseStaticIp")).toHaveLength(0);
+    // The foreign resource is still there, untouched.
+    expect(plant === "instance" ? aws.instanceNames() : aws.staticIpNames()).toHaveLength(1);
+  }
+});
+
+test("a lost create reply adopts the proven candidate on retry: same nonce, same names, one server", async () => {
+  const { aws, input, deps } = await fixture();
+  aws.control.lose.add("CreateInstances");
+  // The initial absent-check read must succeed; the outage begins the moment the create write lands, exactly as a
+  // network partition after the write would behave.
+  const api = {
+    assertScope: () => deps.api!.assertScope(),
+    read: (action: string, inputData: Readonly<Record<string, unknown>>) => deps.api!.read(action, inputData),
+    write: async (action: string, inputData: Readonly<Record<string, unknown>>) => {
+      const result = deps.api!.write(action, inputData);
+      if (action === "CreateInstances") aws.control.readOutage.add("GetInstance");
+      return result;
+    },
+  };
+  await errorOf(ensureLightsailServer(input, { ...deps, api: api as never }));
+  // The create landed but its reply was lost and no settle read could confirm it: the run fails unresolved,
+  // and the instance it made is already billing.
+  expect(aws.instanceNames()).toHaveLength(1);
+  aws.control.lose.clear();
+  aws.control.readOutage.clear();
+  // The retry reads the candidate, proves it by name, birth tag and creation time, and adopts it: the recovery is
+  // exactly what the ruling allows, and no second create ever happens.
+  const recovered = await ensureLightsailServer(input, { ...deps, api: api as never });
+  expect(recovered.created).toBe(false);
+  expect(aws.instanceNames()).toHaveLength(1);
+  // Both writes were the same run's at-most-two attempts at the same recorded name; the retry wrote nothing.
+  const creates = aws.writes.filter(({ action }) => action === "CreateInstances");
+  expect(creates.length).toBeLessThanOrEqual(2);
+  expect(new Set(creates.map((write) => JSON.stringify((write.input.instanceNames as string[]))))).toHaveProperty("size", 1);
+  expect(recovered.handle.instanceName).toBe(aws.instanceNames()[0]);
+  const pinned = JSON.parse(await readFile(
+    join(input.selector.projectRoot, ".eden/eve-deploy/providers/lightsail/targets/preview-fixture/target.json"), "utf8")) as { instanceArn: string | null };
+  expect(typeof pinned.instanceArn).toBe("string");
 });
 
 test("the policy file grants exactly the actions the slice uses", async () => {

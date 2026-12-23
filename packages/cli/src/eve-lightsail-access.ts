@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { AwsApi, AwsData, AwsClock } from "./eve-aws-api.js";
 import { beforeDeadline, object } from "./eve-aws-api.js";
 import { awsFailure } from "./eve-aws-contract.js";
+import { EveCliError } from "./eve.js";
 import { LS_SESSION_PREFIX } from "./eve-lightsail-contract.js";
 
 // Strict ssh access to a Lightsail server, exactly as the server engine (EDEN-130) consumes it. The contract both
@@ -110,7 +111,11 @@ export async function fetchAccessDetails(
 function sshArgs(session: Omit<EveLightsailSession, "close">, extra: readonly string[]): string[] {
   return [
     "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+    // Host trust comes from exactly one source: the keys the API returned. The user file replaces the whole user
+    // list by ssh semantics; the global files are pointed at /dev/null; and any configured KnownHostsCommand is
+    // replaced by one that outputs nothing, so no other source can ever validate a key.
     "-o", "StrictHostKeyChecking=yes", "-o", `UserKnownHostsFile=${session.userKnownHostsFile}`,
+    "-o", "GlobalKnownHostsFile=/dev/null", "-o", "KnownHostsCommand=/bin/true",
     "-o", `IdentityFile=${session.identityFile}`, "-o", `ControlPath=${session.controlPath}`,
     "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10",
     "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
@@ -144,7 +149,9 @@ export async function openLightsailSession(
     let lastProblem = "ssh did not answer";
     const master = await beforeDeadline(clock, budget, async () => {
       const attempt = await ssh.run([
-        "-M", "-N", "-f", "-o", "ControlPersist=yes",
+        // The master is bound to ten idle minutes: a killed command's orphaned connection dies on its own instead
+        // of holding a verified session open forever. Active multiplexed commands reset the timer.
+        "-M", "-N", "-f", "-o", "ControlPersist=600",
         ...sshArgs(session, []),
       ]).catch((error: unknown) => ({ code: null, stderr: error instanceof Error ? error.message : "ssh could not start" }));
       if (attempt.code === 0) return true;
@@ -162,6 +169,12 @@ export async function openLightsailSession(
     if (check.code !== 0) sessionFailure("The SSH control session did not stay established.");
     const roundTrip = await ssh.run([...sshArgs(session, []), "true"]);
     if (roundTrip.code !== 0) sessionFailure("The SSH session did not complete a verified round trip.");
+    // The open session needs neither file again — multiplexing never re-authenticates, proven with real OpenSSH —
+    // so the key and certificate are deleted the moment the session stands. A leftover from a killed run is dead
+    // after the 13-minute credential lifetime and is swept by the next command.
+    for (const path of [identityFile, `${identityFile}-cert.pub`]) {
+      await rm(path, { force: true }).catch(() => sessionFailure("The SSH key and certificate files could not be deleted after the session opened."));
+    }
   } catch (error: unknown) {
     await ssh.run(["-O", "exit", "-o", `ControlPath=${session.controlPath}`, `${details.user}@${ip}`]).catch(() => undefined);
     await wipe();
@@ -172,9 +185,16 @@ export async function openLightsailSession(
     ...session,
     async close() {
       if (closed) return;
-      closed = true;
       await ssh.run(["-O", "exit", "-o", `ControlPath=${session.controlPath}`, `${details.user}@${ip}`]).catch(() => undefined);
-      await wipe();
+      // Cleanup failure is never silently discarded: close reports it and stays open to a retry, which is safe
+      // because both the exit command and the wipe are idempotent.
+      await rm(dir, { recursive: true, force: true }).catch((error: unknown) => {
+        throw new EveCliError({
+          code: "EVE_LS_SESSION_FAILED", source: "aws",
+          message: `The SSH session directory ${dir} could not be removed${error instanceof Error ? `: ${error.message}` : "."} Remove it by hand; its credentials are dead after 13 minutes.`,
+        });
+      });
+      closed = true;
     },
   };
 }
