@@ -1,11 +1,22 @@
 ---
 import ArrowDownRight from "@lucide/astro/icons/arrow-down-right";
+import Menu from "@lucide/astro/icons/menu";
+import X from "@lucide/astro/icons/x";
 import GithubMark from "./GithubMark.astro";
 import { links } from "../links";
 import { version } from "../version";
+
+const items = [
+  { label: "Targets", href: "#targets" },
+  { label: "Proof", href: "#proof" },
+  { label: "How it runs", href: "#how" },
+  { label: "Commands", href: "#commands" },
+  { label: "Telemetry", href: "#telemetry" },
+  { label: "Docs", href: links.docs },
+];
 ---
 
-<header class="nav">
+<header class="nav" data-nav>
   <div class="wrap nav__inner">
     <a class="brand" href="/" aria-label="Eden home">
       <span class="brand__sun" aria-hidden="true"></span>
@@ -16,25 +27,41 @@ import { version } from "../version";
       <span>v{version} is out</span>
     </a>
     <nav class="nav__links" aria-label="Sections">
-      <a href="#how">How it works</a>
-      <a href="#commands">Commands</a>
-      <a href="#requirements">Requirements</a>
-      <a href="#telemetry">Telemetry</a>
-      <a href="#docker">Docker</a>
-      <a href={links.docs}>Docs</a>
+      {items.map((item) => <a href={item.href}>{item.label}</a>)}
     </nav>
     <div class="nav__actions">
       <a class="pill-btn nav__gh" href={links.github}>
         <GithubMark />
         GitHub
       </a>
-      <a class="pill-btn pill-btn--ink" href="#get-started">
+      <a class="pill-btn pill-btn--ink" href="#install">
         <span class="nav__cta-long">Install Eden</span>
         <span class="nav__cta-short">Install</span>
         <ArrowDownRight class="icon" aria-hidden="true" />
       </a>
+      <button
+        class="nav__toggle"
+        type="button"
+        aria-expanded="false"
+        aria-controls="nav-sheet"
+        aria-label="Open navigation"
+        data-nav-toggle
+      >
+        <Menu class="icon icon-menu" aria-hidden="true" />
+        <X class="icon icon-close" aria-hidden="true" />
+      </button>
     </div>
   </div>
+  <nav class="nav__sheet" id="nav-sheet" aria-label="Sections" data-nav-sheet hidden>
+    {items.map((item) => <a href={item.href}>{item.label}</a>)}
+    <div class="nav__sheet-row">
+      <a class="sheet-pill" href={links.github}>
+        <GithubMark />
+        GitHub
+      </a>
+      <a class="sheet-pill sheet-pill--release mono" href={links.releases}>v{version}</a>
+    </div>
+  </nav>
 </header>
 
 <style>
@@ -102,7 +129,7 @@ import { version } from "../version";
 
   .nav__links {
     display: flex;
-    gap: 32px;
+    gap: 28px;
     margin: 0 auto;
   }
 
@@ -119,6 +146,7 @@ import { version } from "../version";
 
   .nav__actions {
     display: flex;
+    align-items: center;
     gap: 10px;
   }
 
@@ -131,19 +159,46 @@ import { version } from "../version";
     display: none;
   }
 
+  .nav__toggle {
+    display: none;
+    place-items: center;
+    width: 42px;
+    height: 42px;
+    border: 1.5px solid var(--ink);
+    border-radius: 999px;
+    background: var(--white);
+    cursor: pointer;
+  }
+
+  .nav__toggle .icon-close {
+    display: none;
+  }
+
+  .nav[data-open] .nav__toggle .icon-menu {
+    display: none;
+  }
+
+  .nav[data-open] .nav__toggle .icon-close {
+    display: block;
+  }
+
+  .nav__sheet {
+    display: none;
+  }
+
   @media (900px < width <= 1200px) {
     .nav__inner {
       padding-inline: 20px;
     }
 
     .nav__links {
-      gap: 12px;
+      gap: 14px;
     }
   }
 
   @media (max-width: 900px) {
     .nav__inner {
-      height: 64px;
+      height: 62px;
       justify-content: space-between;
     }
 
@@ -156,6 +211,63 @@ import { version } from "../version";
 
     .nav__cta-short {
       display: inline;
+    }
+
+    .nav__toggle {
+      display: grid;
+    }
+
+    .nav[data-open] {
+      background: var(--paper);
+    }
+
+    .nav__sheet {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 6px var(--gutter) 18px;
+      border-bottom: 1px solid var(--rule);
+      background: var(--paper);
+    }
+
+    .nav__sheet[hidden] {
+      display: none;
+    }
+
+    .nav__sheet a {
+      padding: 13px 4px;
+      font-size: 17px;
+      font-weight: 500;
+      text-decoration: none;
+      border-bottom: 1px solid var(--grid);
+    }
+
+    .nav__sheet-row {
+      display: flex;
+      gap: 10px;
+      padding-top: 14px;
+    }
+
+    .sheet-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px !important;
+      border: 1.5px solid var(--ink) !important;
+      border-radius: 999px;
+      font-size: 14px !important;
+      background: var(--white);
+    }
+
+    .sheet-pill--release {
+      font-weight: 400 !important;
+      color: var(--text-2);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .brand__sun {
+      transition: none;
     }
   }
 </style>

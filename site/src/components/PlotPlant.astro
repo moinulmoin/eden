@@ -1,0 +1,109 @@
+---
+import type { TargetId } from "../targets";
+
+interface Props {
+  target: TargetId;
+}
+
+const { target } = Astro.props;
+---
+
+<svg viewBox="0 0 88 106" shape-rendering="crispEdges" aria-hidden="true" focusable="false">
+  {
+    target === "cloudflare" ? (
+      <>
+        <g class="dormant">
+          <path fill="var(--ink)" d="M32 94h5v-9h5v-4h13v4h5v10H47v8h-5V94z" />
+          <path fill="var(--accent)" d="M42 85h13v4H42z" />
+          <path fill="var(--ink)" d="M62 76h10v3h-3v3h-3v2h6v3H61v-3h3v-3h3v-2h-5zM73 63h13v4h-4v4h-4v2h8v4H72v-4h3v-4h4v-2h-6z" />
+        </g>
+        <g class="shoot">
+          <path fill="var(--ink)" d="M41 48h7v29h9v-6h15v-6h10v14h-8v7H48v17h-7V91H24v-6h-8V72h9v5h12v6h4z" />
+          <path fill="var(--accent)" d="M42 60h5v23h-5zm15 22v-5h16v5zM24 81h13v5H24z" />
+          <path fill="var(--ink)" d="M32 3h24v6h10v7h9v9h6v19h-6v9h-9v7H56v6H32v-6H22v-7h-9v-9H7V25h6v-9h9V9h10z" />
+          <path fill="var(--accent)" d="M36 7h16v8h12v7h7v7h6v11h-8v9h-8v7H51v6H37v-8H25v-7h-7v-8h-7v-10h8v-8h8v-7h9z" />
+          <path fill="var(--paper)" d="M33 21h22v5h5v18h-5v5H33v-5h-5V26h5z" />
+          <path fill="var(--ink)" d="M33 30h5v6h-5zm17 0h5v6h-5zM38 40h4v3h5v-3h4v5H38z" />
+          <path fill="var(--accent)" d="M3 10h5v9H3zm74 43h7v5h-7zM4 53h7v5H4z" />
+        </g>
+        <path fill="var(--ink)" d="M30 101h30v5H30z" />
+      </>
+    ) : target === "docker" ? (
+      <>
+        <g class="shoot">
+          <path fill="var(--ink)" d="M40 36h8v50h-8zM16 45h6v13h9v9h10v7H29v-9H18V56h-2zm50 0h7v12h-4v9H58v8H47v-7h8v-8h11z" />
+          <path fill="var(--ink)" d="M22 6h12v8h6V3h10v11h6V6h12v23h-5v10h-7v8H34v-8h-7V29h-5zM3 27h7v5h7v-5h8v19h-5v6H9v-6H3zm60 7h8v5h6v-5h8v17h-5v6H68v-6h-5z" />
+          <path fill="var(--accent)" d="M26 10h4v9h13V7h4v12h13v-9h4v17h-6v9h-7v7H38v-7h-7v-9h-5zM7 34h3v4h10v9H9v-5H7zm61 6h3v5h9v8H69v-4h-1z" />
+          <path fill="var(--paper)" d="M31 22h7v5h-7zm8 9h15v5H39zm24 33h-7v5h7zM24 63h7v5h-7z" />
+        </g>
+        <g class="dormant">
+          <path fill="var(--ink)" d="M42 84V73h5v5h8v5h-8v5h-5z" />
+          <path fill="var(--accent)" d="M36 78h7v5h-7z" />
+        </g>
+        <path fill="var(--ink)" d="M9 85h70v4h5v17H4V89h5z" />
+        <path fill="var(--paper)" d="M9 90h70v10H9z" />
+        <path fill="var(--ink)" d="M13 90h3v10h-3zm8 0h3v10h-3zm8 0h3v10h-3zm8 0h3v10h-3zm26 0h3v10h-3zm8 0h3v10h-3z" />
+        <path fill="var(--accent)" d="M46 92h12v6H46z" />
+      </>
+    ) : (
+      <>
+        <g class="shoot">
+          <path fill="var(--ink)" d="M37 42h13v22h11v-7h9v13H56v9h-6v14H37V82H24V70h8v5h5z" />
+          <path fill="var(--accent)" d="M42 56h4v26h-4zm10 16h6v4h-6z" />
+          <path fill="var(--ink)" d="M35 1h19v7h11v6h9v8h6v9h7v18H75v8H63v6H25v-6H13v-8H2V31h7v-9h6v-8h9V8h11z" />
+          <path fill="var(--accent)" d="M39 5h11v7h12v7h8v7h6v10h7v9H70v8H59v6H29v-7H17v-7H6v-9h7V25h7v-7h8v-6h11z" />
+          <path fill="var(--ink)" d="M33 16h15v4H33zm-9 5h9v4h-9zm25 3h15v4H49zm-14 9h20v4H35zm-13 5h13v4H22zm36 3h13v4H58zM35 49h18v4H35z" />
+          <path fill="var(--paper)" d="M20 30h7v4h-7zm41 1h8v4h-8zM36 23h9v4h-9z" />
+        </g>
+        <g class="dormant">
+          <path fill="var(--ink)" d="M34 84V74h5v-6h12v6h5v10z" />
+          <path fill="var(--accent)" d="M39 74h12v6H39z" />
+        </g>
+        <path fill="var(--ink)" d="M14 83h55v6h6v17H8V89h6z" />
+        <path fill="var(--paper)" d="M14 90h55v10H14z" />
+        <path fill="var(--ink)" d="M21 90h6v10h-6zm14 0h5v10h-5zM65 97h5v3h-5z" />
+        <path fill="var(--ink)" d="M72 69h12v4h4v15h-4v4H69v-4h-4V76h7z" />
+        <path fill="var(--accent)" d="M75 73h7v4h3v8h-4v4H71v-4h-3v-7h7z" />
+        <path fill="var(--ink)" d="M73 79h3v4h3v-5h3v7h-3v2h-6z" />
+      </>
+    )
+  }
+</svg>
+
+<style>
+  .shoot {
+    opacity: 0;
+    transform-origin: center bottom;
+    transform-box: fill-box;
+  }
+
+  :global(.plot[aria-checked="true"]) .dormant {
+    opacity: 0;
+  }
+
+  :global(.plot[aria-checked="true"]) .shoot {
+    opacity: 1;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    :global(.plot[aria-checked="true"]) .shoot {
+      animation: unfurl 540ms steps(5, jump-end) both;
+    }
+  }
+
+  @keyframes unfurl {
+    0% {
+      opacity: 0;
+      transform: scale(0.42, 0.1);
+    }
+    20% {
+      opacity: 1;
+    }
+    78% {
+      transform: scale(1.05, 1.06);
+    }
+    100% {
+      transform: scale(1);
+    }
+  }
+</style>
