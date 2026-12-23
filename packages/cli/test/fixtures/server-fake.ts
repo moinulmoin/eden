@@ -63,6 +63,10 @@ export interface FakeServerOptions {
   readonly scriptDies?: boolean;
   /** The fake's script dies before writing even its run line: only the run-id anchor exists. */
   readonly diesBeforeRun?: boolean;
+  /** Pair directories the fake reports as complete backups, oldest first. */
+  readonly completePairs?: readonly string[];
+  /** Pair directories the fake reports as proven backups, oldest first. */
+  readonly provenPairs?: readonly string[];
 }
 
 export interface FakeServerState {
@@ -197,7 +201,12 @@ export function fakeServer(options: FakeServerOptions = {}): {
     if (command.includes("echo srv-present")) return ok("---\n---\n---\n---\n");
     if (command.includes("test -e /srv/eden")) return ok("absent\n");
     if (command.includes("docker ps -aq") || command.includes("docker volume ls")) return ok("---\n---\n---\n---\n");
-    if (command.includes("/srv/eden/backups/")) return ok("");
+    if (command.includes("/srv/eden/backups/") && command.includes("pairimage=")) {
+      return ok(options.provenPairs === undefined ? "" : `${options.provenPairs.map((pair) => `${pair}/`).join("\n")}\n`);
+    }
+    if (command.includes("/srv/eden/backups/")) {
+      return ok(options.completePairs === undefined ? "" : `${options.completePairs.map((pair) => `${pair}/`).join("\n")}\n`);
+    }
     return ok("");
   };
 

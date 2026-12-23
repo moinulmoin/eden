@@ -40,6 +40,8 @@ import {
   eveServerGenerationScript,
   eveServerSiteEnv,
   listEveServerPairs,
+  newestProvenEveServerPair,
+  provenEveServerPairs,
   probeEveServer,
   readEveServerRecord,
   runEveServerOperation,
@@ -289,14 +291,32 @@ export async function runEveServerCommand(
 
     if (input.command === "backup" || input.command === "restore") {
       const args = input.command === "restore"
-        ? [input.pair ?? (await listEveServerPairs(link)).at(-1) ?? ""]
+        ? [input.pair ?? await newestProvenEveServerPair(link) ?? ""]
         : [];
       if (input.command === "restore" && (args[0] ?? "") === "") {
-        throw serverFailure("EVE_SERVER_RESTORE_FAILED", "There is no complete backup pair on the server to restore.");
+        throw serverFailure("EVE_SERVER_RESTORE_FAILED",
+          input.pair === undefined
+            ? "There is no proven backup pair on the server: no backup was taken while a version served healthily with the database. Remove the agent or deploy again to establish one."
+            : "There is no complete backup pair on the server to restore.");
       }
       await uploadEveServerScript(link);
       const outcome = await runEveServerOperation(link, input.command, args);
-      if (outcome.status !== "ok") throw operationFailure(input.command, outcome);
+      if (outcome.status !== "ok") {
+        if (input.command === "restore") {
+          // A failed restore leaves the user with the retry that works: the
+          // newest proven pair older than the one that just failed, named in
+          // full, since there is no listing operation a user could consult.
+          const failed = args[0] ?? "";
+          const older = (await provenEveServerPairs(link)).filter((pair) => pair < failed).at(-1);
+          const remediation = older === undefined
+            ? "No other proven backup pair remains on the server. Deploy again to bring the agent back; a partial restore is never trusted."
+            : `Retry the restore command with the older proven pair ${older}: it brings the agent back without this pair. A partial restore is never trusted.`;
+          throw serverFailure("EVE_SERVER_RESTORE_FAILED",
+            `The restore of ${failed} did not complete (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}).`,
+            remediation);
+        }
+        throw operationFailure(input.command, outcome);
+      }
       const pairs = await listEveServerPairs(link);
       const pair = outcome.record.get("pair") ?? args[0] ?? "";
       if (input.command === "backup") {

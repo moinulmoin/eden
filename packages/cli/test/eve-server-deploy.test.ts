@@ -324,3 +324,44 @@ test("a launch that dies before its run line is interrupted-launch, never a prio
   expect(result.error?.message).toContain("interrupted-launch");
   expect(result.error?.message).not.toContain("deployed");
 });
+
+test("a failed restore names the pair it tried and the concrete older pair that works", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  const fake = deployedFake(ws, {
+    operationResult: "failed-restore-migrate",
+    provenPairs: ["/srv/eden/backups/p1", "/srv/eden/backups/p2"],
+  });
+  const result = await runEveServerCommand({
+    command: "restore",
+    connect: fake.connect,
+    cwd: ws.cwd,
+    projectRoot: ws.projectRoot,
+    name: "proof-agent",
+    environment: "production",
+  });
+  expect(result.ok).toBe(false);
+  expect(result.error?.code).toBe("EVE_SERVER_RESTORE_FAILED");
+  // The default chose the newest proven pair, and the failure names it.
+  expect(result.error?.message).toContain("/srv/eden/backups/p2");
+  // The remediation is the command that works: the older proven pair, in full.
+  expect(result.error?.remediation).toContain("/srv/eden/backups/p1");
+});
+
+test("a failed restore with no older proven pair falls back to deploy again", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  const fake = deployedFake(ws, {
+    operationResult: "failed-restore-migrate",
+    provenPairs: ["/srv/eden/backups/p1"],
+  });
+  const result = await runEveServerCommand({
+    command: "restore",
+    connect: fake.connect,
+    cwd: ws.cwd,
+    projectRoot: ws.projectRoot,
+    name: "proof-agent",
+    environment: "production",
+  });
+  expect(result.ok).toBe(false);
+  expect(result.error?.remediation).toContain("Deploy again");
+  expect(result.error?.remediation).not.toContain("/srv/eden/backups/p1");
+});
