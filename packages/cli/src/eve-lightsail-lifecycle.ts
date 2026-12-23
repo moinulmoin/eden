@@ -602,6 +602,36 @@ function withBillingNotice(error: unknown, resource: string): never {
 
 // First deploy and every later deploy-side reconciliation: adopt or create the instance, the static IP and the
 // attachment, enable automatic snapshots, hand back the verified handle. Safe to repeat after any kill.
+export interface EveLightsailInspection {
+  /** The local target record exists and parses. */
+  readonly state: EveLightsailTargetState | undefined;
+  /** A resource under the fixed instance name exists in the account. */
+  readonly instancePresent: boolean;
+  /** A resource under the fixed static IP name exists in the account. */
+  readonly staticIpPresent: boolean;
+}
+
+// Read-only inspection of the target before anything is created: the local record as-is (a state error
+// propagates — corrupt state is never swallowed) and the presence of the fixed names in the account. No writes
+// of any kind: no lock, no firewall repair, no state file. When a record exists, the live resources are verified
+// against it exactly as ensure would, so a foreign or replaced resource fails here with the same refusal the
+// create path would produce.
+export async function inspectLightsailServer(input: EveLightsailInput, deps: EveLightsailDeps = {}): Promise<EveLightsailInspection> {
+  const context = await openContext(input, deps);
+  const { api } = context;
+  const { instance: instanceName, staticIp: staticIpName } = context.names;
+  const state = await readLightsailTargetState(context.layout, input.config);
+  const instance = await readInstance(api, instanceName);
+  const ip = await readStaticIp(api, staticIpName);
+  if (state !== undefined && state.destroyed !== true && instance !== undefined) {
+    verifyInstance(instance, state, input.config, instanceName);
+  }
+  if (state !== undefined && state.destroyed !== true && instance !== undefined && ip !== undefined) {
+    verifyStaticIp(ip, state, input.config, staticIpName, createdAtMs(instance.createdAt, "the instance"));
+  }
+  return { state, instancePresent: instance !== undefined, staticIpPresent: ip !== undefined };
+}
+
 export async function ensureLightsailServer(input: EveLightsailInput, deps: EveLightsailDeps = {}): Promise<EveLightsailEnsureResult> {
   // One operation per target at a time: the lock is what keeps two parallel commands from interleaving.
   const lock = await acquireLightsailTargetLock(lightsailLayout(input.selector), "deploy", randomUUID());

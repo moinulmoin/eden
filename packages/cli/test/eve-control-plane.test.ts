@@ -611,7 +611,8 @@ describe("top-level Eden Deploy commands", () => {
       const result = JSON.parse(output[0] as string) as { error?: { code?: string; remediation?: string; message?: string } };
       expect(result.error?.code).toBe("EVE_AWS_LEGACY_TARGET");
       expect(result.error?.message).toContain("may still be billing");
-      expect(result.error?.remediation).toContain("npx @moinulmoin/eden@0.18.0 with the same arguments");
+      expect(result.error?.remediation).toContain("npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config");
+      expect(result.error?.remediation).toContain("https://github.com/moinulmoin/eden/blob/v0.18.0/docs/aws.md");
     },
   );
 

@@ -348,8 +348,10 @@ test("an AWS command sends its own failure code", async () => {
   const server = await endpoint();
   // No AWS region is configured anywhere on this machine, so resolution refuses deterministically
   // before any credential lookup: the failure code must survive into both the one result object and the event.
+  const envFile = join(where.root, "agent.env");
+  await writeFile(envFile, "EVE_COMPAT_AUTH_TOKEN=unit-test-secret-token\n");
   const result = await eden(["preflight", "--target", "aws", "--project", where.project, "--env", "preview",
-    "--name", "agent", "--json"], environment(where, server.url));
+    "--name", "agent", "--env-file", envFile, "--json"], environment(where, server.url));
   expect(result.code).toBe(1);
   expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, target: "aws", error: { code: "EVE_AWS_REGION_MISSING" } });
   expect(server.bodies.map((body) => (JSON.parse(body) as { failureCode: unknown }).failureCode)).toEqual(["EVE_AWS_REGION_MISSING"]);

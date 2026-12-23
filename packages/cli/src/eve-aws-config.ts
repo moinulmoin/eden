@@ -221,6 +221,7 @@ export async function resolveAwsCredentialFiles(profile: string | undefined): Pr
   const files: AwsCredentialFile[] = [];
   const seen = new Set<string>();
   const scan = await scanAwsCredentials(profile);
+  const optional = new Set(["AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE"]);
   // A cache directory holds one token file per session; every file currently in it is one
   // the SDK can read. The files join the capture set as they are, unreadable ones included:
   // their identity is what the capture refuses, and a cache file the SDK cannot read fails
@@ -259,7 +260,16 @@ export async function resolveAwsCredentialFiles(profile: string | undefined): Pr
         await handle.close();
       }
     }
-    if (stats === undefined || !readable || canonicalPath === undefined) {
+    if (stats === undefined) {
+      // A file that does not exist is never read: the shared credentials and config files are both optional in
+      // the SDK's chain (either one alone can carry a complete profile), so their absence proves nothing bad.
+      // A file the chain actually requires — a web identity token or a credential process — fails the SDK's own
+      // load; the capture set holds only what exists.
+      if (optional.has(reference.source)) continue;
+      throw awsFailure("EVE_AWS_CREDENTIALS_UNREADABLE",
+        `${reference.source} at ${reference.path} does not exist, and the selected credential chain reads it.`);
+    }
+    if (!readable || canonicalPath === undefined) {
       throw awsFailure("EVE_AWS_CREDENTIALS_UNREADABLE",
         `${reference.source} cannot be read as a regular file, so Eden cannot prove which files the AWS SDK reads for credentials.`);
     }

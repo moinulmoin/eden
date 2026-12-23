@@ -1,9 +1,10 @@
-import { readdir } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { refuseAwsCredentialsInProject } from "./eve-aws-config.js";
 import { awsFailure } from "./eve-aws-contract.js";
-import { resolveAwsConfig, type AwsResolveDeps, type AwsAccountDeps } from "./eve-aws-resolve.js";
+import { resolveAwsConfig, type AwsResolveDeps, type AwsAccountDeps, type AwsResolvedConfig } from "./eve-aws-resolve.js";
 import { check, safeText } from "./eve-checks.js";
 import type { EvePreflightCheck, EvePreflightWarning } from "./eve-control-plane.js";
 import {
@@ -24,24 +25,26 @@ import {
   destroyLightsailServer,
   ensureLightsailServer,
   findLightsailServer,
+  inspectLightsailServer,
   type EveLightsailDeps,
   type EveLightsailHandle,
 } from "./eve-lightsail-lifecycle.js";
-import { lightsailLayout, readLightsailTargetState } from "./eve-lightsail-state.js";
-import { LS_PRICE_TEXT, validateLightsailConfig } from "./eve-lightsail-contract.js";
-import { createDockerEveProjectBuilder, revalidateEveProjectCandidateInputs } from "./eve-packaging.js";
+import { lightsailNames, LS_PRICE_TEXT, validateLightsailConfig } from "./eve-lightsail-contract.js";
+import { createDockerEveProjectBuilder, revalidateEveProjectCandidateInputs, type EveCredentialCaptureFile } from "./eve-packaging.js";
 import {
   EveRuntimeConfigError, prepareEveRuntimeInjection, readEveRuntimeConfig, type EveRuntimeConfig,
 } from "./eve-runtime-config.js";
 import { buildEveRuntimeImage, discardEveRuntimeImage, revalidateEveRuntimeCandidate } from "./eve-runtime-image.js";
 import { runEveServerCommand } from "./eve-server-command.js";
-import { EveCliError, type EveCliInvocation } from "./eve.js";
+import { EveCliError, type EveCliDiagnostic, type EveCliInvocation } from "./eve.js";
 
 // The public --target aws: one Lightsail small server, wired through the Lightsail slice (create, firewall,
 // credentials; eve-lightsail-*) and the server engine (images, containers, the update transaction, backup,
-// restore; eve-server-*). This file owns only what neither half has: argument-to-config resolution, the retired
-// Fargate target's refusal, the DNS waiting state, the price printed before the first create, and the one result
-// object per command. It never touches the server itself; every mutation crosses one of the two halves.
+// restore; eve-server-*). This file owns what neither half has: argument-to-config resolution, the retired
+// Fargate target's refusal, input validation, the local build, the DNS waiting state, the price printed before
+// the first create, and the one result object per command. The order is fixed and deliberate: read local state
+// and refuse legacy; check inputs and credentials; read what exists in AWS; build the image and check it
+// locally; print the price; only then the first create. Nothing paid may exist before a good image does.
 
 export interface EveAwsSmallInput {
   readonly invocation: EveCliInvocation;
@@ -62,45 +65,106 @@ export interface EveAwsSmallOutcome {
   readonly resolved: { eveVersion?: string; world?: string };
 }
 
-function legacyFailure(what: string): EveCliError {
-  return awsFailure("EVE_AWS_LEGACY_TARGET",
-    `This version's AWS target is the small Lightsail server; ${what} belongs to the retired Fargate target. ` +
-    "Nothing was built or created. Its resources may still be billing.");
+const LEGACY_DOCS = "https://github.com/moinulmoin/eden/blob/v0.18.0/docs/aws.md";
+const LEGACY_VERSION = "npx @moinulmoin/eden@0.18.0";
+
+// The one function that says what may bill, per the ruling: exact names, exact destroy command. Every failure
+// after a create and every "no record" answer uses it; the server's own slice uses its own copy for failures
+// inside a create write.
+function billingEvidence(
+  environment: string, name: string, region: string, profile: string | undefined,
+): { readonly resources: string; readonly destroyCommand: string } {
+  const names = lightsailNames({ environment, name });
+  return {
+    resources: `the server ${names.instance} (about $12/month) and the address ${names.staticIp}`,
+    destroyCommand:
+      `eden destroy --target aws --env ${environment} --name ${name} --region ${region}` +
+      (profile === undefined ? "" : ` --profile ${profile}`) + " --delete-data",
+  };
+}
+
+function billingDiagnostic(evidence: { readonly resources: string; readonly destroyCommand: string }): EveCliDiagnostic {
+  return {
+    code: "AWS-BILLING", source: "aws",
+    message: `${evidence.resources} may exist and keep billing. Remove them with: ${evidence.destroyCommand}`,
+  };
+}
+
+// The retired Fargate target's refusal. The remediation carries a real 0.18.0 command template — the new CLI's
+// arguments are not the old one's, so "the same arguments" never worked: old-style selectors, the original
+// config file, and a link to the immutable 0.18.0 documentation with its SDK setup. Backup and restore have no
+// 0.18.0 equivalent: they never existed there.
+function legacyFailure(evidence: string, selectors?: { environment?: string | undefined; name?: string | undefined; awsConfig?: string | undefined }): EveCliError {
+  const env = selectors?.environment ?? "preview";
+  const name = selectors?.name ?? "<name>";
+  const awsConfig = selectors?.awsConfig ?? "<path-to-your-aws-config>";
+  return new EveCliError({
+    code: "EVE_AWS_LEGACY_TARGET", source: "aws",
+    message:
+      `This version's AWS target is the small Lightsail server; ${evidence} belongs to the retired Fargate target. ` +
+      "Nothing was built or created. Its resources may still be billing.",
+    remediation:
+      "Manage or destroy the retired deployment with the last version that supports it, for example " +
+      `${LEGACY_VERSION} destroy --target aws --aws-config ${awsConfig} --project . --env ${env} --name ${name} ` +
+      `(its own --project/--env/--name, not this command's). Its setup and config file are documented at ${LEGACY_DOCS}. ` +
+      "Backup and restore have no 0.18.0 equivalent: they never existed for the retired target.",
+    diagnostics: [{ code: "AWS-LEGACY", source: "aws", message: evidence }],
+  });
 }
 
 // The retired target's only local evidence is the providers/aws state tree. Anything there — a target record,
 // a lock, a generation — means a Fargate deployment once existed in this project, and missing files never prove
-// nothing is billing. Even a destroyed record can carry retained EFS and log groups. The refusal fires before
-// any build, any credential resolution and any AWS call.
+// nothing is billing. The refusal fires before any build, any credential resolution and any AWS call. Only a
+// confirmed-empty or confirmed-absent directory is not evidence: an unreadable one is, because absence cannot
+// be proven.
 async function assertNoLegacyFargate(projectRoot: string): Promise<void> {
   const legacyRoot = join(projectRoot, ".eden", "eve-deploy", "providers", "aws");
-  const entries = await readdir(legacyRoot).catch(() => undefined);
+  const entries = await readdir(legacyRoot).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw legacyFailure(`the unreadable state at .eden/eve-deploy/providers/aws`);
+  });
   if (entries === undefined) return;
-  throw legacyFailure(`the state at .eden/eve-deploy/providers/aws (${entries.length} ${entries.length === 1 ? "entry" : "entries"})`);
+  // Read the selectors the old record carries when it parses: the exact names make the printed command real.
+  // The retired layout keeps one directory per target under targets/, named <environment>-<name>.
+  let selectors: { environment?: string | undefined; name?: string | undefined } | undefined;
+  const targetEntries = await readdir(join(legacyRoot, "targets")).catch(() => [] as string[]);
+  for (const entry of targetEntries) {
+    const targetDir = join(legacyRoot, "targets", entry);
+    const info = await lstat(targetDir).catch(() => undefined);
+    if (info?.isDirectory() !== true) continue;
+    const record = await readFile(join(targetDir, "target.json"), "utf8").catch(() => undefined);
+    if (record === undefined) continue;
+    try {
+      JSON.parse(record) as unknown;
+    } catch {
+      continue;
+    }
+    const split = /^(preview|production)-(.+)$/u.exec(entry);
+    if (split !== null) selectors = { environment: split[1], name: split[2] };
+    break;
+  }
+  throw legacyFailure(
+    `the state at .eden/eve-deploy/providers/aws (${entries.length} ${entries.length === 1 ? "entry" : "entries"})`,
+    selectors === undefined ? {} : selectors);
 }
 
 // --aws-config never reaches the parser: index.ts refuses it before anything else. This is the same refusal for
-// a config path that arrived through a programmatic invocation.
-export function legacyAwsConfigFailure(): EveCliError {
-  return legacyFailure("the --aws-config file");
+// a config path that arrived through a programmatic invocation, with whatever the invocation itself carried.
+export function legacyAwsConfigFailure(awsConfig?: string): EveCliError {
+  return legacyFailure("the --aws-config file", awsConfig === undefined ? {} : { awsConfig });
 }
 
 async function resolveConfig(
   invocation: EveCliInvocation, deps: EveAwsSmallDeps,
-): Promise<{ account: string; region: string; profile?: string }> {
+): Promise<AwsResolvedConfig> {
   const options: { region?: string; profile?: string } = {};
   if (invocation.region !== undefined) options.region = invocation.region;
   if (invocation.profile !== undefined) options.profile = invocation.profile;
   const resolved = await resolveAwsConfig(options, deps.env ?? process.env, deps.resolve ?? {});
-  return validateLightsailConfig(resolved);
+  return { ...validateLightsailConfig(resolved), regionSource: resolved.regionSource };
 }
 
-// The price stands before the first create: whenever this project has no server record yet, a deploy is about
-// to write the most expensive resource it will ever write, so the user reads the cost first. It is a line of
-// human output and a check row in the result object — never a silent footnote after the fact.
-function priceCheck(): EvePreflightCheck {
-  return check("AWS-PRICE", "passed", LS_PRICE_TEXT);
-}
+const HOSTNAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u;
 
 // Resolve the one A-record question: does the domain point at the server, exactly? NXDOMAIN, a resolver error,
 // another address, or extra addresses all mean waiting: the user gets the address and the one record to add.
@@ -155,12 +219,28 @@ function failureOf(error: unknown): EveCliError {
     `The AWS command stopped without a verified outcome: ${error instanceof Error ? error.message.slice(0, 200) : "unknown"}.`);
 }
 
-// The server engine's build phase, duplicated here for preflight: candidate, pairing, disposable boot proof.
-// The duplication is deliberate for this slice (the engine's copy is inside its deploy flow); when the engine
-// exports its build this collapses into one call.
+// The local build both preflight and deploy share: input validation, the immutable candidate, the disposable
+// boot proof, the exact runtime image. Preflight discards the image; deploy keeps it on the local engine and
+// ships exactly those bytes. Any failed or blocked input check stops the command before the build starts.
+interface AwsServerBuild {
+  readonly generationId: string;
+  readonly imageId: string | undefined;
+  readonly runtimeConfig: EveRuntimeConfig;
+  readonly generationRoot: string;
+  readonly engine: {
+    readonly socket: string;
+    readonly assertPinned: () => Promise<void>;
+  };
+  readonly eveVersion?: string;
+  readonly world?: string;
+}
+
 async function buildAwsServerCandidate(
-  input: EveAwsSmallInput, checks: EvePreflightCheck[], warnings: EvePreflightWarning[],
-): Promise<{ eveVersion?: string; world?: string }> {
+  input: EveAwsSmallInput,
+  checks: EvePreflightCheck[],
+  warnings: EvePreflightWarning[],
+  options: { readonly deploy: boolean; readonly credentialFiles: readonly EveCredentialCaptureFile[] },
+): Promise<AwsServerBuild> {
   const request = {
     command: "deploy" as const,
     cwd: input.cwd,
@@ -175,15 +255,19 @@ async function buildAwsServerCandidate(
   checks.push(...inputs.checks);
   warnings.push(...inputs.warnings);
   const runtimeConfig = inputs.runtimeConfig;
-  if (runtimeConfig === undefined) {
+  const failedInput = inputs.checks.find((entry) => entry.status === "failed" || entry.status === "blocked");
+  if (runtimeConfig === undefined || failedInput !== undefined) {
     throw new EveCliError({
       code: "EVE_PREFLIGHT_FAILED",
-      message: "The runtime env file did not validate.",
-      remediation: "Fix each failed check using its remediation, then rerun eden preflight.",
+      message: failedInput === undefined
+        ? "The runtime env file did not validate."
+        : `The candidate inputs did not validate: ${failedInput.id}.`,
+      remediation: "Fix each failed check using its remediation, then rerun the same command.",
     });
   }
   const hasOwnDatabase = runtimeConfig.withProtectedValues((values) => values.WORKFLOW_POSTGRES_URL !== undefined);
   if (hasOwnDatabase) {
+    runtimeConfig.dispose();
     throw new EveCliError({
       code: "EVE_SERVER_EXTERNAL_DATABASE", source: "server",
       message: "The env file defines WORKFLOW_POSTGRES_URL; the AWS target owns its included Postgres.",
@@ -197,6 +281,8 @@ async function buildAwsServerCandidate(
       runtimeConfig.dispose();
     }
   };
+  let builtImage: { readonly imageId: string; readonly generationId: string; readonly generationRoot: string; readonly socket: string; readonly assertPinned: () => Promise<void> } | undefined;
+  let buildDelivered = false;
   try {
     const engine = await selectDockerEngine(input.projectRoot).catch((error: unknown) => {
       throw new EveCliError({
@@ -206,12 +292,17 @@ async function buildAwsServerCandidate(
       });
     });
     checks.push(check("AWS-BUILD-ENGINE", "passed", "The pinned local Docker engine is available for the image build."));
-    const generationId = `aws-preflight`;
+    const generationId = options.deploy ? `server-${randomUUID().replaceAll("-", "")}` : `aws-preflight`;
     const writer = { writeEvidence: () => Promise.resolve(), promote: () => Promise.resolve("") };
     const generationsRoot = join(input.projectRoot, ".eden", "eve-deploy", "providers", "server", "targets",
       `${input.invocation.environment}-${input.invocation.name ?? "preflight"}`, "generations");
+    const exclusion = {
+      ...runtimeConfigExclusion(runtimeConfig),
+      credentialFiles: options.credentialFiles,
+    };
     const prepared = await buildEveCandidate(request, {
       generationId,
+      credentialFiles: options.credentialFiles,
       builder: createDockerEveProjectBuilder({
         nodeImage: DEFAULT_EVE_NODE_IMAGE,
         scope: { socket: engine.socket, engineId: engine.id, assertPinned: engine.assertPinned, writer },
@@ -290,20 +381,53 @@ async function buildAwsServerCandidate(
       }
       throw error;
     } finally {
-      if (retained && imageId !== undefined) {
+      // Preflight proves and discards; deploy keeps exactly this image on the local engine for the transfer.
+      if (retained && imageId !== undefined && !options.deploy) {
         await discardEveRuntimeImage({
           imageId, generationId, generationRoot: built.generationRoot,
           dockerHost: engine.socket, assertPinned: engine.assertPinned,
         }).catch(() => false);
+        retained = false;
       }
     }
+    if (options.deploy && imageId !== undefined) {
+      builtImage = { imageId, generationId, generationRoot: built.generationRoot, socket: engine.socket, assertPinned: engine.assertPinned };
+    }
     await revalidateEveRuntimeCandidate(built);
-    await revalidateEveProjectCandidateInputs(built, runtimeConfigExclusion(runtimeConfig));
+    await revalidateEveProjectCandidateInputs(built, exclusion);
     await runtimeConfig.revalidate();
-    checks.push(check("AWS-BUILD", "passed", "The immutable candidate built and its disposable boot proof passed; every deploy ships this exact image."));
-    return { eveVersion: built.eveVersion, world: compiled.world };
+    checks.push(check("AWS-BUILD", "passed",
+      options.deploy
+        ? "The immutable candidate built and its disposable boot proof passed; deploy ships exactly this image."
+        : "The immutable candidate built and its disposable boot proof passed; deploy ships an image of the same build process."));
+    const failedBuild = checks.find((entry) => entry.status === "failed" || entry.status === "blocked");
+    if (failedBuild !== undefined) {
+      throw new EveCliError({
+        code: "EVE_BUILD_FAILED", source: "aws",
+        message: `The build did not pass: ${failedBuild.id}.`,
+        remediation: "Read the failed build check, resolve its cause, then retry the same command.",
+      });
+    }
+    disposed = true; // the caller owns the config from a successful build on
+    buildDelivered = true;
+    return {
+      generationId,
+      imageId: options.deploy ? imageId : undefined,
+      runtimeConfig,
+      generationRoot: built.generationRoot,
+      engine: { socket: engine.socket, assertPinned: engine.assertPinned },
+      eveVersion: built.eveVersion,
+      world: compiled.world,
+    };
   } finally {
-    dispose();
+    if (!disposed) dispose();
+    if (!buildDelivered && builtImage !== undefined) {
+      // A deploy-mode build that fails after retaining its image must not leave it on the local engine.
+      await discardEveRuntimeImage({
+        imageId: builtImage.imageId, generationId: builtImage.generationId, generationRoot: builtImage.generationRoot,
+        dockerHost: builtImage.socket, assertPinned: builtImage.assertPinned,
+      }).catch(() => false);
+    }
   }
 }
 
@@ -322,88 +446,175 @@ export async function runEveAwsSmallCommand(
   let result: Partial<AwsCommandResult> = {};
   const command = `eden ${invocation.command}` as const;
   try {
+    // 1. Local state first: the retired target's refusal fires before anything is built or created.
     await assertNoLegacyFargate(input.projectRoot);
+
+    // 2. Input validation, before credentials, builds or AWS reads.
+    if ((invocation.command === "preflight" || invocation.command === "deploy") && invocation.envFile === undefined) {
+      throw awsFailure("EVE_LS_CONFIG_INVALID", `eden ${invocation.command} --target aws requires --env-file with the runtime environment.`);
+    }
+    if (invocation.command === "deploy" && invocation.domain !== undefined && !HOSTNAME.test(invocation.domain)) {
+      throw awsFailure("EVE_LS_CONFIG_INVALID",
+        `The --domain value "${invocation.domain.slice(0, 80)}" is not a DNS hostname. Nothing was created.`);
+    }
+    if (invocation.command === "destroy" && invocation.deleteData !== true) {
+      throw awsFailure("EVE_LS_DELETE_DATA_REQUIRED",
+        "Destroy removes the server and everything on it permanently. Nothing was read or written.");
+    }
+
+    // 3. Credentials, account and region. The project is copied into the image: every file the SDK can read
+    // for credentials must live outside it, and their identities guard both builds below.
     const config = await resolveConfig(invocation, deps);
-    // The project is copied into the image: every file the SDK can read for credentials must live outside it.
+    let credentialFiles: readonly EveCredentialCaptureFile[] = [];
     if (invocation.command === "preflight" || invocation.command === "deploy") {
-      await refuseAwsCredentialsInProject(input.projectRoot, config.profile);
+      credentialFiles = await refuseAwsCredentialsInProject(input.projectRoot, config.profile);
     }
     checks.push(check("AWS-ACCESS", "passed",
       `The AWS credentials are verified in the selected account and region ${config.region}${config.profile === undefined ? "" : ` (profile ${config.profile})`}.`));
     const selector = { projectRoot: input.projectRoot, environment: invocation.environment, name: invocation.name ?? "" };
     const lsInput = { selector, config };
+    const names = lightsailNames({ environment: invocation.environment, name: invocation.name ?? "" });
+    const evidence = billingEvidence(invocation.environment, invocation.name ?? "", config.region, config.profile);
     const runServer = deps.runServer ?? runEveServerCommand;
 
+    // 4. Read what exists in AWS, read-only: the local record as-is (state errors propagate) and the fixed
+    // names in the account. No writes of any kind happen before the image is built.
+    const inspection = await inspectLightsailServer(lsInput, deps.lightsail ?? {});
+    if (inspection.state === undefined && (inspection.instancePresent || inspection.staticIpPresent) &&
+        invocation.command !== "destroy") {
+      const what = [
+        inspection.instancePresent ? `the server ${names.instance} (about $12/month plus snapshots)` : undefined,
+        inspection.staticIpPresent ? `the static IP ${names.staticIp}` : undefined,
+      ].filter((part) => part !== undefined).join(" and ");
+      throw awsFailure("EVE_LS_CANDIDATE_UNRESOLVED",
+        `The local record is gone but ${what} exists under this target's fixed name and may be billing. Nothing was changed. ` +
+        "Use the folder that holds this target's .eden/ directory, choose another --name, or remove the resources in the Lightsail console.",
+        [{ code: "AWS-CANDIDATES", source: "aws", message: what }]);
+    }
+
     if (invocation.command === "preflight") {
-      // No AWS writes of any kind: build proof, credential verification and the price of what a first deploy creates.
-      const state = await readLightsailTargetState(lightsailLayout(selector), config).catch(() => undefined);
-      if (state === undefined) checks.push(priceCheck());
-      resolved = await buildAwsServerCandidate(input, checks, warnings);
+      // Preflight is read-only toward AWS: build proof, credential verification, the target-state read just
+      // done, and the price of what a first deploy would create. Nothing is ever written.
+      if (inspection.state === undefined) checks.push(priceCheck());
+      if (inspection.state !== undefined) {
+        checks.push(check("AWS-TARGET-STATE", "passed", inspection.instancePresent
+          ? "The recorded server and address exist in the account and verify against the target record."
+          : "The target record exists; deploy will reconcile what it pins against the account."));
+      } else {
+        checks.push(check("AWS-TARGET-STATE", "passed", "No server exists for this target yet; nothing is billing for it."));
+      }
+      const built = await buildAwsServerCandidate(input, checks, warnings, { deploy: false, credentialFiles });
+      built.runtimeConfig.dispose();
+      resolved = {
+        ...(built.eveVersion === undefined ? {} : { eveVersion: built.eveVersion }),
+        ...(built.world === undefined ? {} : { world: built.world }),
+      };
       result = { region: config.region };
     } else if (invocation.command === "deploy") {
-      if (invocation.envFile === undefined) {
-        throw awsFailure("EVE_LS_CONFIG_INVALID", "Deploy requires --env-file with the runtime environment.");
-      }
-      const state = await readLightsailTargetState(lightsailLayout(selector), config).catch(() => undefined);
-      if (state === undefined) checks.push(priceCheck());
-      const ensured = await ensureLightsailServer(lsInput, deps.lightsail ?? {});
-      checks.push(check("AWS-SERVER", "passed",
-        ensured.created
-          ? "The Lightsail server, its static IP and its firewall are created and verified; port 22 is closed."
-          : "The Lightsail server, its static IP and its firewall are verified; port 22 is closed."));
-      const handle: EveLightsailHandle = ensured.handle;
-
-      // DNS waiting is not a failure: the server exists either way, and the same command resumes. Nothing is
-      // installed while the name does not point at the server, because the certificate cannot issue before then.
-      if (invocation.domain !== undefined && !(await dnsPointsAt(deps, invocation.domain, handle.publicIp))) {
-        const dnsRecord = `${invocation.domain} A ${handle.publicIp}`;
-        result = {
-          region: config.region,
-          deployment: {
-            status: "waiting-dns",
-            address: handle.publicIp,
-            dnsRecord,
-          },
-        };
-      } else {
-        const outcome = await runServer({
-          command: "deploy",
-          connect: () => handle.connect(),
-          cwd: input.cwd,
-          projectRoot: input.projectRoot,
-          name: selector.name,
-          environment: invocation.environment,
-          envFile: invocation.envFile,
-          ...(invocation.domain === undefined ? {} : { domain: invocation.domain }),
-        });
-        checks.push(...outcome.checks);
-        warnings.push(...outcome.warnings);
-        if (!outcome.ok || outcome.deployment === undefined) {
-          const failure = outcome.error;
-          throw new EveCliError({
-            code: failure?.code ?? "EVE_SERVER_UPDATE_FAILED",
-            message: failure?.message ?? "The server deploy did not complete.",
-            remediation: failure?.remediation ?? "Rerun the same command; the server finishes any interrupted update from its own record.",
-            source: failure?.source ?? "server",
-          });
+      // 5. Build the image and check it locally. Nothing paid exists yet.
+      const built = await buildAwsServerCandidate(input, checks, warnings, { deploy: true, credentialFiles });
+      resolved = {
+        ...(built.eveVersion === undefined ? {} : { eveVersion: built.eveVersion }),
+        ...(built.world === undefined ? {} : { world: built.world }),
+      };
+      let handoff = false;
+      try {
+        // 6. Print the price before the first create: to stderr at once, for --json too, and into the final
+        // object as the AWS-PRICE check row.
+        if (inspection.state === undefined) {
+          stderr(LS_PRICE_TEXT);
+          checks.push(priceCheck());
         }
-        result = {
-          region: config.region,
-          deployment: {
-            status: outcome.deployment.status,
-            origin: outcome.deployment.origin,
-            imageId: outcome.deployment.imageId,
-            generationId: outcome.deployment.generationId,
-          },
-        };
+        // 7. Only now may anything be created.
+        let createRisk = inspection.state === undefined;
+        const ensured = await ensureLightsailServer(lsInput, deps.lightsail ?? {}).catch((failure: unknown) => {
+          // A create write may have landed even when its reply never came back.
+          throwWithBilling(failure, evidence, createRisk);
+        });
+        createRisk = createRisk || ensured.created;
+        checks.push(check("AWS-SERVER", "passed",
+          ensured.created
+            ? "The Lightsail server, its static IP and its firewall are created and verified; port 22 is closed."
+            : "The Lightsail server, its static IP and its firewall are verified; port 22 is closed."));
+        const handle: EveLightsailHandle = ensured.handle;
+
+        // DNS waiting is not a failure: the server exists either way, and the same command resumes. Nothing is
+        // installed while the name does not point at the server, because the certificate cannot issue before then.
+        if (invocation.domain !== undefined && !(await dnsPointsAt(deps, invocation.domain, handle.publicIp))) {
+          const dnsRecord = `${invocation.domain} A ${handle.publicIp}`;
+          result = {
+            region: config.region,
+            deployment: {
+              status: "waiting-dns",
+              address: handle.publicIp,
+              dnsRecord,
+            },
+          };
+        } else {
+          const outcome = await runServer({
+            command: "deploy",
+            connect: () => handle.connect(),
+            cwd: input.cwd,
+            projectRoot: input.projectRoot,
+            name: selector.name,
+            environment: invocation.environment,
+            prebuilt: {
+              generationId: built.generationId,
+              imageId: built.imageId as string,
+              runtimeConfig: built.runtimeConfig,
+              generationRoot: built.generationRoot,
+            },
+            ...(invocation.domain === undefined ? {} : { domain: invocation.domain }),
+          });
+          handoff = true; // the engine owns the config and the image from here, discard or not
+          checks.push(...outcome.checks);
+          warnings.push(...outcome.warnings);
+          if (!outcome.ok || outcome.deployment === undefined) {
+            const failure = outcome.error;
+            throwWithBilling(new EveCliError({
+              code: failure?.code ?? "EVE_SERVER_UPDATE_FAILED",
+              message: failure?.message ?? "The server deploy did not complete.",
+              remediation: failure?.remediation ?? "Rerun the same command; the server finishes any interrupted update from its own record.",
+              source: failure?.source ?? "server",
+            }), evidence, createRisk);
+          }
+          result = {
+            region: config.region,
+            deployment: {
+              status: outcome.deployment.status,
+              origin: outcome.deployment.origin,
+              imageId: outcome.deployment.imageId,
+              generationId: outcome.deployment.generationId,
+            },
+          };
+        }
+      } finally {
+        // The runtime config belongs to the engine once it starts; before that it is this layer's. The local
+        // image copy is useless after the command either way: the engine discards its own when it runs, and a
+        // second discard is a safe no-op — so the copy always leaves with the command.
+        if (!handoff) built.runtimeConfig.dispose();
+        if (built.imageId !== undefined) {
+          await discardEveRuntimeImage({
+            imageId: built.imageId, generationId: built.generationId, generationRoot: built.generationRoot,
+            dockerHost: built.engine.socket, assertPinned: built.engine.assertPinned,
+          }).catch(() => false);
+        }
       }
     } else if (invocation.command === "backup" || invocation.command === "restore") {
       const found = await findLightsailServer(lsInput, deps.lightsail ?? {});
       if (found.kind !== "found") {
         throw new EveCliError({
           code: "EVE_SERVER_NOT_DEPLOYED", source: "server",
-          message: `This project has no AWS server for ${invocation.environment}-${invocation.name ?? ""}.`,
-          remediation: "Run eden deploy --target aws first, or use eden destroy to remove a partially removed target.",
+          message:
+            `This project has no AWS server record for ${invocation.environment}-${invocation.name ?? ""}. ` +
+            `Without the record nothing can be proven ours: ${evidence.resources} may exist under the fixed names and keep billing, ` +
+            "and Eden never adopts or removes what it cannot prove it created.",
+          remediation:
+            "Use the project folder that holds this target's .eden/ directory — the record is the ownership proof — " +
+            "or inspect the exact names in the Lightsail console. When nothing should exist, remove what you can prove " +
+            `yours by hand there. When the record exists here, retry the same ${invocation.command}; ` +
+            `with the record recovered and the resources proven yours, remove everything with: ${evidence.destroyCommand}.`,
+          diagnostics: [billingDiagnostic(evidence)],
         });
       }
       const outcome = await runServer({
@@ -488,6 +699,30 @@ export async function runEveAwsSmallCommand(
   return { error, resolved };
 }
 
+// A failure after a create carries what may bill and the exact destroy command, attached as diagnostics when a
+// paid resource may exist in doubt — never silently. Updates of a proven server are the user's own deployment:
+// they carry no orphan billing, so createRisk limits the notice to a first create, attempted or certain.
+function throwWithBilling(
+  failure: unknown,
+  evidence: { readonly resources: string; readonly destroyCommand: string },
+  createRisk: boolean,
+): never {
+  const error = failureOf(failure);
+  if (!createRisk || error.diagnostics.some((diagnostic) => diagnostic.code === "AWS-BILLING")) throw error;
+  throw new EveCliError({
+    code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws",
+    diagnostics: [...error.diagnostics, billingDiagnostic(evidence)],
+  });
+}
+
+// The price stands before the first create: whenever this project has no server record yet, a deploy is about
+// to write the most expensive resource it will ever write, so the user reads the cost first. It is a line of
+// stderr output the moment the build passes and a check row in the result object — never a silent footnote
+// after the fact.
+function priceCheck(): EvePreflightCheck {
+  return check("AWS-PRICE", "passed", LS_PRICE_TEXT);
+}
+
 function writeAwsHuman(
   output: AwsCommandResult,
   stdout: (line: string) => void,
@@ -511,10 +746,10 @@ function writeAwsHuman(
     }
     return;
   }
-  if (price !== undefined) stdout(price.message);
   if (output.deployment?.status === "waiting-dns") {
-    stdout(`eden deploy: the server is ready at ${output.deployment.address ?? ""}.`);
+    stdout(`eden deploy: the server for target ${output.name} is ready at ${output.deployment.address ?? ""}.`);
     stdout(`Add one DNS record, then run the same command again: ${output.deployment.dnsRecord ?? ""}`);
+    stdout(`The server bills about $12/month from now. Remove everything with: eden destroy --target aws --env ${output.environment} --name ${output.name}${output.region === undefined ? "" : ` --region ${output.region}`} --delete-data`);
     return;
   }
   if (output.deployment !== undefined) {
@@ -528,6 +763,9 @@ function writeAwsHuman(
     for (const snapshot of output.retainedSnapshots ?? []) {
       stdout(`  manual snapshot kept: ${snapshot.name} (${snapshot.sizeInGb} GB, bills $0.05/GB-month)`);
     }
+  } else if (price !== undefined && output.command === "eden preflight") {
+    stdout(price.message);
+    stdout(`${output.command}: AWS target ${output.name} passed.`);
   } else {
     stdout(`${output.command}: AWS target ${output.name} passed.`);
   }
