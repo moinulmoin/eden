@@ -684,10 +684,15 @@ by exact identity: the fixed names `eden-<name>-<env>` and
 and region, so a second folder cannot create a second server under one
 name), a random birth value recorded before the first create and carried in
 the server's tags is the proof of ownership after a lost reply, and the
-resource ARNs pin it afterwards. Eden never adopts, never deletes, and never
-creates over a resource it cannot prove it created — a foreign resource
-occupying the fixed name is a refusal that names what exists and that it
-bills.
+resource ARNs pin it afterwards. A static IP carries no tags, so its only
+proof is the allocate reply confirmed inside the command that created it;
+an address whose reply was lost — or anyone else's address under the fixed
+name, however new — is refused by name and never attached or released. Eden
+never adopts, never deletes, and never creates over a resource it cannot
+prove it created — a foreign resource occupying the fixed name is a refusal
+that names what exists and that it bills. Destroy compares the ARN again
+right before it releases the address and never reports a target destroyed
+while the address still exists or its absence is unproved.
 
 Three containers share one Docker network on the server: Eve, Postgres 16
 and Caddy. Eve and Postgres have no public port; Caddy alone listens on 80

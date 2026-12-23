@@ -2392,7 +2392,7 @@ Cloudflare or Docker commands. The commands are `eden preflight`,
 | `EVE_LS_ACCESS_DENIED` | AWS denied the exact Lightsail action the message names. Attach the deploy policy in [docs/aws-policy/lightsail.json](./aws-policy/lightsail.json) to the identity, then run the same command again. |
 | `EVE_LS_ACCESS_FAILED` | The AWS credentials could not be loaded or verified. Restore the selected credentials and run the same command again. An ambient `AWS_PROFILE` is refused rather than honored: unset it, or pass the profile explicitly with `--profile`. |
 | `EVE_LS_CALLER_IPV4_UNKNOWN` | The command opens port 22 for the caller's own public IPv4 only and never widens it, and that address could not be discovered. Set a network path with public IPv4 and run the same command again. |
-| `EVE_LS_CANDIDATE_UNRESOLVED` | A resource with the target's fixed name exists but Eden cannot prove it created it, and it may be billing. Nothing is changed, adopted or deleted. Use the folder that holds this target's `.eden` directory, choose another `--name`, or remove the resources in the Lightsail console by hand. |
+| `EVE_LS_CANDIDATE_UNRESOLVED` | A resource with the target's fixed name exists but Eden cannot prove it created it, and it may be billing. Nothing is changed, adopted or deleted. A static IP is never adopted from its name or age: only an allocate reply confirmed inside the command itself ties an address to the target, so an address whose allocate reply was lost — or anyone else's — is refused by name. Use the folder that holds this target's `.eden` directory, choose another `--name`, or remove the resources in the Lightsail console by hand, then run the same command again. |
 | `EVE_LS_CONFIG_INVALID` | The named value is invalid — an AWS region that is not a region name, a profile name, or a missing `--env-file` on deploy. Correct it and run the same command again. |
 | `EVE_LS_DELETE_DATA_REQUIRED` | Destroy removes the server and everything on it permanently. Rerun the same command with `--delete-data`. |
 | `EVE_LS_FIREWALL_UNPROVEN` | The command could not prove the instance firewall matches the intended set, so port 22 may still be open. Run the same command again — it repairs the whole set — or close port 22 in the Lightsail console (instance → Networking). |
@@ -2445,7 +2445,6 @@ These do not stop the command. Each prints with a `!` and appears in
 | Warning | What to do |
 | --- | --- |
 | `EVE_LS_SNAPSHOTS_RETAINED` | One or more manual snapshots survived the destroyed server and keep billing at $0.05 per GB-month. Eden never deletes them. Delete them in the Lightsail console when they are no longer needed. |
-| `EVE_LS_DESTROY_WARNING` | A destroy-time exception the message spells out, such as the static IP being attached to another resource so it was not released and keeps billing. Follow the message's own instruction, then run the same command again. |
 
 ### The DNS waiting state is not a failure
 
