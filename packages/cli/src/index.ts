@@ -512,7 +512,10 @@ export async function runEdenCli(
       // resources may still be billing, and the exact replacement command names the last supporting version.
       if (args.some((argument) => argument === "--aws-config" || argument.startsWith("--aws-config="))) {
         const { legacyAwsConfigFailure } = await import("./eve-aws-small.js");
-        throw legacyAwsConfigFailure();
+        const position = args.findIndex((argument) => argument === "--aws-config" || argument.startsWith("--aws-config="));
+        const argument = args[position] as string;
+        const value = argument.startsWith("--aws-config=") ? argument.slice("--aws-config=".length) : args[position + 1];
+        throw legacyAwsConfigFailure(typeof value === "string" ? value : undefined);
       }
       requireNode();
       const parsedAws = parseEveArguments(args);

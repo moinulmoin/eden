@@ -19,6 +19,13 @@ import {
   setActiveServerDispatch,
 } from "./fixtures/server-fake.js";
 
+const probed = vi.hoisted(() => ({
+  inputChecks: 0,
+  candidateBuilds: 0,
+  runtimeImageBuilds: 0,
+  discards: [] as string[],
+}));
+
 vi.mock("../src/eve-server-ssh.js", async (original) => {
   const actual = await original<typeof import("../src/eve-server-ssh.js")>();
   return { ...actual, runEveServerCommand: runServerCommandThroughFake };
@@ -30,24 +37,30 @@ vi.mock("../src/eve-candidate.js", async (original) => {
     ...actual,
     checkEveCandidateInputs: async (request: { envFile?: string }, options: {
       runtimeConfigLoader?: (path: string, cwd: string) => Promise<unknown>;
-    }) => ({
-      runtimeConfig: request.envFile === undefined || options.runtimeConfigLoader === undefined
-        ? undefined
-        : await options.runtimeConfigLoader(request.envFile, "/"),
-      checks: [],
-      warnings: [],
-    }),
-    buildEveCandidate: async () => ({
-      packaging: {
-        candidate: {
-          generationRoot: "/fake/generation",
-          snapshotRoot: "/fake/snapshot",
+    }) => {
+      probed.inputChecks += 1;
+      return {
+        runtimeConfig: request.envFile === undefined || options.runtimeConfigLoader === undefined
+          ? undefined
+          : await options.runtimeConfigLoader(request.envFile, "/"),
+        checks: [],
+        warnings: [],
+      };
+    },
+    buildEveCandidate: async () => {
+      probed.candidateBuilds += 1;
+      return {
+        packaging: {
+          candidate: {
+            generationRoot: "/fake/generation",
+            snapshotRoot: "/fake/snapshot",
+          },
+          deployable: true,
         },
-        deployable: true,
-      },
-      discardPackagingImage: async () => undefined,
-      nodeImage: "node:24",
-    }),
+        discardPackagingImage: async () => undefined,
+        nodeImage: "node:24",
+      };
+    },
     readCompiledAgent: async () => ({ world: "@workflow/world-postgres" }),
     checkEveWorldPairing: async () => ({ status: "passed" }),
     readInstalledManifest: async () => ({ version: "5.9.0" }),
@@ -69,18 +82,24 @@ vi.mock("../src/eve-runtime-image.js", async (original) => {
   const actual = await original<typeof import("../src/eve-runtime-image.js")>();
   return {
     ...actual,
-    buildEveRuntimeImage: async () => ({
-      deployable: true,
-      checks: [],
-      cleanup: {
-        verified: true,
-        imageIdentity: "exact",
-        bootContainerRemoved: true,
-        imageRetained: true,
-      },
-      image: { imageId: FAKE_IMAGE_ID },
-    }),
-    discardEveRuntimeImage: async () => true,
+    buildEveRuntimeImage: async () => {
+      probed.runtimeImageBuilds += 1;
+      return {
+        deployable: true,
+        checks: [],
+        cleanup: {
+          verified: true,
+          imageIdentity: "exact",
+          bootContainerRemoved: true,
+          imageRetained: true,
+        },
+        image: { imageId: FAKE_IMAGE_ID },
+      };
+    },
+    discardEveRuntimeImage: async (input: { imageId: string }) => {
+      probed.discards.push(input.imageId);
+      return true;
+    },
     revalidateEveRuntimeCandidate: async () => undefined,
   };
 });
@@ -121,6 +140,10 @@ async function workspace(token = "unit-test-secret-token"): Promise<{ cwd: strin
 }
 
 afterEach(async () => {
+  probed.inputChecks = 0;
+  probed.candidateBuilds = 0;
+  probed.runtimeImageBuilds = 0;
+  probed.discards.length = 0;
   setActiveServerDispatch(undefined);
   if (scratch !== undefined) {
     await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
@@ -152,6 +175,43 @@ test("a first deploy reports deployed with its origin, image and generation in o
   expect(result.deployment?.generationId).toMatch(/^server-/u);
   expect(result.deployment?.origin).toContain("203.0.113.10.sslip.io");
   expect(result.checks.some((item) => item.id === "SERVER-DEPLOY" && item.status === "passed")).toBe(true);
+});
+
+test("a prebuilt candidate deploys its exact generation and image with no local checks and no rebuild", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  const fake = fakeServer();
+  const { readEveRuntimeConfig } = await import("../src/eve-runtime-config.js");
+  const runtimeConfig = await readEveRuntimeConfig(ws.envFile, { cwd: ws.cwd });
+  const generationId = "server-prebuilt-proof";
+  const result = await runEveServerCommand({
+    command: "deploy",
+    connect: fake.connect,
+    cwd: ws.cwd,
+    projectRoot: ws.projectRoot,
+    name: "proof-agent",
+    environment: "production",
+    prebuilt: {
+      generationId,
+      imageId: FAKE_IMAGE_ID,
+      runtimeConfig,
+      generationRoot: "/fake/prebuilt-generation",
+    },
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.ok).toBe(true);
+  // Nothing of the local build phase ran: the caller owns it, checks and all.
+  expect(probed.inputChecks).toBe(0);
+  expect(probed.candidateBuilds).toBe(0);
+  expect(probed.runtimeImageBuilds).toBe(0);
+  // The exact input generation and image reach the server: no rebuild, no new ids.
+  expect(result.deployment?.generationId).toBe(generationId);
+  expect(result.deployment?.imageId).toBe(FAKE_IMAGE_ID);
+  const generations = [...fake.state.uploads.keys()].filter((path) => path.includes("gen/eve-gen-"));
+  expect(generations).toEqual([expect.stringContaining(`gen/eve-gen-${generationId}.sh`)]);
+  const contents = fake.state.uploads.get(generations[0] as string) ?? "";
+  expect(contents).toContain(FAKE_IMAGE_ID);
+  // The engine owns the local image copy from handoff: it is discarded exactly once, after the transfer.
+  expect(probed.discards).toEqual([FAKE_IMAGE_ID]);
 });
 
 test("deploy uploads exactly the script, site, target and generation files, and secrets stay inside the generation file only", { timeout: 60_000 }, async () => {

@@ -638,8 +638,10 @@ test.sequential(
         command: "eden destroy", ok: false,
         error: { code: "EVE_AWS_LEGACY_TARGET", source: "aws" },
       });
-      expect(legacyFlag.error.remediation).toContain("npx @moinulmoin/eden@0.18.0");
-      expect(legacyFlag.error.remediation).toContain("with the same arguments");
+      // The replacement command is a real 0.18.0 invocation: old-style flags with the caller's own config path,
+      // never the new command's arguments, plus the immutable 0.18.0 documentation link.
+      expect(legacyFlag.error.remediation).toContain("npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config aws.json");
+      expect(legacyFlag.error.remediation).toContain("https://github.com/moinulmoin/eden/blob/v0.18.0/docs/aws.md");
       expect(legacyFlag.error.message).toContain("billing");
 
       // Legacy Fargate state in the project is refused the same way before any credential lookup or AWS call.
