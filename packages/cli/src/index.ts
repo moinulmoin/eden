@@ -515,7 +515,15 @@ export async function runEdenCli(
         const position = args.findIndex((argument) => argument === "--aws-config" || argument.startsWith("--aws-config="));
         const argument = args[position] as string;
         const value = argument.startsWith("--aws-config=") ? argument.slice("--aws-config=".length) : args[position + 1];
-        throw legacyAwsConfigFailure(typeof value === "string" ? value : undefined);
+        // The printed 0.18.0 command must work pasted from any folder: its --project is the caller's own
+        // --project value, absolute against this command's working directory.
+        const projectPosition = args.findIndex((entry) => entry === "--project" || entry.startsWith("--project="));
+        const projectArgument = projectPosition === -1 ? undefined : args[projectPosition] as string;
+        const projectValue = projectArgument === undefined
+          ? undefined
+          : projectArgument.startsWith("--project=") ? projectArgument.slice("--project=".length) : args[projectPosition + 1];
+        const project = resolve(cwd0, typeof projectValue === "string" ? projectValue : ".");
+        throw legacyAwsConfigFailure(typeof value === "string" ? value : undefined, project);
       }
       requireNode();
       const parsedAws = parseEveArguments(args);

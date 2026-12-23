@@ -650,7 +650,17 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
   try {
     let state = await readLightsailTargetState(context.layout, input.config);
     if (state?.destroyed === true) {
-      throw awsFailure("EVE_LS_SERVER_GONE", "This server was destroyed; deploy under a new name or remove the state and deploy fresh.");
+      // A finished destroy proved the server gone, so the same name simply starts fresh — unless AWS still
+      // holds something under the fixed names, which was never Eden's to recreate over.
+      const leftover = await readInstance(api, instanceName);
+      const leftoverIp = await readStaticIp(api, staticIpName);
+      if (leftover !== undefined || leftoverIp !== undefined) {
+        throw awsFailure("EVE_LS_CANDIDATE_UNRESOLVED",
+          `The record says this target was destroyed, but the fixed names still hold resources in the account that may be billing. Nothing was changed. ` +
+          "Remove them in the Lightsail console when they are not needed, then run the same command again for a fresh server.");
+      }
+      state = initialLightsailState(input.config, lightsailBirth());
+      await context.write(state);
     }
     let created = false;
     if (state === undefined) {

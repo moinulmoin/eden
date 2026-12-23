@@ -249,9 +249,37 @@ test("the retired --aws-config flag is refused before anything else with the exa
   expect(failure.code).toBe("EVE_AWS_LEGACY_TARGET");
   expect(failure.message).toContain("may still be billing");
   // A real 0.18.0 command: old-style flags, the caller's own config path, never the new command's arguments.
-  expect(failure.remediation).toContain("npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config aws.json --project . --env preview");
+  expect(failure.remediation).toContain("npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config 'aws.json' --project '.' --env 'preview'");
   expect(failure.remediation).toContain("https://github.com/moinulmoin/eden/blob/v0.18.0/docs/aws.md");
   expect(failure.remediation).toContain("Backup and restore have no 0.18.0 equivalent");
+});
+
+test("legacy recovery names the deployment the user asked for, never another record", async () => {
+  const setup = await fixture();
+  const legacy = join(setup.projectRoot, ".eden", "eve-deploy", "providers", "aws", "targets");
+  await mkdir(join(legacy, "preview-alpha"), { recursive: true });
+  await mkdir(join(legacy, "preview-beta"), { recursive: true });
+  await writeFile(join(legacy, "preview-alpha", "target.json"), "{}");
+  await writeFile(join(legacy, "preview-beta", "target.json"), "{}");
+  const result = await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1", name: "beta" }));
+  expect(result.error?.code).toBe("EVE_AWS_LEGACY_TARGET");
+  // The printed command names beta — the deployment asked for — with the real absolute project, never alpha.
+  expect(result.error?.remediation).toContain("--name 'beta'");
+  expect(result.error?.remediation).not.toContain("--name 'alpha'");
+  expect(result.error?.remediation).toContain(`--project '${setup.projectRoot}'`);
+  expect(result.error?.remediation).not.toContain("--project .");
+});
+
+test("legacy recovery with no name asked and several records lists them and prints no command", async () => {
+  const setup = await fixture();
+  const legacy = join(setup.projectRoot, ".eden", "eve-deploy", "providers", "aws", "targets");
+  await mkdir(join(legacy, "preview-alpha"), { recursive: true });
+  await mkdir(join(legacy, "preview-beta"), { recursive: true });
+  const result = await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1", name: undefined }));
+  expect(result.error?.code).toBe("EVE_AWS_LEGACY_TARGET");
+  expect(result.error?.remediation).toContain("preview/alpha");
+  expect(result.error?.remediation).toContain("preview/beta");
+  expect(result.error?.remediation).not.toContain("npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config '<path-to-your-aws-config>' --project");
 });
 
 test("unreadable or malformed legacy state is refused rather than treated as absent", async () => {
@@ -404,6 +432,31 @@ test("the price reaches stderr before the first AWS write, for --json too", asyn
   expect(writesWhenPricePrinted).toBe(0);
   // Exactly one stdout object still: the price went to stderr, never into a second object.
   expect(stdoutLines).toHaveLength(1);
+  const checks = (JSON.parse(stdoutLines[0] as string) as { checks: { id: string }[] }).checks;
+  expect(checks.some((entry) => entry.id === "AWS-PRICE")).toBe(true);
+});
+
+test("a retry after a create that never landed prints the price again before creating", async () => {
+  const setup = await fixture();
+  setup.aws.control.deny.add("CreateInstances");
+  const first = await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
+  expect(first.error).toBeDefined();
+  expect(setup.aws.instanceNames()).toHaveLength(0);
+  expect(first.stderrLines.some((line) => line.includes("$12/month"))).toBe(true);
+  setup.aws.control.deny.delete("CreateInstances");
+  let writesWhenPricePrinted = -1;
+  const stdoutLines: string[] = [];
+  const outcome = await runEveAwsSmallCommand(
+    { invocation: invocation({ envFile: setup.envFile, region: "us-east-1" }), cwd: setup.root, projectRoot: setup.projectRoot },
+    (line) => stdoutLines.push(line),
+    (line) => {
+      if (line.includes("$12/month") && writesWhenPricePrinted === -1) writesWhenPricePrinted = setup.aws.writes.length;
+    },
+    setup.deps,
+  );
+  expect(outcome.error).toBeUndefined();
+  // The retry can still create a server, so the price stands again — before the first write of this run.
+  expect(writesWhenPricePrinted).toBe(0);
   const checks = (JSON.parse(stdoutLines[0] as string) as { checks: { id: string }[] }).checks;
   expect(checks.some((entry) => entry.id === "AWS-PRICE")).toBe(true);
 });
@@ -588,6 +641,24 @@ test("destroy with --delete-data removes the server and the address; a repeated 
   expect(again.json).toMatchObject({ ok: true, status: "absent" });
 });
 
+test("deploy after a finished destroy starts fresh, and preflight says so", async () => {
+  const setup = await fixture();
+  await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
+  const destroyed = await run(setup, invocation({ command: "destroy", region: "us-east-1", deleteData: true }));
+  expect(destroyed.json).toMatchObject({ ok: true, status: "destroyed" });
+  const preflight = await run(setup, invocation({ command: "preflight", envFile: setup.envFile, region: "us-east-1" }));
+  expect(preflight.error).toBeUndefined();
+  const rows = preflight.json?.checks as { id: string; message: string }[];
+  const stateRow = rows.find((entry) => entry.id === "AWS-TARGET-STATE");
+  expect(stateRow?.message).toContain("starts fresh");
+  // The price stands again: the fresh deploy is about to create a server.
+  expect(rows.some((entry) => entry.id === "AWS-PRICE")).toBe(true);
+  const again = await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
+  expect(again.error).toBeUndefined();
+  expect(again.json).toMatchObject({ ok: true, deployment: { status: "deployed" } });
+  expect(setup.aws.instanceNames()).toEqual(["eden-agent-preview"]);
+});
+
 test("manual snapshots survive destroy and are listed as still billing", async () => {
   const setup = await fixture();
   await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
@@ -631,7 +702,7 @@ test("backup on a project with no record names the absent record, the billing ri
   expect(result.error?.remediation).toContain("console");
   const billing = result.error?.diagnostics.find((diagnostic) => diagnostic.code === "AWS-BILLING");
   expect(billing?.message).toContain("eden-agent-preview");
-  expect(billing?.message).toContain("eden destroy --target aws --env preview --name agent --region us-east-1 --delete-data");
+  expect(billing?.message).toContain(`eden destroy --target aws --project '${setup.projectRoot}' --env 'preview' --name 'agent' --region 'us-east-1' --delete-data`);
   expect(setup.aws.instanceNames()).toHaveLength(0);
 });
 
@@ -672,9 +743,22 @@ test("an engine failure reaches the caller as the one result object's error, not
   const billing = result.error?.diagnostics.find((diagnostic) => diagnostic.code === "AWS-BILLING");
   expect(billing?.message).toContain("eden-agent-preview");
   expect(billing?.message).toContain("$12/month");
-  expect(billing?.message).toContain("eden destroy --target aws --env preview --name agent --region us-east-1 --delete-data");
+  expect(billing?.message).toContain(`eden destroy --target aws --project '${setup.projectRoot}' --env 'preview' --name 'agent' --region 'us-east-1' --delete-data`);
   const jsonError = (result.json?.error ?? {}) as { diagnostics?: { code: string; message: string }[] };
   expect(jsonError.diagnostics?.some((diagnostic) => diagnostic.code === "AWS-BILLING" && diagnostic.message.includes("--delete-data"))).toBe(true);
+});
+
+test("a waiting deploy's JSON carries the complete resume and destroy commands", async () => {
+  const setup = await fixture();
+  const result = await run(setup, invocation({
+    envFile: setup.envFile, region: "us-east-1", domain: "agent.example.com",
+  }), { resolveDns: async () => [] });
+  const deployment = result.json?.deployment as { destroyCommand?: string; resumeCommand?: string };
+  expect(deployment.destroyCommand).toBe(
+    `eden destroy --target aws --project '${setup.projectRoot}' --env 'preview' --name 'agent' --region 'us-east-1' --delete-data`);
+  expect(deployment.resumeCommand).toContain("eden deploy --target aws");
+  expect(deployment.resumeCommand).toContain("--env-file");
+  expect(deployment.resumeCommand).toContain("--domain 'agent.example.com'");
 });
 
 test("human output of a waiting deploy names the server address and the one DNS record", async () => {
@@ -683,8 +767,12 @@ test("human output of a waiting deploy names the server address and the one DNS 
     envFile: setup.envFile, region: "us-east-1", domain: "agent.example.com", json: false,
   }), { resolveDns: async () => [] });
   expect(result.error).toBeUndefined();
-  expect(result.stdoutLines.join("\n")).toContain("Add one DNS record, then run the same command again: agent.example.com A ");
-  expect(result.stdoutLines.join("\n")).toContain("$12/month");
+  const human = result.stdoutLines.join("\n");
+  expect(human).toContain("agent.example.com A ");
+  expect(human).toContain("$12/month");
+  // The resume and cleanup commands are complete: project, environment, name, region — pasteable from any folder.
+  expect(human).toContain(`eden deploy --target aws --project '${setup.projectRoot}' --env 'preview' --name 'agent' --region 'us-east-1'`);
+  expect(human).toContain(`eden destroy --target aws --project '${setup.projectRoot}' --env 'preview' --name 'agent' --region 'us-east-1' --delete-data`);
 });
 
 test("human output of a failed command names the code, the message and the remediation on stderr", async () => {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { lstat, readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
 
 import { refuseAwsCredentialsInProject } from "./eve-aws-config.js";
 import { awsFailure } from "./eve-aws-contract.js";
@@ -68,18 +68,52 @@ export interface EveAwsSmallOutcome {
 const LEGACY_DOCS = "https://github.com/moinulmoin/eden/blob/v0.18.0/docs/aws.md";
 const LEGACY_VERSION = "npx @moinulmoin/eden@0.18.0";
 
+// A pasted command must work from any folder: every value the user gave is shell-quoted, and the project is
+// absolute, resolved against the directory this command runs in.
+function shq(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function projectPath(input: EveAwsSmallInput): string {
+  return resolve(input.cwd, input.projectRoot);
+}
+
+interface AwsCommandOptions {
+  readonly project: string;
+  readonly environment: string;
+  readonly name: string;
+  readonly region: string;
+  readonly profile: string | undefined;
+}
+
+// The one place every cleanup and resume command is built: project, environment, name, region and profile
+// exactly as the user gave them, never a partial "same selectors" instruction.
+function edenDestroyCommand(options: AwsCommandOptions): string {
+  return `eden destroy --target aws --project ${shq(options.project)} --env ${shq(options.environment)} ` +
+    `--name ${shq(options.name)} --region ${shq(options.region)}` +
+    (options.profile === undefined ? "" : ` --profile ${shq(options.profile)}`) + " --delete-data";
+}
+
+function edenDeployResumeCommand(
+  options: AwsCommandOptions & { readonly envFile: string | undefined; readonly domain: string | undefined },
+): string {
+  return `eden deploy --target aws --project ${shq(options.project)} --env ${shq(options.environment)} ` +
+    `--name ${shq(options.name)} --region ${shq(options.region)}` +
+    (options.profile === undefined ? "" : ` --profile ${shq(options.profile)}`) +
+    (options.envFile === undefined ? "" : ` --env-file ${shq(options.envFile)}`) +
+    (options.domain === undefined ? "" : ` --domain ${shq(options.domain)}`);
+}
+
 // The one function that says what may bill, per the ruling: exact names, exact destroy command. Every failure
 // after a create and every "no record" answer uses it; the server's own slice uses its own copy for failures
-// inside a create write.
+// inside a create write, which never replaces the complete command here.
 function billingEvidence(
-  environment: string, name: string, region: string, profile: string | undefined,
+  environment: string, name: string, region: string, profile: string | undefined, project: string,
 ): { readonly resources: string; readonly destroyCommand: string } {
   const names = lightsailNames({ environment, name });
   return {
     resources: `the server ${names.instance} (about $12/month) and the address ${names.staticIp}`,
-    destroyCommand:
-      `eden destroy --target aws --env ${environment} --name ${name} --region ${region}` +
-      (profile === undefined ? "" : ` --profile ${profile}`) + " --delete-data",
+    destroyCommand: edenDestroyCommand({ project, environment, name, region, profile }),
   };
 }
 
@@ -94,20 +128,57 @@ function billingDiagnostic(evidence: { readonly resources: string; readonly dest
 // arguments are not the old one's, so "the same arguments" never worked: old-style selectors, the original
 // config file, and a link to the immutable 0.18.0 documentation with its SDK setup. Backup and restore have no
 // 0.18.0 equivalent: they never existed there.
-function legacyFailure(evidence: string, selectors?: { environment?: string | undefined; name?: string | undefined; awsConfig?: string | undefined }): EveCliError {
-  const env = selectors?.environment ?? "preview";
-  const name = selectors?.name ?? "<name>";
-  const awsConfig = selectors?.awsConfig ?? "<path-to-your-aws-config>";
+function legacyCommand(awsConfig: string, project: string, environment: string, name: string): string {
+  return `${LEGACY_VERSION} destroy --target aws --aws-config ${shq(awsConfig)} --project ${shq(project)} ` +
+    `--env ${shq(environment)} --name ${shq(name)}`;
+}
+
+// The retired Fargate target's refusal. The remediation carries a real 0.18.0 command — the new CLI's
+// arguments are not the old one's, so "the same arguments" never worked. The command's selectors are the ones
+// the user asked for when they named a target: a printed command may never name a different deployment,
+// because following it in 0.18.0 destroys whatever it names. When the user named nothing and the records do
+// not pick exactly one deployment, the records are listed and no command is printed: a wrong guess here is
+// worse than no command. Either way the immutable 0.18.0 documentation carries the setup. Backup and restore
+// have no 0.18.0 equivalent: they never existed there.
+function legacyFailure(evidence: string, options: {
+  readonly project: string;
+  readonly awsConfig?: string | undefined;
+  readonly match?: { environment?: string | undefined; name?: string | undefined } | undefined;
+  readonly records?: readonly { environment: string; name: string }[] | undefined;
+}): EveCliError {
+  const awsConfig = options.awsConfig ?? "<path-to-your-aws-config>";
+  const records = options.records ?? [];
+  const asked = options.match?.name !== undefined && options.match.name !== "";
+  let command: string | undefined;
+  if (asked) {
+    // The user's own selectors can never be the wrong deployment: the command names exactly what they asked
+    // for, and a 0.18.0 run against a deployment that never existed removes nothing.
+    command = legacyCommand(awsConfig, options.project,
+      options.match?.environment ?? "preview", options.match?.name as string);
+  } else if (records.length === 1) {
+    const only = records[0] as { environment: string; name: string };
+    command = legacyCommand(awsConfig, options.project, only.environment, only.name);
+  } else if (records.length === 0) {
+    // Nothing parseable to list: a template with placeholders the user fills from their own records.
+    command = legacyCommand(awsConfig, options.project, "preview", "<name>");
+  }
+  const listing = records.length === 0
+    ? ""
+    : ` The project holds ${records.length} retired ${records.length === 1 ? "deployment" : "deployments"}: ` +
+      records.map((record) => `${record.environment}/${record.name}`).join(", ") + ".";
+  const guidance = command === undefined
+    ? "No single retired deployment is picked out, so no destroy command is printed: destroying the wrong one is worse than no command." +
+      ` Read the original --env/--name from the list and the 0.18.0 setup at ${LEGACY_DOCS}, ` +
+      `then run ${LEGACY_VERSION} destroy with those old-style selectors and your original config file.${listing}`
+    : "Manage or destroy the retired deployment with the last version that supports it, for example " +
+      `${command} (its own --project/--env/--name, not this command's). Its setup and config file are documented at ${LEGACY_DOCS}.${listing}`;
   return new EveCliError({
     code: "EVE_AWS_LEGACY_TARGET", source: "aws",
     message:
       `This version's AWS target is the small Lightsail server; ${evidence} belongs to the retired Fargate target. ` +
       "Nothing was built or created. Its resources may still be billing.",
     remediation:
-      "Manage or destroy the retired deployment with the last version that supports it, for example " +
-      `${LEGACY_VERSION} destroy --target aws --aws-config ${awsConfig} --project . --env ${env} --name ${name} ` +
-      `(its own --project/--env/--name, not this command's). Its setup and config file are documented at ${LEGACY_DOCS}. ` +
-      "Backup and restore have no 0.18.0 equivalent: they never existed for the retired target.",
+      `${guidance} Backup and restore have no 0.18.0 equivalent: they never existed for the retired target.`,
     diagnostics: [{ code: "AWS-LEGACY", source: "aws", message: evidence }],
   });
 }
@@ -117,41 +188,45 @@ function legacyFailure(evidence: string, selectors?: { environment?: string | un
 // nothing is billing. The refusal fires before any build, any credential resolution and any AWS call. Only a
 // confirmed-empty or confirmed-absent directory is not evidence: an unreadable one is, because absence cannot
 // be proven.
-async function assertNoLegacyFargate(projectRoot: string): Promise<void> {
-  const legacyRoot = join(projectRoot, ".eden", "eve-deploy", "providers", "aws");
+async function assertNoLegacyFargate(
+  input: EveAwsSmallInput,
+  invocation: EveCliInvocation,
+): Promise<void> {
+  const legacyRoot = join(input.projectRoot, ".eden", "eve-deploy", "providers", "aws");
   const entries = await readdir(legacyRoot).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw legacyFailure(`the unreadable state at .eden/eve-deploy/providers/aws`);
+    throw legacyFailure("the unreadable state at .eden/eve-deploy/providers/aws", { project: projectPath(input) });
   });
   if (entries === undefined) return;
-  // Read the selectors the old record carries when it parses: the exact names make the printed command real.
-  // The retired layout keeps one directory per target under targets/, named <environment>-<name>.
-  let selectors: { environment?: string | undefined; name?: string | undefined } | undefined;
+  // The retired layout keeps one directory per target under targets/, named <environment>-<name>; each one is
+  // a deployment the printed command could name. Directory names are the evidence — a corrupt record file
+  // never erases the deployment it stood for.
+  const records: { environment: string; name: string }[] = [];
   const targetEntries = await readdir(join(legacyRoot, "targets")).catch(() => [] as string[]);
   for (const entry of targetEntries) {
-    const targetDir = join(legacyRoot, "targets", entry);
-    const info = await lstat(targetDir).catch(() => undefined);
+    const info = await lstat(join(legacyRoot, "targets", entry)).catch(() => undefined);
     if (info?.isDirectory() !== true) continue;
-    const record = await readFile(join(targetDir, "target.json"), "utf8").catch(() => undefined);
-    if (record === undefined) continue;
-    try {
-      JSON.parse(record) as unknown;
-    } catch {
-      continue;
-    }
     const split = /^(preview|production)-(.+)$/u.exec(entry);
-    if (split !== null) selectors = { environment: split[1], name: split[2] };
-    break;
+    if (split !== null && split[1] !== undefined && split[2] !== undefined) {
+      records.push({ environment: split[1], name: split[2] });
+    }
   }
   throw legacyFailure(
     `the state at .eden/eve-deploy/providers/aws (${entries.length} ${entries.length === 1 ? "entry" : "entries"})`,
-    selectors === undefined ? {} : selectors);
+    {
+      project: projectPath(input),
+      match: { environment: invocation.environment, name: invocation.name },
+      records,
+    });
 }
 
 // --aws-config never reaches the parser: index.ts refuses it before anything else. This is the same refusal for
 // a config path that arrived through a programmatic invocation, with whatever the invocation itself carried.
-export function legacyAwsConfigFailure(awsConfig?: string): EveCliError {
-  return legacyFailure("the --aws-config file", awsConfig === undefined ? {} : { awsConfig });
+export function legacyAwsConfigFailure(awsConfig?: string, project?: string): EveCliError {
+  return legacyFailure("the --aws-config file", {
+    project: project ?? ".",
+    ...(awsConfig === undefined ? {} : { awsConfig }),
+  });
 }
 
 async function resolveConfig(
@@ -195,6 +270,8 @@ interface AwsCommandResult {
     readonly generationId?: string;
     readonly address?: string;
     readonly dnsRecord?: string;
+    readonly destroyCommand?: string;
+    readonly resumeCommand?: string;
   };
   readonly candidate?: unknown;
   readonly backup?: { readonly pair: string; readonly pairs: readonly string[] };
@@ -447,7 +524,7 @@ export async function runEveAwsSmallCommand(
   const command = `eden ${invocation.command}` as const;
   try {
     // 1. Local state first: the retired target's refusal fires before anything is built or created.
-    await assertNoLegacyFargate(input.projectRoot);
+    await assertNoLegacyFargate(input, invocation);
 
     // 2. Input validation, before credentials, builds or AWS reads.
     if ((invocation.command === "preflight" || invocation.command === "deploy") && invocation.envFile === undefined) {
@@ -474,7 +551,7 @@ export async function runEveAwsSmallCommand(
     const selector = { projectRoot: input.projectRoot, environment: invocation.environment, name: invocation.name ?? "" };
     const lsInput = { selector, config };
     const names = lightsailNames({ environment: invocation.environment, name: invocation.name ?? "" });
-    const evidence = billingEvidence(invocation.environment, invocation.name ?? "", config.region, config.profile);
+    const evidence = billingEvidence(invocation.environment, invocation.name ?? "", config.region, config.profile, projectPath(input));
     const runServer = deps.runServer ?? runEveServerCommand;
 
     // 4. Read what exists in AWS, read-only: the local record as-is (state errors propagate) and the fixed
@@ -492,11 +569,29 @@ export async function runEveAwsSmallCommand(
         [{ code: "AWS-CANDIDATES", source: "aws", message: what }]);
     }
 
+    // The price stands whenever the next step can create a server: no instance on the fixed name and nothing
+    // pinned blocking a create. A first deploy, a retry after a create that never landed and a fresh start on
+    // a tombstone all qualify — a steady update of a proven server never prints it again.
+    const deployState = inspection.state;
+    const deployPinnedGone = !inspection.instancePresent && deployState !== undefined &&
+      deployState.destroyed !== true && deployState.instanceArn !== null;
+    const creationPossible = !inspection.instancePresent && !deployPinnedGone;
+
     if (invocation.command === "preflight") {
       // Preflight is read-only toward AWS: build proof, credential verification, the target-state read just
       // done, and the price of what a first deploy would create. Nothing is ever written.
-      if (inspection.state === undefined) checks.push(priceCheck());
-      if (inspection.state !== undefined) {
+      const state = inspection.state;
+      const tombstone = state?.destroyed === true;
+      if (tombstone && (inspection.instancePresent || inspection.staticIpPresent)) {
+        throw awsFailure("EVE_LS_CANDIDATE_UNRESOLVED",
+          `The record says this target was destroyed, but ${evidence.resources} still hold the fixed names in the account and may be billing. Nothing was changed. ` +
+          "Remove them in the Lightsail console when they are not needed, then run the same command again for a fresh server.");
+      }
+      if (creationPossible) checks.push(priceCheck());
+      if (tombstone) {
+        checks.push(check("AWS-TARGET-STATE", "passed",
+          "The destroyed record is a tombstone of a proven-gone server; deploy starts fresh under this name."));
+      } else if (state !== undefined) {
         checks.push(check("AWS-TARGET-STATE", "passed", inspection.instancePresent
           ? "The recorded server and address exist in the account and verify against the target record."
           : "The target record exists; deploy will reconcile what it pins against the account."));
@@ -519,14 +614,14 @@ export async function runEveAwsSmallCommand(
       };
       let handoff = false;
       try {
-        // 6. Print the price before the first create: to stderr at once, for --json too, and into the final
-        // object as the AWS-PRICE check row.
-        if (inspection.state === undefined) {
+        // 6. Print the price before anything can be created: to stderr at once, for --json too, and into the
+        // final object as the AWS-PRICE check row. A retry after a create that never landed prints it again.
+        if (creationPossible) {
           stderr(LS_PRICE_TEXT);
           checks.push(priceCheck());
         }
         // 7. Only now may anything be created.
-        let createRisk = inspection.state === undefined;
+        let createRisk = creationPossible;
         const ensured = await ensureLightsailServer(lsInput, deps.lightsail ?? {}).catch((failure: unknown) => {
           // A create write may have landed even when its reply never came back.
           throwWithBilling(failure, evidence, createRisk);
@@ -548,6 +643,17 @@ export async function runEveAwsSmallCommand(
               status: "waiting-dns",
               address: handle.publicIp,
               dnsRecord,
+              destroyCommand: evidence.destroyCommand,
+              resumeCommand: edenDeployResumeCommand({
+                project: projectPath(input),
+                environment: invocation.environment,
+                name: invocation.name ?? "",
+                region: config.region,
+                profile: config.profile,
+                // The env file resolves against this command's working directory, like the run itself reads it.
+                envFile: invocation.envFile === undefined ? undefined : resolve(input.cwd, invocation.envFile),
+                domain: invocation.domain,
+              }),
             },
           };
         } else {
@@ -708,7 +814,9 @@ function throwWithBilling(
   createRisk: boolean,
 ): never {
   const error = failureOf(failure);
-  if (!createRisk || error.diagnostics.some((diagnostic) => diagnostic.code === "AWS-BILLING")) throw error;
+  // The complete command is never suppressed: a partial "same selectors" notice from inside the create write
+  // does not satisfy it. Only an identical command already present does.
+  if (!createRisk || error.diagnostics.some((diagnostic) => diagnostic.message.includes(evidence.destroyCommand))) throw error;
   throw new EveCliError({
     code: error.code, message: error.message, remediation: error.remediation, source: error.source ?? "aws",
     diagnostics: [...error.diagnostics, billingDiagnostic(evidence)],
@@ -748,8 +856,9 @@ function writeAwsHuman(
   }
   if (output.deployment?.status === "waiting-dns") {
     stdout(`eden deploy: the server for target ${output.name} is ready at ${output.deployment.address ?? ""}.`);
-    stdout(`Add one DNS record, then run the same command again: ${output.deployment.dnsRecord ?? ""}`);
-    stdout(`The server bills about $12/month from now. Remove everything with: eden destroy --target aws --env ${output.environment} --name ${output.name}${output.region === undefined ? "" : ` --region ${output.region}`} --delete-data`);
+    stdout(`Add one DNS record, then resume with one command: ${output.deployment.dnsRecord ?? ""}`);
+    if (output.deployment.resumeCommand !== undefined) stdout(output.deployment.resumeCommand);
+    stdout(`The server bills about $12/month from now. Remove everything with: ${output.deployment.destroyCommand ?? ""}`);
     return;
   }
   if (output.deployment !== undefined) {

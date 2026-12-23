@@ -291,14 +291,28 @@ test("a read denied by the account surfaces as the stable access failure naming 
   expect(failure.remediation).toContain("aws-policy/lightsail.json");
 });
 
-test("a destroyed server reports missing to find, and ensure refuses to recreate on the tombstone", async () => {
-  const { aws, input, deps } = await fixture();
+test("a destroyed server reports missing to find, and ensure starts fresh on the tombstone when nothing remains", async () => {
+  const { aws, input, deps, state } = await fixture();
   await ensureLightsailServer(input, deps);
   await destroyLightsailServer({ ...input, deleteData: true }, deps);
   expect((await findLightsailServer(input, deps)).kind).toBe("missing");
+  const destroyedBirth = (await state())?.birth;
+  // The destroy proved the server gone: the same name deploys fresh without touching the record by hand.
+  const fresh = await ensureLightsailServer(input, deps);
+  expect(fresh.created).toBe(true);
+  expect(aws.instanceNames()).toEqual(["eden-fixture-preview"]);
+  // The fresh server is a new birth: it never adopts the destroyed record's pinned identity.
+  expect((await state())?.birth).not.toBe(destroyedBirth);
+});
+
+test("a destroyed record with resources still on the fixed names refuses rather than recreating over them", async () => {
+  const { aws, input, deps } = await fixture();
+  await ensureLightsailServer(input, deps);
+  await destroyLightsailServer({ ...input, deleteData: true }, deps);
+  aws.control.preplantForeignInstance("eden-fixture-preview");
   const failure = await errorOf(ensureLightsailServer(input, deps));
-  expect(failure.code).toBe("EVE_LS_SERVER_GONE");
-  expect(aws.instanceNames()).toHaveLength(0);
+  expect(failure.code).toBe("EVE_LS_CANDIDATE_UNRESOLVED");
+  expect(aws.instanceNames()).toEqual(["eden-fixture-preview"]);
 });
 
 test("a stale operation lock refuses the command with the stable busy failure and its remediation", async () => {
