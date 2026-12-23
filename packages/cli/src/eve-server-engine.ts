@@ -484,13 +484,17 @@ export async function listEveServerPairs(session: EveServerLink): Promise<readon
  * before provenance existed, or after a failed migration) is never chosen
  * silently.
  */
-export async function newestProvenEveServerPair(session: EveServerLink): Promise<string | undefined> {
+export async function provenEveServerPairs(session: EveServerLink): Promise<readonly string[]> {
   const out = await session.ssh(
     `for d in ${SERVER_ROOT}/backups/*/; do [ -f "\${d}PAIR-OK" ] || continue; img=$(sed -n 's/^pairimage=//p' "\${d}pair.env" 2>/dev/null); [ -n "$img" ] && echo "\${d}"; done 2>/dev/null | sort`,
     { timeoutMs: 15_000 },
   );
-  if (out.code !== 0) return undefined;
-  return out.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0).map((line) => line.replace(/\/$/u, "")).at(-1);
+  if (out.code !== 0) return [];
+  return out.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0).map((line) => line.replace(/\/$/u, ""));
+}
+
+export async function newestProvenEveServerPair(session: EveServerLink): Promise<string | undefined> {
+  return (await provenEveServerPairs(session)).at(-1);
 }
 
 /** Prove the removal: no eden-owned containers, volumes, network or images left.

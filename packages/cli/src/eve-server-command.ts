@@ -41,6 +41,7 @@ import {
   eveServerSiteEnv,
   listEveServerPairs,
   newestProvenEveServerPair,
+  provenEveServerPairs,
   probeEveServer,
   readEveServerRecord,
   runEveServerOperation,
@@ -288,7 +289,22 @@ export async function runEveServerCommand(
       }
       await uploadEveServerScript(link);
       const outcome = await runEveServerOperation(link, input.command, args);
-      if (outcome.status !== "ok") throw operationFailure(input.command, outcome);
+      if (outcome.status !== "ok") {
+        if (input.command === "restore") {
+          // A failed restore leaves the user with the retry that works: the
+          // newest proven pair older than the one that just failed, named in
+          // full, since there is no listing operation a user could consult.
+          const failed = args[0] ?? "";
+          const older = (await provenEveServerPairs(link)).filter((pair) => pair < failed).at(-1);
+          const remediation = older === undefined
+            ? "No other proven backup pair remains on the server. Deploy again to bring the agent back; a partial restore is never trusted."
+            : `Retry the restore command with the older proven pair ${older}: it brings the agent back without this pair. A partial restore is never trusted.`;
+          throw serverFailure("EVE_SERVER_RESTORE_FAILED",
+            `The restore of ${failed} did not complete (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}).`,
+            remediation);
+        }
+        throw operationFailure(input.command, outcome);
+      }
       const pairs = await listEveServerPairs(link);
       const pair = outcome.record.get("pair") ?? args[0] ?? "";
       if (input.command === "backup") {

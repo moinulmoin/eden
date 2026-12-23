@@ -93,7 +93,7 @@ const SERVER_REMEDIATIONS: Readonly<Record<EveServerFailureCode, string>> = {
   EVE_SERVER_PROBE_DB_FAILED: "Check the included Postgres container on the server, then rerun the same deploy; the next deploy finishes forward from the record.",
   EVE_SERVER_HEALTH_FAILED: "The new version did not report ready. Read the container logs on the server, fix the cause, then rerun the same deploy; the recorded backup pair is the restore point.",
   EVE_SERVER_BACKUP_FAILED: "Retry the backup command. An incomplete pair is never trusted and is removed by the next cleanup.",
-  EVE_SERVER_RESTORE_FAILED: "Retry the restore command with an older pair, or deploy again: both bring the agent back without this pair. A partial restore is never trusted.",
+  EVE_SERVER_RESTORE_FAILED: "Retry the restore command with the older proven pair the remediation names, or deploy again when none remains. A partial restore is never trusted.",
   EVE_SERVER_REMOVE_FAILED: "Inspect the named resources on the server, remove them by exact id, then retry the remove command.",
   EVE_SERVER_BLOCKED_RESTORE: "A restore was interrupted mid-wipe; the database state is unknown. Rerun the restore command, or remove the agent.",
   EVE_SERVER_INCONSISTENT: "The server's record contradicts the live containers. Inspect the record at /srv/eden/state/op.env and the exact containers before retrying; never restart the old version after a migration intent.",
