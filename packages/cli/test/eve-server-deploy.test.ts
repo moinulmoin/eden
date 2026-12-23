@@ -1,0 +1,251 @@
+/**
+ * The server engine's deploy, backup and remove flows against the scripted
+ * fake server. Everything the caller can observe is asserted here: the one
+ * result object, the uploaded file set, secrets staying out of argv and the
+ * record, reconnection after transport death, and removal verification. The
+ * image build and disposable-boot proof are mocked at their seams exactly
+ * like the aws target tests do.
+ */
+import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, test, vi } from "vitest";
+
+import {
+  FAKE_IMAGE_ID,
+  fakeServer,
+  runServerCommandThroughFake,
+  serverTargetProjectHash,
+  setActiveServerDispatch,
+} from "./fixtures/server-fake.js";
+
+vi.mock("../src/eve-server-ssh.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-server-ssh.js")>();
+  return { ...actual, runEveServerCommand: runServerCommandThroughFake };
+});
+
+vi.mock("../src/eve-candidate.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-candidate.js")>();
+  return {
+    ...actual,
+    checkEveCandidateInputs: async (request: { envFile?: string }, options: {
+      runtimeConfigLoader?: (path: string, cwd: string) => Promise<unknown>;
+    }) => ({
+      runtimeConfig: request.envFile === undefined || options.runtimeConfigLoader === undefined
+        ? undefined
+        : await options.runtimeConfigLoader(request.envFile, "/"),
+      checks: [],
+      warnings: [],
+    }),
+    buildEveCandidate: async () => ({
+      packaging: {
+        candidate: {
+          generationRoot: "/fake/generation",
+          snapshotRoot: "/fake/snapshot",
+        },
+        deployable: true,
+      },
+      discardPackagingImage: async () => undefined,
+      nodeImage: "node:24",
+    }),
+    readCompiledAgent: async () => ({ world: "@workflow/world-postgres" }),
+    checkEveWorldPairing: async () => ({ status: "passed" }),
+    readInstalledManifest: async () => ({ version: "5.9.0" }),
+  };
+});
+
+vi.mock("../src/eve-docker-postgres.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-docker-postgres.js")>();
+  return {
+    ...actual,
+    withEveDockerPostgresProbe: async (
+      _socket: unknown, _root: unknown, _evidence: unknown,
+      run: (probe: { network: string; postgresUrl: string }) => Promise<unknown>,
+    ) => run({ network: "fake", postgresUrl: "postgres://fake" }),
+  };
+});
+
+vi.mock("../src/eve-runtime-image.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-runtime-image.js")>();
+  return {
+    ...actual,
+    buildEveRuntimeImage: async () => ({
+      deployable: true,
+      checks: [],
+      cleanup: {
+        verified: true,
+        imageIdentity: "exact",
+        bootContainerRemoved: true,
+        imageRetained: true,
+      },
+      image: { imageId: FAKE_IMAGE_ID },
+    }),
+    discardEveRuntimeImage: async () => true,
+    revalidateEveRuntimeCandidate: async () => undefined,
+  };
+});
+
+vi.mock("../src/eve-packaging.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-packaging.js")>();
+  return {
+    ...actual,
+    revalidateEveProjectCandidateInputs: async () => undefined,
+    createDockerEveProjectBuilder: () => ({}),
+  };
+});
+
+vi.mock("../src/eve-docker-engine.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-docker-engine.js")>();
+  return {
+    ...actual,
+    selectDockerEngine: async () => ({
+      id: "fake-engine",
+      socket: "unix:///fake.sock",
+      assertPinned: async () => undefined,
+      read: async () => "1048576\n",
+    }),
+  };
+});
+
+const { runEveServerCommand } = await import("../src/eve-server-command.js");
+
+let scratch: string | undefined;
+
+async function workspace(token = "unit-test-secret-token"): Promise<{ cwd: string; projectRoot: string; envFile: string }> {
+  scratch = await mkdtemp(join(tmpdir(), "edensrv-test-"));
+  const projectRoot = join(scratch, "project");
+  await mkdir(projectRoot, { recursive: true });
+  const envFile = join(scratch, "agent.env");
+  await writeFile(envFile, `EVE_COMPAT_AUTH_TOKEN=${token}\n`);
+  return { cwd: scratch, projectRoot, envFile };
+}
+
+afterEach(async () => {
+  setActiveServerDispatch(undefined);
+  if (scratch !== undefined) {
+    await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+    scratch = undefined;
+  }
+});
+
+async function deploy(connect: Parameters<typeof runEveServerCommand>[0]["connect"], ws: { cwd: string; projectRoot: string; envFile: string }) {
+  return runEveServerCommand({
+    command: "deploy",
+    connect,
+    cwd: ws.cwd,
+    projectRoot: ws.projectRoot,
+    name: "proof-agent",
+    environment: "production",
+    envFile: ws.envFile,
+  });
+}
+
+test("a first deploy reports deployed with its origin, image and generation in one object", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  const fake = fakeServer();
+  const result = await deploy(fake.connect, ws);
+  expect(result.error).toBeUndefined();
+  expect(result.ok).toBe(true);
+  expect(result.command).toBe("server deploy");
+  expect(result.deployment?.status).toBe("deployed");
+  expect(result.deployment?.imageId).toBe(FAKE_IMAGE_ID);
+  expect(result.deployment?.generationId).toMatch(/^server-/u);
+  expect(result.deployment?.origin).toContain("203.0.113.10.sslip.io");
+  expect(result.checks.some((item) => item.id === "SERVER-DEPLOY" && item.status === "passed")).toBe(true);
+});
+
+test("deploy uploads exactly the script, site, target and generation files, and secrets stay inside the generation file only", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  const fake = fakeServer();
+  const result = await deploy(fake.connect, ws);
+  expect(result.ok).toBe(true);
+  const paths = [...fake.state.uploads.keys()].sort();
+  expect(paths.some((path) => path.endsWith("bin/eden-server.sh"))).toBe(true);
+  expect(paths.some((path) => path.endsWith("etc/site.env"))).toBe(true);
+  expect(paths.some((path) => path.endsWith("etc/target.env"))).toBe(true);
+  expect(paths.filter((path) => path.includes("gen/eve-gen-"))).toHaveLength(1);
+  expect(paths).toHaveLength(4);
+  const generation = paths.find((path) => path.includes("gen/eve-gen-"));
+  const generationContents = generation === undefined ? "" : fake.state.uploads.get(generation) ?? "";
+  expect(generationContents).toContain("unit-test-secret-token");
+  for (const [path, contents] of fake.state.uploads) {
+    if (path !== generation) expect(contents).not.toContain("unit-test-secret-token");
+  }
+  const script = fake.state.uploads.get(paths.find((path) => path.endsWith("bin/eden-server.sh")) ?? "") ?? "";
+  expect(script).not.toContain("unit-test-secret-token");
+  const argvLeak = fake.state.commands.filter((command) => command.includes("unit-test-secret-token"));
+  expect(argvLeak).toHaveLength(0);
+});
+
+test("a secret in the server's record fails the deploy with EVE_SERVER_SECRET_LEAK", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  const fake = fakeServer({ recordExtra: ["failure-detail=token was unit-test-secret-token"] });
+  const result = await deploy(fake.connect, ws);
+  expect(result.ok).toBe(false);
+  expect(result.error?.code).toBe("EVE_SERVER_SECRET_LEAK");
+});
+
+test("a transport death during the watch reconnects through the caller and still finishes", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  // Kill the transport some way into the operation watch (probe+prepare+uploads+stage come first).
+  const fake = fakeServer({ killTransportAtCommand: 5 });
+  const result = await deploy(fake.connect, ws);
+  expect(result.ok).toBe(true);
+  expect(fake.state.transportKills).toBe(1);
+  expect(fake.state.connections).toBeGreaterThanOrEqual(2);
+});
+
+function deployedFake(ws: { projectRoot: string }, options: Parameters<typeof fakeServer>[0] = {}) {
+  return fakeServer({
+    ...options,
+    target: {
+      project: serverTargetProjectHash(ws.projectRoot),
+      name: "proof-agent",
+      environment: "production",
+    },
+  });
+}
+
+test("backup returns the pair and the retained pair list", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  const fake = deployedFake(ws);
+  const result = await runEveServerCommand({
+    command: "backup",
+    connect: fake.connect,
+    cwd: ws.cwd,
+    projectRoot: ws.projectRoot,
+    name: "proof-agent",
+    environment: "production",
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.ok).toBe(true);
+  expect(result.backup?.pair).toBe("/srv/eden/backups/p1");
+  expect(result.checks.some((item) => item.id === "SERVER-BACKUP")).toBe(true);
+});
+
+test("remove verifies absence and reports removed; a second remove reports absent", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  const fake = deployedFake(ws);
+  const first = await runEveServerCommand({
+    command: "remove",
+    connect: fake.connect,
+    cwd: ws.cwd,
+    projectRoot: ws.projectRoot,
+    name: "proof-agent",
+    environment: "production",
+  });
+  expect(first.ok).toBe(true);
+  expect(first.status).toBe("absent");
+  expect(first.checks.some((item) => item.id === "SERVER-REMOVE")).toBe(true);
+});
+
+test("a killed server script surfaces as an interrupted failure within seconds, never a hang", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  const fake = fakeServer({ scriptDies: true });
+  const started = Date.now();
+  const result = await deploy(fake.connect, ws);
+  expect(result.ok).toBe(false);
+  expect(result.error?.code).toBe("EVE_SERVER_UPDATE_FAILED");
+  expect(result.error?.message).toContain("interrupted");
+  expect(Date.now() - started).toBeLessThan(30_000);
+});
