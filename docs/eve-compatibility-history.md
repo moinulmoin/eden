@@ -1,5 +1,28 @@
 # Eve compatibility history
 
+## AWS validation of the Lightsail small server (2026-12-23)
+
+The AWS target of the unreleased small-server line was validated on
+2026-12-23 on real Lightsail, in the maintainer's test account, through the
+public CLI exactly as a user runs it. The first attempt surfaced two faults
+no emulation had: Lightsail collects the server's host keys over port 22
+itself, so closing port 22 right after the boot left them unwitnessed
+forever, and the access-details certificate check refused the real
+`ecdsa-sha2-nistp256-cert-v01@openssh.com` line. The firewall now carries
+the `lightsail-connect` source while the keys may need witnessing, the key
+read waits for them within a bounded time, and any OpenSSH certificate line
+is accepted. With those fixes every step from deploy to destroy passed,
+end to end:
+
+- A first deploy passed in 316 seconds, including the local build and the
+  whole-image upload.
+- An update passed in 380 seconds end to end from the measuring machine's
+  uplink, with the agent offline 5.7 seconds of it.
+- A restore of one backup pair passed in 5.7 seconds.
+- A reboot of the server had HTTPS back in 24.5 seconds, both containers
+  returning on their restart policies.
+- Destroy passed.
+
 ## Eve 1.24.0 as the latest tested Eve (2026-12-22)
 
 Eve `1.24.0` compiles the same shape Eden reads. Its embedded compiled

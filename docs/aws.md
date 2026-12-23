@@ -312,23 +312,25 @@ Every failure code and its fix is in
 ## Measured figures
 
 The numbers below are everything the docs quote. None is a promise: the
-update-order figures come from an emulation of the exact server-side order
-on a machine of the server's size, and the Lightsail figures come from a
-live test of the cloud operations without the full agent. The live
-end-to-end run will replace them; edit this one section when it does.
+end-to-end figures come from a live run of the full agent on real
+Lightsail, the smaller Lightsail figures from a live test of the cloud
+operations, and the interrupted-run and memory figures from an emulation
+of the exact server-side order on a machine of the server's size.
 
 | Figure | Value | Where measured |
 | --- | --- | --- |
+| First deploy, end to end | 316 s | Live run on Lightsail |
+| Update, end to end | 380 s | Live run on Lightsail, from the measuring machine's uplink |
+| Agent offline during an update | 5.7 s | Live run on Lightsail; the outage is the stop-and-swap only |
+| Restore of one pair | 5.7 s | Live run on Lightsail |
+| Reboot to HTTPS back | 24.5 s | Live run on Lightsail; both containers return on their restart policies |
 | Compressed image size | 156.9 MB | Emulation of the update order on a 2 GB machine (design experiment 1) |
 | Image upload time | 135–142 s at 10 Mb/s; 15.0–15.6 s over an 86 Mbit/s uplink | Same emulation, throttled to 10 Mb/s; the faster figure from a live Lightsail upload test |
-| Agent offline during an update | 4.8–5.5 s, once 7.9 s | Same emulation; the outage is the stop-and-swap only |
 | Same update with the image already uploaded | about 13 s end to end | Same emulation |
 | Interrupted update recovered by the next deploy | 2.0–8.6 s once the image was on the server | Same emulation, 14 interrupted runs including a reboot mid-migration; no conversation lost |
-| Restore of one pair | 12.0 s stop to promoted | Same emulation |
 | Memory headroom | peak 477 MB of 2 GB anonymous in the emulation, plus 382 MB measured on the real host; no out-of-memory kill in either | Emulation over 73 minutes; live test of an empty server |
 | Server ready for ssh | about 50 s after the create call | Live Lightsail test |
 | Certificate issuance for `<ip>.sslip.io` | about 14 s after Caddy starts | Live Lightsail test; the certificate persists across restarts and reboots |
-| Reboot to HTTPS back | 25.4 s | Live Lightsail test; both containers return on their restart policies |
 | Instance rebuilt from a manual snapshot | 14 s to running, static IP moved in 5.8 s | Live Lightsail test |
 
 ## The retired Fargate target
