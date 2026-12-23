@@ -14,13 +14,12 @@ import type { EveLightsailConfig } from "./eve-lightsail-contract.js";
 import { EveCliError } from "./eve.js";
 
 // The transport for the Lightsail small-server slice: STS plus the Lightsail client and nothing else. The identity
-// verification (lines 63-140 of eve-aws-sdk.ts: named profile or environment/workload credentials only, never an
-// implicit default profile; the actual signing credentials verified through STS; account, partition and principal
-// pinned) is carried over unchanged in behavior. It is adapted rather than shared because importing eve-aws-sdk.ts
-// would pull in the nine Fargate service clients this slice never uses, and the Fargate adapter is retired in the
-// release that ships this target.
+// verification of eve-aws-sdk.ts (named profile or environment/workload credentials only, never an implicit default
+// profile; the signing credentials verified through STS; account, partition and principal pinned) is carried over
+// unchanged in behavior. It is adapted rather than shared because importing eve-aws-sdk.ts would pull in the nine
+// Fargate service clients this slice never uses.
 
-const reads = "GetInstance GetInstances GetStaticIp GetInstanceAccessDetails GetInstanceSnapshots";
+const reads = "GetInstance GetStaticIp GetInstanceAccessDetails GetInstanceSnapshots";
 const writes = "CreateInstances AllocateStaticIp AttachStaticIp PutInstancePublicPorts EnableAddOn DeleteInstance ReleaseStaticIp";
 
 const methods = new Map<string, { readonly write: boolean; readonly command: string }>();

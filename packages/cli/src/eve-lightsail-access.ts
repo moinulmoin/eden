@@ -21,9 +21,8 @@ import { LS_SESSION_PREFIX } from "./eve-lightsail-contract.js";
 //   close()           idempotent; safe from both sides, any order, any count
 //
 // Facts from the live test (reports/EDEN-131.md): every access-details call returns fresh key and certificate
-// material valid exactly 13 minutes and expiresAt never populates, so nothing here is ever cached across connect()
-// calls. The API's host publicKey is bare base64 without the algorithm prefix; known_hosts lines are rebuilt as
-// "ip algorithm base64". Established sessions survive the firewall closing 22; new authentication does not.
+// material valid exactly 13 minutes and expiresAt never populates, so nothing is ever cached across connect() calls.
+// The API's host publicKey is bare base64 without the algorithm prefix; established sessions survive closing 22.
 
 export interface EveLightsailSession {
   readonly host: string;
@@ -132,7 +131,6 @@ export async function openLightsailSession(
   const ssh = deps.ssh ?? systemSshRunner();
   const clock = deps.clock ?? { now: Date.now, sleep: (ms) => new Promise((done) => setTimeout(done, ms)), jitter: Math.random };
   const root = deps.sessionRoot ?? tmpdir();
-  // mkdtemp creates the directory 0700; the prefix keeps the control socket path far under the unix socket limit.
   const dir = await mkdtemp(join(root, LS_SESSION_PREFIX)).catch(() => sessionFailure("The SSH session directory could not be created."));
   const wipe = () => rm(dir, { recursive: true, force: true }).then(() => undefined).catch(() => undefined);
   const identityFile = join(dir, "key");
@@ -149,8 +147,7 @@ export async function openLightsailSession(
     let lastProblem = "ssh did not answer";
     const master = await beforeDeadline(clock, budget, async () => {
       const attempt = await ssh.run([
-        // The master is bound to ten idle minutes: a killed command's orphaned connection dies on its own instead
-        // of holding a verified session open forever. Active multiplexed commands reset the timer.
+        // The master is bound to ten idle minutes: a killed command's orphaned connection dies on its own.
         "-M", "-N", "-f", "-o", "ControlPersist=600",
         ...sshArgs(session, []),
       ]).catch((error: unknown) => ({ code: null, stderr: error instanceof Error ? error.message : "ssh could not start" }));
@@ -170,8 +167,7 @@ export async function openLightsailSession(
     const roundTrip = await ssh.run([...sshArgs(session, []), "true"]);
     if (roundTrip.code !== 0) sessionFailure("The SSH session did not complete a verified round trip.");
     // The open session needs neither file again — multiplexing never re-authenticates, proven with real OpenSSH —
-    // so the key and certificate are deleted the moment the session stands. A leftover from a killed run is dead
-    // after the 13-minute credential lifetime and is swept by the next command.
+    // so the key and certificate are deleted the moment the session stands.
     for (const path of [identityFile, `${identityFile}-cert.pub`]) {
       await rm(path, { force: true }).catch(() => sessionFailure("The SSH key and certificate files could not be deleted after the session opened."));
     }
@@ -186,8 +182,7 @@ export async function openLightsailSession(
     async close() {
       if (closed) return;
       await ssh.run(["-O", "exit", "-o", `ControlPath=${session.controlPath}`, `${details.user}@${ip}`]).catch(() => undefined);
-      // Cleanup failure is never silently discarded: close reports it and stays open to a retry, which is safe
-      // because both the exit command and the wipe are idempotent.
+      // Cleanup failure is never silently discarded: close reports it and stays open to a retry.
       await rm(dir, { recursive: true, force: true }).catch((error: unknown) => {
         throw new EveCliError({
           code: "EVE_LS_SESSION_FAILED", source: "aws",

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -6,16 +7,16 @@ import { awsPartition } from "./eve-aws-config.js";
 import { awsFailure } from "./eve-aws-contract.js";
 
 // The Lightsail small-server target: one instance, one static IP, automatic snapshots. Nothing here is reachable
-// from the public CLI yet; the wiring lands with the server engine. Names are unique-random per target and recorded
-// in the target state before the first write, so a lost reply is settled from live state instead of by retrying
-// blindly. Facts behind every behavior: reports/EDEN-131.md (live Lightsail test, 2026-12-22).
+// from the public CLI yet; the wiring lands with the server engine. Resource names are fixed per target, so the
+// create write itself is the cross-folder, cross-person claim on the target; a random birth value in the server's
+// tags, recorded before the first write, is the proof of ownership after a lost reply. Facts behind every
+// behavior: reports/EDEN-131.md (live Lightsail test, 2026-12-22).
 
 export const LS_BLUEPRINT_ID = "ubuntu_24_04";
 export const LS_BUNDLE_ID = "small_3_0";
 export const LS_BUNDLE_PRICE_USD_MONTHLY = 12;
 
-// Shown before anything is created. The static IP is free while attached; a detached one bills $0.005/hour after
-// the first hour. Automatic snapshots bill at $0.05/GB-month while the server lives and vanish with it.
+// Shown before anything is created. The static IP is free while attached; a detached one bills $0.005/hour.
 export const LS_PRICE_TEXT =
   `This creates a Lightsail server (2 GB memory, 60 GB disk) for $${LS_BUNDLE_PRICE_USD_MONTHLY}/month in your AWS account, ` +
   "plus automatic daily snapshots at $0.05 per GB-month of disk (worst case about $3/month, less for a mostly empty disk). " +
@@ -24,31 +25,15 @@ export const LS_PRICE_TEXT =
 export const LS_AUTOSNAPSHOT_TIME_UTC = "03:00";
 export const LS_BIRTH_TAG_KEY = "eden-birth";
 
-// The target tags every server carries from creation: they are how a command whose local record was lost finds
-// its server again instead of creating a second one. The project tag is the project root's directory name; the
-// environment and name tags are the target selectors. Static IPs accept no tags, so only the instance carries them.
-export const LS_TARGET_PROJECT_TAG = "eden-target-project";
-export const LS_TARGET_ENVIRONMENT_TAG = "eden-target-environment";
-export const LS_TARGET_NAME_TAG = "eden-target-name";
-
-export function lightsailTargetTags(selector: { readonly projectRoot: string; readonly environment: string; readonly name: string }): readonly { readonly key: string; readonly value: string }[] {
-  const project = selector.projectRoot.replace(/\/+$/u, "").split("/").pop() ?? "";
-  return [
-    { key: LS_TARGET_PROJECT_TAG, value: project },
-    { key: LS_TARGET_ENVIRONMENT_TAG, value: selector.environment },
-    { key: LS_TARGET_NAME_TAG, value: selector.name },
-  ];
-}
-
-// The session directory prefix under the system temp root. Kept short on purpose: the ssh control socket path
-// must stay well under the unix socket length limit (~100 chars).
+// The session directory prefix under the system temp root, kept short: the control socket path must stay well under the unix socket limit.
 export const LS_SESSION_PREFIX = "edl-";
 
 const ACCOUNT = /^\d{12}$/u;
 const REGION = /^(?:[a-z]{2}|eusc)(?:-[a-z][a-z0-9]*)+-[1-9]\d*$/u;
 const PROFILE = /^[A-Za-z0-9][A-Za-z0-9 ._+=,@-]{0,127}$/u;
-export const LS_NONCE = /^[a-f0-9]{16}$/u;
-export const LS_RESOURCE_NAME = /^eden-ls-[a-f0-9]{16}-(?:i|ip)$/u;
+// The birth value: random per target record, recorded before the first write, carried in the server's birth tag.
+// After a lost create reply the server is ours only if its tag carries exactly this recorded value.
+export const LS_BIRTH_VALUE = /^[a-f0-9]{16}$/u;
 
 const CONFIG_FIELDS = new Set(["profile", "account", "region"]);
 
@@ -107,11 +92,18 @@ export interface EveLightsailNames {
   readonly staticIp: string;
 }
 
-// Unique-random names recorded before the first write. The nonce is the birth tag value on the instance;
-// static IPs accept no tags, so their only durable identity is name plus ARN.
-export function lightsailNames(nonce: string): EveLightsailNames {
-  if (!LS_NONCE.test(nonce)) invalid("The Lightsail target nonce is not one Eden generates.");
-  return { instance: `eden-ls-${nonce}-i`, staticIp: `eden-ls-${nonce}-ip` };
+// One fixed name per target per resource, derived from the selectors alone. Lightsail resource names must be
+// unique within each AWS Region in the account (AWS Lightsail User Guide, "Create Linux/Unix instances"), so the
+// create write itself is the shared claim: the service refuses a second server under the same name.
+export function lightsailNames(selector: { readonly environment: string; readonly name: string }): EveLightsailNames {
+  const instance = `eden-${selector.name}-${selector.environment}`;
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{1,100}$/u.test(instance)) invalid("The Lightsail target name is not a valid Lightsail resource name.");
+  return { instance, staticIp: `${instance}-ip` };
+}
+
+// A random birth value for a fresh target record.
+export function lightsailBirth(): string {
+  return randomBytes(8).toString("hex");
 }
 
 // An ARN belongs to the pinned scope only when its partition, region and account match exactly. Lightsail resource

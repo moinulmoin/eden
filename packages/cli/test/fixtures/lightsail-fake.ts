@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type { AwsApi, AwsClock, AwsData } from "../../src/eve-aws-api.js";
 import { AwsRequestFailure } from "../../src/eve-aws-api.js";
@@ -55,7 +55,10 @@ export function fakeClock(start = Date.parse("2026-12-22T12:00:00.000Z")): AwsCl
 // keeps the original keys — the live test measured new host keys after a restore. Sharing one global set would let
 // a session pin for one server authenticate another.
 export function hostKeysOf(arn: string): readonly { algorithm: string; publicKey: string }[] {
-  const suffix = Buffer.from(arn).toString("base64url").replace(/=+$/u, "").slice(0, 32);
+  // A digest of the whole ARN: any change anywhere in the resource identifier — including the unique id at its
+  // end — changes every key. Taking base64 of the raw ARN instead kept the shared prefix and never changed.
+  // Standard base64, because ssh host keys are: the access validation rejects base64url's - and _ characters.
+  const suffix = createHash("sha256").update(arn).digest("base64").slice(0, 32);
   return [
     { algorithm: "ecdsa-sha2-nistp256", publicKey: `AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY${suffix}` },
     { algorithm: "ssh-ed25519", publicKey: `AAAAC3NzaC1lZDI1NTE5${suffix}` },
@@ -68,7 +71,6 @@ const KEY_VALIDITY_MS = 13 * 60 * 1000;
 interface FakeInstance {
   name: string;
   arn: string;
-  nonce: string | undefined;
   tags: { key: string; value: string }[];
   createdAt: number;
   ports: AwsData[];
@@ -104,6 +106,10 @@ export interface FakeLightsailControl {
   readonly deny: Set<string>;
   /** Milliseconds after which a created instance turns running; 33_000 matches the live measurement. */
   bootMs: number;
+  /** Milliseconds after the instance deletion before its static IPs detach; 0 detaches inside the delete write. */
+  detachMs: number;
+  /** Emit static IP reads without the attachment fields, as an AWS reply missing them would look. */
+  omitAttachmentFields: boolean;
   /** Detach every static IP without telling anyone (a foreign actor). */
   foreignDetach(): void;
   /** Swap the recorded instances onto foreign ARNs without birth tags. */
@@ -133,6 +139,8 @@ export interface FakeAws {
   staticIpNames(): string[];
   instance(name: string): FakeInstance | undefined;
   staticIp(name: string): FakeStaticIp | undefined;
+  /** The attachment as of now, honoring the asynchronous detach window. */
+  ipAttachedTo(ip: FakeStaticIp): string | undefined;
   /** The instance an address currently reaches: its attached static IP, or the ephemeral pre-attach address. */
   instanceBehindAddress(address: string): FakeInstance | undefined;
   snapshots(): readonly FakeSnapshot[];
@@ -154,12 +162,14 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
     readOutage: new Set(),
     deny: new Set(),
     bootMs: 33_000,
+    detachMs: 0,
+    omitAttachmentFields: false,
     foreignDetach() {
       for (const ip of staticIps.values()) delete ip.attachedTo;
     },
     foreignSwap() {
       for (const [name, instance] of instances) {
-        instances.set(name, { ...instance, arn: `${instance.arn}-foreign`, nonce: undefined, tags: [] });
+        instances.set(name, { ...instance, arn: `${instance.arn}-foreign`, tags: [] });
       }
     },
     foreignAttach() {
@@ -168,7 +178,7 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
     preplantForeignInstance(name) {
       instances.set(name, {
         name, arn: `arn:aws:lightsail:${FAKE_REGION}:${FAKE_ACCOUNT}:Instance/foreign-0000-0000-0000`,
-        nonce: undefined, tags: [], createdAt: clock.now() - 300_000,
+        tags: [], createdAt: clock.now() - 300_000,
         ports: defaultPorts(), addOns: [], issuances: [],
       });
     },
@@ -242,7 +252,7 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
 
   function instanceView(instance: FakeInstance): AwsData {
     const running = clock.now() - instance.createdAt >= control.bootMs;
-    const attached = [...staticIps.values()].find((ip) => ip.attachedTo === instance.name);
+    const attached = [...staticIps.values()].find((ip) => attachedToNow(ip) === instance.name);
     return {
       name: instance.name,
       arn: instance.arn,
@@ -259,13 +269,26 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
     };
   }
 
+  function attachedToNow(ip: FakeStaticIp): string | undefined {
+    const pending = (ip as { detachAt?: number }).detachAt;
+    if (ip.attachedTo !== undefined && pending !== undefined && clock.now() >= pending) {
+      delete ip.attachedTo;
+      delete (ip as { detachAt?: number }).detachAt;
+    }
+    return ip.attachedTo;
+  }
+
   function staticIpView(ip: FakeStaticIp): AwsData {
-    return {
-      name: ip.name, arn: ip.arn, createdAt: new Date(),
+    const view: AwsData = {
+      name: ip.name, arn: ip.arn,
       location: { regionName: FAKE_REGION }, resourceType: "StaticIp",
       ipAddress: ip.address, createdAt: new Date(ip.createdAt),
-      ...(ip.attachedTo === undefined ? { isAttached: false } : { isAttached: true, attachedTo: ip.attachedTo }),
     };
+    if (!control.omitAttachmentFields) {
+      const attachedTo = attachedToNow(ip);
+      Object.assign(view, attachedTo === undefined ? { isAttached: false } : { isAttached: true, attachedTo });
+    }
+    return view;
   }
 
   const api: AwsApi = {
@@ -306,9 +329,6 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
             },
           };
         }
-        case "GetInstances": {
-          return { instances: [...instances.values()].map((instance) => instanceView(instance)) };
-        }
         case "GetInstanceSnapshots": {
           return { instanceSnapshots: snapshots.map((snapshot) => ({ ...snapshot, createdAt: new Date() })) };
         }
@@ -323,11 +343,10 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
             for (const name of input.instanceNames as string[]) {
               if (instances.has(name)) throw serviceError("AlreadyExistsException");
               const tags = [...(input.tags as { key: string; value: string }[] | undefined) ?? []];
-              const nonce = tags.find((tag) => tag.key === "eden-birth")?.value;
               instances.set(name, {
                 name,
                 arn: `arn:aws:lightsail:${FAKE_REGION}:${FAKE_ACCOUNT}:Instance/${randomUUID()}`,
-                nonce, tags, createdAt: clock.now(),
+                tags, createdAt: clock.now(),
                 ports: defaultPorts(), addOns: [], issuances: [],
               });
             }
@@ -381,8 +400,10 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
               throw serviceError("InvalidInputException");
             }
             instances.delete(instance.name);
+            const detachedAt = clock.now() + control.detachMs;
             for (const ip of staticIps.values()) {
-              if (ip.attachedTo === instance.name) delete ip.attachedTo;
+              // The detach is asynchronous in the service: with detachMs it completes only once the clock passes it.
+              if (ip.attachedTo === instance.name) (ip as { detachAt?: number }).detachAt = detachedAt;
             }
             // Automatic snapshots die with the instance; manual ones survive.
             for (let i = snapshots.length - 1; i >= 0; i--) {
@@ -412,13 +433,14 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
     staticIp: (name) => staticIps.get(name),
     instanceBehindAddress: (address) => {
       for (const instance of instances.values()) {
-        const attached = [...staticIps.values()].find((ip) => ip.attachedTo === instance.name);
+        const attached = [...staticIps.values()].find((ip) => attachedToNow(ip) === instance.name);
         if (attached?.address === address) return instance;
         if (attached === undefined && address === "203.0.113.9") return instance;
       }
       return undefined;
     },
     snapshots: () => [...snapshots],
+    ipAttachedTo: (ip) => attachedToNow(ip),
     validKeyMaterial: (instanceName, at) => (instances.get(instanceName)?.issuances ?? [])
       .filter((issuance) => at - issuance.at <= KEY_VALIDITY_MS)
       .map((issuance) => issuance.material),
@@ -447,7 +469,7 @@ export function fakeSshRunner(
       });
       const attached = aws.staticIpNames().some((ipName) => {
         const ip = aws.staticIp(ipName);
-        return ip?.attachedTo === name && ip.address === host;
+        return ip !== undefined && aws.ipAttachedTo(ip) === name && ip.address === host;
       });
       if ((attached || host === "203.0.113.9") && covers) return true;
     }
