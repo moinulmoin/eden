@@ -719,7 +719,8 @@ command repairs it — or close it in the Lightsail console.
 in [docs/aws-policy/lightsail.json](./aws-policy/lightsail.json) is STS plus
 Lightsail actions only, scoped to instance and static-IP ARNs where AWS
 allows it — the actions that mutate the server and the address, with
-`AttachStaticIp` required on both. It cannot touch EC2, ECS, RDS, IAM or
+`AttachStaticIp` required on both and `TagResource` on the instance, which
+AWS demands as a dependent action of the tagged create. It cannot touch EC2, ECS, RDS, IAM or
 the rest of the account — a hard change from the retired Fargate target,
 whose identity was equivalent to an account administrator. Creation actions
 (`CreateInstances`, `AllocateStaticIp`), the snapshot listing, and the two

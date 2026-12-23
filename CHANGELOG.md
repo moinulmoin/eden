@@ -82,8 +82,11 @@
   real AWS: `GetInstance`, `GetStaticIp` and `EnableAddOn` accept no
   resource scope there, so they move to `Resource "*"` bound to the deploy
   region by an `aws:RequestedRegion` condition instead of the ARN scopes
-  AWS always denied, and `AttachStaticIp` is granted on both the instance
-  and the static-IP ARN, as AWS requires the permission on each.
+  AWS always denied, `AttachStaticIp` is granted on both the instance
+  and the static-IP ARN, as AWS requires the permission on each, and
+  `TagResource` is granted on the instance ARN — AWS lists it as a required
+  dependent action of `CreateInstances`, so the tagged create was denied
+  without it.
 
 ## 0.18.0 — 2026-12-22
 

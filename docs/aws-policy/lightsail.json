@@ -40,7 +40,8 @@
         "lightsail:AttachStaticIp",
         "lightsail:PutInstancePublicPorts",
         "lightsail:DeleteInstance",
-        "lightsail:GetInstanceAccessDetails"
+        "lightsail:GetInstanceAccessDetails",
+        "lightsail:TagResource"
       ],
       "Resource": "arn:aws:lightsail:AWS_REGION:AWS_ACCOUNT_ID:Instance/*"
     },

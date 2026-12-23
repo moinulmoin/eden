@@ -1227,7 +1227,7 @@ test("the policy file grants exactly the actions the slice uses, scoped no narro
   // AWS denies it there and preflight fails for every user who follows the docs.
   const resourceScoped = new Set([
     "lightsail:AttachStaticIp", "lightsail:PutInstancePublicPorts", "lightsail:DeleteInstance",
-    "lightsail:GetInstanceAccessDetails", "lightsail:ReleaseStaticIp",
+    "lightsail:GetInstanceAccessDetails", "lightsail:ReleaseStaticIp", "lightsail:TagResource",
   ]);
   const unscoped = new Set(granted.filter((action) => action !== "sts:GetCallerIdentity" && !resourceScoped.has(action)));
   for (const statement of policy.Statement) {
