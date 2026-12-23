@@ -720,9 +720,11 @@ deleted once the session stands. Host keys are pinned from the AWS API as
 `<ip> <algorithm> <key>` known_hosts lines; there is no fallback to
 unverified keys. The firewall opens port 22 for the caller's current public
 IPv4 /32 only, for the duration of a command, and the closure is read back
-before the command ends — a server restored from a snapshot resets its
-firewall and host keys, so the closure is re-asserted and the keys re-pinned
-on the next command.
+before the command ends. A server rebuilt from a snapshot is the exception:
+it boots with the default firewall — ssh open to the world — and with new
+host keys, and nothing repairs that automatically. Close or restrict port 22
+in the Lightsail console before anything else on such a server, and do not
+trust the old identity.
 
 ### Backup and restore
 

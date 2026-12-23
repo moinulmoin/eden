@@ -362,8 +362,19 @@ default — and STS pins the account.
 eden preflight --target aws --name my-agent --env-file ~/agent.env --region us-east-1
 eden deploy    --target aws --name my-agent --env-file ~/agent.env --region us-east-1 --domain agent.example.com
 eden backup    --target aws --name my-agent --region us-east-1
-eden restore   --target aws --name my-agent --region us-east-1 --pair <pair>
-eden destroy   --target aws --name my-agent --delete-data --region us-east-1
+eden restore   --target aws --name my-agent --region us-east-1
+```
+
+`--pair <pair>` on restore names an older pair; copy it exactly from the
+`pairs` list the backup output prints. The default is the newest complete
+pair, so the plain form above is the common one.
+
+**Destroy is permanent: it deletes the server, everything on its disk — the
+database, the session files and the backup pairs — and its automatic
+snapshots.**
+
+```sh
+eden destroy --target aws --name my-agent --delete-data --region us-east-1
 ```
 
 | Flag | Value | Where |
@@ -382,14 +393,17 @@ eden destroy   --target aws --name my-agent --delete-data --region us-east-1
 The retired Fargate target's `--aws-config` flag, and any project carrying
 its state in `.eden/eve-deploy/providers/aws`, is refused before anything is
 built or created with `EVE_AWS_LEGACY_TARGET`; the resources may still be
-billing, and the remediation names the exact `npx @moinulmoin/eden@0.18.0`
-replacement command.
+billing. Only Eden 0.18.0 manages that deployment, with its own required
+flags — see [the retired Fargate target](./aws.md#the-retired-fargate-target).
 
-Preflight builds the exact image a deploy ships, proves it boots in a
-disposable container against a probe database, verifies the AWS credentials
-against STS, and prints what a first deploy costs. It writes nothing to AWS.
+Preflight builds the image with the same build process a deploy uses, proves
+it boots in a disposable container against a probe database, verifies the
+AWS credentials against STS, and prints what a first deploy costs. It writes
+nothing to AWS.
 
-Deploy creates exactly one instance and one static IP, named
+Deploy checks every input and builds the image before anything paid exists,
+then prints the price before the first create. It creates exactly one
+instance and one static IP, named
 `eden-<name>-<env>` and `eden-<name>-<env>-ip`; the fixed names are the
 shared claim, and a foreign resource occupying one is refused, never adopted.
 With `--domain`, a name that does not yet resolve to the server's static IP
@@ -986,13 +1000,30 @@ resolution, unresolved `environment` and `name` are `null`.
 - Destroy includes `status` of `"failed"` or `"indeterminate"`, and
   `retainedImages`, empty if no retained images are known.
 
+Docker output contains no raw Docker inspection or Cloudflare fields.
+
 ## AWS results
 
 With `--target aws --json`, stdout is exactly one object. Success exits 0 —
 including the DNS waiting state, which is not a failure — and a refusal or
 failure exits 1 with `error` carrying `code`, `message`, `remediation` and
-`source`. Every result of the AWS target has `command`, `target: "aws"`,
-`environment`, `name`, `region`, `checks`, `warnings` and `ok`.
+`source`.
+
+The full AWS shape — `command`, `target: "aws"`, `environment`, `name`,
+`region`, `checks`, `warnings` and `ok` — applies once the command reaches
+the AWS target. Two kinds of failure happen before that, and clients must
+handle them:
+
+- An argument the parser rejects — an unknown option, a repeated option, a
+  `--name` missing where it is required — prints the generic envelope:
+  `command`, `ok: false` and `error`, without the AWS fields. The retired
+  `--aws-config` flag is refused the same way, before any parsing.
+- A refusal inside the AWS command before the selection resolves — the
+  legacy state in `.eden/eve-deploy/providers/aws`, a missing region,
+  credentials that do not load — has the AWS fields except `region`, which
+  is absent whenever no region was resolved.
+
+Past those, the result carries what the command did:
 
 - A first deploy — one with no server record in the project yet — carries
   the `AWS-PRICE` check row with the server's monthly price before anything
@@ -1007,7 +1038,5 @@ failure exits 1 with `error` carrying `code`, `message`, `remediation` and
   holds manual snapshots of the server, `retainedSnapshots` with each
   snapshot's name and size in GB; the `EVE_LS_SNAPSHOTS_RETAINED` warning
   repeats that they keep billing and are never deleted.
-
-Docker output contains no raw Docker inspection or Cloudflare fields.
 
 Return to the [documentation index](./README.md).

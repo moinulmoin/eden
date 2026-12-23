@@ -184,11 +184,10 @@ the container, such as `NODE_OPTIONS=--require /app/instrument.cjs`, stops
 
 ### `EVE_NAME_REQUIRED`
 
-`An explicit --name is required for destroy and for production targets.`
-On Cloudflare and Docker, preview `preflight` and `deploy` derive a target
-name from `package.json`, but `destroy` and `--env production` always need
-one. `--target aws` always needs `--name`, on every command
-(`AWS commands require an explicit --name.`). For `destroy`, use the
+`An explicit --name is required for destroy, backup, restore and for production targets.`
+Preview `preflight` and `deploy` derive a target
+name from `package.json`, but `destroy`, `backup`, `restore` and
+`--env production` always need one. For `destroy`, use the
 exact name the deploy printed:
 
 ```sh
@@ -245,9 +244,8 @@ Cleanup does not need application secrets, so `eden destroy` rejects
 ### `EVE_PROJECT_INVALID`
 
 `The --project option requires a non-empty path.` Supply the Eve project
-root or omit `--project` when running from that root. `--target aws` always
-needs `--project` (`AWS commands require an explicit --project.`); pass
-`--project .` from the project root.
+root or omit `--project` when running from that root; the default is the
+current directory on every target.
 
 ### `EVE_PROJECT_ROOT_INVALID`
 
@@ -2380,7 +2378,7 @@ Cloudflare or Docker commands. The commands are `eden preflight`,
 
 | Code | What to do |
 | --- | --- |
-| `EVE_AWS_LEGACY_TARGET` | The retired Fargate target left its flag (`--aws-config`) or its state (`.eden/eve-deploy/providers/aws`) in this project, and its resources may still be billing. Nothing was built or created. Run the same command with the last version that supports it: `npx @moinulmoin/eden@0.18.0` with the same arguments. |
+| `EVE_AWS_LEGACY_TARGET` | The retired Fargate target left its flag (`--aws-config`) or its state (`.eden/eve-deploy/providers/aws`) in this project, and its resources may still be billing. Nothing was built or created. Only Eden 0.18.0 manages that deployment, and its syntax differs: every option except `--json` is required, it has no `--region`, `--profile` or `--delete-data`, and it has no backup or restore. See [the retired Fargate target](./aws.md#the-retired-fargate-target) for the exact command before running anything. |
 | `EVE_AWS_REGION_MISSING` | No AWS region was selected. Pass `--region <region>`, set `AWS_REGION`, or set `region` in the AWS config file for the selected profile, then rerun the same command. There is never a silent default. |
 | `EVE_AWS_SCOPE_MISMATCH` | The target's record pins another account or region. Select the recorded account and region before retrying, or destroy the target first. |
 | `EVE_AWS_OWNERSHIP_UNPROVEN` | A shared AWS read or write could not be confirmed. Keep the target state and run the same command again; it re-reads live state and never replays a write blindly. |
@@ -2417,7 +2415,7 @@ reboot mid-update is not a failure you repair by hand.
 | --- | --- |
 | `EVE_SERVER_UNREACHABLE` | The server did not answer over ssh after reconnecting. Check that it is running in the Lightsail console and that your public IPv4 can reach it, then run the same command again. |
 | `EVE_SERVER_BUSY` | Another operation on this server is in progress or crashed mid-way. Run the same command again; it finishes or resumes the interrupted one first. |
-| `EVE_SERVER_NOT_DEPLOYED` | This project has no server for the name and environment. Run `eden deploy --target aws` first. |
+| `EVE_SERVER_NOT_DEPLOYED` | This project has no server record for the name and environment — it is the record that is absent, and a server may still exist and bill in the account. Eden changes nothing without it: it names what exists under the target's fixed names, then you either run the command from the folder that holds the target's `.eden` directory or inspect the named resources in the Lightsail console. If no server was ever deployed, run `eden deploy --target aws` first. |
 | `EVE_SERVER_EXTERNAL_DATABASE` | The env file defines `WORKFLOW_POSTGRES_URL`; the AWS target owns its included Postgres. Remove the variable from the env file and run the same command again. |
 | `EVE_SERVER_UPDATE_FAILED` | The update did not complete. Run the same deploy again; the server finishes any interrupted update from its own record. |
 | `EVE_SERVER_MIGRATION_FAILED` | The schema migration of the new version failed. Read the failure in the output, correct the cause, and run the same deploy again; the previous version is not restarted once the migration intent is recorded. |
@@ -2425,7 +2423,7 @@ reboot mid-update is not a failure you repair by hand.
 | `EVE_SERVER_LOW_DISK` | The server's disk cannot hold the staged image plus the running system. Prune unused images Eden owns by rerunning the same command, or resize the server in the Lightsail console. |
 | `EVE_SERVER_BACKUP_FAILED` | The paired backup did not complete or did not verify. Run `eden backup --target aws` again; an unverified pair is never marked complete. |
 | `EVE_SERVER_RESTORE_FAILED` | The restore did not complete. Run the same restore command again; the agent stays offline until a restore or a deploy finishes. |
-| `EVE_SERVER_BLOCKED_RESTORE` | The named pair is not a complete verified pair on the server. List the pairs with `eden backup --target aws` output or pass a `--pair` the server holds. |
+| `EVE_SERVER_BLOCKED_RESTORE` | The named pair is not a complete verified pair on the server. Pass a `--pair` the server holds, copied exactly from the `pairs` list of an earlier `eden backup` output. There is no read-only listing command, and do not run `eden backup` just to list: writing a new pair can prune the oldest one — possibly the pair you want. |
 | `EVE_SERVER_INCONSISTENT` | The server's own record contradicts what is installed. Run the same command again; if it repeats, the record the output names decides what to inspect on the server. |
 | `EVE_SERVER_LAUNCH_UNPROVEN` | The new containers did not prove they started. Run the same command again; the server finishes or resumes from its record. |
 | `EVE_SERVER_PROBE_FAILED` / `EVE_SERVER_PROBE_DB_FAILED` | The disposable boot proof or its probe database failed before anything reached the server. Correct the named cause and rerun. |
@@ -2438,6 +2436,17 @@ reboot mid-update is not a failure you repair by hand.
 | `EVE_SERVER_SCRIPT` | The server-side script failed in a way it could not classify. Run the same command again; if it repeats, the output names the operation record on the server to inspect. |
 | `EVE_SERVER_STATE_PATH` | The server-side state path is not what the record expects. Inspect the named path on the server. |
 | `EVE_SERVER_WATCH_TIMEOUT` | The laptop lost sight of a server-side operation past its deadline without a terminal record. Run the same command again; the operation either finished and is read back, or is finished forward. |
+
+### AWS warnings on a successful command
+
+These do not stop the command. Each prints with a `!` and appears in
+`warnings` of the JSON result.
+
+| Warning | What to do |
+| --- | --- |
+| `EVE_LS_SNAPSHOTS_RETAINED` | One or more manual snapshots survived the destroyed server and keep billing at $0.05 per GB-month. Eden never deletes them. Delete them in the Lightsail console when they are no longer needed. |
+| `EVE_LS_DESTROY_WARNING` | A destroy-time exception the message spells out, such as the static IP being attached to another resource so it was not released and keeps billing. Follow the message's own instruction, then run the same command again. |
+
 ### The DNS waiting state is not a failure
 
 A deploy with `--domain` whose name does not yet resolve to the server's
