@@ -4,65 +4,193 @@ import Hammer from "@lucide/astro/icons/hammer";
 import Globe from "@lucide/astro/icons/globe";
 import Container from "@lucide/astro/icons/container";
 import Cloud from "@lucide/astro/icons/cloud";
+import Scale from "@lucide/astro/icons/scale";
+import Database from "@lucide/astro/icons/database";
+import LockKeyhole from "@lucide/astro/icons/lock-keyhole";
+import HardDrive from "@lucide/astro/icons/hard-drive";
+import CloudflareLogo from "./logos/CloudflareLogo.astro";
+import DockerLogo from "./logos/DockerLogo.astro";
+import AwsLogo from "./logos/AwsLogo.astro";
+
+const tabs = [
+  { id: "cloudflare", label: "Cloudflare", Logo: CloudflareLogo },
+  { id: "docker", label: "Docker", Logo: DockerLogo },
+  { id: "aws", label: "AWS", Logo: AwsLogo },
+];
 ---
 
 <section class="section how" id="how" aria-labelledby="how-title">
   <div class="wrap">
     <div class="section-head">
       <div>
-        <span class="tag">01 · How it runs</span>
-        <h2 id="how-title" class="section-title">Your real Eve server,<br />in a Cloudflare Container.</h2>
+        <span class="tag">03 · How it runs</span>
+        <h2 id="how-title" class="section-title">The same Eve server,<br />three different homes.</h2>
       </div>
       <p class="section-intro">
-        The same Eve server you run locally, built on your machine and served from your account.
-        Nothing gets translated.
+        Eden runs your project's <code>eve build</code> in an isolated Linux/amd64 container
+        after a frozen install, without npm lifecycle scripts or the project's <code>.npmrc</code>.
       </p>
     </div>
 
-    <ol class="diagram">
-      <li class="node card" data-reveal style="--i:0">
-        <div class="node__top">
-          <span class="icon-tile"><FolderCode class="icon" aria-hidden="true" /></span>
-          <span class="node__step mono">01 · your machine</span>
-        </div>
-        <h3 class="node__title mono">Eve project</h3>
-        <p class="node__detail">Your agent, exactly as you wrote it.</p>
-      </li>
-      <li class="flow flow--wire diagram__wire" aria-hidden="true"></li>
-      <li class="node card" data-reveal style="--i:1">
-        <div class="node__top">
-          <span class="icon-tile"><Hammer class="icon" aria-hidden="true" /></span>
-          <span class="node__step mono">02 · local docker</span>
-        </div>
-        <h3 class="node__title mono">Eden builder</h3>
-        <p class="node__detail">Eve's own build, packed into a production image.</p>
-      </li>
-      <li class="flow flow--wire diagram__wire" aria-hidden="true"></li>
-      <li class="zone">
-        <span class="zone__label mono"><Cloud class="icon" size={13} aria-hidden="true" /> Your Cloudflare account</span>
-        <ol class="zone__row">
-          <li class="node card" data-reveal style="--i:2">
-            <div class="node__top">
-              <span class="icon-tile"><Globe class="icon" aria-hidden="true" /></span>
-              <span class="node__step mono">03 · edge</span>
-            </div>
-            <h3 class="node__title mono">Worker</h3>
-            <p class="node__detail">Your public workers.dev URL, at the edge.</p>
-          </li>
-          <li class="flow flow--wire diagram__wire diagram__wire--short" aria-hidden="true"></li>
-          <li class="node card node--hot" data-reveal style="--i:3">
-            <div class="node__top">
-              <span class="icon-tile"><Container class="icon" aria-hidden="true" /></span>
-              <span class="node__step mono">04 · 4 GiB</span>
-            </div>
-            <h3 class="node__title mono">Container</h3>
-            <p class="node__detail">Your Eve server. Sleeps when idle, wakes on the next request.</p>
-          </li>
-        </ol>
-      </li>
-    </ol>
+    <div class="how__tabs" role="tablist" aria-label="Target" data-how-tabs>
+      {
+        tabs.map(({ id, label, Logo }, index) => (
+          <button
+            class="how__tab mono"
+            type="button"
+            role="tab"
+            id={`how-tab-${id}`}
+            aria-controls={`how-panel-${id}`}
+            aria-selected={index === 0 ? "true" : "false"}
+            tabindex={index === 0 ? 0 : -1}
+            data-how-tab={id}
+          >
+            <Logo class="how__tab-logo" />
+            {label}
+          </button>
+        ))
+      }
+    </div>
 
-    <div class="gate" data-reveal style="--i:4">
+    <div class="how__panel" role="tabpanel" id="how-panel-cloudflare" aria-labelledby="how-tab-cloudflare" data-how-panel="cloudflare">
+      <ol class="diagram">
+        <li class="node card">
+          <div class="node__top">
+            <span class="icon-tile"><FolderCode class="icon" aria-hidden="true" /></span>
+            <span class="node__step mono">01 · your machine</span>
+          </div>
+          <h3 class="node__title mono">Eve project</h3>
+          <p class="node__detail">Your agent code and target configuration.</p>
+        </li>
+        <li class="flow flow--wire diagram__wire" aria-hidden="true"></li>
+        <li class="node card">
+          <div class="node__top">
+            <span class="icon-tile"><Hammer class="icon" aria-hidden="true" /></span>
+            <span class="node__step mono">02 · local docker</span>
+          </div>
+          <h3 class="node__title mono">Eden builder</h3>
+          <p class="node__detail">Eve's own build, packed into a production image.</p>
+        </li>
+        <li class="flow flow--wire diagram__wire" aria-hidden="true"></li>
+        <li class="zone">
+          <span class="zone__label mono"><Cloud class="icon" size={13} aria-hidden="true" /> Your Cloudflare account</span>
+          <ol class="zone__row">
+            <li class="node card">
+              <div class="node__top">
+                <span class="icon-tile"><Globe class="icon" aria-hidden="true" /></span>
+                <span class="node__step mono">03 · edge</span>
+              </div>
+              <h3 class="node__title mono">Worker</h3>
+              <p class="node__detail">Your public workers.dev URL, at the edge.</p>
+            </li>
+            <li class="flow flow--wire diagram__wire diagram__wire--short" aria-hidden="true"></li>
+            <li class="node card node--hot">
+              <div class="node__top">
+                <span class="icon-tile"><Container class="icon" aria-hidden="true" /></span>
+                <span class="node__step mono">04 · 4 GiB</span>
+              </div>
+              <h3 class="node__title mono">Container</h3>
+              <p class="node__detail">Your Eve server. Sleeps when idle, wakes on the next request.</p>
+            </li>
+          </ol>
+        </li>
+      </ol>
+    </div>
+
+    <div class="how__panel" role="tabpanel" id="how-panel-docker" aria-labelledby="how-tab-docker" data-how-panel="docker" hidden>
+      <ol class="diagram">
+        <li class="node card">
+          <div class="node__top">
+            <span class="icon-tile"><FolderCode class="icon" aria-hidden="true" /></span>
+            <span class="node__step mono">01 · your machine</span>
+          </div>
+          <h3 class="node__title mono">Eve project</h3>
+          <p class="node__detail">Your agent code and target configuration.</p>
+        </li>
+        <li class="flow flow--wire diagram__wire" aria-hidden="true"></li>
+        <li class="node card">
+          <div class="node__top">
+            <span class="icon-tile"><Hammer class="icon" aria-hidden="true" /></span>
+            <span class="node__step mono">02 · local docker</span>
+          </div>
+          <h3 class="node__title mono">Eden builder</h3>
+          <p class="node__detail">Eve's own build, packed into a production image.</p>
+        </li>
+        <li class="flow flow--wire diagram__wire" aria-hidden="true"></li>
+        <li class="zone zone--docker">
+          <span class="zone__label mono"><DockerLogo class="zone__docker-logo" /> Your Docker engine</span>
+          <ol class="zone__row">
+            <li class="node card node--hot">
+              <div class="node__top">
+                <span class="icon-tile"><Container class="icon" aria-hidden="true" /></span>
+                <span class="node__step mono">03 · one service</span>
+              </div>
+              <h3 class="node__title mono">Eve container</h3>
+              <p class="node__detail">Always on, restarts with unless-stopped. Answers on 127.0.0.1.</p>
+            </li>
+            <li class="flow flow--wire diagram__wire diagram__wire--short" aria-hidden="true"></li>
+            <li class="node card">
+              <div class="node__top">
+                <span class="icon-tile"><Database class="icon" aria-hidden="true" /></span>
+                <span class="node__step mono">04 · your postgres</span>
+              </div>
+              <h3 class="node__title mono">Workflow state</h3>
+              <p class="node__detail">Sandbox session files in a named volume. Chats and workflows live in your database.</p>
+            </li>
+          </ol>
+        </li>
+      </ol>
+      <p class="how__note mono">
+        No public endpoint: expose it through your own reverse proxy if you need one.
+      </p>
+    </div>
+
+    <div class="how__panel" role="tabpanel" id="how-panel-aws" aria-labelledby="how-tab-aws" data-how-panel="aws" hidden>
+      <ol class="diagram">
+        <li class="node card">
+          <div class="node__top">
+            <span class="icon-tile"><FolderCode class="icon" aria-hidden="true" /></span>
+            <span class="node__step mono">01 · your machine</span>
+          </div>
+          <h3 class="node__title mono">Eve project</h3>
+          <p class="node__detail">Your agent code and target configuration.</p>
+        </li>
+        <li class="flow flow--wire diagram__wire" aria-hidden="true"></li>
+        <li class="node card">
+          <div class="node__top">
+            <span class="icon-tile"><Hammer class="icon" aria-hidden="true" /></span>
+            <span class="node__step mono">02 · local docker</span>
+          </div>
+          <h3 class="node__title mono">Eden builder</h3>
+          <p class="node__detail">Eve's own build, pushed to your ECR.</p>
+        </li>
+        <li class="flow flow--wire diagram__wire" aria-hidden="true"></li>
+        <li class="zone zone--aws">
+          <span class="zone__label mono"><AwsLogo class="zone__aws-logo" /> Your AWS account · one CloudFormation stack</span>
+          <ol class="zone__row">
+            <li class="node card">
+              <div class="node__top">
+                <span class="icon-tile"><Scale class="icon" aria-hidden="true" /></span>
+                <span class="node__step mono">03 · https</span>
+              </div>
+              <h3 class="node__title mono">Load balancer</h3>
+              <p class="node__detail">Your hostname, your ACM certificate.</p>
+            </li>
+            <li class="flow flow--wire diagram__wire diagram__wire--short" aria-hidden="true"></li>
+            <li class="node card node--hot">
+              <div class="node__top">
+                <span class="icon-tile"><Container class="icon" aria-hidden="true" /></span>
+                <span class="node__step mono">04 · fargate</span>
+              </div>
+              <h3 class="node__title mono">Eve on ECS</h3>
+              <p class="node__detail">0.25 vCPU, 1 GiB. Always on. Files on EFS, env in Secrets Manager.</p>
+            </li>
+          </ol>
+        </li>
+      </ol>
+    </div>
+
+    <div class="gate">
       <span class="pulse" aria-hidden="true"></span>
       <code class="gate__req mono"><b>GET</b> /eve/v1/health <span>→ 200</span></code>
       <p>Eden confirms the deploy only after the new version answers healthy.</p>
@@ -71,7 +199,55 @@ import Cloud from "@lucide/astro/icons/cloud";
 </section>
 
 <style>
-  .diagram,
+  .how__tabs {
+    display: inline-flex;
+    gap: 4px;
+    padding: 4px;
+    margin-bottom: 36px;
+    border-radius: 14px;
+    border: 1.5px solid var(--ink);
+    background: var(--white);
+    box-shadow: 0 4px 0 var(--ink);
+  }
+
+  .how__tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px 16px;
+    border: 1.5px solid transparent;
+    border-radius: 10px;
+    background: transparent;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s, border-color 0.2s;
+  }
+
+  .how__tab:hover {
+    background: var(--paper-2);
+  }
+
+  .how__tab[aria-selected="true"] {
+    border-color: var(--ink);
+    background: var(--paper);
+  }
+
+  /* Inline SVGs ignore object-fit; give them a box and let each logo scale
+     inside it, so Cloudflare, Docker and AWS tabs read the same size. */
+  .how__tab-logo {
+    width: 22px;
+    height: 16px;
+  }
+
+  .how__tab :global(svg.how__tab-logo) {
+    max-width: 20px;
+    max-height: 13px;
+    width: auto;
+    height: auto;
+  }
+
+  .how__panel .diagram,
   .zone__row {
     display: flex;
     align-items: center;
@@ -101,12 +277,10 @@ import Cloud from "@lucide/astro/icons/cloud";
     box-shadow: 0 5px 0 var(--ink);
     transition:
       transform 0.25s var(--ease-out),
-      box-shadow 0.25s var(--ease-out),
-      opacity 0.6s var(--ease-out) calc(var(--i, 0) * 80ms),
-      translate 0.6s var(--ease-out) calc(var(--i, 0) * 80ms);
+      box-shadow 0.25s var(--ease-out);
   }
 
-  .node.is-in:hover {
+  .node:hover {
     transform: translateY(-4px);
     box-shadow: 0 9px 0 var(--ink);
   }
@@ -151,7 +325,7 @@ import Cloud from "@lucide/astro/icons/cloud";
     box-shadow: 0 5px 0 var(--accent);
   }
 
-  .node--hot.is-in:hover {
+  .node--hot:hover {
     box-shadow: 0 9px 0 var(--accent);
   }
 
@@ -195,11 +369,29 @@ import Cloud from "@lucide/astro/icons/cloud";
     text-transform: uppercase;
   }
 
+  .zone__docker-logo {
+    width: 18px;
+    height: 13px;
+    object-fit: contain;
+  }
+
+  .zone__aws-logo {
+    width: 16px;
+    height: 12px;
+    object-fit: contain;
+  }
+
+  .how__note {
+    margin: 18px 4px 0;
+    font-size: 12px;
+    color: var(--text-3);
+  }
+
   .gate {
     display: flex;
     align-items: center;
     gap: 16px;
-    margin-top: 56px;
+    margin-top: 48px;
     padding: 16px 20px;
     border: 1px solid var(--rule);
     border-radius: 16px;
@@ -236,8 +428,33 @@ import Cloud from "@lucide/astro/icons/cloud";
     }
   }
 
+  /* Just above the stacking breakpoint the row is a few pixels wider than
+     the panel: trim the nodes and the zone's padding so nothing overflows. */
+  @media (min-width: 901px) and (max-width: 1100px) {
+    .node,
+    .zone .node {
+      width: 190px;
+    }
+
+    .zone {
+      padding: 24px 12px 14px;
+    }
+  }
+
   @media (max-width: 900px) {
-    .diagram,
+    .how__tabs {
+      display: flex;
+      margin-bottom: 24px;
+    }
+
+    .how__tab {
+      flex: 1;
+      justify-content: center;
+      padding: 8px 6px;
+      font-size: 12px;
+    }
+
+    .how__panel .diagram,
     .zone__row {
       flex-direction: column;
       align-items: stretch;
@@ -269,6 +486,11 @@ import Cloud from "@lucide/astro/icons/cloud";
 
     .zone {
       padding: 28px 14px 14px;
+    }
+
+    .zone__label {
+      font-size: 9px;
+      letter-spacing: 0.06em;
     }
 
     .gate {

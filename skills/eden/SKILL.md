@@ -13,16 +13,27 @@ rewrites the project; use preflight to find any changes it needs. The notes
 Docs: https://github.com/moinulmoin/eden (failure and warning codes:
 `docs/troubleshooting.md`).
 
-Omit `--target` or use `--target cloudflare` for the default. The Cloudflare
-instructions start at [The loop](#the-loop). For Docker or AWS, use the
-steps below instead. Every target accepts `--target=value` as well as
-`--target value`.
+Pick the section for the target before reading anything else:
+
+- **Docker**: [Docker target](#docker-target).
+- **AWS**: [AWS target](#aws-target).
+- **Cloudflare** (the default, omit `--target` or pass `--target cloudflare`):
+  start at [The loop](#the-loop), then read
+  [Project setup](#project-setup), then
+  [Machine and account](#machine-and-account).
+
+The three sections share no commands. Each names the shared sections its
+target needs. [Env file and secrets](#env-file-and-secrets) and
+[When something fails](#when-something-fails) apply on every target. Every
+target accepts `--target=value` as well as `--target value`.
 
 ## Docker target
 
 1. Use one trusted local Docker Engine (stable 28 or later) via a Unix socket, with
-   Linux/amd64 support. Use the Node, lockfile, and `JustBashSandbox` setup
-   below. There is no Cloudflare login or `cf` version check.
+   Linux/amd64 support. Use the Node, lockfile, `JustBashSandbox`, real
+   authenticator and model-key setup in [Project setup](#project-setup); its
+   setup warnings print on Cloudflare only, so make those edits yourself.
+   There is no Cloudflare login or `cf` version check.
 2. Install the [Postgres World paired with Eve](https://github.com/moinulmoin/eden/blob/main/docs/deploy.md#durable-state-postgres-world)
    and set `experimental.workflow.world` to `"@workflow/world-postgres"` in
    the project before building. Give each target its own database. The
@@ -34,7 +45,8 @@ steps below instead. Every target accepts `--target=value` as well as
    container; its `127.0.0.1` is not the Docker host. Use a fixed Postgres
    address and port: a randomly published port changed after an OrbStack
    restart and the agent kept trying the old port. Do not rely on shell
-   variables or `DATABASE_URL`. Pass the file on both commands:
+   variables or `DATABASE_URL`. Get the user's confirmation before a
+   production deploy, then pass the file on both commands:
 
    ```sh
    npx -- @moinulmoin/eden preflight --target docker --name my-agent \
@@ -45,25 +57,24 @@ steps below instead. Every target accepts `--target=value` as well as
 
    Fix failed checks using their `remediation`. Preflight boots against
    disposable Postgres and checks the supplied database separately. It
-   does not deploy or migrate the supplied database. Confirm with the user
-   before a production deploy.
+   does not deploy or migrate the supplied database.
 4. Set `ORIGIN` to the exact `deployment.origin` from a successful deploy
    (`http://127.0.0.1:<port>`). Load the channel's bearer token into
    `AGENT_AUTH_TOKEN` without printing it. Check health and send a message:
 
    ```sh
    curl -sS "$ORIGIN/eve/v1/health"   # expect "status":"ready"
-   curl -sS -X POST "$ORIGIN/eve/v1/session" \
-     -H "Authorization: Bearer $AGENT_AUTH_TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"message":"Reply with one word: ready"}'
+   printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+     curl -sS "$ORIGIN/eve/v1/session" -H @- \
+       -H 'Content-Type: application/json' \
+       -d '{"message":"Reply with one word: ready"}'
    ```
 
    Set `SESSION_ID` to the returned `sessionId`, then read the reply:
 
    ```sh
-   curl -sS -N "$ORIGIN/eve/v1/session/$SESSION_ID/stream" \
-     -H "Authorization: Bearer $AGENT_AUTH_TOKEN"
+   printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+     curl -sSN "$ORIGIN/eve/v1/session/$SESSION_ID/stream" -H @-
    ```
 
    Stop at `turn.settled`. See [Verify](#verify) for the stream format.
@@ -74,17 +85,17 @@ steps below instead. Every target accepts `--target=value` as well as
    return HTTP 409 `session_stranded`. Read the
    [troubleshooting section](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade)
    before upgrading.
-5. Get the user's go-ahead before destroy. It deletes the exact conversation
-   volume and leaves Postgres alone. It rejects `--env-file`:
+5. Get the user's go-ahead before destroy. Use the same project,
+   environment, and name as deploy: without `--env` the command means
+   `preview`, so add `--env production` for a production target, and add
+   `--project <dir>` when outside its project. It deletes the exact
+   conversation volume and leaves Postgres alone. It rejects `--env-file`:
 
    ```sh
-   npx -- @moinulmoin/eden destroy --target docker --name my-agent --json
+   npx -- @moinulmoin/eden destroy --target docker --env preview --name my-agent --json
    ```
 
-   Use the same project, environment, and name as deploy. Add
-   `--env production` for a production target and `--project <dir>` when
-   outside its project. A second destroy reports `status: "absent"` after
-   verified removal.
+   A second destroy reports `status: "absent"` after verified removal.
 
 There is no idle sleep. The service uses Docker's `unless-stopped` restart
 policy. There is no Worker secret store or route filtering. Docker
@@ -116,9 +127,17 @@ See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/t
 1. Follow [Deploy to AWS](https://github.com/moinulmoin/eden/blob/main/docs/aws.md)
    for the prerequisites: the 12 AWS SDK packages next to Eden, Docker, the
    compiled Postgres World paired with Eve, a direct TLS Postgres database
-   for this target alone, a VPC with two public subnets, and an issued ACM
-   certificate for the hostname. An administrator does the one-time account
-   setup and attaches the deploy policy; ask the user, never do it yourself.
+   for this target alone, a VPC with two public subnets, and a classic public
+   ACM certificate that Amazon issued for the hostname. An administrator does
+   the one-time account setup and attaches the deploy policy; ask the user,
+   never do it yourself.
+   For the project itself, follow the shared setup in
+   [Project setup](#project-setup): the Node and lockfile rules, the
+   `JustBashSandbox` module, a real Eve authenticator, the model key, and
+   the Postgres World the guide pairs with the project's Eve version. The
+   `EVE_AUTH_SCAFFOLD` warning is Cloudflare-specific: AWS preflight does
+   not catch generated auth, so make the real-authenticator edit and keep
+   the auth token in the env file.
 2. Write the nonsecret AWS config file the user gives you. Do not add
    `cfnRoleArn`: Eden refuses it, whatever the value, with
    `EVE_AWS_CONFIG_INVALID`; remove it.
@@ -131,24 +150,58 @@ See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/t
    `optionalDependencies` or `peerDependencies`, do the step it names for
    that section instead. Then rerun the same command. A global `eden` prints a global line
    instead; rerun with the global `eden`.
-4. Pass every option explicitly. Keep the env file outside the project:
+4. Pass every option explicitly. Keep the env file outside the project.
+   Get the user's explicit go-ahead before a production deploy. Preflight
+   makes no AWS change and no connection to the database:
 
    ```sh
    npx -- @moinulmoin/eden preflight --target aws --aws-config aws.json \
      --project . --env preview --name my-agent --env-file ~/.config/my-agent/aws.env --json
    npx -- @moinulmoin/eden deploy --target aws --aws-config aws.json \
      --project . --env preview --name my-agent --env-file ~/.config/my-agent/aws.env --json
-   npx -- @moinulmoin/eden destroy --target aws --aws-config aws.json \
-     --project . --env preview --name my-agent --json
    ```
 
 5. Deploy prints the origin and a CNAME record. The user adds the CNAME as
    DNS only. `EVE_AWS_DNS_PENDING` is a warning until the name resolves.
-6. Deploy again to update. The agent is down during an update.
-7. Destroy keeps the EFS file system and the log group and lists them in
-   `retained`. Tell the user they keep billing until they delete them. A
-   later destroy lists storage an earlier destroy kept until a read shows
-   it gone.
+   Then prove the agent works with a real authenticated message over the
+   origin. Load the channel's bearer token without printing it:
+
+   ```sh
+   ORIGIN="https://<hostname>"
+   curl -sS "$ORIGIN/eve/v1/health"   # expect "status":"ready"
+   printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+     curl -sS "$ORIGIN/eve/v1/session" -H @- \
+       -H 'Content-Type: application/json' \
+       -d '{"message":"Reply with one word: ready"}'
+   ```
+
+   Set `SESSION_ID` to the returned `sessionId`, then read the reply with
+   the token on stdin again, and stop at `turn.settled`:
+
+   ```sh
+   printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+     curl -sSN "$ORIGIN/eve/v1/session/$SESSION_ID/stream" -H @-
+   ```
+
+   See [Verify](#verify) for the stream format.
+6. Deploy again to update. The agent is down during an update. An Eve
+   version upgrade strands existing Postgres-World sessions: they return
+   HTTP 409 `session_stranded` and users start new ones. Tell the user
+   before upgrading.
+7. Destroy is its own step, only on the user's explicit go-ahead. Use the
+   same `--project`, `--env` and `--name` as the deploy that created the
+   target, taken from its record, and confirm the three with the user:
+   without `--env` the command means `preview`, and another environment or
+   name is another target. It deletes the agent immediately and every
+   image in its ECR repository, keeps the EFS file system and the log
+   group, and lists them in `retained`. Tell the user they keep billing
+   until they delete them. A later destroy lists storage an earlier
+   destroy kept until a read shows it gone:
+
+   ```sh
+   npx -- @moinulmoin/eden destroy --target aws --aws-config aws.json \
+     --project . --env preview --name my-agent --json
+   ```
 
 `--json` prints exactly one object with `target: "aws"`. Check the exit code
 and `ok`, then `checks`, `warnings` and `error`. See the
@@ -159,14 +212,16 @@ and the AWS notes under [When something fails](#when-something-fails).
 
 1. Check the machine and account (below).
 2. Write the env file (below).
-3. Run preflight and read the JSON:
+3. Run preflight and read the JSON. It changes nothing on Cloudflare, but
+   with the Postgres World it runs the World's schema migration on the
+   supplied database, so have the user back the database up first:
 
    ```sh
    npx @moinulmoin/eden preflight --env-file ~/.config/<agent>/preview.env --json
    ```
 
-   Preflight builds and boots the agent locally and checks Cloudflare access.
-   It changes nothing on Cloudflare. Before it builds, it reports every
+   Preflight builds and boots the agent locally and checks Cloudflare
+   access. Before it builds, it reports every
    setup problem it can see (env file, Eve version, sandbox, Cloudflare
    login, and the warnings) in one run. It prints one JSON object:
    `ok`, `checks[]` (`id`, `status`, `message`, `remediation`) and
@@ -198,13 +253,20 @@ and the AWS notes under [When something fails](#when-something-fails).
   wants it off, set `EDEN_TELEMETRY=0` or `DO_NOT_TRACK=1`. The README's
   Telemetry section lists every field.
 
-## Project setup Cloudflare needs
+## Project setup
 
-These are what preflight checks most often. Fix them before the first run to
+These are what preflight checks most often. The warnings named below
+(`EVE_AUTH_SCAFFOLD`, `EVE_AI_GATEWAY_KEY_MISSING`, `EVE_VERCEL_CONNECT`,
+`EVE_WORLD_LOCAL`) are printed by Cloudflare preflight only, so on Docker and
+AWS make those edits yourself. Fix them before the first run to
 save a build. For a fresh `eve init` project, run
-`npm install just-bash@3.6.5 @moinulmoin/eden-world-cloudflare`, then make the
+`npm install just-bash@3.6.5 @moinulmoin/eden-world-cloudflare` (on Docker or
+AWS install `@workflow/world-postgres` at the version paired with the Eve
+version instead), then make the
 sandbox, channel auth, and durable state edits below.
 
+- **Node.** Node `^24.22.0 || ^26.12.0` on macOS or Linux, on every target;
+  any other stops with `EVE_NODE_UNSUPPORTED`.
 - **Eve floor.** `preflight` and `deploy` require Eve `>=0.91.0`; older
   projects fail with `EVE_VERSION_UNSUPPORTED`. Existing deployments keep
   running, and `destroy` still works. To redeploy an older project unchanged,
@@ -243,7 +305,8 @@ sandbox, channel auth, and durable state edits below.
   Vercel Sandbox and Docker are not supported as sandbox providers.
 - **Channel auth (`EVE_AUTH_SCAFFOLD`).** The `eve init` auth in
   `agent/channels/eve.ts` (`vercelOidc()`, `localDev()`, `placeholderAuth()`)
-  rejects every Cloudflare caller with 401. Replace it with a real
+  is not authentication for a deployed agent: it rejects every Cloudflare
+  caller with 401. Replace it with a real
   authenticator, for example a bearer token read from the env file. Keep
   `localDev()` so `eve dev` still works locally. Never set `EVE_DEV`,
   `VERCEL`, `VERCEL_ENV`, or `VERCEL_TARGET_ENV` in the deployment env file:
@@ -272,28 +335,32 @@ sandbox, channel auth, and durable state edits below.
 
 - **Model key (`EVE_AI_GATEWAY_KEY_MISSING`).** A string model such as
   `"openai/gpt-5"` goes through Vercel AI Gateway. On Vercel that
-  authenticates automatically; on Cloudflare it needs `AI_GATEWAY_API_KEY` in
-  the env file. A direct provider such as `openai("…")` from `@ai-sdk/openai`
+  authenticates automatically; on every Eden target it needs
+  `AI_GATEWAY_API_KEY` in the env file. A direct provider such as
+  `openai("…")` from `@ai-sdk/openai`
   needs that provider's key instead.
 - **Vercel Connect (`EVE_VERCEL_CONNECT`).** `connect()` from
   `@vercel/connect/eve` gets credentials using an identity only Vercel
-  provides, so those connections fail on Cloudflare. Put the service's own key
+  provides, so those connections fail on every Eden target. Put the
+  service's own key
   or bot token in the env file and replace `connect(...)` in the connection
   with `auth: { getToken: async () => ({ token: process.env.SERVICE_TOKEN! }) }`.
   For per-user sign-in, use `defineInteractiveAuthorization` from
   `eve/connections` with your own OAuth app. Having `@vercel/connect` in
   `package.json` without importing it is fine.
 - **Durable state (`EVE_WORLD_LOCAL`).** The default local Workflow World loses
-  sessions and pending approvals on every update. Use one of:
-  - `@moinulmoin/eden-world-cloudflare`: no database; sessions also survive Eve
-    upgrades. Add it as a production dependency and set in `agent/agent.ts`:
+  sessions and pending approvals on every update. Docker and AWS targets
+  require the Postgres World. Use one of:
+  - `@moinulmoin/eden-world-cloudflare` (Cloudflare only): no database;
+    sessions also survive Eve upgrades. Add it as a production dependency and
+    set in `agent/agent.ts`:
 
     ```ts
     experimental: { workflow: { world: "@moinulmoin/eden-world-cloudflare" } },
     ```
 
   - `@workflow/world-postgres` with a direct, unpooled Postgres URL in the env
-    file.
+    file (required on Docker and AWS).
 
 ## Env file and secrets
 
@@ -311,7 +378,11 @@ sandbox, channel auth, and durable state edits below.
 
 ## Commands
 
-These examples use the default Cloudflare target.
+These examples use the default Cloudflare target. Get the user's explicit
+go-ahead before any `destroy` or production deploy; a request that already
+says to tear the agent down counts. Destroy deletes the agent immediately,
+even mid-conversation, and with the Cloudflare World also its stored
+sessions. An external Postgres database is not touched.
 
 ```sh
 # deploy to preview; the name is derived from package.json plus a short
@@ -324,9 +395,9 @@ npx @moinulmoin/eden deploy --env-file ~/.config/<agent>/preview.env --json
 # production always needs an explicit --name
 npx @moinulmoin/eden deploy --env production --name <name> --env-file <file> --json
 
-# remove one target (always needs the exact --name deploy printed;
-# add --env production for a production target)
-npx @moinulmoin/eden destroy --name <name> --json
+# remove one target: the exact --name deploy printed and the --env it was
+# deployed with (preview here; without --env the command means preview)
+npx @moinulmoin/eden destroy --env preview --name <name> --json
 ```
 
 - `--project <dir>` selects a project other than the current directory.
@@ -342,10 +413,6 @@ npx @moinulmoin/eden destroy --name <name> --json
   that holds it, or select that root with `--project`. If it is lost, follow
   "The `.eden/` folder is lost" in
   `docs/troubleshooting.md`.
-- Get the user's explicit go-ahead before any `destroy` or production deploy;
-  a request that already says to tear the agent down counts. Destroy deletes
-  the agent immediately, even mid-conversation, and with the Cloudflare World
-  also its stored sessions. An external Postgres database is not touched.
 - A successful `destroy` may carry `warnings` with
   [`EVE_REGISTRY_OBJECTS_KEPT`](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#eve_registry_objects_kept).
   Cloudflare's registry keeps some objects
@@ -381,14 +448,17 @@ the shell without printing it:
 
 ```sh
 AGENT_AUTH_TOKEN="$(sed -n 's/^AGENT_AUTH_TOKEN=//p' ~/.config/<agent>/preview.env)"
-curl -s -X POST https://<url>/eve/v1/session \
-  -H "Authorization: Bearer $AGENT_AUTH_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"message":"Reply with one word: ready"}'
+printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+  curl -s https://<url>/eve/v1/session -H @- \
+    -H "Content-Type: application/json" \
+    -d '{"message":"Reply with one word: ready"}'
 # {"ok":true,"sessionId":"wrun_…"}; then read the reply:
-curl -s -N https://<url>/eve/v1/session/<sessionId>/stream \
-  -H "Authorization: Bearer $AGENT_AUTH_TOKEN"
+printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
+  curl -sN https://<url>/eve/v1/session/<sessionId>/stream -H @-
 ```
+
+The token goes on stdin (`-H @-`), never as a command argument: arguments
+are visible in process listings.
 
 The stream is one JSON event per line. The answer is the
 `content.completed` event whose `data` has `"phase":"reply"`; its `value` is
@@ -408,13 +478,39 @@ the agent sleeps takes about 10–15 seconds.
 
 ## Limits to tell the user
 
-- The sandbox is `just-bash`, a simulated shell: files, grep, sed, jq,
-  sqlite3, and curl work; python, git, and npm do not.
+On every target: the sandbox is `just-bash`, a simulated shell — files, grep,
+sed, jq, sqlite3, and curl work; python, git, and npm do not.
+
+On Cloudflare:
+
 - One container per kept version, `workers.dev` URL only, no custom domains yet.
 - The container sleeps after 1 hour idle and wakes on the next request.
   Standard 5-field cron schedules in UTC still fire while it sleeps; other
   cron forms and schedules with a time zone other than UTC (or a name for it,
   such as `Etc/UTC`) only fire while it is awake (`EVE_SCHEDULE_UNSUPPORTED`).
+
+On Docker:
+
+- The URL is loopback, `http://127.0.0.1:<port>`: remote access needs a
+  reverse proxy the user runs. There is no idle sleep.
+- An update replaces the container and can interrupt service; its downtime
+  was not measured.
+- After an Eve upgrade, existing sessions return HTTP 409 `session_stranded`;
+  users start new ones.
+
+On AWS:
+
+- The agent never sleeps, but an update or secrets change takes it offline
+  for minutes — measured about 3.5 minutes down — and ends every stream it
+  serves. Clients reconnect.
+- The deploy identity is equivalent to an administrator of the AWS account;
+  use a dedicated account. Only a classic public Amazon Trust Services server
+  certificate issued by ACM works; Amazon N2, imported and private-CA
+  certificates are not supported.
+- Destroy keeps the EFS file system and the log group; they keep billing
+  until the user deletes them. It deletes every image in the ECR
+  repository, including images other writers pushed, so that repository is
+  for Eden alone.
 
 ## When something fails
 
