@@ -602,9 +602,15 @@ export async function runEveAwsSmallCommand(
         checks.push(check("AWS-TARGET-STATE", "passed",
           "The destroyed record is a tombstone of a proven-gone server; deploy starts fresh under this name."));
       } else if (state !== undefined) {
-        checks.push(check("AWS-TARGET-STATE", "passed", inspection.instancePresent
-          ? "The recorded server and address exist in the account and verify against the target record."
-          : "The target record exists; deploy will reconcile what it pins against the account."));
+        // Only what was actually read back and verified is claimed: the server and the address each on their own.
+        checks.push(check("AWS-TARGET-STATE", "passed",
+          inspection.instancePresent && inspection.staticIpPresent
+            ? "The recorded server and address exist in the account and verify against the target record."
+            : inspection.instancePresent
+              ? "The recorded server exists in the account and verifies against the target record; no address exists under the fixed name."
+              : inspection.staticIpPresent
+                ? "The recorded address exists in the account and verifies against the target record; no server exists under the fixed name."
+                : "The target record exists; deploy will reconcile what it pins against the account."));
       } else {
         checks.push(check("AWS-TARGET-STATE", "passed", "No server exists for this target yet; nothing is billing for it."));
       }
@@ -775,9 +781,6 @@ export async function runEveAwsSmallCommand(
         status: destroyed.status,
         ...(destroyed.retainedSnapshots.length === 0 ? {} : { retainedSnapshots: destroyed.retainedSnapshots }),
       };
-      for (const warning of destroyed.warnings) {
-        warnings.push({ id: "EVE_LS_DESTROY_WARNING", message: warning });
-      }
       if (destroyed.retainedSnapshots.length > 0) {
         warnings.push({
           id: "EVE_LS_SNAPSHOTS_RETAINED",

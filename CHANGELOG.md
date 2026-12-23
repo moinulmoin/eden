@@ -60,6 +60,24 @@
   World's schema migration on the supplied database; the help now says so
   and says to back the database up first. The command's behavior is
   unchanged.
+- The AWS target never attaches or releases a static IP it cannot tie to
+  its own confirmed allocation. An address already holding the fixed name —
+  a foreign one, or the uncertain outcome of an allocate reply that was
+  lost — is refused by name with the console action instead of being
+  adopted by name and age, deploy no longer attaches it, destroy no longer
+  releases it, and a destroy never reports the target destroyed while the
+  address still exists or its absence is unproved. Destroy compares the
+  address's ARN again right before releasing it, deploy accepts a settled
+  attachment only when the read carries the pinned ARN, and a destroy that
+  fails after the server is deleted names the address, the unattached
+  charge, and the retry. Preflight no longer claims the server and address
+  both verified when only one exists.
+- A command killed mid-create no longer strands the AWS server behind its
+  operation lock: the lock records its holder's process and machine, and a
+  lock whose process is gone from this machine is reclaimed automatically.
+  A lock held by a live process — here or on another machine sharing the
+  folder — still refuses with `EVE_DEPLOY_BUSY`, which now names the lock
+  file.
 
 ## 0.18.0 — 2026-12-22
 

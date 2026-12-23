@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, readFile, realpath, rename, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 
 import { awsFailure, type AwsSelector } from "./eve-aws-contract.js";
 import { LS_BIRTH_VALUE, strictIpv4, type EveLightsailConfig } from "./eve-lightsail-contract.js";
@@ -85,18 +86,58 @@ export async function acquireLightsailTargetLock(
   layout: EveLightsailLayout, operation: "deploy" | "destroy" | "connect", operationNonce: string,
 ): Promise<EveTargetLock> {
   await verifyLightsailLayout(layout);
+  const busy = () => new EveCliError({
+    code: "EVE_DEPLOY_BUSY", message: "This project already has a Lightsail operation lock.", source: "aws",
+    remediation: "Another command for this server is running on this machine or another one. A lock whose process " +
+      "is gone from this machine is reclaimed on its own. Otherwise wait for the command to finish, or remove " +
+      `.eden/eve-deploy/providers/lightsail/locks/${layout.pointerKey}.lock only when no such command can still be running anywhere, then retry.`,
+  });
+  const write = () => acquireEveTargetLock(layout, layout.pointerKey,
+    () => `${JSON.stringify({ schemaVersion: 1, target: "lightsail", operation, operationNonce, pid: process.pid, host: hostname() })}\n`,
+    busy);
   try {
-    return await acquireEveTargetLock(layout, layout.pointerKey,
-      () => `${JSON.stringify({ schemaVersion: 1, target: "lightsail", operation, operationNonce, pid: process.pid })}\n`,
-      () => new EveCliError({
-        code: "EVE_DEPLOY_BUSY", message: "This project already has a Lightsail operation lock.", source: "aws",
-        remediation: "Another command for this server is running or stopped without releasing its lock. " +
-          "Wait for it, or remove the stale lock file only when no such command can still be running, then retry.",
-      }));
+    try {
+      return await write();
+    } catch (error: unknown) {
+      // A lock the dead holder can never release must not strand a paid server: when the recorded process is
+      // gone from this machine, the stale file is reclaimed — byte-identically, so a holder replaced by a live
+      // one in between is never removed — and the exclusive write retried once. Anything else stays busy.
+      if (!(error instanceof EveCliError) || error.code !== "EVE_DEPLOY_BUSY") throw error;
+      await reclaimDeadProcessLock(join(layout.lockRoot, `${layout.pointerKey}.lock`));
+      return await write();
+    }
   } catch (error: unknown) {
     if (error instanceof EveCliError) throw error;
     return invalid("The Lightsail target lock could not be written exclusively.");
   }
+}
+
+// The lock carries its holder's pid and machine: gone means the process ended without its finally, since a
+// live process holding the lock is busy by definition. A pid means nothing across machines or pid namespaces,
+// so a lock written under another hostname is never reclaimed — a project folder shared between machines keeps
+// the always-busy behavior it had. pid 0 probing: success or EPERM is alive, ESRCH is gone.
+function lockProcessGone(content: string): boolean {
+  try {
+    const parsed = JSON.parse(content) as { pid?: unknown; host?: unknown };
+    if (parsed.host !== hostname()) return false;
+    if (typeof parsed.pid !== "number" || !Number.isInteger(parsed.pid) || parsed.pid <= 0) return false;
+    try {
+      process.kill(parsed.pid, 0);
+      return false;
+    } catch (error: unknown) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  } catch {
+    return false;
+  }
+}
+
+async function reclaimDeadProcessLock(lockPath: string): Promise<void> {
+  const content = await readFile(lockPath, "utf8").catch(() => undefined);
+  if (content === undefined || !lockProcessGone(content)) return;
+  // Only the exact bytes that proved dead are removed: a fresh lock written since the read must survive.
+  const before = await readFile(lockPath, "utf8").catch(() => undefined);
+  if (before === content) await rm(lockPath, { force: true });
 }
 
 export async function releaseLightsailTargetLock(layout: EveLightsailLayout, lock: EveTargetLock): Promise<boolean> {

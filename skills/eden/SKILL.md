@@ -165,7 +165,13 @@ install beyond AWS credentials, Docker and the system ssh.
    prints the server price before the first create, and installs nothing
    until DNS is ready. After a failure it says what may still bill and
    prints the exact `eden destroy` command that removes it — tell the user
-   both, and never delete AWS resources by hand while `.eden` records them:
+   both, and never delete AWS resources by hand while `.eden` records them.
+   A static IP is tied to the target only by the allocate reply confirmed in
+   the command itself: `EVE_LS_CANDIDATE_UNRESOLVED` naming an address means
+   an allocate reply was lost or someone else holds the fixed name. Retries
+   refuse on purpose; the fix is the Lightsail console step the failure
+   prints — the user releases the address there, then the same command
+   allocates a fresh one:
 
    ```sh
    npx -- @moinulmoin/eden deploy --target aws --project . --env preview --name my-agent --env-file ~/agent.env --region us-east-1 --json
