@@ -112,9 +112,11 @@ eden preflight --target aws --name my-agent --env-file ~/agent.env --region us-e
 
 Preflight builds the image with the same build process a deploy uses and
 proves it boots in a disposable container with a probe database. It verifies
-the AWS credentials against STS. It prints the price of a first deploy. It
-writes nothing to AWS: no instance, no static IP, nothing. Run it until it
-passes before the first deploy.
+the AWS credentials against STS and reads what exists in the account for
+this target: a foreign resource occupying the fixed names is reported,
+never adopted. It prints the price of a first deploy. It writes nothing to
+AWS: no instance, no static IP, nothing. Run it until it passes before the
+first deploy.
 
 ## First deploy
 
