@@ -10,6 +10,16 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import { fakeServer, runServerCommandThroughFake, serverTargetProjectHash, setActiveServerDispatch } from "./fixtures/server-fake.js";
 
+vi.mock("../src/eve-server-engine.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-server-engine.js")>();
+  return {
+    ...actual,
+    // The content-keyed generation scan needs no docker in tests: one fixed
+    // config digest keys every generation the same way a cache-hit rebuild does.
+    localImageConfigDigest: async () => "sha256:" + "cc".repeat(32),
+  };
+});
+
 vi.mock("../src/eve-server-public.js", async (original) => {
   const actual = await original<typeof import("../src/eve-server-public.js")>();
   return { ...actual, verifyEveServerPublicEndpoint: async () => ({ ok: true }) };

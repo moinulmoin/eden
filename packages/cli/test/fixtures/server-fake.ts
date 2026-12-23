@@ -71,12 +71,17 @@ export interface FakeServerOptions {
   readonly completePairs?: readonly string[];
   /** Pair directories the fake reports as proven backups, oldest first. */
   readonly provenPairs?: readonly string[];
+  /** Plant an operation still running on the server: its run file has no result, the lock is held. */
+  readonly runningOperation?: "deploy" | "backup" | "restore";
 }
 
 export interface FakeServerState {
   connections: number;
   commands: string[];
-  recordLines: string[];
+  /** Durable server state (state/op.env): what serves, which generation. */
+  durableLines: string[];
+  /** Per-run volatile state (state/runs/r-<nonce>.env): one file per launch. */
+  runFiles: Map<string, string[]>;
   uploads: Map<string, string>;
   transportKills: number;
   launches: string[];
@@ -96,16 +101,28 @@ export function fakeServer(options: FakeServerOptions = {}): {
   }>;
   state: FakeServerState;
 } {
+  let lockHeld = false;
   const state: FakeServerState = {
     connections: 0,
     commands: [],
-    recordLines: [],
+    durableLines: [],
+    runFiles: new Map(),
     uploads: new Map(),
     transportKills: 0,
     launches: [],
   };
+  let seqCounter = 1;
   if (options.phase !== undefined) {
-    state.recordLines.push("run=deploy 1", "op=deploy", `phase=${options.phase}`);
+    // An interrupted deploy's run file, exactly as the server script leaves it.
+    state.runFiles.set("planted", ["seq=1", `run=deploy 1`, "op=deploy", `phase=${options.phase}`]);
+    seqCounter = 2;
+  }
+  if (options.runningOperation !== undefined) {
+    state.runFiles.set("planted-run", [
+      `seq=${seqCounter}`, `run=${options.runningOperation} 1`, `op=${options.runningOperation}`,
+      "phase=migrating", `pair=${options.provenPairs?.[0] ?? "/srv/eden/backups/p1"}`,
+    ]);
+    lockHeld = true;
   }
   const targetLines = options.target === undefined ? [] : [
     `target-project=${options.target.project}`,
@@ -120,15 +137,15 @@ export function fakeServer(options: FakeServerOptions = {}): {
     "caddy=absent",
     `listeners=${options.portsOccupied === true ? "2" : "0"}`,
     "diskkb=40000000",
-    `record=${options.phase === undefined ? "absent" : "present"}`,
+    `record=${options.target === undefined ? "absent" : "present"}`,
     `phase=${options.phase ?? ""}`,
     "others=0",
   ].join("\n");
 
+  const launchArgs = new Map<string, string[]>();
   let commandCount = 0;
   let killFired = false;
   let replyLost = false;
-  let lockHeld = false;
   let scriptDiedOnce = false;
   let deadRunLine = "";
 
@@ -155,70 +172,97 @@ export function fakeServer(options: FakeServerOptions = {}): {
       if (match?.[1] !== undefined) state.uploads.set(match[1], input);
       return ok(`${Buffer.byteLength(input)}\n`);
     }
+    if (command.includes("docker image inspect") && command.includes("echo present || echo absent")) return ok("present\n");
     if (command.includes("docker image inspect")) return ok(`${FAKE_IMAGE_ID}\n`);
     if (command.includes("flock -n")) return ok(options.lockBusy === true || lockHeld ? "busy\n" : "free\n");
     if (command.includes("cp /srv/eden/bin/eden-server.sh")) {
       const launchMatch = /eden-op-run\.sh (\w+) (\w+)/u.exec(command);
       const nonce = launchMatch?.[1] ?? "unknown";
       const operation = launchMatch?.[2] ?? "unknown";
-      if (state.launches.includes(nonce)) {
-        // The server refuses a nonce it already ran: the duplicate launch is a no-op.
-        return ok("launched\n");
-      }
       state.launches.push(nonce);
-      const runIdMatch = /run-id=([0-9a-f]+)/u.exec(command)?.[1];
-      if (runIdMatch !== undefined) state.recordLines.push(`run-id=${runIdMatch}`);
-      if (options.diesBeforeRun === true) {
-        // The script died before its first line: the anchor is in the record
-        // but no run= ever appears, and the lock is free immediately.
-        lockHeld = false;
+      // The script writes its own run file: nonce, operation, then result,
+      // exactly one file per launch — busy when the lock is already held.
+      if (lockHeld || options.lockBusy === true) {
+        state.runFiles.set(nonce, ["result=busy"]);
         return ok("launched\n");
       }
-      state.recordLines.push(`run=${operation} ${Date.now()}`, `op=${operation}`);
+      if (options.diesBeforeRun === true) {
+        // The script died before its first line: the file exists but no run=
+        // ever appears, and the lock is free immediately.
+        state.runFiles.set(nonce, []);
+        return ok("launched\n");
+      }
+      seqCounter += 1;
+      state.runFiles.set(nonce, [`seq=${seqCounter}`, `run=${operation} ${Date.now()}`, `op=${operation}`]);
+      const argMatch = new RegExp(`eden-op-run\\.sh ${nonce} ${operation} (\\S+)(?: (\\S+))?`, "u").exec(command);
+      if (argMatch !== null) launchArgs.set(nonce, [argMatch[1] ?? "", argMatch[2] ?? ""]
+        .map((arg) => arg.replace(/^'|'$/gu, ""))
+        .filter((arg) => arg !== ""));
       lockHeld = true;
       return ok("launched\n");
     }
-    if (command.includes("tail -c 262144 /srv/eden/state/op.env")) {
-      if (options.scriptDies === true && !scriptDiedOnce && lockHeld && state.recordLines.some((line) => line.startsWith("run="))) {
+    const runFileMatch = /cat \/srv\/eden\/state\/runs\/r-([0-9a-f]+)\.env/u.exec(command);
+    if (runFileMatch !== null) {
+      const nonce = runFileMatch[1] as string;
+      const lines = state.runFiles.get(nonce);
+      if (lines === undefined) return ok("__absent__\n");
+      if (options.scriptDies === true && !scriptDiedOnce && lockHeld && lines.some((line) => line.startsWith("run="))) {
         scriptDiedOnce = true;
-        deadRunLine = state.recordLines.filter((line) => line.startsWith("run=")).at(-1) ?? "";
+        deadRunLine = lines.filter((line) => line.startsWith("run=")).at(-1) ?? "";
         // The script died silently after writing one phase line: the lock is
         // released and no result ever appears for this run.
-        if (!state.recordLines.some((line) => line === "phase=migrating")) {
-          state.recordLines.push("phase=migrating");
+        if (!lines.some((line) => line === "phase=migrating")) {
+          lines.push("phase=migrating");
         }
         lockHeld = false;
-        return ok(`${state.recordLines.join("\n")}\n`);
+        return ok(`${lines.join("\n")}\n`);
       }
-      const lines = [...state.recordLines];
-      const lastRunAt = lines.map((line, index) => ({ line, index })).filter(({ line }) => line.startsWith("run=")).at(-1)?.index;
-      const lastRunLine = lines.filter((line) => line.startsWith("run=")).at(-1) ?? "";
-      if (lastRunAt !== undefined && lastRunLine !== deadRunLine && !lines.slice(lastRunAt).some((line) => line.startsWith("result="))) {
-        const opLine = state.recordLines.filter((line) => line.startsWith("op=")).at(-1) ?? "";
+      const runLine = lines.filter((line) => line.startsWith("run=")).at(-1) ?? "";
+      if (runLine !== "" && runLine !== deadRunLine && !lines.some((line) => line.startsWith("result="))) {
+        const opLine = lines.filter((line) => line.startsWith("op=")).at(-1) ?? "";
         if (opLine === "op=deploy") {
-          state.recordLines.push(
-            "old=sha256:00", `new=${FAKE_IMAGE_ID}`, "generation=server-fakegen", `currentimage=${FAKE_IMAGE_ID}`,
-          );
+          const [gen = "server-fakegen", image = FAKE_IMAGE_ID] = launchArgs.get(nonce) ?? [];
           lines.push(
-            "old=sha256:00", `new=${FAKE_IMAGE_ID}`, "generation=server-fakegen", `currentimage=${FAKE_IMAGE_ID}`,
+            "old=sha256:00", `new=${image}`, `generation=${gen}`, `currentimage=${image}`,
           );
+          state.durableLines.push(`generation=${gen}`, `currentimage=${image}`);
         }
         if (opLine === "op=backup") {
-          state.recordLines.push("pair=/srv/eden/backups/p1");
           lines.push("pair=/srv/eden/backups/p1");
         }
+        if (opLine === "op=restore") {
+          const [restorePair = "/srv/eden/backups/p1"] = launchArgs.get(nonce) ?? [];
+          lines.push(`pair=${restorePair}`);
+        }
         for (const extra of options.recordExtra ?? []) {
-          state.recordLines.push(extra);
           lines.push(extra);
         }
-        const terminal = `result=${options.operationResult ?? "ok"}`;
-        state.recordLines.push(terminal);
-        lines.push(terminal);
+        lines.push(`result=${options.operationResult ?? "ok"}`);
         lockHeld = false;
       }
       return ok(`${lines.join("\n")}\n`);
     }
+    // The server-latest-operation scan the restore guard performs: interrupted
+    // runs count (they lift the refusal), busy-only and refused runs do not.
+    // The order is each file's seq — the order the runs took the server lock.
+    if (command.includes("for x in /srv/eden/state/runs/r-*.env")) {
+      const seqOf = (lines: string[]) => Number(lines.filter((line) => line.startsWith("seq=")).at(-1)?.slice(4) ?? "0");
+      const candidates = [...state.runFiles.values()]
+        .filter((lines) => lines.some((line) => line.startsWith("op="))
+          && !lines.some((line) => line.startsWith("result=refused")))
+        .sort((a, b) => seqOf(b) - seqOf(a));
+      const newest = candidates[0];
+      if (newest === undefined) return ok("\n");
+      return ok(`${newest.join("\n")}\n__endrun__\n`);
+    }
+    // Durable state reads (gen file upload path / consistency checks).
+    if (command.includes("cat /srv/eden/state/op.env")) {
+      if (state.durableLines.length === 0) return ok("__absent__\n");
+      return ok(`${state.durableLines.join("\n")}\n`);
+    }
     if (command.includes("echo srv-present")) return ok("---\n---\n---\n---\n");
+    const runFileTest = /test -f \/srv\/eden\/state\/runs\/r-([0-9a-f]+)\.env/u.exec(command);
+    if (runFileTest !== null) return ok(state.runFiles.has(runFileTest[1] as string) ? "present\n" : "absent\n");
     if (command.includes("test -e /srv/eden")) return ok("absent\n");
     if (command.includes("docker ps -aq") || command.includes("docker volume ls")) return ok("---\n---\n---\n---\n");
     if (command.includes("/srv/eden/backups/") && command.includes("pairimage=")) {

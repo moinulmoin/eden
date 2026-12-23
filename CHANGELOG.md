@@ -35,8 +35,9 @@
   seconds — 4.8 to 5.5, once 7.9, measured in an emulation of the exact
   update order on a machine of the server's size, not yet in a live run. Know
   before you start: it is one server with no failover, the database lives
-  and dies with it, every deploy ships the whole image (156.9 MB compressed
-  in the same emulation), and Docker administrators on the server and anyone who can
+  and dies with it, a changed image ships whole on every update (156.9 MB
+  compressed in the same emulation) while an unchanged image is never
+  re-uploaded, and Docker administrators on the server and anyone who can
   snapshot its disk can read the secrets on it. `destroy` requires
   `--delete-data` and deletes the database and the backup pairs with the
   server; manual snapshots keep billing at $0.05 per GB-month and are never
@@ -78,6 +79,29 @@
   A lock held by a live process — here or on another machine sharing the
   folder — still refuses with `EVE_DEPLOY_BUSY`, which now names the lock
   file.
+- The small server's operations are atomic in every sense a retry can test:
+  the laptop keeps no pending state of its own, the server's own record is
+  the only truth, and a lost ssh reply is settled by reading that run's
+  result instead of ever running the operation twice. A restore of the pair
+  the server last restored is refused before anything wipes, because it
+  would discard everything since — the refusal says so and `--again` is the
+  explicit consent; a restore interrupted mid-wipe never refuses its own
+  retry, because running it again is the only recovery. Two commands racing
+  for the server see one winner and one honest busy answer. A backup pair
+  is read in full — the dump's data streams, not only its table of contents
+  — when it is written and again before a restore wipes, so a damaged dump
+  never reaches the wipe. Failure output is redacted on the server before
+  it is written: every runtime value of eight characters or more is
+  replaced, in the record, the log and the error the laptop prints. The
+  public-endpoint verification resolves the name the way a client does and
+  requires the server's own address in the answer before it trusts a
+  certificate, and a verification input that cannot be read is unverified,
+  never success. Deploys work the same whether the local Docker engine uses
+  the classic or the containerd image store: the image is named by the
+  config digest inside its archive, the generation tag and every comparison
+  use that stable identity, a truncated upload is refused before anything
+  runs, and a deploy whose image is bit-for-bit unchanged skips the upload
+  entirely.
 
 ## 0.18.0 — 2026-12-22
 

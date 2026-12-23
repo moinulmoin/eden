@@ -35,6 +35,8 @@ export interface EveCliInvocation {
   readonly deleteData?: boolean;
   /** AWS target restore only: the backup pair path on the server; absent means the newest pair whose version served healthily. */
   readonly pair?: string;
+  /** AWS target restore only: run the restore even when this exact pair was already restored — everything since is discarded. */
+  readonly again?: boolean;
   /** When true the command prints the machine-readable result object. */
   readonly json?: boolean;
 }
@@ -247,6 +249,7 @@ Default pair: the newest one whose version served healthily.
 ${AWS_OPTIONS}
 ${AWS_NAME_REQUIRED}
   --pair <pair>        The full backup pair path exactly as backup prints it (default: newest healthily served)
+  --again              Restore a pair that was already restored: everything since that restore is discarded
 ${AWS_FLAGS}
 `,
 };
@@ -449,6 +452,7 @@ export function parseEveArguments(
   let profile: string | undefined;
   let deleteData = false;
   let pair: string | undefined;
+  let again = false;
   let help = false;
   let json = false;
 
@@ -646,6 +650,13 @@ export function parseEveArguments(
       pair = argument.slice("--pair=".length);
       continue;
     }
+    if (argument === "--again") {
+      if (again) {
+        throw eveError("EVE_OPTION_UNKNOWN", "The --again option may be supplied only once.");
+      }
+      again = true;
+      continue;
+    }
     if (argument === "--json") {
       json = true;
       continue;
@@ -692,6 +703,7 @@ export function parseEveArguments(
       profile !== undefined ? "--profile" : undefined,
       deleteData ? "--delete-data" : undefined,
       pair !== undefined ? "--pair" : undefined,
+      again ? "--again" : undefined,
     ].filter((option) => option !== undefined);
     if (misused.length > 0) {
       throw eveError(
@@ -705,6 +717,9 @@ export function parseEveArguments(
   }
   if (pair !== undefined && command !== "restore") {
     throw eveError("EVE_OPTION_UNKNOWN", "The --pair option is supported only by eden restore.");
+  }
+  if (again && command !== "restore") {
+    throw eveError("EVE_OPTION_UNKNOWN", "The --again option is supported only by eden restore.");
   }
   if (domain !== undefined && command !== "deploy") {
     throw eveError("EVE_OPTION_UNKNOWN", "The --domain option is supported only by eden deploy.");
@@ -723,6 +738,7 @@ export function parseEveArguments(
     ...(profile === undefined ? {} : { profile }),
     ...(deleteData ? { deleteData: true } : {}),
     ...(pair === undefined ? {} : { pair }),
+    ...(again ? { again: true } : {}),
     ...(json ? { json: true } : {}),
   };
 }

@@ -9,6 +9,7 @@
 
 import { request as httpsRequest } from "node:https";
 import { request as httpRequest } from "node:http";
+import { lookup as dnsLookup } from "node:dns/promises";
 
 
 export interface EveServerPublicEndpointResult {
@@ -71,11 +72,33 @@ export async function verifyEveServerPublicEndpoint(
   },
 ): Promise<EveServerPublicEndpointResult> {
   const deadlineMs = options?.deadlineMs ?? (siteHost === undefined ? 15_000 : 120_000);
-  const deadline = Date.now() + deadlineMs;
+  let deadline = Date.now() + deadlineMs;
   let lastReason = "no answer";
-  // The HTTPS request is pinned to the server's own address: the lookup proves
-  // this server answers for this name, whatever DNS says, and the certificate
-  // still has to verify for the hostname itself. Redirects are never followed.
+  // The hostname is resolved the way a client's resolver sees it: the answer
+  // must include the server's own address, or the public name sends real
+  // clients somewhere else and no pinned check may call that success. DNS
+  // propagation gets the same bounded window as the certificate.
+  if (siteHost !== undefined) {
+    for (;;) {
+      const resolved = await dnsLookup(siteHost, { all: true }).then(
+        (addresses) => addresses.map((entry) => entry.address),
+        () => [] as readonly string[],
+      );
+      if (resolved.includes(serverAddress)) break;
+      lastReason = resolved.length === 0
+        ? `the name ${siteHost} does not resolve yet`
+        : `the name ${siteHost} resolves to ${resolved.slice(0, 3).join(", ")}, not the server's own address`;
+      if (Date.now() > deadline) return { ok: false, reason: lastReason };
+      await new Promise((resolvePromise) => { setTimeout(resolvePromise, 3_000); });
+    }
+    // The clock spent on propagation is part of the window's cost, but the
+    // certificate issuance gets its own bounded wait after the name is right.
+    deadline = Date.now() + deadlineMs;
+  }
+  // The HTTPS request is pinned to the server's own address: resolution proved
+  // the name points here, the pinned connection proves this server answers
+  // for it, and the certificate still has to verify for the hostname itself.
+  // Redirects are never followed.
   const lookup: LookupFunction | undefined = siteHost === undefined ? undefined :
     (_hostname, lookupOptions, callback) => {
       const all = typeof lookupOptions === "object" && lookupOptions !== null &&

@@ -33,14 +33,52 @@ OP=
 GEN=
 IMAGE=
 
-say() { echo "$1=$2" >> "$ST"; echo "$(date +%s%3N) $1=$2" >> "$LOG"; }
+# State: durable keys (what serves, what generation is current) live in
+# state/op.env, rewritten atomically while the lock is held. Everything about
+# one run — its operation, phases, result — lives in its own file
+# state/runs/r-<nonce>.env, written by exactly one script invocation, so no
+# record can ever interleave two runs and a busy launch still records its own
+# terminal busy result.
+say() { echo "$1=$2" >> "$RUNST"; echo "$(date +%s%3N) $1=$2" >> "$LOG"; }
+setd() { # setd <key> <value>: durable state, rewritten atomically under the lock
+  grep -vE "^$1=" "$ST" 2>/dev/null > "$ST.tmp" 2>/dev/null || true
+  echo "$1=$2" >> "$ST.tmp" && mv -f "$ST.tmp" "$ST" 2>/dev/null || rm -f "$ST.tmp" 2>/dev/null
+}
 get() { [ -f "$ST" ] && grep -E "^$1=" "$ST" | tail -1 | cut -d= -f2- || true; }
+rget() { [ -f "$RUNST" ] && grep -E "^$1=" "$RUNST" | tail -1 | cut -d= -f2- || true; }
+runs_newest_first() { # the lock-ordered sequence in each run file, newest first
+  for f in "$SRV"/state/runs/r-*.env; do
+    [ -e "$f" ] || continue
+    s=$(sed -n 's/^seq=//p' "$f" 2>/dev/null | head -1)
+    printf '%s %s\n' "\${s:-0}" "$f"
+  done 2>/dev/null | sort -rn | sed 's/^[^ ]* //'
+}
+pget() { [ -n "\${PREV:-}" ] && [ -f "$PREV" ] && grep -E "^$1=" "$PREV" | tail -1 | cut -d= -f2- || true; }
 phase() { say phase "$1"; }
 result() { say result "$1"; echo "result=$1"; }
 
+redact() { # redact <text>: runtime values never reach the record, the log or the laptop
+  text="$1"
+  for gf in "$SRV"/gen/eve-gen-*.sh "$SRV/etc/postgres.env"; do
+    [ -f "$gf" ] || continue
+    while IFS= read -r line; do
+      case "$line" in
+        export\\ *=*) kv=\${line#export }; ;;
+        *=*) kv="$line"; ;;
+        *) continue;;
+      esac
+      val=$(eval "printf %s \${kv#*=}" 2>/dev/null || true)
+      [ \${#val} -ge 8 ] || continue
+      esc=$(printf '%s' "$val" | sed 's/[*?[\\]/\\&/g')
+      text=\${text//$esc/[redacted]}
+    done < "$gf"
+  done
+  printf '%s' "$text"
+}
+
 die() { # die <step> [detail]: record the terminal failure and stop. Phase stays where it stopped.
   # The detail precedes the result: the watcher stops reading at result=.
-  [ -z "\${2:-}" ] || say failure-detail "$2"
+  [ -z "\${2:-}" ] || say failure-detail "$(redact "$2")"
   result "failed-$1"
   exit 1
 }
@@ -214,8 +252,12 @@ verify_pair() { # verify_pair <dir>: the listings must succeed, not just count.
   tl=$(tar tzf "$1/sessions.tar.gz" 2>/dev/null); tlrc=$?
   toc=$(printf '%s' "$pl" | awk 'BEGIN{c=0} /TABLE DATA/{c++} END{print c}')
   files=$(printf '%s' "$tl" | awk 'END{print NR}')
-  say pair-stats "plrc=$plrc tlrc=$tlrc toc=$toc files=$files"
-  [ "$plrc" = 0 ] && [ "$tlrc" = 0 ] && [ "\${toc:-0}" -gt 0 ] && [ "\${files:-0}" -gt 0 ]
+  # The table of contents alone proves nothing about the table-data streams:
+  # the whole dump is read end to end, so a payload damaged before the
+  # checksums were written is caught at the pair and again before the wipe.
+  docker exec -i $PG pg_restore -f /dev/null < "$1/db.dump" 2>/dev/null; fulldump_rc=$?
+  say pair-stats "plrc=$plrc tlrc=$tlrc fullrc=$fulldump_rc toc=$toc files=$files"
+  [ "$plrc" = 0 ] && [ "$tlrc" = 0 ] && [ "$fulldump_rc" = 0 ] && [ "\${toc:-0}" -gt 0 ] && [ "\${files:-0}" -gt 0 ]
 }
 
 pair() { # paired backup: db dump + session copy, verified, PAIR-OK written last.
@@ -307,8 +349,8 @@ start_eve() { # start_eve <generation> [image-override]: create and start the ca
     --label eden.owned=true \\
     --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \\
     --mount type=volume,src=$VOL_SESSIONS,dst=/workspace/.eve/sandbox-cache/just-bash/sessions \\
-    "\${GEN_ARGS[@]}" 2>&1 >/dev/null) || { say failure-detail "create: $(echo "$err" | tr -cd '[:alnum:] ._:=-' | head -c 120)"; return 1; }
-  err=$(docker start "$EVE" 2>&1 >/dev/null) || { say failure-detail "start: $(echo "$err" | tr -cd '[:alnum:] ._:=-' | head -c 120)"; return 1; }
+    "\${GEN_ARGS[@]}" 2>&1 >/dev/null) || { say failure-detail "$(redact "create: $(echo "$err" | tr -cd '[:alnum:] ._:=-' | head -c 120)")"; return 1; }
+  err=$(docker start "$EVE" 2>&1 >/dev/null) || { say failure-detail "$(redact "start: $(echo "$err" | tr -cd '[:alnum:] ._:=-' | head -c 120)")"; return 1; }
   out=$(svc "$EVE")
   echo "$out" | grep -q "state=running" || { say failure-detail "not-running"; return 1; }
   say candidate "$(docker inspect -f '{{.Id}}' $EVE)"
@@ -339,7 +381,7 @@ promote() {
 }
 
 cleanup() { # remove the predecessor, prune pairs and owned unused images; prune generation files only with cleanup-prune-gen. Never a rollback.
-  oc="$(get oldcontainer)"
+  oc="$(rget oldcontainer)"
   if [ -n "$oc" ]; then
     docker rm "$oc" >/dev/null 2>&1 && say removed-predecessor "$oc" || true
   fi
@@ -349,16 +391,21 @@ cleanup() { # remove the predecessor, prune pairs and owned unused images; prune
       case "$f" in *"eve-gen-$GEN.sh") ;; *) rm -f "$f";; esac
     done
   fi
-  cur=$(docker inspect -f '{{.Image}}' $EVE 2>/dev/null || echo none)
   prev="$(get previousimage)"
   # An image any retained pair belongs to must survive: restore boots that
   # pair's own image. Pairs are pruned to the last few, so this stays small.
-  keeprefs=$(cat "$BK"/*/pair.env 2>/dev/null | sed -n 's/^pairimage=//p')
+  # The keep set is references — the generation tags every new-style record
+  # carries — never the daemon's own store-dependent ids.
+  keeprefs="$(get servingimage) $prev $(cat "$BK"/*/pair.env 2>/dev/null | sed -n 's/^pairimage=//p')"
   for img in $(docker images -a --filter label=eden.eve.generation --format '{{.ID}}' 2>/dev/null | sort -u); do
-    full=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null || echo none)
-    [ "$full" = "$cur" ] && continue
-    [ -n "$prev" ] && [ "$full" = "$prev" ] && continue
-    echo "$keeprefs" | grep -qx "$full" && continue
+    tags=$(docker image inspect -f '{{range .RepoTags}}{{println .}}{{end}}' "$img" 2>/dev/null)
+    keep=0
+    for tag in $tags; do
+      for ref in $keeprefs; do
+        [ "$tag" = "$ref" ] && keep=1
+      done
+    done
+    [ "$keep" = 1 ] && continue
     docker rmi "$img" >/dev/null 2>&1 || true
   done
   ls -d "$BK"/*/ 2>/dev/null | sort | while read -r d; do [ -f "\${d}PAIR-OK" ] && echo "$d"; done | head -n -3 | xargs -r rm -rf 2>/dev/null || true
@@ -387,12 +434,12 @@ op_deploy() { # op_deploy <generation> <image-id>
   phase intent
   say old "$(get currentimage)"
   say new "$IMAGE"
-  say generation "$GEN"
+  setd generation "$GEN"
   [ -n "$dir" ] && say pair "$dir"
   # From this line until a version is promoted healthy again, no pair can
   # claim a version that served healthily with this database.
-  say servinggen ""
-  say servingimage ""
+  setd servinggen ""
+  setd servingimage ""
   phase migrating
   migrate "$IMAGE" || die migrate
   phase probing
@@ -406,10 +453,12 @@ op_deploy() { # op_deploy <generation> <image-id>
   phase promote
   promote || die promote
   phase promoted
-  say previousimage "$(get old)"
+  setd previousimage "$(rget old)"
+  setd currentimage "$IMAGE"
+  setd servinggen "$GEN"
+  setd servingimage "$IMAGE"
   say currentimage "$IMAGE"
-  say servinggen "$GEN"
-  say servingimage "$IMAGE"
+  say generation "$GEN"
   cleanup prune-gen || true
   phase done
   result ok
@@ -430,8 +479,33 @@ op_backup() {
   echo "pair=$dir"
 }
 
-op_restore() { # op_restore <pair-dir>
+op_restore() { # op_restore <pair-dir> [--again]
   PAIR="$1"
+  AGAIN="\${2:-}"
+  # Only a repeated restore destroys something. If the server's last operation
+  # already restored this exact pair and ended ok, running it again discards
+  # everything since — refuse unless the user passed --again. Any later
+  # operation — even one interrupted or failed — lifts the refusal, because it
+  # means the wipe may already have begun and re-running the restore is then
+  # the only recovery.
+  if [ "$AGAIN" != "--again" ]; then
+    lastf=$(runs_newest_first | while read -r f; do
+      [ "$f" = "$RUNST" ] && continue
+      grep -q '^result=refused' "$f" 2>/dev/null && continue
+      grep -q '^op=' "$f" 2>/dev/null || continue
+      echo "$f"; break
+    done | head -1)
+    if [ -n "$lastf" ] \
+      && grep -q '^op=restore$' "$lastf" 2>/dev/null \
+      && grep -q '^result=ok$' "$lastf" 2>/dev/null \
+      && grep -qx "pair=$PAIR" "$lastf" 2>/dev/null; then
+      att=$(sed -n 's/^run=restore //p' "$lastf" | head -1)
+      when=$(date -u -d "@$((att / 1000))" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo unknown)
+      say pair-already-restored "$when"
+      result refused-already-restored
+      exit 1
+    fi
+  fi
   say pair "$PAIR"
   # Prove everything restorable before anything is destroyed: the pair, its
   # checksums, the generation file and Eve stopped. A corrupt pair leaves the
@@ -448,8 +522,8 @@ op_restore() { # op_restore <pair-dir>
   out=$(stop_eve) || die restore-stop
   wait_migration_jobs || die restore-migrate
   phase restoring
-  say servinggen ""
-  say servingimage ""
+  setd servinggen ""
+  setd servingimage ""
   # The dump owns three schemas (workflow, graphile_worker, workflow_drizzle): recreate the whole database.
   docker exec $PG psql -U postgres -d postgres -Atc "select pg_terminate_backend(pid) from pg_stat_activity where datname='postgres' and pid<>pg_backend_pid()" >/dev/null 2>&1 || true
   docker exec $PG psql -U postgres -d template1 -Atc "drop database if exists postgres" >/dev/null 2>&1 || die restore-wipe
@@ -474,7 +548,8 @@ op_restore() { # op_restore <pair-dir>
   out=$(start_eve "$gen" "$image") || die restore-start
   health 45 || die restore-health
   promote >/dev/null || die restore-promote
-  say servinggen "$gen"
+  setd servinggen "$gen"
+  setd servingimage "$image"
   say servingimage "$image"
   cleanup || true
   phase done
@@ -525,7 +600,7 @@ op_remove() {
 }
 
 reconcile() { # the failure table, applied at the top of every locked run
-  ph="$(get phase)"
+  ph="$(pget phase)"
   case "$ph" in
     ""|none|done|promoted|cleanup|removing|first-deploy)
       return 0;;
@@ -543,7 +618,7 @@ reconcile() { # the failure table, applied at the top of every locked run
       return 2;;
     intent|migrating|migrated|probing|candidate-started|healthy|promote)
       if [ "$OP" = restore ]; then return 0; fi
-      gen="$(get generation)"; image="$(get new)"
+      gen="$(get generation)"; image="$(pget new)"
       [ -n "$gen" ] && [ -n "$image" ] || { echo "error=unrecoverable-no-generation"; return 2; }
       docker info >/dev/null 2>&1 || { echo "error=docker-down"; return 2; }
       docker image inspect "$image" >/dev/null 2>&1 || { echo "error=unrecoverable-image-missing"; return 2; }
@@ -563,10 +638,10 @@ reconcile() { # the failure table, applied at the top of every locked run
       fi
       health 45 || { result failed-health; return 1; }
       promote >/dev/null || { result failed-promote; return 1; }
-      say previousimage "$(get old)"
-      say currentimage "$image"
-      say servinggen "$gen"
-      say servingimage "$image"
+      setd previousimage "$(pget old)"
+      setd currentimage "$image"
+      setd servinggen "$gen"
+      setd servingimage "$image"
       GEN="$gen"
       cleanup || true
       phase done
@@ -581,33 +656,35 @@ reconcile() { # the failure table, applied at the top of every locked run
 main() {
   NONCE="\${1:-}"; shift 2>/dev/null || true
   OP="\${1:-}"; shift 2>/dev/null || true
-  mkdir -p "$SRV/state" 2>/dev/null || true
+  mkdir -p "$SRV/state/runs" 2>/dev/null || true
+  RUNST="$SRV/state/runs/r-\${NONCE:-unknown}.env"
+  # The nonce, the operation and the result are written by exactly one script
+  # invocation into its own run file. A launch that loses the lock records its
+  # own terminal busy result there — it is the only writer of that file, lock
+  # or not — so no record can ever interleave two runs.
   exec 9>"$SRV/state/lock" 2>/dev/null || { echo "error=lock-unwritable"; exit 2; }
-  flock -n 9 || { echo "error=busy"; exit 2; }
-  # One launch runs once. The nonce is claimed under the lock before anything
-  # else, so a duplicate launch of an operation whose reply was lost exits
-  # silently instead of running a second time; the lost answer is settled from
-  # the record, never by re-running.
-  if [ -n "$NONCE" ]; then
-    [ -f "$SRV/state/claimed/$NONCE" ] && exit 0
-    mkdir -p "$SRV/state/claimed" 2>/dev/null || true
-    : > "$SRV/state/claimed/$NONCE" 2>/dev/null || true
+  if ! flock -n 9; then
+    echo "result=busy" >> "$RUNST" 2>/dev/null
+    echo "result=busy"
+    exit 2
   fi
-  # One journal per finished run instead of rotation: the previous record is
-  # copied whole into state/journal and the record is reseeded atomically with
-  # the last value of every key the next run still needs. The volatile keys of
-  # the previous run (run/result/failure-detail) end with it — a stale result
-  # never survives into the next run's watch window.
-  if [ -f "$ST" ]; then
-    mkdir -p "$SRV/state/journal" 2>/dev/null || true
-    cp "$ST" "$SRV/state/journal/op-$(date +%s%3N)-$$.log" 2>/dev/null || true
-    ls -1t "$SRV/state/journal"/op-*.log 2>/dev/null | tail -n +6 | xargs -r rm -f 2>/dev/null || true
-    ls -1t "$SRV/state/claimed"/* 2>/dev/null | tail -n +21 | xargs -r rm -f 2>/dev/null || true
-    awk -F= '/^[a-z0-9-]+=/ && $1 != "run" && $1 != "result" && $1 != "failure-detail" { last[$1] = $0 } END { for (k in last) print last[k] }' \\
-      "$ST" > "$ST.reseed" 2>/dev/null && mv -f "$ST.reseed" "$ST" || rm -f "$ST.reseed" 2>/dev/null
-  fi
+  # The order of operations is the order they take the lock, and file mtimes
+  # can tie or invert at nanosecond granularity. Only the lock order is the
+  # truth, so each run that wins the lock mints the next sequence number into
+  # its own file; every scan that needs the latest operation sorts by it.
+  seq=$(( $(cat "$SRV/state/seq" 2>/dev/null || echo 0) + 1 ))
+  echo "$seq" > "$SRV/state/seq" 2>/dev/null || true
+  say seq "$seq"
   say run "$OP $(date +%s%3N)"
   say op "$OP"
+  # The interrupted run this one may have to finish is the newest other run
+  # file that named a phase; busy-only files carry no state to reconcile.
+  PREV=""
+  for f in $(runs_newest_first); do
+    [ "$f" = "$RUNST" ] && continue
+    grep -q '^phase=' "$f" 2>/dev/null && { PREV="$f"; break; }
+  done
+  runs_newest_first | tail -n +21 | xargs -r rm -f 2>/dev/null || true
   if [ "$OP" != remove ]; then
     install_prereqs
     reconcile

@@ -75,6 +75,7 @@ export type EveServerFailureCode =
   | "EVE_SERVER_INCONSISTENT"
   | "EVE_SERVER_WATCH_TIMEOUT"
   | "EVE_SERVER_PUBLIC_UNVERIFIED"
+  | "EVE_SERVER_ALREADY_RESTORED"
   | "EVE_SERVER_SECRET_LEAK";
 
 const SERVER_REMEDIATIONS: Readonly<Record<EveServerFailureCode, string>> = {
@@ -99,7 +100,8 @@ const SERVER_REMEDIATIONS: Readonly<Record<EveServerFailureCode, string>> = {
   EVE_SERVER_BLOCKED_RESTORE: "A restore was interrupted mid-wipe; the database state is unknown. Rerun the restore command, or remove the agent.",
   EVE_SERVER_INCONSISTENT: "The server's record contradicts the live containers. Inspect the record at /srv/eden/state/op.env and the exact containers before retrying; never restart the old version after a migration intent.",
   EVE_SERVER_WATCH_TIMEOUT: "The server stopped reporting progress. Check the server is up, then retry the same command; an interrupted update finishes forward from the server's record.",
-  EVE_SERVER_PUBLIC_UNVERIFIED: "The operation completed but the public address did not prove out. Check the server answers on ports 80 and 443 from the public internet, then run the same command again; the finished operation is settled, not run twice.",
+  EVE_SERVER_PUBLIC_UNVERIFIED: "The operation is done and must not be repeated. Check that DNS resolves the name to the server, that ports 80 and 443 are open to it, and open the address the message names.",
+  EVE_SERVER_ALREADY_RESTORED: "The pair was already restored and running it again discards everything since. Add --again to the restore command only when discarding the newer conversations is exactly what you want.",
   EVE_SERVER_SECRET_LEAK: "A runtime secret appeared outside its protected channel. Rotate the leaked values, then retry; report the leak channel.",
 };
 

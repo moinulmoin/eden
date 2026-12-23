@@ -188,7 +188,7 @@ install beyond AWS credentials, Docker and the system ssh.
    exactly as [Verify](#verify) shows: health,
    session create with the bearer token on stdin, stream to `turn.settled`.
 6. Deploy again to update. The agent is offline for seconds while the new
-   version swaps in; every deploy ships the whole image while the old
+   version swaps in; a changed image ships whole while the old
    version serves, so an update over a slow link takes minutes overall.
    An Eve version upgrade strands existing Postgres-World sessions: they
    return HTTP 409 `session_stranded` and users start new ones. Tell the
@@ -206,7 +206,11 @@ install beyond AWS credentials, Docker and the system ssh.
    `pairs` list in the backup output is the only listing; keep it. A restore
    takes the agent offline; `--pair` takes the full path exactly as the
    output printed it, and the default is the newest pair whose version
-   served healthily. Backup, restore and destroy need the exact `--name`;
+   served healthily. A restore refuses itself when the server's last
+   operation already restored that exact pair and finished — running it
+   again would discard everything since; any later operation, even one
+   interrupted, lifts the refusal, and `--again` overrides it when
+   discarding everything since is exactly what the user wants. Backup, restore and destroy need the exact `--name`;
    they never derive one.
 8. Destroy is its own step, only on the user's explicit go-ahead, and it
    requires `--delete-data`: the server, its whole disk — database, session

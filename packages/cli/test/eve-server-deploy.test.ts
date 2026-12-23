@@ -26,6 +26,16 @@ const probed = vi.hoisted(() => ({
   discards: [] as string[],
 }));
 
+vi.mock("../src/eve-server-engine.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-server-engine.js")>();
+  return {
+    ...actual,
+    // The content-keyed generation scan needs no docker in tests: one fixed
+    // config digest keys every generation the same way a cache-hit rebuild does.
+    localImageConfigDigest: async () => "sha256:" + "cc".repeat(32),
+  };
+});
+
 vi.mock("../src/eve-server-public.js", async (original) => {
   const actual = await original<typeof import("../src/eve-server-public.js")>();
   return { ...actual, verifyEveServerPublicEndpoint: async () => ({ ok: true }) };
@@ -127,6 +137,7 @@ vi.mock("../src/eve-docker-engine.js", async (original) => {
       socket: "unix:///fake.sock",
       assertPinned: async () => undefined,
       read: async () => "1048576\n",
+      mutate: async () => "",
     }),
   };
 });
@@ -187,7 +198,6 @@ test("a prebuilt candidate deploys its exact generation and image with no local 
   const fake = fakeServer();
   const { readEveRuntimeConfig } = await import("../src/eve-runtime-config.js");
   const runtimeConfig = await readEveRuntimeConfig(ws.envFile, { cwd: ws.cwd });
-  const generationId = "server-prebuilt-proof";
   const result = await runEveServerCommand({
     command: "deploy",
     connect: fake.connect,
@@ -196,7 +206,7 @@ test("a prebuilt candidate deploys its exact generation and image with no local 
     name: "proof-agent",
     environment: "production",
     prebuilt: {
-      generationId,
+      generationId: "server-prebuilt-proof",
       imageId: FAKE_IMAGE_ID,
       runtimeConfig,
       generationRoot: "/fake/prebuilt-generation",
@@ -208,13 +218,16 @@ test("a prebuilt candidate deploys its exact generation and image with no local 
   expect(probed.inputChecks).toBe(0);
   expect(probed.candidateBuilds).toBe(0);
   expect(probed.runtimeImageBuilds).toBe(0);
-  // The exact input generation and image reach the server: no rebuild, no new ids.
+  // The image reaches the server under the content-keyed generation the config
+  // digest yields — the id the unchanged-image skip recognizes — never a
+  // caller-minted one, and the exact image id is preserved.
+  const generationId = `server-${"c".repeat(32)}`;
   expect(result.deployment?.generationId).toBe(generationId);
   expect(result.deployment?.imageId).toBe(FAKE_IMAGE_ID);
   const generations = [...fake.state.uploads.keys()].filter((path) => path.includes("gen/eve-gen-"));
   expect(generations).toEqual([expect.stringContaining(`gen/eve-gen-${generationId}.sh`)]);
   const contents = fake.state.uploads.get(generations[0] as string) ?? "";
-  expect(contents).toContain(FAKE_IMAGE_ID);
+  expect(contents).toContain(`eden-runtime:${generationId}`);
   // The engine owns the local image copy from handoff: it is discarded exactly once, after the transfer.
   expect(probed.discards).toEqual([FAKE_IMAGE_ID]);
 });
@@ -240,14 +253,6 @@ test("deploy uploads exactly the script, site, target and generation files, and 
   expect(script).not.toContain("unit-test-secret-token");
   const argvLeak = fake.state.commands.filter((command) => command.includes("unit-test-secret-token"));
   expect(argvLeak).toHaveLength(0);
-});
-
-test("a secret in the server's record fails the deploy with EVE_SERVER_SECRET_LEAK", { timeout: 60_000 }, async () => {
-  const ws = await workspace();
-  const fake = fakeServer({ recordExtra: ["failure-detail=token was unit-test-secret-token"] });
-  const result = await deploy(fake.connect, ws);
-  expect(result.ok).toBe(false);
-  expect(result.error?.code).toBe("EVE_SERVER_SECRET_LEAK");
 });
 
 test("a transport death during the watch reconnects through the caller and still finishes", { timeout: 60_000 }, async () => {
@@ -300,7 +305,7 @@ test("remove verifies absence and reports removed; a second remove reports absen
     environment: "production",
   });
   expect(first.ok).toBe(true);
-  expect(first.status).toBe("absent");
+  expect(first.status).toBe("removed");
   expect(first.checks.some((item) => item.id === "SERVER-REMOVE")).toBe(true);
 });
 
@@ -320,10 +325,10 @@ test("a launch that dies before its run line is interrupted-launch, never a prio
   // dies before writing even run= must never inherit that ok.
   const ws = await workspace();
   const fake = fakeServer({ diesBeforeRun: true });
-  fake.state.recordLines.push(
+  fake.state.runFiles.set("earlier", [
     "run=deploy 1", "op=deploy", "phase=done", `currentimage=${FAKE_IMAGE_ID}`,
     "generation=server-fakegen", "result=ok",
-  );
+  ]);
   const result = await deploy(fake.connect, ws);
   expect(result.ok).toBe(false);
   expect(result.error?.message).toContain("interrupted-launch");

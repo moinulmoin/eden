@@ -369,6 +369,13 @@ eden restore   --target aws --name my-agent --region us-east-1
 output prints it, for an older pair. The default is the newest pair whose
 version served healthily, so the plain form above is the common one.
 
+A restore refuses itself when the server's last operation already restored
+that exact pair and finished: running it again would discard everything since.
+Any later operation — even one interrupted — lifts the refusal, because a
+restore that died mid-wipe must always be retried; `--again` overrides the
+refusal when discarding everything since that restore is exactly what you
+want.
+
 **Destroy is permanent: it deletes the server, everything on its disk — the
 database, the session files and the backup pairs — and its automatic
 snapshots.**
@@ -386,6 +393,7 @@ eden destroy --target aws --name my-agent --delete-data --region us-east-1
 | `--domain <domain>` | public HTTPS name for the agent; remembered once set, so updates keep the address (default: `<ip>.sslip.io`, for trying out only) | deploy only |
 | `--delete-data` | required consent: the server, its disk and its automatic snapshots are deleted permanently | destroy only, required |
 | `--pair <pair>` | the full backup pair path to restore, exactly as backup prints it (default: the newest pair whose version served healthily) | restore only |
+| `--again` | restore a pair that was already restored; everything since that restore is discarded | restore only |
 
 `--project`, `--env`, `--name` and `--json` behave as on the other targets;
 `--name` is required for backup, restore, destroy and production.
@@ -408,8 +416,10 @@ instance and one static IP, named
 shared claim, and a foreign resource occupying one is refused, never adopted.
 With `--domain`, a name that does not yet resolve to the server's static IP
 ends in the waiting state: exit 0, the address and the one A record printed,
-the same command resuming. An update ships the whole image every time while
-the old version serves; the agent is offline for seconds during the swap.
+the same command resuming. An update ships the image while the old version
+serves — skipped entirely when the image content is unchanged, since the
+server recognizes it bit for bit — and the agent is offline for seconds
+during the swap.
 
 Backup writes one verified pair (database dump plus session files) on the
 server, which keeps the newest three complete pairs. Restore recreates the

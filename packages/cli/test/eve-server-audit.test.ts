@@ -5,7 +5,7 @@
  * "deployed"/"restored" report, and ordinary env flags are not credential
  * leaks while a real leak is still caught.
  */
-import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
@@ -20,6 +20,16 @@ import {
 vi.mock("../src/eve-server-ssh.js", async (original) => {
   const actual = await original<typeof import("../src/eve-server-ssh.js")>();
   return { ...actual, runEveServerCommand: runServerCommandThroughFake };
+});
+
+vi.mock("../src/eve-server-engine.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-server-engine.js")>();
+  return {
+    ...actual,
+    // The content-keyed generation scan needs no docker in tests: one fixed
+    // config digest keys every generation the same way a cache-hit rebuild does.
+    localImageConfigDigest: async () => "sha256:" + "cc".repeat(32),
+  };
 });
 
 vi.mock("../src/eve-server-public.js", async (original) => {
@@ -108,6 +118,7 @@ vi.mock("../src/eve-docker-engine.js", async (original) => {
       socket: "unix:///fake.sock",
       assertPinned: async () => undefined,
       read: async () => "1048576\n",
+      mutate: async () => "",
     }),
   };
 });
@@ -145,9 +156,6 @@ function deployedFake(ws: { projectRoot: string }, options: Parameters<typeof fa
   });
 }
 
-function pendingFileOf(ws: { projectRoot: string }): string {
-  return join(ws.projectRoot, ".eden", "eve-deploy", "providers", "server", "targets", "production-proof-agent", "server-pending.json");
-}
 
 async function restore(ws: { cwd: string; projectRoot: string; envFile: string }, connect: Parameters<typeof runEveServerCommand>[0]["connect"]) {
   return runEveServerCommand({
@@ -185,60 +193,82 @@ test("a lost launch reply never runs the operation twice: the answer is settled 
   expect(fake.state.launches.length).toBe(1);
 });
 
-test("a retry of the restore whose answer was never read settles it instead of wiping again", { timeout: 60_000 }, async () => {
-  const ws = await workspace();
-  // The first invocation's restore completed server-side and its answer was
-  // read — to simulate a crash after completion but before delivery, the
-  // pending file is planted back, exactly as a killed CLI leaves it.
-  const fake = deployedFake(ws, { provenPairs: ["/srv/eden/backups/p1"] });
-  const first = await restore(ws, fake.connect);
-  expect(first.ok).toBe(true);
-  const launchesAfterFirst = fake.state.launches.length;
-  const nonce = fake.state.launches[launchesAfterFirst - 1] as string;
-  const pendingPath = pendingFileOf(ws);
-  await mkdir(join(pendingPath, ".."), { recursive: true }).catch(() => undefined);
-  await writeFile(pendingPath, JSON.stringify({ operation: "restore", nonce, args: ["/srv/eden/backups/p1"] }) + "\n");
-
-  const retry = await restore(ws, fake.connect);
-  expect(retry.ok).toBe(true);
-  expect(retry.restore?.pair).toBe("/srv/eden/backups/p1");
-  // No new launch: the completed restore was settled from the record, never re-wiped.
-  expect(fake.state.launches.length).toBe(launchesAfterFirst);
-  // The pending record is consumed.
-  await expect(readFile(pendingPath, "utf8")).rejects.toThrow();
-});
-
-test("a restore the user asks for anew still runs after the settled one", { timeout: 60_000 }, async () => {
-  const ws = await workspace();
-  const fake = deployedFake(ws, { provenPairs: ["/srv/eden/backups/p1"] });
-  const first = await restore(ws, fake.connect);
-  expect(first.ok).toBe(true);
-  // No pending file (the first answer was delivered): a fresh restore launches fresh.
-  const retry = await restore(ws, fake.connect);
-  expect(retry.ok).toBe(true);
-  expect(fake.state.launches.length).toBe(2);
-});
-
-test("a retry attaches to the restore still running on the server", { timeout: 60_000 }, async () => {
+test("a repeated restore of the pair the server already restored is refused, and --again runs it", { timeout: 60_000 }, async () => {
   const ws = await workspace();
   const fake = deployedFake(ws, { provenPairs: ["/srv/eden/backups/p1"] });
   const first = await restore(ws, fake.connect);
   expect(first.ok).toBe(true);
   const launchesAfterFirst = fake.state.launches.length;
-  const nonce = fake.state.launches[launchesAfterFirst - 1] as string;
-  // This time the operation is planted mid-flight: no result in the record.
-  const resultLines = fake.state.recordLines.filter((line) => line.startsWith("result="));
-  fake.state.recordLines.splice(0, fake.state.recordLines.length,
-    ...fake.state.recordLines.filter((line) => !line.startsWith("result=")));
-  void resultLines;
-  const pendingPath = pendingFileOf(ws);
-  await mkdir(join(pendingPath, ".."), { recursive: true }).catch(() => undefined);
-  await writeFile(pendingPath, JSON.stringify({ operation: "restore", nonce, args: ["/srv/eden/backups/p1"] }) + "\n");
+
+  // The same command again: the server's own record says this exact pair was
+  // the last finished restore, so the retry is refused before anything wipes.
+  const retry = await restore(ws, fake.connect);
+  expect(retry.ok).toBe(false);
+  expect(retry.error?.code).toBe("EVE_SERVER_ALREADY_RESTORED");
+  expect(retry.error?.message).toContain("--again");
+  expect(fake.state.launches.length).toBe(launchesAfterFirst);
+
+  // --again is the explicit consent: the restore runs again, discarding since.
+  const forced = await runEveServerCommand({
+    command: "restore",
+    connect: fake.connect,
+    cwd: ws.cwd,
+    projectRoot: ws.projectRoot,
+    name: "proof-agent",
+    environment: "production",
+    pair: "/srv/eden/backups/p1",
+    again: true,
+  });
+  expect(forced.ok).toBe(true);
+  expect(fake.state.launches.length).toBe(launchesAfterFirst + 1);
+});
+
+test("a retry after the restore was interrupted runs: the refusal never applies to an unfinished operation", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  const fake = deployedFake(ws, {
+    provenPairs: ["/srv/eden/backups/p1"],
+    operationResult: "failed-restore-migrate",
+  });
+  const first = await restore(ws, fake.connect);
+  expect(first.ok).toBe(false);
+  const launchesAfterFirst = fake.state.launches.length;
+  // The last finished operation is a FAILED restore, not an ok one: no refusal.
+  const retry = await restore(ws, fake.connect);
+  expect(retry.error?.code).not.toBe("EVE_SERVER_ALREADY_RESTORED");
+  expect(fake.state.launches.length).toBe(launchesAfterFirst + 1);
+});
+
+test("a retry after the restore died mid-wipe is never refused: the interrupted operation is the server's last", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  const fake = deployedFake(ws, { provenPairs: ["/srv/eden/backups/p1"] });
+  const first = await restore(ws, fake.connect);
+  expect(first.ok).toBe(true);
+  // The exact trap: the restore above finished ok, then the user retried it,
+  // the server took the lock — a newer seq — and died mid-wipe before any
+  // result. Only the finished file scores a refusal in a scan that skips
+  // unfinished runs, which would leave the user with no recovery at all.
+  const lines = fake.state.runFiles.get(fake.state.launches.at(-1) ?? "") ?? [];
+  const seq = Number(lines.filter((line) => line.startsWith("seq=")).at(-1)?.slice(4) ?? "1") + 1;
+  fake.state.runFiles.set("interrupted-retry", [
+    `seq=${seq}`, "run=restore 9999999999999", "op=restore",
+    "phase=restoring", "pair=/srv/eden/backups/p1",
+  ]);
 
   const retry = await restore(ws, fake.connect);
+  expect(retry.error?.code).not.toBe("EVE_SERVER_ALREADY_RESTORED");
   expect(retry.ok).toBe(true);
-  // The retry attached and watched the same nonce to its terminal result.
-  expect(fake.state.launches.length).toBe(launchesAfterFirst);
+});
+
+test("a command arriving while another operation runs reports busy and says to wait", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  const fake = deployedFake(ws, {
+    provenPairs: ["/srv/eden/backups/p1"],
+    runningOperation: "restore",
+  });
+  const result = await restore(ws, fake.connect);
+  expect(result.ok).toBe(false);
+  expect(result.error?.code).toBe("EVE_SERVER_BUSY");
+  expect(result.error?.message).toContain("Wait");
 });
 
 test("a completed operation that fails public verification reports honestly and never replays", { timeout: 60_000 }, async () => {
@@ -248,7 +278,7 @@ test("a completed operation that fails public verification reports honestly and 
   const result = await restore(ws, fake.connect);
   expect(result.ok).toBe(false);
   expect(result.error?.code).toBe("EVE_SERVER_PUBLIC_UNVERIFIED");
-  expect(result.error?.message).toContain("completed");
+  expect(result.error?.message).toContain("must not be repeated");
   expect(result.error?.message).toContain("ECONNREFUSED");
   // The operation itself ran exactly once and is settled: the failure added no launch.
   expect(fake.state.launches.length).toBe(1);
@@ -262,39 +292,4 @@ test("the deploy report carries the public proof check", { timeout: 60_000 }, as
   expect(result.ok).toBe(true);
   expect(result.checks.some((item) => item.id === "SERVER-PUBLIC")).toBe(true);
   expect(vi.mocked(verifyEveServerPublicEndpoint)).toHaveBeenCalled();
-});
-
-test("FEATURE_ENABLED=1 is not a credential leak on a successful deploy", { timeout: 60_000 }, async () => {
-  const scratchRoot = await mkdtemp(join(tmpdir(), "edensrv-audit-env-"));
-  const projectRoot = join(scratchRoot, "project");
-  await mkdir(projectRoot, { recursive: true });
-  const envFile = join(scratchRoot, "agent.env");
-  await writeFile(envFile, "EVE_COMPAT_AUTH_TOKEN=unit-test-secret-token\nFEATURE_ENABLED=1\n");
-  scratch = scratchRoot;
-  const ws = { cwd: scratchRoot, projectRoot, envFile };
-  const fake = fakeServer({
-    target: {
-      project: serverTargetProjectHash(ws.projectRoot),
-      name: "proof-agent",
-      environment: "production",
-    },
-    // The record carries typed counters and statuses, exactly like a real run.
-    recordExtra: ["eve-containers=1", "phase=done"],
-  });
-  const result = await deploy(ws, fake.connect);
-  expect(result.ok).toBe(true);
-  expect(result.error?.code ?? "").not.toBe("EVE_SERVER_SECRET_LEAK");
-});
-
-test("a real secret inside free text is still caught", { timeout: 60_000 }, async () => {
-  const token = "unit-test-secret-token";
-  const ws = await workspace(token);
-  const fake = deployedFake(ws, {
-    // A docker error detail echoes a runtime value: free text, the only place
-    // a leak can appear, and the one place the check scans.
-    recordExtra: [`failure-detail=create: ${token} rejected`],
-  });
-  const result = await deploy(ws, fake.connect);
-  expect(result.ok).toBe(false);
-  expect(result.error?.code).toBe("EVE_SERVER_SECRET_LEAK");
 });

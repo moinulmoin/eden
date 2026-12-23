@@ -78,8 +78,9 @@ There is no Eden fee and nothing billed by anyone but AWS.
   with the server. OS security updates apply themselves and the containers
   restart on boot, but neither ever updates the Eve, Postgres or Caddy
   images — only a new `eden deploy` does.
-- **Every deploy ships the whole image.** There is no registry, so a code
-  change uploads the compressed image again. The old version keeps serving
+- **A code change ships the whole image.** There is no registry, so a code
+  change uploads the compressed image again. A deploy whose image is unchanged
+  — same content, bit for bit — skips the upload entirely. The old version keeps serving
   throughout the upload; the agent is offline only for the few seconds of
   the swap. See [Measured figures](#measured-figures) for the numbers and
   where they were measured.
@@ -176,7 +177,8 @@ only to change it:
 eden deploy --target aws --name my-agent --env-file ~/agent.env --region us-east-1
 ```
 
-The whole image streams to the server while the old version keeps serving.
+The image streams to the server while the old version keeps serving — or
+the upload is skipped when the same image content is already there.
 Then one server-side transaction stops Eve, writes a verified backup pair,
 migrates, starts the new version, proves health and promotes it. The agent
 is offline for seconds during the swap. An interrupted update is never
@@ -293,7 +295,8 @@ Every failure code and its fix is in
 - One target per server. `--env preview` and `--env production` are separate
   targets and need separate servers.
 - No external database. `WORKFLOW_POSTGRES_URL` in the env file is refused.
-- No registry and no layer reuse: every code update uploads the whole image.
+- No registry and no layer reuse: every code update uploads the whole image
+  (an unchanged image is recognized by its content and never re-uploaded).
 - Every update and restore takes the agent offline for seconds.
 - Sessions on the Postgres World do not survive an Eve upgrade.
 - The sandbox limits are the same as on every target: `just-bash` is a
