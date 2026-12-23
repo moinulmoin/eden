@@ -54,6 +54,11 @@ const REMEDIATIONS = {
   EVE_AWS_WORLD_REQUIRED: "Configure compiled @workflow/world-postgres paired with Eve and rerun preflight.",
 
   // The Lightsail small-server slice. Codes of one target family never overlap; these belong to eve-lightsail-*.
+  // The small-server wiring. EVE_AWS_LEGACY_TARGET covers both the --aws-config flag and a project's retired
+  // Fargate state: the refusal fires before anything is built or created, because missing local files do not
+  // prove nothing is billing.
+  EVE_AWS_LEGACY_TARGET: "The Fargate AWS target is retired and its resources may still be billing. To manage or destroy them, run the same command with the last version that supports it: npx @moinulmoin/eden@0.18.0 with the same arguments.",
+  EVE_AWS_REGION_MISSING: "Pass --region <region>, set AWS_REGION, or set region in the AWS config file for the selected profile, then rerun the same command.",
   EVE_LS_ACCESS_DENIED: "Grant the named Lightsail action to the selected AWS identity as the deploy policy in packages/cli/src/lightsail-policy.json documents it, then run the same command again.",
   EVE_LS_ACCESS_FAILED: "Restore the selected AWS credentials, then run the same command again.",
   EVE_LS_CALLER_IPV4_UNKNOWN: "The command opens SSH for the caller's own IPv4 only and never widens it. Set a network path with public IPv4 and run the same command again.",

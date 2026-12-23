@@ -38,9 +38,24 @@ importers:
 
   packages/cli:
     dependencies:
+      '@aws-sdk/client-lightsail':
+        specifier: 3.1183.0
+        version: 3.1183.0
+      '@aws-sdk/client-sts':
+        specifier: 3.1183.0
+        version: 3.1183.0
+      '@aws-sdk/credential-provider-ini':
+        specifier: 3.973.33
+        version: 3.973.33
+      '@aws-sdk/credential-provider-node':
+        specifier: 3.972.100
+        version: 3.972.100
       '@moinulmoin/eden-runtime-cloudflare':
         specifier: 0.18.0
         version: link:../runtime-cloudflare
+      '@smithy/core':
+        specifier: 3.41.1
+        version: 3.41.1
       cf:
         specifier: 1.0.0-rc.9
         version: 1.0.0-rc.9(@types/node@24.0.0)
@@ -69,21 +84,9 @@ importers:
       '@aws-sdk/client-elastic-load-balancing-v2':
         specifier: 3.1183.0
         version: 3.1183.0
-      '@aws-sdk/client-lightsail':
-        specifier: 3.1183.0
-        version: 3.1183.0
       '@aws-sdk/client-secrets-manager':
         specifier: 3.1183.0
         version: 3.1183.0
-      '@aws-sdk/client-sts':
-        specifier: 3.1183.0
-        version: 3.1183.0
-      '@aws-sdk/credential-provider-ini':
-        specifier: 3.973.33
-        version: 3.973.33
-      '@aws-sdk/credential-provider-node':
-        specifier: 3.972.100
-        version: 3.972.100
       '@types/node':
         specifier: 24.0.0
         version: 24.0.0

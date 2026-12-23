@@ -442,11 +442,11 @@ export async function runEdenCli(
       typeof value === "string" ? redactEveRuntimeOutput(value) : value));
   };
   const stderr = options.stderr ?? defaultStderr;
+  const cwd0 = options.cwd ?? process.cwd();
   const startedAt = Date.now();
   let telemetryCommand: EveCliExecutionRequest["command"] | undefined;
   let resolved: { readonly eveVersion?: string; readonly world?: string } = {};
   let failure: unknown;
-  let awsFailureCode: string | undefined;
   try {
     if (
       args.length === 0 ||
@@ -506,14 +506,40 @@ export async function runEdenCli(
       return 0;
     }
     if (aws) {
+      // The retired Fargate target's only flag is refused before anything is parsed, built or created: its
+      // resources may still be billing, and the exact replacement command names the last supporting version.
+      if (args.some((argument) => argument === "--aws-config" || argument.startsWith("--aws-config="))) {
+        const { legacyAwsConfigFailure } = await import("./eve-aws-small.js");
+        throw legacyAwsConfigFailure();
+      }
       requireNode();
-      const { runEveAwsCli } = await import("./eve-aws-cli.js");
-      const code = await runEveAwsCli(args, {}, {
-        stdout: (chunk) => { for (const line of chunk.replace(/\n$/u, "").split("\n")) writeStdout(line); },
-        stderr: (chunk) => { for (const line of chunk.replace(/\n$/u, "").split("\n")) stderr(line); },
-        onFailure: (failureCode) => { awsFailureCode = failureCode; },
-      });
-      return code;
+      const parsedAws = parseEveArguments(args);
+      if (parsedAws.kind === "help") {
+        telemetryCommand = undefined;
+        stdout(eveHelpText(parsedAws.scope, "aws"));
+        if (json) flushJson();
+        return 0;
+      }
+      if (parsedAws.target !== "aws") {
+        throw new EveCliError({
+          code: "EVE_TARGET_INVALID",
+          message: `eden ${parsedAws.command} with --target aws requires --target aws.`,
+        });
+      }
+      const { runEveAwsSmallCommand } = await import("./eve-aws-small.js");
+      const projectRoot = await selectedEveProjectRoot(parsedAws.projectRoot, cwd0);
+      let name = parsedAws.name;
+      if (name === undefined) {
+        name = await derivedEveTargetName(projectRoot);
+      }
+      const outcome = await runEveAwsSmallCommand(
+        { invocation: { ...parsedAws, name }, cwd: cwd0, projectRoot },
+        (line) => writeStdout(line),
+        (line) => stderr(line),
+      );
+      failure = outcome.error;
+      resolved = outcome.resolved;
+      return failure === undefined ? 0 : 1;
     }
     let parsed: ParsedEveInvocation;
     try {
@@ -572,11 +598,11 @@ export async function runEdenCli(
       await sendTelemetry({
         command: telemetryCommand,
         edenVersion,
-        failureCode: awsFailureCode ?? (failure === undefined
+        failureCode: failure === undefined
           ? undefined
           : failure instanceof EveCliError || failure instanceof EveRuntimeConfigError
             ? failure.code
-            : "EVE_EXECUTION_FAILED"),
+            : "EVE_EXECUTION_FAILED",
         durationMs: Date.now() - startedAt,
         eveVersion: resolved.eveVersion,
         world: resolved.world,

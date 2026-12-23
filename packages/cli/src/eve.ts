@@ -5,6 +5,8 @@ export const EVE_CLI_COMMANDS = [
   "preflight",
   "deploy",
   "destroy",
+  "backup",
+  "restore",
 ] as const;
 
 export type EveCliCommand = (typeof EVE_CLI_COMMANDS)[number];
@@ -23,6 +25,16 @@ export interface EveCliInvocation {
    */
   readonly name?: string;
   readonly envFile?: string;
+  /** AWS target only: the public HTTPS domain; absent means <ip>.sslip.io. */
+  readonly domain?: string;
+  /** AWS target only: the AWS region; absent means the AWS environment or config file, never a silent default. */
+  readonly region?: string;
+  /** AWS target only: the AWS profile; absent means environment or workload credentials. */
+  readonly profile?: string;
+  /** AWS target destroy only: required consent to delete the server and its data permanently. */
+  readonly deleteData?: boolean;
+  /** AWS target restore only: the backup pair name on the server; absent means the newest complete pair. */
+  readonly pair?: string;
   /** When true the command prints the machine-readable result object. */
   readonly json?: boolean;
 }
@@ -170,44 +182,63 @@ export const EVE_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u;
 
 const AWS_OPTIONS = `Options:
   --target aws         Your AWS account (see docs/aws.md)
-  --aws-config <path>  Nonsecret AWS config file (JSON)
-  --project <path>     Eve project root
-  --env <environment>  preview or production
-  --name <name>        Exact target name`;
+  --project <path>     Eve project root (default: current directory)
+  --env <environment>  preview or production (default: preview)
+  --name <name>        Exact target name (default: derived from package.json)
+  --region <region>    AWS region (default: AWS_REGION, AWS_DEFAULT_REGION or the AWS config file; never a silent default)
+  --profile <name>     AWS profile (default: environment or workload credentials)`;
 
 const AWS_FLAGS = `  --json               Print the machine-readable result object (default: human summary)
   --help               Show this help`;
 
-const AWS_ENV_FILE = `  --env-file <path>    Runtime environment file with WORKFLOW_POSTGRES_URL
+const AWS_ENV_FILE = `  --env-file <path>    Required runtime environment file without WORKFLOW_POSTGRES_URL
                       Keep it outside the project. Eden refuses source hard links to it.`;
 
 const AWS_USAGE: Readonly<Record<EveCliCommand, string>> = {
-  preflight: `Usage: eden preflight --target aws --aws-config <path> --project <path> --env <preview|production> --name <name> --env-file <path> [--json]
+  preflight: `Usage: eden preflight --target aws --env-file <path> [--project <path>] [--env <preview|production>] [--name <name>] [--region <region>] [--profile <name>] [--json]
 
-Build an immutable local Eve candidate and check the AWS account, network, certificate and database settings. Preflight makes no AWS writes.
-Every option except --json is required.
-
-${AWS_OPTIONS}
-${AWS_ENV_FILE}
-${AWS_FLAGS}
-`,
-  deploy: `Usage: eden deploy --target aws --aws-config <path> --project <path> --env <preview|production> --name <name> --env-file <path> [--json]
-
-Deploy the selected Eve project to one exact AWS target: one CloudFormation stack with an ECS service behind a load balancer.
-Deploy again to update. The old task stops before the new one starts, so the agent is down during an update.
-Every option except --json is required.
+Build the Eve candidate, prove it boots, and check the AWS credentials, region and server state. Preflight makes no AWS writes.
+It prints what a first deploy would cost before anything exists.
 
 ${AWS_OPTIONS}
 ${AWS_ENV_FILE}
 ${AWS_FLAGS}
 `,
-  destroy: `Usage: eden destroy --target aws --aws-config <path> --project <path> --env <preview|production> --name <name> [--json]
+  deploy: `Usage: eden deploy --target aws --env-file <path> [--project <path>] [--env <preview|production>] [--name <name>] [--region <region>] [--profile <name>] [--domain <domain>] [--json]
 
-Destroy only the exact owned AWS target after ownership verification. The EFS file system and the log group are kept
-and listed in retained with the warning EVE_AWS_DATA_RETAINED. Destroy takes no env file.
-Every option except --json is required.
+Deploy the Eve project to one Lightsail server in your AWS account: $12/month, database included, HTTPS in front.
+Deploy again to update; the agent is offline for a few seconds while the new version replaces the old one.
+With --domain, the first run prints the server's address and the one DNS record to add; the same command resumes.
 
 ${AWS_OPTIONS}
+${AWS_ENV_FILE}
+  --domain <domain>    Public HTTPS name for the agent (default: <ip>.sslip.io, for trying out only)
+${AWS_FLAGS}
+`,
+  destroy: `Usage: eden destroy --target aws --name <name> --delete-data [--project <path>] [--env <preview|production>] [--region <region>] [--profile <name>] [--json]
+
+Destroy the exact owned Lightsail server, its static IP and everything on its disk permanently.
+Requires --delete-data. Manual snapshots, if any, are listed; they keep billing and are never deleted.
+
+${AWS_OPTIONS}
+  --delete-data        Required consent: the server, its disk and its automatic snapshots are deleted permanently
+${AWS_FLAGS}
+`,
+  backup: `Usage: eden backup --target aws --name <name> [--project <path>] [--env <preview|production>] [--region <region>] [--profile <name>] [--json]
+
+Take one verified paired backup on the server: the database dump plus the session files.
+The server keeps the newest three complete pairs.
+
+${AWS_OPTIONS}
+${AWS_FLAGS}
+`,
+  restore: `Usage: eden restore --target aws --name <name> [--project <path>] [--env <preview|production>] [--region <region>] [--profile <name>] [--pair <pair>] [--json]
+
+Restore one backup pair over the whole database and the session files. The agent is offline during the restore.
+Default pair: the newest complete one on the server.
+
+${AWS_OPTIONS}
+  --pair <pair>        The backup pair name on the server (default: newest complete)
 ${AWS_FLAGS}
 `,
 };
@@ -278,6 +309,14 @@ warnings and registryObjectsKept: one { ref, class } per object, where class
 is the registry's answer (refused-snapshot, refused-singleton-artifact, or
 accepted-still-listed).
 `}`,
+  backup: () => `Usage: eden backup --target aws --name <name> [--json]
+
+Backup is supported only with --target aws. Run eden backup --target aws --help for its options.
+`,
+  restore: () => `Usage: eden restore --target aws --name <name> [--json]
+
+Restore is supported only with --target aws. Run eden restore --target aws --help for its options.
+`
 };
 
 function eveError(
@@ -355,7 +394,9 @@ function parseCommand(
   if (
     value === "preflight" ||
     value === "deploy" ||
-    value === "destroy"
+    value === "destroy" ||
+    value === "backup" ||
+    value === "restore"
   ) {
     return value;
   }
@@ -395,6 +436,11 @@ export function parseEveArguments(
   let target: EveCliTarget | undefined;
   let name: string | undefined;
   let envFile: string | undefined;
+  let domain: string | undefined;
+  let region: string | undefined;
+  let profile: string | undefined;
+  let deleteData = false;
+  let pair: string | undefined;
   let help = false;
   let json = false;
 
@@ -491,7 +537,7 @@ export function parseEveArguments(
       continue;
     }
     if (argument === "--env-file") {
-      if (command === "destroy") {
+      if (command !== "preflight" && command !== "deploy") {
         throw eveError(
           "EVE_ENV_FILE_UNSUPPORTED",
           "The --env-file option is supported only by eden preflight and eden deploy.",
@@ -509,7 +555,7 @@ export function parseEveArguments(
       continue;
     }
     if (argument.startsWith("--env-file=")) {
-      if (command === "destroy") {
+      if (command !== "preflight" && command !== "deploy") {
         throw eveError(
           "EVE_ENV_FILE_UNSUPPORTED",
           "The --env-file option is supported only by eden preflight and eden deploy.",
@@ -522,6 +568,74 @@ export function parseEveArguments(
         );
       }
       envFile = parseEnvFileValue(argument.slice("--env-file=".length));
+      continue;
+    }
+    if (argument === "--domain") {
+      if (domain !== undefined) {
+        throw eveError("EVE_OPTION_UNKNOWN", "The --domain option may be supplied only once.");
+      }
+      const parsed = parseOptionValue(args, index, "--domain");
+      domain = parsed.value;
+      index = parsed.nextIndex;
+      continue;
+    }
+    if (argument.startsWith("--domain=")) {
+      if (domain !== undefined) {
+        throw eveError("EVE_OPTION_UNKNOWN", "The --domain option may be supplied only once.");
+      }
+      domain = argument.slice("--domain=".length);
+      continue;
+    }
+    if (argument === "--region") {
+      if (region !== undefined) {
+        throw eveError("EVE_OPTION_UNKNOWN", "The --region option may be supplied only once.");
+      }
+      const parsed = parseOptionValue(args, index, "--region");
+      region = parsed.value;
+      index = parsed.nextIndex;
+      continue;
+    }
+    if (argument.startsWith("--region=")) {
+      if (region !== undefined) {
+        throw eveError("EVE_OPTION_UNKNOWN", "The --region option may be supplied only once.");
+      }
+      region = argument.slice("--region=".length);
+      continue;
+    }
+    if (argument === "--profile") {
+      if (profile !== undefined) {
+        throw eveError("EVE_OPTION_UNKNOWN", "The --profile option may be supplied only once.");
+      }
+      const parsed = parseOptionValue(args, index, "--profile");
+      profile = parsed.value;
+      index = parsed.nextIndex;
+      continue;
+    }
+    if (argument.startsWith("--profile=")) {
+      if (profile !== undefined) {
+        throw eveError("EVE_OPTION_UNKNOWN", "The --profile option may be supplied only once.");
+      }
+      profile = argument.slice("--profile=".length);
+      continue;
+    }
+    if (argument === "--delete-data") {
+      deleteData = true;
+      continue;
+    }
+    if (argument === "--pair") {
+      if (pair !== undefined) {
+        throw eveError("EVE_OPTION_UNKNOWN", "The --pair option may be supplied only once.");
+      }
+      const parsed = parseOptionValue(args, index, "--pair");
+      pair = parsed.value;
+      index = parsed.nextIndex;
+      continue;
+    }
+    if (argument.startsWith("--pair=")) {
+      if (pair !== undefined) {
+        throw eveError("EVE_OPTION_UNKNOWN", "The --pair option may be supplied only once.");
+      }
+      pair = argument.slice("--pair=".length);
       continue;
     }
     if (argument === "--json") {
@@ -548,12 +662,44 @@ export function parseEveArguments(
   const resolvedProjectRoot = projectRoot ?? ".";
   if (
     name === undefined &&
-    (command === "destroy" || resolvedEnvironment === "production")
+    (command !== "preflight" && command !== "deploy" || resolvedEnvironment === "production")
   ) {
     throw eveError(
       "EVE_NAME_REQUIRED",
-      "An explicit --name is required for destroy and for production targets.",
+      "An explicit --name is required for destroy, backup, restore and for production targets.",
     );
+  }
+  // The small-server AWS target owns backup and restore; the other targets never accept them or its options.
+  if ((command === "backup" || command === "restore") && target !== "aws") {
+    throw eveError(
+      "EVE_TARGET_INVALID",
+      `eden ${command} is supported only with --target aws.`,
+    );
+  }
+  const awsOnly = target === "aws";
+  if (!awsOnly) {
+    const misused = [
+      domain !== undefined ? "--domain" : undefined,
+      region !== undefined ? "--region" : undefined,
+      profile !== undefined ? "--profile" : undefined,
+      deleteData ? "--delete-data" : undefined,
+      pair !== undefined ? "--pair" : undefined,
+    ].filter((option) => option !== undefined);
+    if (misused.length > 0) {
+      throw eveError(
+        "EVE_OPTION_UNKNOWN",
+        `The ${misused.join(" and ")} option is supported only with --target aws.`,
+      );
+    }
+  }
+  if (deleteData && command !== "destroy") {
+    throw eveError("EVE_OPTION_UNKNOWN", "The --delete-data option is supported only by eden destroy.");
+  }
+  if (pair !== undefined && command !== "restore") {
+    throw eveError("EVE_OPTION_UNKNOWN", "The --pair option is supported only by eden restore.");
+  }
+  if (domain !== undefined && command !== "deploy") {
+    throw eveError("EVE_OPTION_UNKNOWN", "The --domain option is supported only by eden deploy.");
   }
 
   return {
@@ -564,6 +710,11 @@ export function parseEveArguments(
     ...(target === undefined ? {} : { target }),
     ...(name === undefined ? {} : { name }),
     ...(envFile === undefined ? {} : { envFile }),
+    ...(domain === undefined ? {} : { domain }),
+    ...(region === undefined ? {} : { region }),
+    ...(profile === undefined ? {} : { profile }),
+    ...(deleteData ? { deleteData: true } : {}),
+    ...(pair === undefined ? {} : { pair }),
     ...(json ? { json: true } : {}),
   };
 }

@@ -1,0 +1,526 @@
+/**
+ * The --target aws command layer: what a user or agent sees when the CLI
+ * wires the Lightsail slice and the server engine together. Asserted here:
+ * the retired Fargate target's refusal before anything is built or created,
+ * the region resolution order with never a silent default, the price standing
+ * before the first create, the DNS waiting state, destroy requiring
+ * --delete-data, backup and restore dispatch, the refusal of a foreign
+ * resource on the fixed names, and the one JSON object per run.
+ *
+ * The Lightsail half runs against the fake Lightsail measured in EDEN-131;
+ * the server engine is replaced by a scripted seam that records its input.
+ */
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, test, vi } from "vitest";
+
+import type { AwsApi } from "../src/eve-aws-api.js";
+import type { EveLightsailDeps } from "../src/eve-lightsail-lifecycle.js";
+import type { EveCliInvocation } from "../src/eve.js";
+import {
+  CALLER_IPV4, fakeClock, fakeLightsail, fakeSshRunner,
+} from "./fixtures/lightsail-fake.js";
+import { FAKE_IMAGE_ID } from "./fixtures/server-fake.js";
+
+vi.mock("../src/eve-candidate.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-candidate.js")>();
+  return {
+    ...actual,
+    checkEveCandidateInputs: async (request: { envFile?: string }, options: {
+      runtimeConfigLoader?: (path: string, cwd: string) => Promise<unknown>;
+    }) => ({
+      runtimeConfig: request.envFile === undefined || options.runtimeConfigLoader === undefined
+        ? undefined
+        : await options.runtimeConfigLoader(request.envFile, "/"),
+      checks: [],
+      warnings: [],
+    }),
+    buildEveCandidate: async () => ({
+      packaging: {
+        candidate: {
+          generationRoot: "/fake/generation",
+          snapshotRoot: "/fake/snapshot",
+          eveVersion: "1.3.0",
+        },
+        deployable: true,
+      },
+      discardPackagingImage: async () => undefined,
+      nodeImage: "node:24",
+    }),
+    readCompiledAgent: async () => ({ world: "@workflow/world-postgres" }),
+    checkEveWorldPairing: async () => ({ status: "passed" }),
+    readInstalledManifest: async () => ({ version: "5.9.0" }),
+  };
+});
+
+vi.mock("../src/eve-docker-postgres.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-docker-postgres.js")>();
+  return {
+    ...actual,
+    withEveDockerPostgresProbe: async (
+      _socket: unknown, _root: unknown, _evidence: unknown,
+      run: (probe: { network: string; postgresUrl: string }) => Promise<unknown>,
+    ) => run({ network: "fake", postgresUrl: "postgres://fake" }),
+  };
+});
+
+vi.mock("../src/eve-runtime-image.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-runtime-image.js")>();
+  return {
+    ...actual,
+    buildEveRuntimeImage: async () => ({
+      deployable: true,
+      checks: [],
+      cleanup: {
+        verified: true,
+        imageIdentity: "exact",
+        bootContainerRemoved: true,
+        imageRetained: true,
+      },
+      image: { imageId: FAKE_IMAGE_ID },
+    }),
+    discardEveRuntimeImage: async () => true,
+    revalidateEveRuntimeCandidate: async () => undefined,
+  };
+});
+
+vi.mock("../src/eve-packaging.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-packaging.js")>();
+  return {
+    ...actual,
+    revalidateEveProjectCandidateInputs: async () => undefined,
+    createDockerEveProjectBuilder: () => ({}),
+  };
+});
+
+vi.mock("../src/eve-docker-engine.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-docker-engine.js")>();
+  return {
+    ...actual,
+    selectDockerEngine: async () => ({
+      id: "fake-engine",
+      socket: "unix:///fake.sock",
+      assertPinned: async () => undefined,
+      read: async () => "1048576\n",
+    }),
+  };
+});
+
+const { runEveAwsSmallCommand } = await import("../src/eve-aws-small.js");
+
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+});
+
+interface AwsRunResult {
+  readonly error: { readonly code: string; readonly message: string; readonly remediation: string } | undefined;
+  readonly json: Record<string, unknown> | undefined;
+  readonly stdoutLines: string[];
+  readonly stderrLines: string[];
+}
+
+async function fixture() {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-aws-small-")));
+  roots.push(root);
+  const projectRoot = join(root, "project");
+  await mkdir(projectRoot, { recursive: true });
+  const envFile = join(root, "agent.env");
+  await writeFile(envFile, "EVE_COMPAT_AUTH_TOKEN=unit-test-secret-token\n");
+  const clock = fakeClock();
+  const aws = fakeLightsail(clock);
+  const log: string[] = [];
+  const ssh = fakeSshRunner(aws, clock, log);
+  const lightsailDeps: EveLightsailDeps = {
+    api: aws.api as AwsApi,
+    clock,
+    ssh,
+    discoverCallerIpv4: async () => CALLER_IPV4,
+  };
+  const serverCalls: { command: string; domain?: string; envFile?: string; pair?: string }[] = [];
+  const runServer = vi.fn(async (input: {
+    command: "deploy" | "backup" | "restore" | "remove";
+    connect: () => Promise<unknown>;
+    domain?: string;
+    envFile?: string;
+    pair?: string;
+  }) => {
+    serverCalls.push({
+      command: input.command,
+      ...(input.domain === undefined ? {} : { domain: input.domain }),
+      ...(input.envFile === undefined ? {} : { envFile: input.envFile }),
+      ...(input.pair === undefined ? {} : { pair: input.pair }),
+    });
+    const session = (await input.connect()) as { close?: () => Promise<void> };
+    await session.close?.();
+    return {
+      command: `server ${input.command}` as const,
+      target: "server" as const,
+      environment: "preview" as const,
+      name: "agent",
+      ok: true,
+      checks: [],
+      warnings: [],
+      ...(input.command === "deploy"
+        ? { deployment: { status: "deployed" as const, origin: "https://agent.example.com", imageId: FAKE_IMAGE_ID, generationId: "gen-1" } }
+        : {}),
+      ...(input.command === "backup"
+        ? { backup: { pair: "pair-1", pairs: ["pair-1", "pair-2"] } }
+        : {}),
+      ...(input.command === "restore"
+        ? { restore: { pair: input.pair ?? "pair-1" } }
+        : {}),
+    };
+  });
+  const deps = {
+    lightsail: lightsailDeps,
+    resolve: {
+      verify: async () => ({ account: "123456789012" }),
+      profileRegions: async () => undefined,
+    },
+    runServer,
+    env: {} as NodeJS.ProcessEnv,
+  };
+  return { root, projectRoot, envFile, aws, clock, log, serverCalls, deps };
+}
+
+function invocation(overrides: Partial<EveCliInvocation>): EveCliInvocation {
+  return {
+    kind: "invocation",
+    command: "deploy",
+    projectRoot: ".",
+    environment: "preview",
+    target: "aws",
+    name: "agent",
+    json: true,
+    ...overrides,
+  };
+}
+
+async function run(
+  setup: Awaited<ReturnType<typeof fixture>>,
+  inv: EveCliInvocation,
+  extra: Partial<Parameters<typeof runEveAwsSmallCommand>[3]> = {},
+): Promise<AwsRunResult> {
+  const stdoutLines: string[] = [];
+  const stderrLines: string[] = [];
+  const outcome = await runEveAwsSmallCommand(
+    { invocation: inv, cwd: setup.root, projectRoot: setup.projectRoot },
+    (line) => stdoutLines.push(line),
+    (line) => stderrLines.push(line),
+    { ...setup.deps, ...extra },
+  );
+  let json: Record<string, unknown> | undefined;
+  if (inv.json === true && stdoutLines.length === 1) {
+    json = JSON.parse(stdoutLines[0]) as Record<string, unknown>;
+  }
+  return {
+    error: outcome.error === undefined
+      ? undefined
+      : { code: outcome.error.code, message: outcome.error.message, remediation: outcome.error.remediation },
+    json,
+    stdoutLines,
+    stderrLines,
+  };
+}
+
+test("the retired --aws-config flag is refused before anything else with the exact replacement command", async () => {
+  const { legacyAwsConfigFailure } = await import("../src/eve-aws-small.js");
+  const failure = legacyAwsConfigFailure();
+  expect(failure.code).toBe("EVE_AWS_LEGACY_TARGET");
+  expect(failure.message).toContain("may still be billing");
+  expect(failure.remediation).toContain("npx @moinulmoin/eden@0.18.0 with the same arguments.");
+});
+
+test("legacy Fargate state in the project is refused before any credential lookup, build or AWS call", async () => {
+  const setup = await fixture();
+  const legacy = join(setup.projectRoot, ".eden", "eve-deploy", "providers", "aws");
+  await mkdir(legacy, { recursive: true });
+  await writeFile(join(legacy, "target.json"), "{}");
+  let credentialsLookedUp = false;
+  const result = await run(setup, invocation({}), {
+    resolve: {
+      verify: async () => { credentialsLookedUp = true; return { account: "123456789012" }; },
+      profileRegions: async () => undefined,
+    },
+  });
+  expect(result.error?.code).toBe("EVE_AWS_LEGACY_TARGET");
+  expect(credentialsLookedUp).toBe(false);
+  expect(setup.aws.writes).toHaveLength(0);
+  expect(setup.aws.reads).toHaveLength(0);
+  expect(setup.serverCalls).toHaveLength(0);
+  expect(result.json).toMatchObject({ ok: false, target: "aws" });
+});
+
+test("without any region the command refuses and never checks credentials", async () => {
+  const setup = await fixture();
+  let credentialsLookedUp = false;
+  const result = await run(setup, invocation({}), {
+    resolve: {
+      verify: async () => { credentialsLookedUp = true; return { account: "123456789012" }; },
+    },
+  });
+  expect(result.error?.code).toBe("EVE_AWS_REGION_MISSING");
+  expect(result.error?.remediation).toContain("--region");
+  expect(credentialsLookedUp).toBe(false);
+});
+
+test("region resolution order: --region beats the environment, the environment beats the config file", async () => {
+  const { resolveAwsSelection } = await import("../src/eve-aws-resolve.js");
+  const resolve = (
+    flag: string | undefined,
+    env: Record<string, string>,
+    fileRegion: string | undefined,
+  ) => resolveAwsSelection({ region: flag }, env, { profileRegions: async () => fileRegion });
+
+  expect((await resolve("eu-west-1", { AWS_REGION: "us-east-1" }, "ap-south-1")).region).toBe("eu-west-1");
+  expect((await resolve("eu-west-1", { AWS_REGION: "us-east-1" }, "ap-south-1")).regionSource).toBe("--region");
+
+  expect((await resolve(undefined, { AWS_REGION: "us-east-1" }, "ap-south-1")).region).toBe("us-east-1");
+  expect((await resolve(undefined, { AWS_REGION: "us-east-1" }, "ap-south-1")).regionSource).toBe("environment");
+
+  expect((await resolve(undefined, { AWS_DEFAULT_REGION: "eu-central-1" }, "ap-south-1")).region).toBe("eu-central-1");
+
+  expect((await resolve(undefined, {}, "ap-south-1")).region).toBe("ap-south-1");
+  expect((await resolve(undefined, {}, "ap-south-1")).regionSource).toBe("config file");
+
+  await expect(resolve(undefined, {}, undefined)).rejects.toMatchObject({ code: "EVE_AWS_REGION_MISSING" });
+  await expect(resolve("not a region", {}, undefined)).rejects.toMatchObject({ code: "EVE_LS_CONFIG_INVALID" });
+});
+
+test("an ambient AWS_PROFILE is refused rather than silently honored", async () => {
+  const { resolveAwsSelection } = await import("../src/eve-aws-resolve.js");
+  await expect(
+    resolveAwsSelection({ region: "us-east-1" }, { AWS_PROFILE: "someone-elses" }, { profileRegions: async () => undefined }),
+  ).rejects.toMatchObject({ code: "EVE_LS_ACCESS_FAILED" });
+  const withExplicit = await resolveAwsSelection(
+    { region: "us-east-1", profile: "eden-test" }, { AWS_PROFILE: "ambient" }, { profileRegions: async () => undefined },
+  );
+  expect(withExplicit.profile).toBe("eden-test");
+});
+
+test("first deploy shows the price, creates exactly one server and one address, and hands the engine the env file", async () => {
+  const setup = await fixture();
+  const result = await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
+  expect(result.error).toBeUndefined();
+  expect(result.json).toMatchObject({
+    ok: true,
+    command: "eden deploy",
+    target: "aws",
+    deployment: { status: "deployed", origin: "https://agent.example.com", imageId: FAKE_IMAGE_ID },
+    region: "us-east-1",
+  });
+  const checks = result.json?.checks as { id: string; message: string }[];
+  const price = checks.find((entry) => entry.id === "AWS-PRICE");
+  expect(price?.message).toContain("$12/month");
+  expect(setup.aws.instanceNames()).toEqual(["eden-agent-preview"]);
+  expect(setup.aws.staticIpNames()).toEqual(["eden-agent-preview-ip"]);
+  expect(setup.serverCalls).toHaveLength(1);
+  expect(setup.serverCalls[0]).toMatchObject({ command: "deploy", envFile: setup.envFile });
+});
+
+test("a domain that does not resolve to the server's address ends in the waiting state with the one record to add", async () => {
+  const setup = await fixture();
+  const result = await run(
+    setup,
+    invocation({ envFile: setup.envFile, region: "us-east-1", domain: "agent.example.com" }),
+    { resolveDns: async () => ["192.0.2.99", "192.0.2.98"] },
+  );
+  expect(result.error).toBeUndefined();
+  const deployment = result.json?.deployment as { status: string; address: string; dnsRecord: string };
+  expect(deployment.status).toBe("waiting-dns");
+  const ip = setup.aws.staticIp("eden-agent-preview-ip")?.address;
+  expect(deployment.address).toBe(ip);
+  expect(deployment.dnsRecord).toBe(`agent.example.com A ${ip}`);
+  // The server exists and nothing was installed: the same command resumes without rebuilding anything.
+  expect(setup.aws.instanceNames()).toEqual(["eden-agent-preview"]);
+  expect(setup.serverCalls).toHaveLength(0);
+});
+
+test("once the domain points exactly at the server the same command resumes and deploys", async () => {
+  const setup = await fixture();
+  const ip = setup.aws.staticIp;
+  const first = await run(
+    setup,
+    invocation({ envFile: setup.envFile, region: "us-east-1", domain: "agent.example.com" }),
+    { resolveDns: async () => [] },
+  );
+  expect((first.json?.deployment as { status: string }).status).toBe("waiting-dns");
+  const address = (first.json?.deployment as { address: string }).address;
+  expect(ip).toBeDefined();
+  const resumed = await run(
+    setup,
+    invocation({ envFile: setup.envFile, region: "us-east-1", domain: "agent.example.com" }),
+    { resolveDns: async () => [address] },
+  );
+  expect((resumed.json?.deployment as { status: string }).status).toBe("deployed");
+  expect(setup.aws.instanceNames()).toHaveLength(1);
+  expect(setup.serverCalls).toHaveLength(1);
+});
+
+test("deploy without --env-file is refused before any AWS write", async () => {
+  const setup = await fixture();
+  const result = await run(setup, invocation({ region: "us-east-1" }));
+  expect(result.error?.code).toBe("EVE_LS_CONFIG_INVALID");
+  expect(setup.aws.writes).toHaveLength(0);
+  expect(setup.serverCalls).toHaveLength(0);
+});
+
+test("a foreign instance on the fixed name is refused; nothing of it is deleted or adopted", async () => {
+  const setup = await fixture();
+  setup.aws.control.preplantForeignInstance("eden-agent-preview");
+  const result = await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
+  expect(result.error?.code).toBe("EVE_LS_CANDIDATE_UNRESOLVED");
+  expect(result.error?.message).toContain("billing");
+  expect(result.error?.message).toContain("Nothing was changed");
+  expect(setup.aws.instanceNames()).toEqual(["eden-agent-preview"]);
+  expect(setup.serverCalls).toHaveLength(0);
+});
+
+test("preflight proves the build and credentials and writes nothing to AWS", async () => {
+  const setup = await fixture();
+  const result = await run(setup, invocation({
+    command: "preflight",
+    envFile: setup.envFile,
+    region: "us-east-1",
+  }));
+  expect(result.error).toBeUndefined();
+  expect(result.json).toMatchObject({ ok: true, command: "eden preflight", target: "aws" });
+  expect(setup.aws.writes).toHaveLength(0);
+  expect(setup.aws.reads).toHaveLength(0);
+  expect(setup.aws.instanceNames()).toHaveLength(0);
+  expect(setup.serverCalls).toHaveLength(0);
+  const checks = result.json?.checks as { id: string }[];
+  expect(checks.some((entry) => entry.id === "AWS-PRICE")).toBe(true);
+  expect(checks.some((entry) => entry.id === "AWS-BUILD")).toBe(true);
+});
+
+test("preflight refuses an env file that carries its own database", async () => {
+  const setup = await fixture();
+  const envFile = join(setup.root, "external.env");
+  await writeFile(envFile, "WORKFLOW_POSTGRES_URL=postgres://user:pass@db.example.test:5432/eden\n");
+  const result = await run(setup, invocation({ command: "preflight", envFile, region: "us-east-1" }));
+  expect(result.error?.code).toBe("EVE_SERVER_EXTERNAL_DATABASE");
+  expect(setup.aws.writes).toHaveLength(0);
+});
+
+test("destroy without --delete-data is refused before any AWS write", async () => {
+  const setup = await fixture();
+  await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
+  const writesBefore = setup.aws.writes.length;
+  const result = await run(setup, invocation({ command: "destroy", region: "us-east-1" }));
+  expect(result.error?.code).toBe("EVE_LS_DELETE_DATA_REQUIRED");
+  expect(setup.aws.instanceNames()).toEqual(["eden-agent-preview"]);
+  expect(setup.aws.writes.length).toBe(writesBefore);
+});
+
+test("destroy with --delete-data removes the server and the address; a repeated destroy is absent", async () => {
+  const setup = await fixture();
+  await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
+  const destroyed = await run(setup, invocation({ command: "destroy", region: "us-east-1", deleteData: true }));
+  expect(destroyed.error).toBeUndefined();
+  expect(destroyed.json).toMatchObject({ ok: true, status: "destroyed" });
+  expect(setup.aws.instanceNames()).toHaveLength(0);
+  expect(setup.aws.staticIpNames()).toHaveLength(0);
+  expect(setup.serverCalls).toHaveLength(1);
+  const again = await run(setup, invocation({ command: "destroy", region: "us-east-1", deleteData: true }));
+  expect(again.json).toMatchObject({ ok: true, status: "absent" });
+});
+
+test("manual snapshots survive destroy and are listed as still billing", async () => {
+  const setup = await fixture();
+  await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
+  setup.aws.control.addManualSnapshot("eden-agent-preview");
+  const destroyed = await run(setup, invocation({ command: "destroy", region: "us-east-1", deleteData: true }));
+  expect(destroyed.error).toBeUndefined();
+  const snapshots = destroyed.json?.retainedSnapshots as { name: string; sizeInGb: number }[];
+  expect(snapshots).toHaveLength(1);
+  expect(snapshots[0]?.name).toContain("manual");
+  const warnings = destroyed.json?.warnings as { id: string; message: string }[];
+  expect(warnings.some((warning) => warning.id === "EVE_LS_SNAPSHOTS_RETAINED" && warning.message.includes("$0.05"))).toBe(true);
+});
+
+test("backup hands the server engine the backup command and reports the pair", async () => {
+  const setup = await fixture();
+  await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
+  setup.serverCalls.length = 0;
+  const result = await run(setup, invocation({ command: "backup", region: "us-east-1" }));
+  expect(result.error).toBeUndefined();
+  expect(result.json).toMatchObject({ ok: true, backup: { pair: "pair-1", pairs: ["pair-1", "pair-2"] } });
+  expect(setup.serverCalls).toEqual([{ command: "backup" }]);
+});
+
+test("restore hands the server engine the pair and reports the restore", async () => {
+  const setup = await fixture();
+  await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
+  setup.serverCalls.length = 0;
+  const result = await run(setup, invocation({ command: "restore", region: "us-east-1", pair: "pair-2" }));
+  expect(result.error).toBeUndefined();
+  expect(result.json).toMatchObject({ ok: true, restore: { pair: "pair-2" } });
+  expect(setup.serverCalls).toEqual([{ command: "restore", pair: "pair-2" }]);
+});
+
+test("backup on a project that was never deployed is refused with the deploy remediation", async () => {
+  const setup = await fixture();
+  const result = await run(setup, invocation({ command: "backup", region: "us-east-1" }));
+  expect(result.error?.code).toBe("EVE_SERVER_NOT_DEPLOYED");
+  expect(result.error?.remediation).toContain("eden deploy --target aws");
+  expect(setup.aws.instanceNames()).toHaveLength(0);
+});
+
+test("an engine failure reaches the caller as the one result object's error, not a thrown crash", async () => {
+  const setup = await fixture();
+  setup.deps.runServer.mockImplementationOnce(async () => ({
+    command: "server deploy" as const,
+    target: "server" as const,
+    environment: "preview" as const,
+    name: "agent",
+    ok: false,
+    checks: [],
+    warnings: [],
+    error: {
+      code: "EVE_SERVER_UPDATE_FAILED",
+      message: "The update did not finish.",
+      remediation: "Retry the same command.",
+      source: "server",
+    },
+  }));
+  const result = await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
+  expect(result.error?.code).toBe("EVE_SERVER_UPDATE_FAILED");
+  expect(result.error?.remediation).toBe("Retry the same command.");
+  expect(result.json).toMatchObject({ ok: false, error: { code: "EVE_SERVER_UPDATE_FAILED" } });
+  // Exactly one JSON object even when the command fails after AWS writes.
+  expect(result.stdoutLines).toHaveLength(1);
+});
+
+test("human output of a waiting deploy names the server address and the one DNS record", async () => {
+  const setup = await fixture();
+  const result = await run(setup, invocation({
+    envFile: setup.envFile, region: "us-east-1", domain: "agent.example.com", json: false,
+  }), { resolveDns: async () => [] });
+  expect(result.error).toBeUndefined();
+  expect(result.stdoutLines.join("\n")).toContain("Add one DNS record, then run the same command again: agent.example.com A ");
+  expect(result.stdoutLines.join("\n")).toContain("$12/month");
+});
+
+test("human output of a failed command names the code, the message and the remediation on stderr", async () => {
+  const setup = await fixture();
+  const result = await run(setup, invocation({ command: "destroy", region: "us-east-1", json: false }));
+  expect(result.error?.code).toBe("EVE_LS_DELETE_DATA_REQUIRED");
+  expect(result.stderrLines.join("\n")).toContain("EVE_LS_DELETE_DATA_REQUIRED");
+  expect(result.stderrLines.join("\n")).toContain("delete-data");
+});
+
+test("a state file written by the deploy makes the next deploy skip the price row", async () => {
+  const setup = await fixture();
+  await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
+  const second = await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1" }));
+  const checks = second.json?.checks as { id: string }[];
+  expect(checks.some((entry) => entry.id === "AWS-PRICE")).toBe(false);
+  const state = JSON.parse(await readFile(
+    join(setup.projectRoot, ".eden", "eve-deploy", "providers", "lightsail", "targets", "preview-agent", "target.json"),
+    "utf8",
+  )) as { schemaVersion: number };
+  expect(state.schemaVersion).toBe(1);
+});

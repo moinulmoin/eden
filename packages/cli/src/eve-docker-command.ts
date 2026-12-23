@@ -29,7 +29,12 @@ import { deriveEveTargetName, type EveCliCommand, type EveCliError, type EveCliE
 
 const OPTIONS = { runtimeConfigLoader: (path: string, cwd: string) => readEveRuntimeConfig(path, { cwd }) };
 
-async function dockerRequest(invocation: EveCliInvocation, cwd: string): Promise<EveCliExecutionRequest> {
+async function dockerRequest(
+  invocation: EveCliInvocation, cwd: string,
+): Promise<EveCliExecutionRequest & { readonly command: "preflight" | "deploy" | "destroy" }> {
+  if (invocation.command === "backup" || invocation.command === "restore") {
+    throw dockerFailure("EVE_TARGET_INVALID", `eden ${invocation.command} is supported only with --target aws.`);
+  }
   const lexical = resolve(cwd, invocation.projectRoot);
   const details = await lstat(lexical).catch(() => undefined);
   const projectRoot = await realpath(lexical).catch(() => undefined);
@@ -93,7 +98,7 @@ export async function runEveDockerCommand(
   stderr: (line: string) => void,
 ): Promise<{ error: EveCliError | undefined; resolved: { eveVersion?: string; world?: string } }> {
   const { command, json } = invocation;
-  let request: EveCliExecutionRequest | undefined;
+  let request: (EveCliExecutionRequest & { readonly command: "preflight" | "deploy" | "destroy" }) | undefined;
   let lock: EveTargetLock | undefined;
   let runtimeConfig: EveRuntimeConfig | undefined;
   let candidate: EvePreflightCandidate | null = null;

@@ -28,7 +28,7 @@ const FIELDS: readonly (readonly [string, (value: unknown) => boolean])[] = [
   ["schema", oneOf(1)],
   ["installId", (value) => typeof value === "string" &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value)],
-  ["command", oneOf("preflight", "deploy", "destroy")],
+  ["command", oneOf("preflight", "deploy", "destroy", "backup", "restore")],
   ["edenVersion", version],
   ["exitCode", oneOf(0, 1)],
   ["failureCode", (value) => value === null || value === "other" || (typeof value === "string" && EDEN_FAILURE_CODES.has(value))],

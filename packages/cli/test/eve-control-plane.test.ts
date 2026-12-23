@@ -497,6 +497,8 @@ describe("top-level Eden Deploy commands", () => {
       "preflight",
       "deploy",
       "destroy",
+      "backup",
+      "restore",
     ]);
   });
 
@@ -575,63 +577,68 @@ describe("top-level Eden Deploy commands", () => {
   test.each([
     ["preflight", ["--target", "aws"]],
     ["deploy", ["--target=aws"]],
-    ["destroy", ["--target", "aws", "--project", ".", "--env", "preview", "--name", "agent"]],
+    ["destroy", ["--target", "aws", "--env", "preview", "--name", "agent"]],
+    ["backup", ["--target", "aws", "--name", "agent"]],
+    ["restore", ["--target", "aws", "--name", "agent"]],
   ] as const)("routes %s %j to the AWS target with one JSON object", async (command, flags) => {
+    // The planted legacy state is the deterministic refusal: it fires before any credential, region or
+    // network lookup on every machine, and it proves the command reached the AWS target wiring.
+    const root = await createRoot();
+    await mkdir(join(root, ".eden", "eve-deploy", "providers", "aws"), { recursive: true });
+    await writeFile(join(root, ".eden", "eve-deploy", "providers", "aws", "target.json"), "{}");
     const output: string[] = [];
     const errors: string[] = [];
-    await expect(runEdenCli([command, ...flags, "--json"], {
-      stdout: (line) => output.push(line), stderr: (line) => errors.push(line), cfVersion: null,
+    await expect(runEdenCli([command, ...flags, "--project", ".", "--json"], {
+      cwd: root, stdout: (line) => output.push(line), stderr: (line) => errors.push(line), cfVersion: null,
     })).resolves.toBe(1);
     expect(output).toHaveLength(1);
     expect(errors).toEqual([]);
     expect(JSON.parse(output[0] as string)).toMatchObject({
       command: `eden ${command}`, ok: false, target: "aws",
-      error: { code: "EVE_AWS_CONFIG_INVALID", message: "Supply a path with --aws-config.", source: "aws" },
+      error: { code: "EVE_AWS_LEGACY_TARGET", source: "aws" },
     });
   });
 
-  test("prints the AWS options for --target aws --help", async () => {
+  test.each(["preflight", "deploy", "destroy", "backup", "restore"] as const)(
+    "the retired --aws-config flag on eden %s is refused before parsing with the replacement command",
+    async (command) => {
+      const output: string[] = [];
+      const errors: string[] = [];
+      await expect(runEdenCli([command, "--target", "aws", "--aws-config", "aws.json", "--json"], {
+        stdout: (line) => output.push(line), stderr: (line) => errors.push(line), cfVersion: null,
+      })).resolves.toBe(1);
+      expect(output).toHaveLength(1);
+      const result = JSON.parse(output[0] as string) as { error?: { code?: string; remediation?: string; message?: string } };
+      expect(result.error?.code).toBe("EVE_AWS_LEGACY_TARGET");
+      expect(result.error?.message).toContain("may still be billing");
+      expect(result.error?.remediation).toContain("npx @moinulmoin/eden@0.18.0 with the same arguments");
+    },
+  );
+
+  test("prints the small-server options for --target aws --help", async () => {
     const output: string[] = [];
-    await expect(runEdenCli(["deploy", "--target", "aws", "--aws-config", "aws.json", "--help"], {
+    await expect(runEdenCli(["deploy", "--target", "aws", "--help"], {
       stdout: (line) => output.push(line), stderr: () => undefined, cfVersion: null,
     })).resolves.toBe(0);
     const help = output.join("\n");
-    expect(help).toContain("Usage: eden deploy --target aws --aws-config <path>");
-    expect(help).toContain("--env-file <path>    Runtime environment file with WORKFLOW_POSTGRES_URL");
-    expect(help).not.toContain("cloudflare or docker");
-  });
-
-  test.each([
-    ["a same-account role", { cfnRoleArn: "arn:aws:iam::123456789012:role/eden-cloudformation" }],
-    ["a cross-account role", { cfnRoleArn: "arn:aws:iam::210987654321:role/eden-cloudformation" }],
-    ["a malformed role", { cfnRoleArn: "not-an-arn" }],
-    ["a role next to other invalid fields", { cfnRoleArn: 7, account: "bad", endpoint: "https://example.test" }],
-  ] as const)("refuses %s in the AWS config before any other field check or AWS access", async (_name, fields) => {
-    const root = await mkdtemp(join(tmpdir(), "eden-aws-role-"));
-    const config = join(root, "aws.json");
-    await writeFile(config, JSON.stringify({
-      account: "123456789012", region: "us-east-1", vpc: "vpc-01234567", subnets: ["subnet-01234567", "subnet-89abcdef"],
-      hostname: "agent.example.test",
-      certificateArn: "arn:aws:acm:us-east-1:123456789012:certificate/11111111-1111-4111-8111-111111111111",
-      ...fields,
-    }));
-    const output: string[] = [];
-    try {
-      await expect(runEdenCli(["destroy", "--target", "aws", "--aws-config", config, "--project", root,
-        "--env", "preview", "--name", "agent", "--json"], {
-        stdout: (line) => output.push(line), stderr: () => undefined, cfVersion: null,
-      })).resolves.toBe(1);
-    } finally {
-      await rm(root, { recursive: true, force: true });
+    expect(help).toContain("Usage: eden deploy --target aws --env-file <path>");
+    expect(help).toContain("--region <region>");
+    expect(help).toContain("--profile <name>");
+    expect(help).toContain("--domain <domain>");
+    expect(help).toContain("$12/month");
+    expect(help).not.toContain("aws-config");
+    const destroyOutput: string[] = [];
+    await expect(runEdenCli(["destroy", "--target", "aws", "--help"], {
+      stdout: (line) => destroyOutput.push(line), stderr: () => undefined, cfVersion: null,
+    })).resolves.toBe(0);
+    expect(destroyOutput.join("\n")).toContain("--delete-data");
+    for (const command of ["backup", "restore"] as const) {
+      const commandOutput: string[] = [];
+      await expect(runEdenCli([command, "--help"], {
+        stdout: (line) => commandOutput.push(line), stderr: () => undefined, cfVersion: null,
+      })).resolves.toBe(0);
+      expect(commandOutput.join("\n"), command).toContain(`Usage: eden ${command} --target aws --name <name>`);
     }
-    expect(output).toHaveLength(1);
-    expect(JSON.parse(output[0] as string)).toMatchObject({
-      command: "eden destroy", ok: false, target: "aws", status: "failed", retained: [],
-      checks: [expect.objectContaining({ id: "AWS-ACCESS", status: "failed" })],
-      error: { code: "EVE_AWS_CONFIG_INVALID", source: "aws",
-        message: "AWS config cfnRoleArn is not supported: AWS v1 passes no CloudFormation service role. Remove the field.",
-        remediation: "Correct the named field in the nonsecret AWS config and retry." },
-    });
   });
 
   test("an AWS command on an unsupported Node prints one JSON object with only the refusal", async () => {
@@ -1581,6 +1588,97 @@ describe("top-level Eden Deploy commands", () => {
       expect(error).toMatchObject({ code: expected });
     },
   );
+
+  test("backup and restore parse only with --target aws", () => {
+    expect(parseEveArguments(["backup", "--target", "aws", "--name", "eve-preview"])).toEqual({
+      kind: "invocation",
+      command: "backup",
+      projectRoot: ".",
+      environment: "preview",
+      target: "aws",
+      name: "eve-preview",
+    });
+    expect(parseEveArguments(["restore", "--target=aws", "--name", "eve-preview", "--pair", "pair-1"])).toEqual({
+      kind: "invocation",
+      command: "restore",
+      projectRoot: ".",
+      environment: "preview",
+      target: "aws",
+      name: "eve-preview",
+      pair: "pair-1",
+    });
+    for (const command of ["backup", "restore"] as const) {
+      for (const target of [[], ["--target", "docker"], ["--target", "cloudflare"]] as const) {
+        let error: unknown;
+        try {
+          parseEveArguments([command, ...target, "--name", "eve-preview"]);
+        } catch (caught: unknown) {
+          error = caught;
+        }
+        expect(error, `${command} with ${target.join(" ")}`).toBeInstanceOf(EveCliError);
+        expect(error).toMatchObject({ code: "EVE_TARGET_INVALID" });
+      }
+    }
+  });
+
+  test("backup and restore require an explicit --name", () => {
+    for (const command of ["backup", "restore"] as const) {
+      let error: unknown;
+      try {
+        parseEveArguments([command, "--target", "aws"]);
+      } catch (caught: unknown) {
+        error = caught;
+      }
+      expect(error, command).toBeInstanceOf(EveCliError);
+      expect(error).toMatchObject({ code: "EVE_NAME_REQUIRED" });
+    }
+  });
+
+  test("the AWS options are refused for the other targets and outside their commands", () => {
+    const cases: [string[], string][] = [
+      [["deploy", "--target", "docker", "--name", "eve-preview", "--region", "us-east-1"], "EVE_OPTION_UNKNOWN"],
+      [["deploy", "--target", "cloudflare", "--name", "eve-preview", "--domain", "example.com"], "EVE_OPTION_UNKNOWN"],
+      [["deploy", "--target", "cloudflare", "--name", "eve-preview", "--profile", "eden-test"], "EVE_OPTION_UNKNOWN"],
+      [["deploy", "--target", "cloudflare", "--name", "eve-preview", "--delete-data"], "EVE_OPTION_UNKNOWN"],
+      [["deploy", "--target", "aws", "--name", "eve-preview", "--delete-data"], "EVE_OPTION_UNKNOWN"],
+      [["backup", "--target", "aws", "--name", "eve-preview", "--pair", "pair-1"], "EVE_OPTION_UNKNOWN"],
+      [["preflight", "--target", "aws", "--domain", "example.com"], "EVE_OPTION_UNKNOWN"],
+      [["destroy", "--target", "aws", "--name", "eve-preview", "--domain", "example.com"], "EVE_OPTION_UNKNOWN"],
+    ];
+    for (const [args, code] of cases) {
+      let error: unknown;
+      try {
+        parseEveArguments(args);
+      } catch (caught: unknown) {
+        error = caught;
+      }
+      expect(error, args.join(" ")).toBeInstanceOf(EveCliError);
+      expect(error).toMatchObject({ code });
+    }
+  });
+
+  test("the AWS options parse for the AWS target", () => {
+    expect(parseEveArguments([
+      "deploy", "--target", "aws", "--name", "eve-preview",
+      "--region", "eu-west-1", "--profile", "eden-test", "--domain", "agent.example.com", "--env-file", "a.env",
+    ])).toEqual({
+      kind: "invocation",
+      command: "deploy",
+      projectRoot: ".",
+      environment: "preview",
+      target: "aws",
+      name: "eve-preview",
+      envFile: "a.env",
+      domain: "agent.example.com",
+      region: "eu-west-1",
+      profile: "eden-test",
+    });
+    expect(parseEveArguments(["destroy", "--target", "aws", "--name", "eve-preview", "--delete-data"])).toMatchObject({
+      command: "destroy",
+      target: "aws",
+      deleteData: true,
+    });
+  });
 
   test("returns typed subcommand help and rejects the obsolete namespace", () => {
     expect(parseEveArguments(["destroy", "--help"])).toEqual<EveCliHelp>({
