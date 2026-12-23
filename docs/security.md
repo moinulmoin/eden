@@ -597,7 +597,7 @@ login cannot act on the checked account, the command fails.
 ## Telemetry
 
 Eden sends one anonymous usage event when `eden preflight`, `eden deploy`,
-or `eden destroy` ends. It is on by default. `EDEN_TELEMETRY=0` (or
+`eden destroy`, `eden backup` or `eden restore` ends. It is on by default. `EDEN_TELEMETRY=0` (or
 `false`, or `off`) or `DO_NOT_TRACK=1` turns it off; then Eden sends
 nothing and creates no install ID. `DO_NOT_TRACK=1` also reaches `cf`,
 which has telemetry of its own.
@@ -608,7 +608,7 @@ The event has exactly these fields:
 | --- | --- |
 | `schema` | `1`, the version of this event shape |
 | `installId` | A random UUID made the first time Eden sends, kept in `$XDG_CONFIG_HOME/eden/telemetry.json` (`~/.config/eden/telemetry.json` when `XDG_CONFIG_HOME` is unset or not an absolute path). It is not derived from anything, but it stays the same, so it links the events from one machine. Delete the file to get a new one |
-| `command` | `preflight`, `deploy`, or `destroy` |
+| `command` | `preflight`, `deploy`, `destroy`, `backup`, or `restore` |
 | `edenVersion` | The Eden version, such as `0.15.2` |
 | `exitCode` | `0` or `1` |
 | `failureCode` | One of Eden's own failure codes, such as `EVE_PREFLIGHT_FAILED`, from a fixed list the collector shares; `other` for any other code; `null` when the command succeeded |
@@ -617,7 +617,7 @@ The event has exactly these fields:
 | `arch` | `arm64`, `x64`, or `other` |
 | `nodeMajor` | The major version of Node, such as `24` |
 | `eveVersion` | The Eve version the command itself resolved, as the project declares it: from the build for preflight and deploy, from the deployment record for destroy, such as `1.3.0` or `1.0.0-rc.7`. It is sent only when it is a plain release, or a prerelease labeled `alpha`, `beta`, `rc`, `canary`, `next`, or `preview`, with numbers of at most three digits. Any other version, and a command that stopped before resolving one, sends `other` |
-| `world` | `cloudflare`, `postgres`, `local`, or `other`: the World the preflight or deploy build selected. `other` for any other World, for destroy, and for a command that stopped before the build |
+| `world` | `cloudflare`, `postgres`, `local`, or `other`: the World the preflight or deploy build selected. `other` for any other World, for backup, restore and destroy, and for a command that stopped before the build |
 | `ci` | `true` when one of `CI`, `CONTINUOUS_INTEGRATION`, `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `CIRCLECI`, `TRAVIS`, `JENKINS_URL`, `TEAMCITY_VERSION`, `TF_BUILD`, `BITBUCKET_BUILD_NUMBER`, or `CODEBUILD_BUILD_ID` is set to anything but an empty value, `0`, or `false`. No value is sent |
 
 Eden never sends project, target, or Worker names, Cloudflare account or
@@ -746,8 +746,9 @@ is required for everything else.
 **The retired Fargate target.** Its resources may still be billing in
 accounts that used it; missing local files do not prove otherwise, which is
 why `--aws-config` and the retired state are refused before anything is
-built or created, pointing at the exact `npx @moinulmoin/eden@0.18.0`
-replacement command. Eden never deletes what it cannot prove it created, on
+built or created, pointing at Eden 0.18.0 with its own required flags —
+[the retired Fargate target](./aws.md#the-retired-fargate-target) has the
+exact command. Eden never deletes what it cannot prove it created, on
 either target generation.
 
 ## What Eden changes in Eve

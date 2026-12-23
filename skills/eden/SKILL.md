@@ -133,7 +133,9 @@ install beyond AWS credentials, Docker and the system ssh.
    for what to know before deploying: one server with no failover, updates
    offline for seconds, secrets readable by whoever controls the server or
    its disk snapshots. Tell the user these facts. The credentials need the
-   small deploy policy in `docs/aws-policy/lightsail.json`; an administrator
+   small deploy policy in `docs/aws-policy/lightsail.json` — the file's ARN
+   fields carry the literal placeholders `AWS_ACCOUNT_ID` and `AWS_REGION`,
+   which the administrator substitutes before attaching; an administrator
    attaches it — ask the user, never do it yourself.
    For the project itself, follow the shared setup in
    [Project setup](#project-setup): the Node and lockfile rules, the
@@ -155,16 +157,18 @@ install beyond AWS credentials, Docker and the system ssh.
    what a first deploy costs. Run it until it passes:
 
    ```sh
-   npx -- @moinulmoin/eden preflight --target aws      --project . --env preview --name my-agent --env-file ~/agent.env --region us-east-1 --json
+   npx -- @moinulmoin/eden preflight --target aws --project . --env preview --name my-agent --env-file ~/agent.env --region us-east-1 --json
    ```
 
-4. Deploy. Get the user's explicit go-ahead before a production deploy. The
-   first deploy prints the server price before creating anything, creates
-   exactly one instance and one static IP, and installs nothing until DNS is
-   ready:
+4. Deploy. Get the user's explicit go-ahead before a production deploy.
+   Eden checks every input and builds the image before anything paid exists,
+   prints the server price before the first create, and installs nothing
+   until DNS is ready. After a failure it says what may still bill and
+   prints the exact `eden destroy` command that removes it — tell the user
+   both, and never delete AWS resources by hand while `.eden` records them:
 
    ```sh
-   npx -- @moinulmoin/eden deploy --target aws      --project . --env preview --name my-agent --env-file ~/agent.env --region us-east-1 --json
+   npx -- @moinulmoin/eden deploy --target aws --project . --env preview --name my-agent --env-file ~/agent.env --region us-east-1 --json
    ```
 
    With `--domain agent.example.com`, the first run can end in the waiting
@@ -173,7 +177,7 @@ install beyond AWS credentials, Docker and the system ssh.
    the record, you run the same command again, and it resumes. Without
    `--domain` the site is `<ip>.sslip.io`, for trying out only.
 5. Prove the agent works with a real authenticated message over the origin,
-   exactly as step 5 of the AWS flow shows in [Verify](#verify): health,
+   exactly as [Verify](#verify) shows: health,
    session create with the bearer token on stdin, stream to `turn.settled`.
 6. Deploy again to update. The agent is offline for seconds while the new
    version swaps in; every deploy ships the whole image while the old
@@ -184,13 +188,16 @@ install beyond AWS credentials, Docker and the system ssh.
 7. Backup and restore are theirs to ask for:
 
    ```sh
-   npx -- @moinulmoin/eden backup --target aws      --project . --env preview --name my-agent --region us-east-1 --json
-   npx -- @moinulmoin/eden restore --target aws      --project . --env preview --name my-agent --region us-east-1 --json
+   npx -- @moinulmoin/eden backup --target aws --project . --env preview --name my-agent --region us-east-1 --json
+   npx -- @moinulmoin/eden restore --target aws --project . --env preview --name my-agent --region us-east-1 --json
    ```
 
    A backup writes one verified pair on the server, which keeps the newest
-   three. A restore takes the agent offline; `--pair` picks the pair, the
-   default is the newest complete one.
+   three — writing a new pair can prune the oldest one, possibly the only
+   pre-corruption pair, so never run `eden backup` just to list pairs. The
+   `pairs` list in the backup output is the only listing; keep it. A restore
+   takes the agent offline; `--pair` picks the pair, copied exactly as the
+   output printed it, the default is the newest complete one.
 8. Destroy is its own step, only on the user's explicit go-ahead, and it
    requires `--delete-data`: the server, its whole disk — database, session
    files, backup pairs — and its automatic snapshots are deleted
@@ -200,15 +207,28 @@ install beyond AWS credentials, Docker and the system ssh.
    user:
 
    ```sh
-   npx -- @moinulmoin/eden destroy --target aws      --project . --env preview --name my-agent --region us-east-1 --delete-data --json
+   npx -- @moinulmoin/eden destroy --target aws --project . --env preview --name my-agent --region us-east-1 --delete-data --json
    ```
 
 9. The retired Fargate target: `--aws-config` and any project with state in
    `.eden/eve-deploy/providers/aws` are refused before anything is built or
    created with `EVE_AWS_LEGACY_TARGET`. Its resources may still be billing.
-   The remediation is exact: `npx @moinulmoin/eden@0.18.0` with the same
-   arguments manages or destroys them. Never work around the refusal by
-   deleting the state directory.
+   Only Eden 0.18.0 manages that deployment, and its syntax differs from
+   today's: every option except `--json` is required, there is no
+   `--region`, `--profile` or `--delete-data`, and there is no backup or
+   restore at all. The destroy form is:
+
+   ```sh
+   AWS_CONFIG=~/aws-config.json   # the --aws-config file the deploy used
+   npx @moinulmoin/eden@0.18.0 destroy --target aws \
+     --aws-config "$AWS_CONFIG" --project . --env preview --name my-agent --json
+   ```
+
+   with the original config file, selectors and the project's `.eden` folder
+   in place. Adjust `--project`, `--env` and `--name` to the original
+   deploy's values. 0.18.0 also needs the 12 AWS SDK packages installed
+   where it runs; its own docs at the `v0.18.0` tag explain that. Never work
+   around the refusal by deleting the state directory.
 
 
 
@@ -251,8 +271,8 @@ install beyond AWS credentials, Docker and the system ssh.
   login, which Eden 0.14 and earlier used. A new `cf` login also asks for
   billing read and write access, which Eden never uses; an existing login
   keeps its scopes.
-- Eden sends one anonymous usage event when preflight, deploy, or destroy
-  ends, and prints a three-line notice about it on stderr the first time.
+- Eden sends one anonymous usage event when preflight, deploy, destroy,
+  backup or restore ends, and prints a three-line notice about it on stderr the first time.
   The notice is not an error, and `--json` stdout is unchanged. If the user
   wants it off, set `EDEN_TELEMETRY=0` or `DO_NOT_TRACK=1`. The README's
   Telemetry section lists every field.
@@ -599,15 +619,20 @@ On AWS:
 - `EVE_SERVER_LOW_DISK`: the disk cannot hold the staged image. Rerun the
   same command — it removes only unused images Eden owns — or resize the
   server in the Lightsail console.
-- `EVE_SERVER_NOT_DEPLOYED` on backup or restore: deploy first.
+- `EVE_SERVER_NOT_DEPLOYED` on backup or restore: the record is absent, not
+  necessarily the server — one may still bill. Without the `.eden` folder
+  Eden changes nothing; it names what exists. Use the folder that holds the
+  target's `.eden`, or have the user inspect the named resources in the
+  Lightsail console. Deploy first only when nothing was ever deployed.
 - `EVE_SERVER_EXTERNAL_DATABASE`: remove `WORKFLOW_POSTGRES_URL` from the
   env file; the database is included.
 - A deploy stuck in `waiting-dns` is not a failure: the A record is missing
   or wrong. Print the server's address and the expected record from the
   result, have the user fix DNS, and run the same command again.
 - `EVE_AWS_LEGACY_TARGET`: the retired Fargate target's flag or state. Its
-  resources may still be billing. The remediation is exact —
-  `npx @moinulmoin/eden@0.18.0` with the same arguments — and you never
-  work around the refusal by deleting state.
+  resources may still be billing. Only Eden 0.18.0 manages that deployment —
+  with its own required `--aws-config` and explicit selectors, not this
+  version's flags; see step 9 of the AWS target section for the exact form —
+  and you never work around the refusal by deleting state.
 
 - Look up any other code in `docs/troubleshooting.md`.

@@ -152,7 +152,7 @@ const needs: Record<string, string[]> = {
     </div>
 
     <p class="shared mono">
-      Cloudflare and Docker run through <code>npx</code> — nothing to install first. AWS uses an installed <code>eden</code> because its SDKs must sit beside it.
+      Cloudflare and Docker run through <code>npx</code> — nothing to install first. AWS uses an installed <code>eden</code>; its AWS SDK is part of the package and its command needs no config file.
       All examples assume the target is set up.
       Use macOS or Linux, Node <code>^24.22.0 || ^26.12.0</code>, a <a href={links.compatibility}>supported Eve version</a>,
       one npm or exact-pinned pnpm lockfile, and <code>just-bash</code> as a production dependency.{" "}

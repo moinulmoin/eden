@@ -174,7 +174,7 @@ it. The AWS target is one small Lightsail server. Eden's AWS access — the
 STS and Lightsail SDK clients — is part of the installed package, so there
 is nothing extra to install: AWS credentials, Docker for the build, and the
 system ssh are everything. The credentials select and the deploy policy are
-in [Deploy to AWS](./aws.md#aws-access-region-profile-account).
+in [Deploy to AWS](./aws.md#what-you-need).
 
 ## Update Eden
 

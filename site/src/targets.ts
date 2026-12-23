@@ -67,7 +67,7 @@ export const targets = [
     destroyCommand: "eden destroy --target aws --name my-agent --delete-data",
     destroyDetail: "Deletes the server, its disk and its automatic snapshots permanently. Lists manual snapshots, which keep billing.",
     caption: "One small server. No idle sleep.",
-    urlShape: "https://<your domain or ip>.sslip.io",
+    urlShape: "https://<your-domain> or https://<ip>.sslip.io",
     price: "$12/mo",
     priceNote: "database included, plus snapshots",
     bestFor: "A public HTTPS endpoint in your own AWS account, database included.",

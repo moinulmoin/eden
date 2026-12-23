@@ -5,7 +5,7 @@
 `--target aws` becomes one small Lightsail server, and the Fargate target of
 0.18.0 is retired.
 
-- The website now compares Cloudflare, Docker, and AWS, shows deploy output from Eden 0.18.0, and has working install and navigation links on phones.
+- The website now compares Cloudflare, Docker, and AWS, shows what a deploy prints on each target, and has working install and navigation links on phones.
 
 ### Added
 
@@ -16,6 +16,9 @@
 
 ### Changed
 
+- The usage telemetry event now covers `eden backup` and `eden restore` too:
+  the same anonymous event as on the other commands, with no new field.
+  `EDEN_TELEMETRY=0` or `DO_NOT_TRACK=1` turns it off as before.
 - `--target aws` now deploys to one small Lightsail server in your AWS
   account instead of the Fargate fleet: $12/month for the server bundle, 2
   GB memory and 60 GB disk, the Postgres database included on the server,
@@ -28,11 +31,12 @@
   before it creates anything. With `--domain` the first run ends waiting
   for your one DNS A record and prints it; the same command resumes.
   Without `--domain` the server serves `<ip>.sslip.io`, for trying out. An
-  update replaces the container in place and takes the agent offline for
-  seconds — measured 4.8 to 5.5 in the engine's live experiments. Know
+  update replaces the containers in place and takes the agent offline for
+  seconds — 4.8 to 5.5, once 7.9, measured in an emulation of the exact
+  update order on a machine of the server's size, not yet in a live run. Know
   before you start: it is one server with no failover, the database lives
   and dies with it, every deploy ships the whole image (156.9 MB compressed
-  measured), and Docker administrators on the server and anyone who can
+  in the same emulation), and Docker administrators on the server and anyone who can
   snapshot its disk can read the secrets on it. `destroy` requires
   `--delete-data` and deletes the database and the backup pairs with the
   server; manual snapshots keep billing at $0.05 per GB-month and are never
@@ -44,9 +48,10 @@
   footprint drops from 12 packages to the STS and Lightsail clients, and
   the VPC, certificate, database and account setup with it. A project that
   passes `--aws-config` or still holds Fargate state is refused before
-  anything is built or created with `EVE_AWS_LEGACY_TARGET`; run
-  `npx @moinulmoin/eden@0.18.0` with the same arguments to reach or destroy
-  the old deployment — its resources may still be billing.
+  anything is built or created with `EVE_AWS_LEGACY_TARGET`; only Eden
+  0.18.0 manages the old deployment, with its own required flags — see the
+  retired-target section of `docs/aws.md` — and its resources may still be
+  billing.
 
 ### Fixed
 
