@@ -455,9 +455,6 @@ cleanup() { # remove the predecessor, prune pairs and owned unused images; prune
 
 op_deploy() { # op_deploy <generation> <image-id>
   GEN="$1"; IMAGE="$2"
-  # A deploy supersedes any restore: the data it makes is newer than every
-  # pair, so the repeated-restore fence no longer protects anything.
-  setd lastrestore "" || true
   # Under the lock, before anything is stopped: the inputs this run was
   # launched with must exist. A truncated upload or a file another operation
   # pruned fails the deploy while the old version still serves.
@@ -476,6 +473,11 @@ op_deploy() { # op_deploy <generation> <image-id>
   if [ "$first" = 0 ]; then
     phase dumping
     dir=$(pair) || fail_pair
+    # A verified replacement pair now holds everything since the restore the
+    # fence protects: only here is lifting it safe. A deploy that fails
+    # earlier keeps the fence, so the same restore still refuses to wipe a
+    # second time without --again.
+    setd lastrestore "" || true
     phase pair-ok
   else
     dir=
@@ -513,14 +515,17 @@ op_deploy() { # op_deploy <generation> <image-id>
 }
 
 op_backup() {
-  # A backup means the serving data is newer than every restored pair: the
-  # repeated-restore fence no longer protects anything.
-  setd lastrestore "" || true
   phase backup-stopped
   out=$(disable_eve) || die backup-disable
   out=$(stop_eve) || die backup-stop
   docker inspect "$EVE" >/dev/null 2>&1 || die backup-absent
   dir=$(pair) || fail_pair
+  # The replacement pair is complete and verified: everything since the
+  # restored pair now lives in a newer backup, so the repeated-restore fence
+  # no longer protects anything. A backup that fails before this line keeps
+  # the fence — clearing it on entry is what let a failed backup permit a
+  # second wipe without --again.
+  setd lastrestore "" || true
   # The pair is complete and verified from here on, and the record names it
   # before the agent is asked to come back: a backup is done only when the
   # agent answers again, so a failure past this line still carries the pair

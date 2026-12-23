@@ -260,8 +260,11 @@ export function eveServerGenerationScript(
     .join("\n");
   return `# Eve generation ${generationId}: runtime secrets for one exact image. Mode 0600, root only.
 . /srv/eden/etc/postgres.env
-${lines.join("\n")}
+# The URL is built before the app's own values are exported: an app variable
+# named POSTGRES_PASSWORD belongs to the app, and must never replace the
+# engine's own password inside the database URL.
 export WORKFLOW_POSTGRES_URL="postgres://postgres:\${POSTGRES_PASSWORD}@eden-postgres:5432/postgres"
+${lines.join("\n")}
 GEN_ARGS=(
 ${argList}
   ${shellQuote(imageId)}
