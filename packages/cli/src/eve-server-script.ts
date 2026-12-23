@@ -198,9 +198,12 @@ resume_old() { # before-intent failure policy: the old version may resume with i
   docker start "$EVE" >/dev/null 2>&1 || true
 }
 
-pair() { # paired backup: db dump + session copy, verified, PAIR-OK written last
+pair() { # paired backup: db dump + session copy, verified, PAIR-OK written last.
+  # pair.env records which image served healthily with this database when the
+  # pair was taken: the only provenance a restore can trust.
   d="$BK/$(date -u +%Y%m%dT%H%M%S)-$(date +%s%3N)"
   mkdir -p "$d"
+  printf 'pairgen=%s\npairimage=%s\n' "$(get servinggen)" "$(get servingimage)" > "$d/pair.env"
   docker exec $PG pg_dump -U postgres -Fc postgres > "$d/db.dump"; dump_rc=$?
   docker run --rm --entrypoint sh -v $VOL_SESSIONS:/from:ro -v "$d":/to --label eden.owned=true caddy:2 \\
     -c 'tar czf /to/sessions.tar.gz -C /from .' >/dev/null 2>&1; tar_rc=$?
@@ -208,7 +211,7 @@ pair() { # paired backup: db dump + session copy, verified, PAIR-OK written last
   files=$(tar tzf "$d/sessions.tar.gz" 2>/dev/null | wc -l)
   say pair-stats "dump_rc=$dump_rc tar_rc=$tar_rc toc=$toc files=$files"
   if [ "$dump_rc" = 0 ] && [ "$tar_rc" = 0 ] && [ "\${toc:-0}" -gt 0 ] && [ "\${files:-0}" -gt 0 ]; then
-    ( cd "$d" && sha256sum db.dump sessions.tar.gz > SHA256S && echo ok > PAIR-OK ) || return 1
+    ( cd "$d" && sha256sum db.dump sessions.tar.gz pair.env > SHA256S && echo ok > PAIR-OK ) || return 1
     echo "$d"
   else
     return 1
@@ -274,10 +277,13 @@ b.on("error", () => process.exit(1));
 ' || return 1
 }
 
-start_eve() { # start_eve <generation>: create and start the candidate from its own generation file
+start_eve() { # start_eve <generation> [image-override]: create and start the candidate from its own generation file
   genscript="$SRV/gen/eve-gen-$1.sh"
   [ -s "$genscript" ] || { say failure-detail "gen-file-missing"; return 1; }
   . "$genscript" || { say failure-detail "gen-file-source"; return 1; }
+  if [ -n "\${2:-}" ]; then
+    GEN_ARGS[$((\${#GEN_ARGS[@]}-1))]="$2"
+  fi
   docker inspect "$EVE" >/dev/null 2>&1 && { say failure-detail "name-still-taken"; return 1; }
   err=$(docker create --name "$EVE" --restart no --stop-timeout 30 \\
     --network $NET \\
@@ -328,10 +334,14 @@ cleanup() { # remove the predecessor, prune pairs and owned unused images; prune
   fi
   cur=$(docker inspect -f '{{.Image}}' $EVE 2>/dev/null || echo none)
   prev="$(get previousimage)"
+  # An image any retained pair belongs to must survive: restore boots that
+  # pair's own image. Pairs are pruned to the last few, so this stays small.
+  keeprefs=$(cat "$BK"/*/pair.env 2>/dev/null | sed -n 's/^pairimage=//p')
   for img in $(docker images -a --filter label=eden.eve.generation --format '{{.ID}}' 2>/dev/null | sort -u); do
     full=$(docker image inspect -f '{{.Id}}' "$img" 2>/dev/null || echo none)
     [ "$full" = "$cur" ] && continue
     [ -n "$prev" ] && [ "$full" = "$prev" ] && continue
+    echo "$keeprefs" | grep -qx "$full" && continue
     docker rmi "$img" >/dev/null 2>&1 || true
   done
   ls -d "$BK"/*/ 2>/dev/null | sort | while read -r d; do [ -f "\${d}PAIR-OK" ] && echo "$d"; done | head -n -3 | xargs -r rm -rf 2>/dev/null || true
@@ -362,6 +372,10 @@ op_deploy() { # op_deploy <generation> <image-id>
   say new "$IMAGE"
   say generation "$GEN"
   [ -n "$dir" ] && say pair "$dir"
+  # From this line until a version is promoted healthy again, no pair can
+  # claim a version that served healthily with this database.
+  say servinggen ""
+  say servingimage ""
   phase migrating
   migrate "$IMAGE" || die migrate
   phase probing
@@ -377,6 +391,8 @@ op_deploy() { # op_deploy <generation> <image-id>
   phase promoted
   say previousimage "$(get old)"
   say currentimage "$IMAGE"
+  say servinggen "$GEN"
+  say servingimage "$IMAGE"
   cleanup prune-gen || true
   phase done
   result ok
@@ -414,6 +430,8 @@ op_restore() { # op_restore <pair-dir>
   out=$(stop_eve) || die restore-stop
   wait_migration_jobs || die restore-migrate
   phase restoring
+  say servinggen ""
+  say servingimage ""
   # The dump owns three schemas (workflow, graphile_worker, workflow_drizzle): recreate the whole database.
   docker exec $PG psql -U postgres -d postgres -Atc "select pg_terminate_backend(pid) from pg_stat_activity where datname='postgres' and pid<>pg_backend_pid()" >/dev/null 2>&1 || true
   docker exec $PG psql -U postgres -d template1 -Atc "drop database if exists postgres" >/dev/null 2>&1 || die restore-wipe
@@ -425,11 +443,21 @@ op_restore() { # op_restore <pair-dir>
   # The generation file pins the exact image; migrate and start use the same one.
   image=$(. "$genscript"; echo "\${GEN_ARGS[$((\${#GEN_ARGS[@]}-1))]}")
   [ -n "$image" ] || die restore-generation-unknown
+  # A pair with provenance belongs to the version that served healthily with
+  # this database. Restore uses that pair's own image instead, so recovering
+  # from a failed migration never needs the failed version's migration.
+  if [ -f "$PAIR/pair.env" ]; then
+    . "$PAIR/pair.env" 2>/dev/null || true
+    [ -n "\${pairimage:-}" ] && image="$pairimage"
+  fi
+  docker image inspect "$image" >/dev/null 2>&1 || { say failure-detail "image-missing"; die restore-migrate; }
   migrate "$image" || die restore-migrate
   docker inspect "$EVE" >/dev/null 2>&1 && { docker rm -f "$EVE" >/dev/null 2>&1 || die restore-remove-old; }
-  out=$(start_eve "$gen") || die restore-start
+  out=$(start_eve "$gen" "$image") || die restore-start
   health 45 || die restore-health
   promote >/dev/null || die restore-promote
+  say servinggen "$gen"
+  say servingimage "$image"
   cleanup || true
   phase done
   result ok
@@ -519,6 +547,8 @@ reconcile() { # the failure table, applied at the top of every locked run
       promote >/dev/null || { result failed-promote; return 1; }
       say previousimage "$(get old)"
       say currentimage "$image"
+      say servinggen "$gen"
+      say servingimage "$image"
       GEN="$gen"
       cleanup || true
       phase done

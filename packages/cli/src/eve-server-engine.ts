@@ -478,6 +478,21 @@ export async function listEveServerPairs(session: EveServerLink): Promise<readon
   return out.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0).map((line) => line.replace(/\/$/u, ""));
 }
 
+/**
+ * The newest pair taken while a version served healthily with the database:
+ * the only default a restore can trust. A pair without provenance (written
+ * before provenance existed, or after a failed migration) is never chosen
+ * silently.
+ */
+export async function newestProvenEveServerPair(session: EveServerLink): Promise<string | undefined> {
+  const out = await session.ssh(
+    `for d in ${SERVER_ROOT}/backups/*/; do [ -f "\${d}PAIR-OK" ] || continue; img=$(sed -n 's/^pairimage=//p' "\${d}pair.env" 2>/dev/null); [ -n "$img" ] && echo "\${d}"; done 2>/dev/null | sort`,
+    { timeoutMs: 15_000 },
+  );
+  if (out.code !== 0) return undefined;
+  return out.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0).map((line) => line.replace(/\/$/u, "")).at(-1);
+}
+
 /** Prove the removal: no eden-owned containers, volumes, network or images left.
  *  A listing that cannot answer is never absence: any docker failure makes the
  *  whole verification unverifiable. */

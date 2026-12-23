@@ -40,6 +40,7 @@ import {
   eveServerGenerationScript,
   eveServerSiteEnv,
   listEveServerPairs,
+  newestProvenEveServerPair,
   probeEveServer,
   readEveServerRecord,
   runEveServerOperation,
@@ -277,10 +278,13 @@ export async function runEveServerCommand(
 
     if (input.command === "backup" || input.command === "restore") {
       const args = input.command === "restore"
-        ? [input.pair ?? (await listEveServerPairs(link)).at(-1) ?? ""]
+        ? [input.pair ?? await newestProvenEveServerPair(link) ?? ""]
         : [];
       if (input.command === "restore" && (args[0] ?? "") === "") {
-        throw serverFailure("EVE_SERVER_RESTORE_FAILED", "There is no complete backup pair on the server to restore.");
+        throw serverFailure("EVE_SERVER_RESTORE_FAILED",
+          input.pair === undefined
+            ? "There is no proven backup pair on the server: no backup was taken while a version served healthily with the database. Remove the agent or deploy again to establish one."
+            : "There is no complete backup pair on the server to restore.");
       }
       await uploadEveServerScript(link);
       const outcome = await runEveServerOperation(link, input.command, args);
