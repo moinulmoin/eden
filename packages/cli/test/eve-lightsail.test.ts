@@ -624,7 +624,7 @@ test("the ssh master argv isolates host trust to the API pin and bounds the pers
   const masterArgv = argvLog.find((argv) => argv.includes("-M"));
   expect(masterArgv).toBeDefined();
   expect(masterArgv).toContain("GlobalKnownHostsFile=/dev/null");
-  expect(masterArgv).toContain("KnownHostsCommand=/bin/true");
+  expect(masterArgv).toContain("KnownHostsCommand=none");
   expect(masterArgv).toContain("ControlPersist=600");
   await session.close();
 });

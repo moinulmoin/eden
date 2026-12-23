@@ -50,6 +50,10 @@ export interface EveAwsSmallInput {
   readonly invocation: EveCliInvocation;
   readonly cwd: string;
   readonly projectRoot: string;
+  /** The invocation's environment came from an explicit --env, never the parser's preview default. */
+  readonly explicitEnvironment?: boolean;
+  /** The invocation's name was derived from the project, never typed by the user. */
+  readonly derivedName?: boolean;
 }
 
 export interface EveAwsSmallDeps {
@@ -134,12 +138,13 @@ function legacyCommand(awsConfig: string, project: string, environment: string, 
 }
 
 // The retired Fargate target's refusal. The remediation carries a real 0.18.0 command — the new CLI's
-// arguments are not the old one's, so "the same arguments" never worked. The command's selectors are the ones
-// the user asked for when they named a target: a printed command may never name a different deployment,
-// because following it in 0.18.0 destroys whatever it names. When the user named nothing and the records do
-// not pick exactly one deployment, the records are listed and no command is printed: a wrong guess here is
-// worse than no command. Either way the immutable 0.18.0 documentation carries the setup. Backup and restore
-// have no 0.18.0 equivalent: they never existed there.
+// arguments are not the old one's, so "the same arguments" never worked. The command's selectors are certain
+// and nothing else: the user's own explicit --env and --name together, or the one record whose name matches
+// the explicit --name, or the single deployment the project holds. A derived name, the defaulted preview
+// environment, or a guess across several records can point at the wrong deployment, and following the printed
+// command in 0.18.0 destroys whatever it names — so then the records are listed and no command is printed at
+// all. Either way the immutable 0.18.0 documentation carries the setup. Backup and restore have no 0.18.0
+// equivalent: they never existed there.
 function legacyFailure(evidence: string, options: {
   readonly project: string;
   readonly awsConfig?: string | undefined;
@@ -148,27 +153,32 @@ function legacyFailure(evidence: string, options: {
 }): EveCliError {
   const awsConfig = options.awsConfig ?? "<path-to-your-aws-config>";
   const records = options.records ?? [];
-  const asked = options.match?.name !== undefined && options.match.name !== "";
+  const explicitName = typeof options.match?.name === "string" && options.match.name !== "" ? options.match.name : undefined;
+  const explicitEnvironment = typeof options.match?.environment === "string" && options.match.environment !== ""
+    ? options.match.environment : undefined;
   let command: string | undefined;
-  if (asked) {
+  if (explicitName !== undefined && explicitEnvironment !== undefined) {
     // The user's own selectors can never be the wrong deployment: the command names exactly what they asked
     // for, and a 0.18.0 run against a deployment that never existed removes nothing.
-    command = legacyCommand(awsConfig, options.project,
-      options.match?.environment ?? "preview", options.match?.name as string);
+    command = legacyCommand(awsConfig, options.project, explicitEnvironment, explicitName);
+  } else if (explicitName !== undefined) {
+    // The name without its environment: certain only when exactly one record carries it.
+    const matching = records.filter((record) => record.name === explicitName);
+    if (matching.length === 1) {
+      const only = matching[0] as { environment: string; name: string };
+      command = legacyCommand(awsConfig, options.project, only.environment, only.name);
+    }
   } else if (records.length === 1) {
     const only = records[0] as { environment: string; name: string };
     command = legacyCommand(awsConfig, options.project, only.environment, only.name);
-  } else if (records.length === 0) {
-    // Nothing parseable to list: a template with placeholders the user fills from their own records.
-    command = legacyCommand(awsConfig, options.project, "preview", "<name>");
   }
   const listing = records.length === 0
     ? ""
     : ` The project holds ${records.length} retired ${records.length === 1 ? "deployment" : "deployments"}: ` +
       records.map((record) => `${record.environment}/${record.name}`).join(", ") + ".";
   const guidance = command === undefined
-    ? "No single retired deployment is picked out, so no destroy command is printed: destroying the wrong one is worse than no command." +
-      ` Read the original --env/--name from the list and the 0.18.0 setup at ${LEGACY_DOCS}, ` +
+    ? "No retired deployment is picked out with certainty, so no destroy command is printed: destroying the wrong one is worse than no command." +
+      ` Read the original --env and --name of the deployment${listing === "" ? "" : " from the list"} and the 0.18.0 setup at ${LEGACY_DOCS}, ` +
       `then run ${LEGACY_VERSION} destroy with those old-style selectors and your original config file.${listing}`
     : "Manage or destroy the retired deployment with the last version that supports it, for example " +
       `${command} (its own --project/--env/--name, not this command's). Its setup and config file are documented at ${LEGACY_DOCS}.${listing}`;
@@ -181,6 +191,23 @@ function legacyFailure(evidence: string, options: {
       `${guidance} Backup and restore have no 0.18.0 equivalent: they never existed for the retired target.`,
     diagnostics: [{ code: "AWS-LEGACY", source: "aws", message: evidence }],
   });
+}
+
+// The retired layout keeps one directory per target under targets/, named <environment>-<name>; each one is
+// a deployment the printed command could name. Directory names are the evidence — a corrupt record file
+// never erases the deployment it stood for.
+async function readLegacyFargateRecords(legacyRoot: string): Promise<{ environment: string; name: string }[]> {
+  const records: { environment: string; name: string }[] = [];
+  const targetEntries = await readdir(join(legacyRoot, "targets")).catch(() => [] as string[]);
+  for (const entry of targetEntries) {
+    const info = await lstat(join(legacyRoot, "targets", entry)).catch(() => undefined);
+    if (info?.isDirectory() !== true) continue;
+    const split = /^(preview|production)-(.+)$/u.exec(entry);
+    if (split !== null && split[1] !== undefined && split[2] !== undefined) {
+      records.push({ environment: split[1], name: split[2] });
+    }
+  }
+  return records;
 }
 
 // The retired target's only local evidence is the providers/aws state tree. Anything there — a target record,
@@ -198,34 +225,35 @@ async function assertNoLegacyFargate(
     throw legacyFailure("the unreadable state at .eden/eve-deploy/providers/aws", { project: projectPath(input) });
   });
   if (entries === undefined) return;
-  // The retired layout keeps one directory per target under targets/, named <environment>-<name>; each one is
-  // a deployment the printed command could name. Directory names are the evidence — a corrupt record file
-  // never erases the deployment it stood for.
-  const records: { environment: string; name: string }[] = [];
-  const targetEntries = await readdir(join(legacyRoot, "targets")).catch(() => [] as string[]);
-  for (const entry of targetEntries) {
-    const info = await lstat(join(legacyRoot, "targets", entry)).catch(() => undefined);
-    if (info?.isDirectory() !== true) continue;
-    const split = /^(preview|production)-(.+)$/u.exec(entry);
-    if (split !== null && split[1] !== undefined && split[2] !== undefined) {
-      records.push({ environment: split[1], name: split[2] });
-    }
-  }
+  const records = await readLegacyFargateRecords(legacyRoot);
+  // The match is the user's own selectors and nothing else: a derived name or the defaulted preview environment
+  // must never print a command for a deployment the user did not name, because following it in 0.18.0 destroys
+  // whatever it names.
   throw legacyFailure(
     `the state at .eden/eve-deploy/providers/aws (${entries.length} ${entries.length === 1 ? "entry" : "entries"})`,
     {
       project: projectPath(input),
-      match: { environment: invocation.environment, name: invocation.name },
+      match: {
+        environment: input.explicitEnvironment === true ? invocation.environment : undefined,
+        name: input.derivedName === true ? undefined : invocation.name,
+      },
       records,
     });
 }
 
 // --aws-config never reaches the parser: index.ts refuses it before anything else. This is the same refusal for
-// a config path that arrived through a programmatic invocation, with whatever the invocation itself carried.
-export function legacyAwsConfigFailure(awsConfig?: string, project?: string): EveCliError {
+// a config path that arrived through a programmatic invocation, with the explicit selectors the command itself
+// carried — a defaulted preview environment is not the user's selector, so it never narrows the match.
+export async function legacyAwsConfigFailure(
+  awsConfig: string | undefined, project: string,
+  selectors: { environment?: string | undefined; name?: string | undefined } = {},
+): Promise<EveCliError> {
+  const records = await readLegacyFargateRecords(join(project, ".eden", "eve-deploy", "providers", "aws"));
   return legacyFailure("the --aws-config file", {
-    project: project ?? ".",
+    project,
     ...(awsConfig === undefined ? {} : { awsConfig }),
+    match: selectors,
+    records,
   });
 }
 
@@ -654,8 +682,8 @@ export async function runEveAwsSmallCommand(
         createRisk = createRisk || ensured.created;
         checks.push(check("AWS-SERVER", "passed",
           ensured.created
-            ? "The Lightsail server, its static IP and its firewall are created and verified; port 22 is closed."
-            : "The Lightsail server, its static IP and its firewall are verified; port 22 is closed."));
+            ? "The Lightsail server, its static IP and its firewall are created and verified; ssh is open only to Lightsail itself, never to any address."
+            : "The Lightsail server, its static IP and its firewall are verified; ssh is open only to Lightsail itself, never to any address."));
         const handle: EveLightsailHandle = ensured.handle;
 
         // DNS waiting is not a failure: the server exists either way, and the same command resumes. Nothing is
@@ -882,6 +910,7 @@ function writeAwsHuman(
   }
   if (output.deployment?.status === "waiting-dns") {
     stdout(`eden deploy: the server for target ${output.name} is ready at ${output.deployment.address ?? ""}.`);
+    stdout(`While you wait, ssh is open only to Lightsail itself — never to any address — so it can witness the host keys the resumed command pins.`);
     stdout(`Add one DNS record, then resume with one command: ${output.deployment.dnsRecord ?? ""}`);
     if (output.deployment.resumeCommand !== undefined) stdout(output.deployment.resumeCommand);
     stdout(`The server bills about $12/month from now. Remove everything with: ${output.deployment.destroyCommand ?? ""}`);

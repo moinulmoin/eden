@@ -173,7 +173,10 @@ Add one DNS record, then run the same command again: agent.example.com A <static
 Add the A record at your DNS provider, then run the same command again. It
 resumes; the server is not recreated. Nothing is installed before the name
 points at the server, because the certificate cannot issue before then. A
-wait for DNS never rebuilds the server and never costs extra.
+wait for DNS never rebuilds the server and never costs extra. While it
+waits, ssh is open only to Lightsail itself — never to any address — so the
+service can witness the host keys the resumed command pins; the closure is
+read back once that command connects, and only then is port 22 closed.
 
 ## Update
 

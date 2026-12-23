@@ -246,13 +246,16 @@ async function withSsh(caller, command, { readOnly = false } = {}) {
         const attempt = await run("ssh", [
           "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
           "-o", `UserKnownHostsFile=${join(sessionDir, "known_hosts")}`, "-o", "GlobalKnownHostsFile=/dev/null",
-          "-o", "KnownHostsCommand=/bin/true", "-o", `IdentityFile=${join(sessionDir, "key")}`,
+          "-o", "KnownHostsCommand=none", "-o", `IdentityFile=${join(sessionDir, "key")}`,
           "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "-p", "22", `ubuntu@${ipv4}`, ...command,
         ], { env: cliEnv, timeout: 30_000 });
         const unreachable = /timed out|Connection refused|Permission denied|Host key verification failed/iu.test(attempt.stderr);
         const dropped = readOnly && /Connection closed|Connection reset/iu.test(attempt.stderr) && attempt.exit !== 0;
         if ((!unreachable && !dropped) || attempt.exit === 0) return attempt;
-        assert(Date.now() < end, `ssh never reached the server: ${attempt.stderr.slice(0, 160)}`);
+        // The last non-empty line says why ssh failed; the first is noise like the missing-command complaint
+        // macOS prints for /bin/true, which hid the real reason in a live run.
+        const lastLine = attempt.stderr.trim().split("\n").filter((line) => line.trim() !== "").at(-1) ?? "";
+        assert(Date.now() < end, `ssh never reached the server: ${lastLine.slice(0, 160)}`);
         await sleep(3_000);
       }
     } finally {

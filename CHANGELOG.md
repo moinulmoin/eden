@@ -42,6 +42,7 @@
   `--delete-data` and deletes the database and the backup pairs with the
   server; manual snapshots keep billing at $0.05 per GB-month and are never
   deleted.
+- Every install now brings the AWS clients for Lightsail and STS.
 - Eve `1.25.0` is now the latest tested version, with Postgres World
   `5.9.0`; Eve `1.24.0` remains accepted.
 

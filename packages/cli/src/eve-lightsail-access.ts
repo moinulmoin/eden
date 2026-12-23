@@ -56,7 +56,12 @@ export function systemSshRunner(): EveLightsailSshRunner {
         if (stderr.length < 4096) stderr += chunk;
       });
       child.on("error", rejectPromise);
-      child.on("close", (code) => resolvePromise({ code, stderr: stderr.trim().split("\n")[0]?.slice(0, 200) ?? "" }));
+      // The last non-empty line, never the first: ssh prints transport and authentication noise before the line
+      // that says why the connection failed, and the first line alone hid the real reason in a live run.
+      child.on("close", (code) => {
+        const lines = stderr.trim().split("\n").filter((line) => line.trim() !== "");
+        resolvePromise({ code, stderr: (lines[lines.length - 1] ?? "").slice(0, 200) });
+      });
     }),
   };
 }
@@ -149,9 +154,10 @@ function sshArgs(session: Omit<EveLightsailSession, "close">, extra: readonly st
   return [
     "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
     // Host trust comes from exactly one source: the keys the API returned. The user file replaces the whole user
-    // list; the global files point at /dev/null; any KnownHostsCommand is replaced by one that outputs nothing.
+    // list; the global files point at /dev/null; any KnownHostsCommand is replaced by "none" — never /bin/true:
+    // macOS has no /bin/true, and ssh printed its stat failure ahead of every real reason a connection failed.
     "-o", "StrictHostKeyChecking=yes", "-o", `UserKnownHostsFile=${session.userKnownHostsFile}`,
-    "-o", "GlobalKnownHostsFile=/dev/null", "-o", "KnownHostsCommand=/bin/true",
+    "-o", "GlobalKnownHostsFile=/dev/null", "-o", "KnownHostsCommand=none",
     "-o", `IdentityFile=${session.identityFile}`, "-o", `ControlPath=${session.controlPath}`,
     "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10",
     "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
