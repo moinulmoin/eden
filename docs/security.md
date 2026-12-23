@@ -709,11 +709,15 @@ deploy secrets the account's administrators must not see.
 key-and-certificate material valid exactly 13 minutes; Eden fetches fresh
 material before every new connection, and the files are deleted once the
 session stands. Host keys are pinned from the AWS API, with no fallback to
-unverified keys. The firewall carries 80 and 443 open to the world and port
-22 open only to the caller's current public IPv4 /32, only for the duration
-of a command; the closure is read back before the command ends. If the
-laptop dies mid-command, port 22 can stay open for that IPv4 until the next
-command repairs it — or close it in the Lightsail console.
+unverified keys — and Lightsail collects those keys over port 22 itself,
+which is why port 22's rule carries the `lightsail-connect` source (AWS's
+own ssh infrastructure, never a cidr) right after the server is first
+created and during every command's connection cycle. Beyond that the
+firewall carries 80 and 443 open to the world and port 22 open only to the
+caller's current public IPv4 /32, only for the duration of a command; the
+closure is read back before the command ends. If the laptop dies
+mid-command, port 22 can stay open for that IPv4 until the next command
+repairs it — or close it in the Lightsail console.
 
 **The deploy credentials are powerful inside Lightsail.** The deploy policy
 in [docs/aws-policy/lightsail.json](./aws-policy/lightsail.json) is STS plus

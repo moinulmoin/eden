@@ -90,6 +90,17 @@ test("first deploy creates one server, pins the record, shows the price and conn
   // Automatic daily snapshots are on.
   expect(aws.instance(INSTANCE)?.addOns).toEqual([expect.objectContaining({ name: "AutoSnapshot", status: "Enabled" })]);
 
+  // The firewall writes port 22 asks AWS for, in order. The first write after the server exists narrows the
+  // boot default to the lightsail-connect alias with no cidr at all: Lightsail witnesses the host keys over
+  // port 22 itself, and the caller's ssh never gets an opening outside a session cycle.
+  const portInfoOf = (index: number) =>
+    (aws.writes.filter(({ action }) => action === "PutInstancePublicPorts")[index]?.input.portInfos ?? []) as {
+      fromPort: number; cidrs?: string[]; cidrListAliases?: string[];
+    }[];
+  const first22 = portInfoOf(0).find((info) => info.fromPort === 22);
+  expect(first22?.cidrListAliases).toEqual(["lightsail-connect"]);
+  expect(first22?.cidrs).toBeUndefined();
+
   // connect(): the master is established while 22 is open for the caller only, then 22 closes.
   const session = await first.handle.connect();
   expect(session.host).toBe(first.handle.publicIp);
@@ -99,6 +110,12 @@ test("first deploy creates one server, pins the record, shows the price and conn
   const ports = aws.instance(INSTANCE)?.ports ?? [];
   expect(ports.some((port) => port.fromPort === 22)).toBe(false);
   expect(ports.filter((port) => port.fromPort === 80 || port.fromPort === 443)).toHaveLength(2);
+  // The session write opened 22 for exactly the caller's /32 plus the alias — the caller's ssh needs the first
+  // and the key witness still in flight needs the second — and the close removed the whole rule.
+  const session22 = portInfoOf(1).find((info) => info.fromPort === 22);
+  expect(session22?.cidrs).toEqual([`${CALLER_IPV4}/32`]);
+  expect(session22?.cidrListAliases).toEqual(["lightsail-connect"]);
+  expect(portInfoOf(2).some((info) => info.fromPort === 22)).toBe(false);
   // The round trip the session was verified with went over the master after it was up.
   expect(log.indexOf("ssh-roundtrip " + session.host)).toBeGreaterThan(masterAt);
   await session.close();
@@ -696,6 +713,20 @@ test("a denied access-details read after opening 22 closes it again, and a denie
   expect(found.kind).toBe("found");
   const repaired = aws.instance(INSTANCE)?.ports ?? [];
   expect(repaired.some((port) => port.fromPort === 22)).toBe(false);
+});
+
+test("host keys that never witness fail the connect with the stable session failure naming the firewall cause", async () => {
+  const { aws, input, deps } = await fixture();
+  const first = await ensureLightsailServer(input, deps);
+  // sshd never comes up for Lightsail's own witness probe: hostKeys stay empty no matter how long the read waits.
+  aws.control.sshdUpMs = Number.MAX_SAFE_INTEGER;
+  const failure = await errorOf(first.handle.connect());
+  expect(failure.code).toBe("EVE_LS_SESSION_FAILED");
+  expect(failure.message).toContain("no host keys");
+  expect(failure.message).toContain("lightsail-connect");
+  // The connect cycle still closed port 22 after the failure.
+  const ports = aws.instance(INSTANCE)?.ports ?? [];
+  expect(ports.some((port) => port.fromPort === 22)).toBe(false);
 });
 
 test("the start of a command sweeps a dead session directory while a live session stands", async () => {

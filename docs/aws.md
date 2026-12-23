@@ -90,10 +90,15 @@ There is no Eden fee and nothing billed by anyone but AWS.
 - **The deploying machine's port 22 opens during every command.** The
   server's firewall opens ssh for your current public IPv4 only, for the
   duration of the command, and the closure is read back before the command
-  ends. If the laptop dies or loses its network mid-command, port 22 can
-  stay open for that IPv4 until the next command — or close it in the
-  Lightsail console at once (instance → Networking: ports 80 and 443 open to
-  the world, everything else closed).
+  ends. Port 22's rule also carries the `lightsail-connect` source — AWS's
+  own ssh infrastructure, never a cidr — right after the server is first
+  created and during every command's connection cycle. Lightsail collects
+  the host keys over port 22 itself, so without that source no session
+  could ever verify the server. If the laptop dies or loses its network
+  mid-command,
+  port 22 can stay open for that IPv4 until the next command — or close it
+  in the Lightsail console at once (instance → Networking: ports 80 and 443
+  open to the world, everything else closed).
 - **Secrets sit on the server.** The env file's values travel over the
   verified ssh session into root-only files the containers read. Whoever can
   administer Docker on the server can read them. Whoever can make or read a

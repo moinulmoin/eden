@@ -728,9 +728,14 @@ Access is the system's ssh with Lightsail-issued key-and-certificate
 material valid 13 minutes, fetched fresh before every new connection and
 deleted once the session stands. Host keys are pinned from the AWS API as
 `<ip> <algorithm> <key>` known_hosts lines; there is no fallback to
-unverified keys. The firewall opens port 22 for the caller's current public
-IPv4 /32 only, for the duration of a command, and the closure is read back
-before the command ends. A server rebuilt from a snapshot is the exception:
+unverified keys. Lightsail collects those host keys over port 22 itself, so
+port 22's rule carries the `lightsail-connect` source — AWS's own ssh
+infrastructure, never a cidr — right after the server is first created and
+during every command's connection cycle, and the key read waits for them
+within a bounded time. The firewall opens port 22 for the caller's current
+public IPv4 /32 only, for the duration of a command, and the closure is
+read back before the command ends. A server rebuilt from a snapshot is the
+exception:
 it boots with the default firewall — ssh open to the world — and with new
 host keys, and nothing repairs that automatically. Close or restrict port 22
 in the Lightsail console before anything else on such a server, and do not

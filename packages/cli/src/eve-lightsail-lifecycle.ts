@@ -8,7 +8,7 @@ import {
   fetchAccessDetails, openLightsailSession, systemSshRunner, type EveLightsailAccessDeps, type EveLightsailSession,
 } from "./eve-lightsail-access.js";
 import {
-  LS_AUTOSNAPSHOT_TIME_UTC, LS_BIRTH_TAG_KEY, LS_BLUEPRINT_ID, LS_BUNDLE_ID, LS_BUNDLE_PRICE_USD_MONTHLY, LS_PRICE_TEXT,
+  LS_AUTOSNAPSHOT_TIME_UTC, LS_BIRTH_TAG_KEY, LS_BLUEPRINT_ID, LS_BUNDLE_ID, LS_BUNDLE_PRICE_USD_MONTHLY, LS_CONNECT_ALIAS, LS_PRICE_TEXT,
   LS_SESSION_PREFIX, lightsailArnInScope, lightsailBirth, lightsailNames, strictIpv4, type EveLightsailConfig,
 } from "./eve-lightsail-contract.js";
 import {
@@ -265,6 +265,7 @@ interface FirewallRule {
   readonly port: number;
   readonly ipv4: readonly string[];
   readonly ipv6: readonly string[];
+  readonly aliases: readonly string[];
 }
 
 function readFirewallPorts(instance: AwsData): readonly FirewallRule[] {
@@ -280,13 +281,19 @@ function readFirewallPorts(instance: AwsData): readonly FirewallRule[] {
     }
     const cidrs = row.cidrs;
     const ipv6 = row.ipv6Cidrs;
-    if (!Array.isArray(cidrs) || cidrs.some((cidr) => typeof cidr !== "string")) {
+    const aliases = row.cidrListAliases;
+    // An alias-only rule may answer without the IPv4 list; absent source lists parse as empty and any real drift
+    // is caught by the whole-set comparison, which rewrites the rule.
+    if (cidrs !== undefined && (!Array.isArray(cidrs) || cidrs.some((cidr) => typeof cidr !== "string"))) {
       lsOwnership("The instance firewall carries a rule without a complete IPv4 source list.");
     }
+    const strings = (value: unknown): string[] =>
+      Array.isArray(value) ? [...value.filter((entry): entry is string => typeof entry === "string")].sort() : [];
     rules.push({
       port: from,
-      ipv4: [...cidrs as string[]].sort(),
-      ipv6: Array.isArray(ipv6) ? [...ipv6.filter((cidr): cidr is string => typeof cidr === "string")].sort() : [],
+      ipv4: strings(cidrs),
+      ipv6: strings(ipv6),
+      aliases: strings(aliases),
     });
   }
   return rules;
@@ -295,28 +302,41 @@ function readFirewallPorts(instance: AwsData): readonly FirewallRule[] {
 function firewallMatches(actual: readonly FirewallRule[], wanted: readonly FirewallRule[]): boolean {
   const normalize = (rules: readonly FirewallRule[]) =>
     [...rules].sort((a, b) => a.port - b.port)
-      .map((rule) => `${rule.port}:${rule.ipv4.join(",")}|${rule.ipv6.join(",")}`).join(";");
+      .map((rule) => `${rule.port}:${rule.ipv4.join(",")}|${rule.ipv6.join(",")}|${rule.aliases.join(",")}`).join(";");
   return normalize(actual) === normalize(wanted);
 }
 
-function wantedFirewall(callerIpv4: string | undefined): readonly FirewallRule[] {
-  const web = [80, 443].map((port) => ({ port, ipv4: ["0.0.0.0/0"], ipv6: ["::/0"] }));
-  return callerIpv4 === undefined ? web : [...web, { port: 22, ipv4: [`${callerIpv4}/32`], ipv6: [] }];
+// The three states port 22 is ever in. "session" opens it for exactly the caller's /32 plus the lightsail-connect
+// alias — the caller's ssh needs the first, and Lightsail's own witness of the host keys needs the second.
+// "boot" is the first write after the server exists: the boot default's world-open 22 closes to the alias alone,
+// so the keys can witness without ever opening ssh to the caller or the world. "closed" is the resting state.
+function wantedFirewall(ssh: "closed" | "boot" | { readonly callerIpv4: string }): readonly FirewallRule[] {
+  const web = [80, 443].map((port) => ({ port, ipv4: ["0.0.0.0/0"], ipv6: ["::/0"], aliases: [] as string[] }));
+  if (ssh === "closed") return web;
+  const sshRule = {
+    port: 22,
+    ipv4: ssh === "boot" ? [] as string[] : [`${ssh.callerIpv4}/32`],
+    ipv6: [] as string[],
+    aliases: [LS_CONNECT_ALIAS],
+  };
+  return [...web, sshRule];
 }
 
 function portInfos(rules: readonly FirewallRule[]): readonly AwsData[] {
   return rules.map((rule) => ({
     fromPort: rule.port, toPort: rule.port, protocol: "tcp",
-    cidrs: [...rule.ipv4], ...(rule.ipv6.length === 0 ? {} : { ipv6Cidrs: [...rule.ipv6] }),
+    ...(rule.ipv4.length === 0 ? {} : { cidrs: [...rule.ipv4] }),
+    ...(rule.ipv6.length === 0 ? {} : { ipv6Cidrs: [...rule.ipv6] }),
+    ...(rule.aliases.length === 0 ? {} : { cidrListAliases: [...rule.aliases] }),
   }));
 }
 
-// The whole set is replaced in one write and read back: 80 and 443 to the world, 22 to the caller's /32 while a
-// session opens, absent otherwise. Replacement removes boot defaults and rules a killed command left.
+// The whole set is replaced in one write and read back: 80 and 443 to the world, 22 as the wanted state says,
+// absent otherwise. Replacement removes boot defaults and rules a killed command left.
 async function assertFirewall(
-  api: AwsApi, clock: AwsClock, instanceName: string, callerIpv4: string | undefined,
+  api: AwsApi, clock: AwsClock, instanceName: string, ssh: "closed" | "boot" | { readonly callerIpv4: string },
 ): Promise<void> {
-  const wanted = wantedFirewall(callerIpv4);
+  const wanted = wantedFirewall(ssh);
   let refusal: unknown;
   const present = await readInstance(api, instanceName);
   if (present === undefined) lsOwnership("The instance vanished while its firewall was being set.");
@@ -333,7 +353,7 @@ async function assertFirewall(
   if (settled === undefined) {
     if (refusal !== undefined && !lostWrite(refusal)) throw refusal;
     throw awsFailure("EVE_LS_FIREWALL_UNPROVEN",
-      callerIpv4 === undefined
+      ssh === "closed"
         ? "Port 22 could not be proven closed after the SSH session was established."
         : "The instance firewall could not be proven to match the intended set.");
   }
@@ -413,12 +433,14 @@ async function connectOnceLocked(
     if (!strictIpv4(callerIpv4)) {
       throw awsFailure("EVE_LS_CALLER_IPV4_UNKNOWN", "The caller's public IPv4 could not be discovered.");
     }
-    // Open 22 for the caller only; the whole-set replacement also repairs whatever a killed run left behind.
-    await assertFirewall(context.api, context.clock, instanceName, callerIpv4);
-    const closeFirewall = () => assertFirewall(context.api, context.clock, instanceName, undefined);
+    // Open 22 for the caller only, plus the lightsail-connect alias: the caller's ssh needs the /32 and
+    // Lightsail's own witness of the host keys — which this same cycle is about to read — needs the alias.
+    // The whole-set replacement also repairs whatever a killed run left behind.
+    await assertFirewall(context.api, context.clock, instanceName, { callerIpv4 });
+    const closeFirewall = () => assertFirewall(context.api, context.clock, instanceName, "closed");
     let session: EveLightsailSession;
     try {
-      const details = await lsRead("GetInstanceAccessDetails", () => fetchAccessDetails(context.api, instanceName, publicIp));
+      const details = await lsRead("GetInstanceAccessDetails", () => fetchAccessDetails(context.api, context.clock, instanceName, publicIp));
       session = await openLightsailSession(details, publicIp, context.deps);
     } catch (error: unknown) {
       // An unproven closure is never hidden: it is appended to the session failure.
@@ -579,8 +601,10 @@ async function probeFirewallExposure(api: AwsApi, instanceName: string): Promise
   const ssh = rules.filter((rule) => rule.port === 22);
   if (ssh.length === 0) return "closed";
   const world = ssh.some((rule) => rule.ipv4.includes("0.0.0.0/0") || rule.ipv6.includes("::/0"));
-  const description = ssh.map((rule) =>
-    `${[...rule.ipv4, ...rule.ipv6].join(", ") || "an empty source list"}`).join(" and ");
+  const description = ssh.map((rule) => {
+    const sources = [...rule.ipv4, ...rule.ipv6, ...rule.aliases];
+    return sources.join(", ") || "an empty source list";
+  }).join(" and ");
   return world ? `open to the world (${description})` : `open (${description})`;
 }
 
@@ -720,9 +744,12 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
     try {
       await waitRunning(context, current);
 
-      // The first write after the server exists closes its firewall: the boot default leaves 22 open to the world,
-      // and a killed deploy must never leave that standing.
-      await assertFirewall(api, clock, instanceName, undefined);
+      // The first write after the server exists narrows its firewall: the boot default leaves 22 open to the
+      // world, and a killed deploy must never leave that standing. Port 22 keeps only the lightsail-connect
+      // alias — the service witnesses the host keys over port 22 itself, and closing it entirely here would
+      // leave GetInstanceAccessDetails answering with empty host keys forever. No cidr at all: the caller's
+      // ssh never needs an opening outside a session cycle.
+      await assertFirewall(api, clock, instanceName, "boot");
 
       // Static IP: verify what exists, or allocate it — allocated only after the server is proven ours. The
       // address is tied to this target by nothing but the allocate reply itself: it has no tags, so only a
@@ -876,8 +903,10 @@ export async function findLightsailServer(
         throw awsFailure("EVE_LS_SERVER_STOPPED", "The server exists in the account but is not in the running state.");
       }
       const address = verifiedAddress(instance, ip);
-      // Every command checks the firewall: a world-open 22 left by a boot, a restore or a killed run is repaired here.
-      await assertFirewall(api, context.clock, instanceName, undefined);
+      // Every command checks the firewall: a world-open 22 left by a boot, a restore or a killed run is repaired
+      // here to the resting state. When the keys still need witnessing — after a restore — the next connect cycle
+      // opens the alias again while it reads them.
+      await assertFirewall(api, context.clock, instanceName, "closed");
       return {
         kind: "found",
         handle: {

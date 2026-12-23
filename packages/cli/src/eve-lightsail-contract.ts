@@ -22,6 +22,11 @@ export const LS_PRICE_TEXT =
 export const LS_AUTOSNAPSHOT_TIME_UTC = "03:00";
 export const LS_BIRTH_TAG_KEY = "eden-birth";
 
+// AWS's own cidrListAliases entry: its browser-ssh infrastructure, which is also how the service itself reaches
+// sshd to witness the host keys GetInstanceAccessDetails returns. Port 22 carries it whenever the keys may still
+// need witnessing; it never widens access for the caller's own ssh — that is the caller's /32 or nothing.
+export const LS_CONNECT_ALIAS = "lightsail-connect";
+
 // The session directory prefix under the system temp root, kept short: the control socket path must stay well under the unix socket limit.
 export const LS_SESSION_PREFIX = "edl-";
 
