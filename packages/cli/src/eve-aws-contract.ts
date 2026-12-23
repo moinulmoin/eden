@@ -7,10 +7,6 @@ const REMEDIATIONS = {
   EVE_AWS_SCOPE_MISMATCH: "Select the recorded AWS account and region before retrying.",
 
   // The Lightsail small-server slice. Codes of one target family never overlap; these belong to eve-lightsail-*.
-  // The small-server wiring. EVE_AWS_LEGACY_TARGET covers both the --aws-config flag and a project's retired
-  // Fargate state: the refusal fires before anything is built or created, because missing local files do not
-  // prove nothing is billing.
-  EVE_AWS_LEGACY_TARGET: "The Fargate AWS target is retired and its resources may still be billing. Manage or destroy them with the last version that supports them: npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config <path-to-your-aws-config> --project . --env preview --name <name> (its own arguments, not this command's), documented at https://github.com/moinulmoin/eden/blob/v0.18.0/docs/aws.md.",
   EVE_AWS_REGION_MISSING: "Pass --region <region>, set AWS_REGION, or set region in the AWS config file for the selected profile, then rerun the same command.",
   EVE_LS_ACCESS_DENIED: "Grant the named Lightsail action to the selected AWS identity as the deploy policy in docs/aws-policy/lightsail.json documents it, then run the same command again.",
   EVE_LS_ACCESS_FAILED: "Restore the selected AWS credentials, then run the same command again.",

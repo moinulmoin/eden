@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The `EVE_AWS_LEGACY_TARGET` refusal no longer guesses which deployment you
+  mean. It prints the 0.18.0 destroy command with placeholders and lists the
+  folders in `.eden/eve-deploy/providers/aws/targets`.
+- The `EVE_PREFLIGHT_FAILED` message no longer says that nothing remote
+  changed. With the Postgres World, preflight can migrate the database.
+
 ## 0.19.0 — 2026-12-23
 
 Run your Eve agent on one AWS server for $12 a month, with backup and
