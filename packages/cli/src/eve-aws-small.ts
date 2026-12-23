@@ -1,6 +1,7 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 
+import { refuseAwsCredentialsInProject } from "./eve-aws-config.js";
 import { awsFailure } from "./eve-aws-contract.js";
 import { resolveAwsConfig, type AwsResolveDeps, type AwsAccountDeps } from "./eve-aws-resolve.js";
 import { check, safeText } from "./eve-checks.js";
@@ -323,6 +324,10 @@ export async function runEveAwsSmallCommand(
   try {
     await assertNoLegacyFargate(input.projectRoot);
     const config = await resolveConfig(invocation, deps);
+    // The project is copied into the image: every file the SDK can read for credentials must live outside it.
+    if (invocation.command === "preflight" || invocation.command === "deploy") {
+      await refuseAwsCredentialsInProject(input.projectRoot, config.profile);
+    }
     checks.push(check("AWS-ACCESS", "passed",
       `The AWS credentials are verified in the selected account and region ${config.region}${config.profile === undefined ? "" : ` (profile ${config.profile})`}.`));
     const selector = { projectRoot: input.projectRoot, environment: invocation.environment, name: invocation.name ?? "" };

@@ -199,19 +199,21 @@ Commands:
   preflight  Build and inspect a local Eve candidate without publishing
   deploy     Deploy the selected Eve project to the exact named target
   destroy    Remove the exact owned Eve target
+  backup     Take one verified paired backup on the AWS server
+  restore    Restore one backup pair on the AWS server
   skill      Print the bundled Eden skill for coding agents
 
 preflight and deploy default to the current directory, the preview
-environment, and a target name derived from package.json. destroy and
---env production always require an explicit --name.
-Use --target docker for a local Docker Engine, or --target aws with
---aws-config for your AWS account. The default is --target cloudflare.
-Run eden <preflight|deploy|destroy> --help for command-specific options.
+environment, and a target name derived from package.json. destroy, backup,
+restore and --env production always require an explicit --name.
+Use --target docker for a local Docker Engine, or --target aws for one
+small server in your AWS account. The default is --target cloudflare.
+Run eden <preflight|deploy|destroy|backup|restore> --help for command-specific options.
 Run eden --version to print the installed version.
 
-Telemetry: preflight, deploy, and destroy each send one anonymous usage
-event when they end. EDEN_TELEMETRY=0 or DO_NOT_TRACK=1 turns it off. The
-Telemetry section of the README lists every field.
+Telemetry: preflight, deploy, destroy, backup, and restore each send one
+anonymous usage event when they end. EDEN_TELEMETRY=0 or DO_NOT_TRACK=1
+turns it off. The Telemetry section of the README lists every field.
 `;
 
 /** Reads the version from this package's manifest, which npm always ships next to dist/. */
