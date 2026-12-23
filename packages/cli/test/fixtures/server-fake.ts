@@ -118,7 +118,6 @@ export function fakeServer(options: FakeServerOptions = {}): {
   let lockHeld = false;
   let scriptDiedOnce = false;
   let deadRunLine = "";
-  let recordReads = 0;
 
   const dispatch: Dispatch = async (_session, command, execOptions) => {
     commandCount += 1;
@@ -143,11 +142,9 @@ export function fakeServer(options: FakeServerOptions = {}): {
       const operation = /eden-op-run\.sh (\w+)/u.exec(command)?.[1] ?? "unknown";
       state.recordLines.push(`run=${operation} ${Date.now()}`, `op=${operation}`);
       lockHeld = true;
-      recordReads = 0;
       return ok("launched\n");
     }
     if (command.includes("cat /srv/eden/state/op.env")) {
-      recordReads += 1;
       if (options.scriptDies === true && !scriptDiedOnce && lockHeld && state.recordLines.some((line) => line.startsWith("run="))) {
         scriptDiedOnce = true;
         deadRunLine = state.recordLines.filter((line) => line.startsWith("run=")).at(-1) ?? "";
