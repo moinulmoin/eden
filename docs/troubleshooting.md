@@ -617,15 +617,15 @@ Postgres-World sessions; read
 [session_stranded](#old-sessions-return-session_stranded-after-an-eve-upgrade)
 before upgrading.
 
-The latest tested pair is Eve `1.24.0` with Postgres World `5.9.0`. Eve
-`1.8.0` to `1.23.0` are accepted; the CI gate tests only the floor and
+The latest tested pair is Eve `1.25.0` with Postgres World `5.9.0`. Eve
+`1.8.0` to `1.24.0` are accepted; the CI gate tests only the floor and
 latest. See the [compatibility table](./eve-compatibility.md#supported-versions)
 for the Postgres World each accepted Eve needs.
 
 ### `EVE_COMPILED_AGENT_UNREADABLE` — Eden cannot read what Eve built
 
 > Eden <reason> Eve <version> built it; the newest Eve Eden has tested is
-> `1.24.0`.
+> `1.25.0`.
 
 Eden reads the World, the AI Gateway routing and the schedules from Eve's
 build: the compiled manifest up to Eve `1.10.0`, and since `1.11.0` the JSON
@@ -637,7 +637,7 @@ schedule, or a field with a shape it does not know, such as a numeric
 `timezone` or a compiled World that is not a string. It never reads an
 unknown build as a local World or as no schedules.
 
-Pin Eve to `1.24.0`, or update Eden to a release that tests the installed
+Pin Eve to `1.25.0`, or update Eden to a release that tests the installed
 Eve. The same failure ends `eden preflight --target docker` with this code.
 
 Eden also refuses a compiled manifest, compiled agent entry or build summary
@@ -650,11 +650,11 @@ descriptions, rebuild with the same Eve version, and rerun the same command.
 
 ### `EVE_VERSION_UNTESTED`
 
-> Eve <version> is newer than Eve `1.24.0`, the newest version Eden has
+> Eve <version> is newer than Eve `1.25.0`, the newest version Eden has
 > tested.
 
 This is a warning. Eden could read the build, but it has no compatibility
-fixture for this Eve. Pin Eve to `1.24.0` to
+fixture for this Eve. Pin Eve to `1.25.0` to
 stay on a tested version, or keep it and report anything that differs from
 [the compatibility table](./eve-compatibility.md#supported-versions).
 

@@ -4,4 +4,4 @@ ignoredOptionalDependencies:
 allowBuilds:
   cbor-extract: false
 minimumReleaseAgeExclude:
-  - eve@1.24.0
+  - eve@1.25.0

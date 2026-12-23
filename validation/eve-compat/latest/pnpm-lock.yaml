@@ -15,8 +15,8 @@ importers:
         specifier: 7.1.4
         version: 7.1.4(zod@4.5.4)
       eve:
-        specifier: 1.24.0
-        version: 1.24.0(@workflow/world-postgres@5.9.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3))(ai@7.1.4(zod@4.5.4))(just-bash@3.6.5(supports-color@7.2.0))
+        specifier: 1.25.0
+        version: 1.25.0(@workflow/world-postgres@5.9.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3))(ai@7.1.4(zod@4.5.4))(just-bash@3.6.5(supports-color@7.2.0))
       just-bash:
         specifier: 3.6.5
         version: 3.6.5(supports-color@7.2.0)
@@ -462,8 +462,8 @@ packages:
   emoji-regex@8.0.0:
     resolution: {integrity: sha512-MSjYzcWNOA0ewAHpz0MxpYFvwg6yjy1NG3xteoqz644VCo/RPgnr1/GGt+ic3iJTzQ8Eu3TdM14SawnVUmGE6A==}
 
-  env-runner@0.3.11:
-    resolution: {integrity: sha512-jKG29hxqGrL9ktunIwmt9aHbP3n995DGUY1KyXS7iGYFoD/yDdpc2CjJt6remFI3x2H1JOmBBMo0KXxjEQ2G6g==}
+  env-runner@0.3.14:
+    resolution: {integrity: sha512-TVqb1idML8ak6OyweVMEMrJ1evl8pbEYx3kF60Scb8jkoDib/hSLZeTaAjQM+JRi6/SheBY0AdxkpX0tETB1EA==}
     hasBin: true
 
   error-ex@1.3.4:
@@ -473,8 +473,8 @@ packages:
     resolution: {integrity: sha512-WUj2qlxaQtO4g6Pq5c29GTcWGDyd8itL8zTlipgECz3JesAiiOKotd8JU6otB3PACgG6xkJUyVhboMS+bje/jA==}
     engines: {node: '>=6'}
 
-  eve@1.24.0:
-    resolution: {integrity: sha512-cedIHKdcQFEE24Hw/NfWHZkcaOvp+Yp3XBnzAIotjHeCHzcMMxaKXaO8DhweavySUvG727Q+db0m18fLvYeOzg==}
+  eve@1.25.0:
+    resolution: {integrity: sha512-r/vEIGbb59HVP86+dUWs9r/j+SJx4UqPXyV7Qw7GdcmiZy93Ug6YkrZ18QYsd1II8MRfsw69XMXecerR0/JNZQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -727,8 +727,8 @@ packages:
     resolution: {integrity: sha512-9ZhXKM/rw350N1ovuWHbGxnGh/SNJ4cnxHiM0rxE4VN41wsg8P8zWn9hv/buK00RP4WvlOyr/RBDiptyxVbkZQ==}
     engines: {node: '>=0.10.0'}
 
-  re2js@2.11.0:
-    resolution: {integrity: sha512-AUEYOZh80ndDTsO4lge/I158J/3DPdBMyl1Al7v01bRbLfbrmTAYY+QzJaNNhNosEyyl0JsPw6aXL/TOCrru0Q==}
+  re2js@2.12.0:
+    resolution: {integrity: sha512-8S7gr9MkhrcdWTW90sQ/Qr9tpe2yljKXRyLznvrTAjxyz1oa3ZJ21el3Sjiyt9noQ7C9AZnvsKsvACW8WOyGEw==}
     engines: {node: '>=20.0.0'}
 
   require-directory@2.1.1:
@@ -1199,7 +1199,7 @@ snapshots:
 
   emoji-regex@8.0.0: {}
 
-  env-runner@0.3.11:
+  env-runner@0.3.14:
     dependencies:
       crossws: 0.4.17(srvx@1.0.11)
       srvx: 1.0.11
@@ -1210,7 +1210,7 @@ snapshots:
 
   escalade@3.2.0: {}
 
-  eve@1.24.0(@workflow/world-postgres@5.9.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3))(ai@7.1.4(zod@4.5.4))(just-bash@3.6.5(supports-color@7.2.0)):
+  eve@1.25.0(@workflow/world-postgres@5.9.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3))(ai@7.1.4(zod@4.5.4))(just-bash@3.6.5(supports-color@7.2.0)):
     dependencies:
       '@opentelemetry/api': 1.10.0
       ai: 7.1.4(zod@4.5.4)
@@ -1333,7 +1333,7 @@ snapshots:
       ini: 6.0.0
       modern-tar: 0.7.7
       papaparse: 5.7.2
-      re2js: 2.11.0
+      re2js: 2.12.0
       run: 2.1.3(typescript@5.9.3)
       seek-bzip: 2.0.0
       smol-toml: 1.9.1
@@ -1354,7 +1354,7 @@ snapshots:
   nitro@3.0.261103-rc:
     dependencies:
       crossws: 0.4.17(srvx@1.0.11)
-      env-runner: 0.3.11
+      env-runner: 0.3.14
       h3: 2.1.2(crossws@0.4.17(srvx@1.0.11))(ocache@0.3.3)
       ocache: 0.3.3
       rou3: 1.0.0
@@ -1445,7 +1445,7 @@ snapshots:
     dependencies:
       xtend: 4.0.2
 
-  re2js@2.11.0: {}
+  re2js@2.12.0: {}
 
   require-directory@2.1.1: {}
 

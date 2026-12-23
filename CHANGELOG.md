@@ -4,6 +4,18 @@
 
 - The website now compares Cloudflare, Docker, and AWS, shows deploy output from Eden 0.18.0, and has working install and navigation links on phones.
 
+### Changed
+
+- Test Eve `1.25.0` with Postgres World `5.9.0`. Eve `1.25.0` compiles
+  byte-identical output for the same project and bundles Workflow core
+  `5.13.2` with `@workflow/world` `5.5.3`, the line Postgres World `5.9.0`
+  uses; its peer range is unchanged since `1.22.0`, so npm, pnpm and bun all
+  install the pair. Eve `1.22.0` to `1.24.0` move to the accepted rows. Eve
+  `1.25.0` fixes Telegram approval and question cards, resumes a code-mode
+  program when its whole approval batch is denied, builds Docker sandbox
+  templates when the daemon cannot see the agent's filesystem, and lets
+  agents attach sandbox files to Slack threads with `slackAttachFilesTool`.
+
 ### Fixed
 
 - The `eden` help no longer calls preflight read-only toward remote
