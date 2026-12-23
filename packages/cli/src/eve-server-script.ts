@@ -259,6 +259,21 @@ resume_old() { # before-intent failure policy: the old version may resume with i
   docker start "$EVE" >/dev/null 2>&1 || true
 }
 
+fail_pair() { # fail_pair: the pair step failed; the resumed old agent is only
+  # reported resumed when it actually answers again. When it does, the phase
+  # closes like a finished run: nothing is left to reconcile. When it does
+  # not, the phase stays where it stopped, so the next operation's reconcile
+  # tries the resume again before anything else runs. Never returns.
+  resume_old
+  if health; then
+    phase done
+    result failed-pair-resumed-old
+  else
+    result failed-pair-old-not-answering
+  fi
+  exit 1
+}
+
 verify_pair() { # verify_pair <dir>: the listings must succeed, not just count.
   # A truncated tar or an invalid dump can print rows and then fail; the count
   # alone marks broken bytes verified, so the two exit statuses are checked
@@ -386,7 +401,9 @@ rename_old() {
 }
 
 health() { # health [deadline-seconds]: prove ready on the exact Eve container through Caddy's network
-  deadline=$(( $(date +%s) + \${1:-45} ))
+  # EDEN_HEALTH_SECONDS only exists so the permanent tests run the failure
+  # paths in seconds; the engine never sets it, so a deployed server waits 45.
+  deadline=$(( $(date +%s) + \${1:-\${EDEN_HEALTH_SECONDS:-45}} ))
   while [ "$(date +%s)" -lt "$deadline" ]; do
     body=$(docker exec eden-caddy wget -qO- --timeout=2 http://eden-eve:8080/eve/v1/health 2>/dev/null || true)
     case "$body" in *'"status":"ready"'*) return 0;; esac
@@ -458,7 +475,7 @@ op_deploy() { # op_deploy <generation> <image-id>
   docker inspect "$EVE" >/dev/null 2>&1 || first=1
   if [ "$first" = 0 ]; then
     phase dumping
-    dir=$(pair) || { resume_old; phase done; result failed-pair-resumed-old; exit 1; }
+    dir=$(pair) || fail_pair
     phase pair-ok
   else
     dir=
@@ -503,10 +520,18 @@ op_backup() {
   out=$(disable_eve) || die backup-disable
   out=$(stop_eve) || die backup-stop
   docker inspect "$EVE" >/dev/null 2>&1 || die backup-absent
-  dir=$(pair) || { resume_old; phase done; result failed-pair-resumed-old; exit 1; }
-  docker start "$EVE" >/dev/null 2>&1 || die backup-restart
-  promote >/dev/null || die backup-promote
+  dir=$(pair) || fail_pair
+  # The pair is complete and verified from here on, and the record names it
+  # before the agent is asked to come back: a backup is done only when the
+  # agent answers again, so a failure past this line still carries the pair
+  # the recovery needs.
   say pair "$dir"
+  docker start "$EVE" >/dev/null 2>&1 || die backup-restart
+  # ok means the agent answers, like deploy and restore prove it: a backup
+  # reported done while the agent is still booting is a lie the next message
+  # pays for.
+  health || die backup-health
+  promote >/dev/null || die backup-promote
   cleanup || true
   phase done
   result ok

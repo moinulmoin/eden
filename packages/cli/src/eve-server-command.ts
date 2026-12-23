@@ -147,6 +147,7 @@ const RESULT_BY_STEP: Readonly<Record<string, EveServerFailureCode>> = {
   "failed-disable": "EVE_SERVER_UPDATE_FAILED",
   "failed-stop": "EVE_SERVER_UPDATE_FAILED",
   "failed-pair-resumed-old": "EVE_SERVER_BACKUP_FAILED",
+  "failed-pair-old-not-answering": "EVE_SERVER_UPDATE_FAILED",
   "failed-migrate": "EVE_SERVER_MIGRATION_FAILED",
   "failed-probe": "EVE_SERVER_PROBE_DB_FAILED",
   "failed-rename": "EVE_SERVER_UPDATE_FAILED",
@@ -391,6 +392,25 @@ export async function runEveServerCommand(
       const restoreArgs = input.command === "restore" && input.again === true ? [...args, "--again"] : args;
       const outcome = await runServerOpTracked(input.command, restoreArgs);
       if (outcome.status !== "ok") {
+        if (input.command === "backup") {
+          // Once the pair is written the record names it even in failure:
+          // the honest report is that the backup itself is complete and it
+          // is the agent that is not answering — never the other way round.
+          const failedPair = outcome.record.get("pair") ?? "";
+          const pairComplete = failedPair !== "" &&
+            (outcome.result === "failed-backup-health" || outcome.result === "failed-backup-restart" ||
+              outcome.result === "failed-backup-promote");
+          if (pairComplete) {
+            throw serverFailure("EVE_SERVER_BACKUP_FAILED",
+              `The backup pair ${failedPair} is complete and verified on the server, but the agent is not answering (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}).`,
+              `Run eden restore with --pair ${failedPair}: it recreates the agent from that exact pair and waits for health before it reports done. If the pair's own data is the cause, restore the newest older pair the same way, or run eden deploy again.`);
+          }
+          if (outcome.result === "failed-pair-old-not-answering") {
+            throw serverFailure("EVE_SERVER_BACKUP_FAILED",
+              "The backup pair step did not complete, and the agent is not answering either; no complete pair was written by this run.",
+              "Run the same backup command again: the pair step runs while the agent is stopped and does not need it to answer. If the pair completes but the agent still does not answer, that failure names the pair to restore.");
+          }
+        }
         if (input.command === "restore") {
           const failed = args[0] ?? "";
           // The server's own refusal under its lock — raced past the laptop's

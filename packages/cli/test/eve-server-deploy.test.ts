@@ -291,6 +291,27 @@ test("backup returns the pair and the retained pair list", { timeout: 60_000 }, 
   expect(result.ok).toBe(true);
   expect(result.backup?.pair).toBe("/srv/eden/backups/p1");
   expect(result.checks.some((item) => item.id === "SERVER-BACKUP")).toBe(true);
+
+  // When the agent does not answer after the restart, the report is honest:
+  // the pair is complete, it is the agent that is not answering, and the
+  // remediation names a command that works — the restore of that exact pair.
+  const unhealthy = deployedFake(ws, { operationResult: "failed-backup-health" });
+  const failed = await runEveServerCommand({
+    command: "backup",
+    connect: unhealthy.connect,
+    cwd: ws.cwd,
+    projectRoot: ws.projectRoot,
+    name: "proof-agent",
+    environment: "production",
+  });
+  expect(failed.ok).toBe(false);
+  expect(failed.error?.code).toBe("EVE_SERVER_BACKUP_FAILED");
+  expect(failed.error?.message).toContain("/srv/eden/backups/p1");
+  expect(failed.error?.message).toContain("complete");
+  expect(failed.error?.message).toContain("not answering");
+  expect(failed.error?.message).not.toContain("did not complete");
+  expect(failed.error?.remediation).toContain("--pair /srv/eden/backups/p1");
+  expect(failed.error?.remediation).toContain("restore");
 });
 
 test("remove verifies absence and reports removed; a second remove reports absent", { timeout: 60_000 }, async () => {
