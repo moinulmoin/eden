@@ -452,6 +452,20 @@ button {
   translate: none;
 }
 
+@media (min-width: 901px) and (max-width: 1027px) {
+  .tcard .copy-btn {
+    padding: 0 13px;
+  }
+
+  .tcard .copy-btn__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+}
+
 @media (max-width: 900px) {
   :root {
     --gutter: 20px;

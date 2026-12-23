@@ -420,6 +420,19 @@ const tabs = [
     }
   }
 
+  /* Just above the stacking breakpoint the row is a few pixels wider than
+     the panel: trim the nodes and the zone's padding so nothing overflows. */
+  @media (min-width: 901px) and (max-width: 1100px) {
+    .node,
+    .zone .node {
+      width: 190px;
+    }
+
+    .zone {
+      padding: 24px 12px 14px;
+    }
+  }
+
   @media (max-width: 900px) {
     .how__tabs {
       display: flex;
