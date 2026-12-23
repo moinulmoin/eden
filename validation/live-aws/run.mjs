@@ -524,14 +524,17 @@ try {
       /AlreadyExists/iu.test(errorText(error)) ||
       (/InvalidInputValue/iu.test(errorText(error)) && /already\s+exist/iu.test(errorText(error))) ||
       (/InvalidInputException/iu.test(errorText(error)) && /already in use/iu.test(errorText(error)));
+    // The probes are functions called inside the loop, one after the other: started eagerly in the array,
+    // a refusal of the second while the first is still in flight would be an unhandled rejection that exits
+    // the process without cleanup and leaves the server billing.
     for (const [kind, send] of [
-      ["instance", lsSend(lsModule.CreateInstancesCommand, {
+      ["instance", () => lsSend(lsModule.CreateInstancesCommand, {
         instanceNames: [instanceName], availabilityZone: region + "a", blueprintId: "ubuntu_24_04", bundleId: "small_3_0",
       }, { write: true })],
-      ["static IP", lsSend(lsModule.AllocateStaticIpCommand, { staticIpName }, { write: true })],
+      ["static IP", () => lsSend(lsModule.AllocateStaticIpCommand, { staticIpName }, { write: true })],
     ]) {
       try {
-        await send;
+        await send();
         throw new Error(`accepted-${kind}`);
       } catch (error) {
         if (error?.message === `accepted-${kind}`) {
