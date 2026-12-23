@@ -692,7 +692,12 @@ never adopts, never deletes, and never creates over a resource it cannot
 prove it created — a foreign resource occupying the fixed name is a refusal
 that names what exists and that it bills. Destroy compares the ARN again
 right before it releases the address and never reports a target destroyed
-while the address still exists or its absence is unproved.
+while the address still exists or its absence is unproved. Deploy, destroy
+and connect serialize per target through a lock file that records its
+process and machine: a lock whose process is gone from the machine is
+reclaimed by the next command, so a killed run never strands the server,
+while a lock a live command holds — here or on another machine sharing the
+folder — refuses with `EVE_DEPLOY_BUSY`.
 
 Three containers share one Docker network on the server: Eve, Postgres 16
 and Caddy. Eve and Postgres have no public port; Caddy alone listens on 80

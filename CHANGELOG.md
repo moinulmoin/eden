@@ -67,8 +67,17 @@
   adopted by name and age, deploy no longer attaches it, destroy no longer
   releases it, and a destroy never reports the target destroyed while the
   address still exists or its absence is unproved. Destroy compares the
-  address's ARN again right before releasing it, and preflight no longer
-  claims the server and address both verified when only one exists.
+  address's ARN again right before releasing it, deploy accepts a settled
+  attachment only when the read carries the pinned ARN, and a destroy that
+  fails after the server is deleted names the address, the unattached
+  charge, and the retry. Preflight no longer claims the server and address
+  both verified when only one exists.
+- A command killed mid-create no longer strands the AWS server behind its
+  operation lock: the lock records its holder's process and machine, and a
+  lock whose process is gone from this machine is reclaimed automatically.
+  A lock held by a live process — here or on another machine sharing the
+  folder — still refuses with `EVE_DEPLOY_BUSY`, which now names the lock
+  file.
 
 ## 0.18.0 — 2026-12-22
 

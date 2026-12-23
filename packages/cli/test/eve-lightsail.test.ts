@@ -1,4 +1,7 @@
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -417,7 +420,9 @@ test("a stale operation lock refuses the command with the stable busy failure an
   await writeFile(join(lockDir, "preview-fixture.lock"), "{}\n");
   const failure = await errorOf(ensureLightsailServer(input, deps));
   expect(failure.code).toBe("EVE_DEPLOY_BUSY");
-  expect(failure.remediation).toContain("remove the stale lock file only when no such command can still be running");
+  // An unparseable lock file names no process, so nothing proves it stale: it stays busy with the manual path.
+  expect(failure.remediation).toContain("only when no such command can still be running anywhere");
+  expect(failure.remediation).toContain("preview-fixture.lock");
 });
 
 test("two parallel ensures cannot both pass the absent check: one server, one lock refusal", async () => {
@@ -1032,6 +1037,182 @@ test("the audit reproduction: destroy refuses while the foreign address exists, 
   expect(aws.staticIpNames()).toHaveLength(1);
   expect((await state()).destroyed).not.toBe(true);
 });
+
+test("an attach that settles on a replacement address is refused: the pinned ARN decides, not the attachment", async () => {
+  const { aws, input, deps, state } = await fixture();
+  // The pinned IP stands unattached: the first deploy's attach was denied, so the retry enters the attach path.
+  aws.control.deny.add("AttachStaticIp");
+  await errorOf(ensureLightsailServer(input, deps));
+  aws.control.deny.clear();
+  // The pinned IP is replaced under the fixed name and the replacement is attached to the server by someone
+  // else; the next deploy's attach is denied, so only the settlement read can decide — and it must refuse.
+  const api = {
+    assertScope: () => deps.api!.assertScope(),
+    read: (action: string, inputData: Readonly<Record<string, unknown>>) => deps.api!.read(action, inputData),
+    write: async (action: string, inputData: Readonly<Record<string, unknown>>) => {
+      if (action === "AttachStaticIp") {
+        await aws.api.write("ReleaseStaticIp", { staticIpName: STATIC_IP });
+        await aws.api.write("AllocateStaticIp", { staticIpName: STATIC_IP });
+        await aws.api.write("AttachStaticIp", { staticIpName: STATIC_IP, instanceName: INSTANCE });
+        throw serviceError("AccessDeniedException", 403);
+      }
+      return deps.api!.write(action, inputData);
+    },
+  };
+  const failure = await errorOf(ensureLightsailServer(input, { ...deps, api: api as never }));
+  expect(failure.code).toBe("EVE_LS_OWNERSHIP_UNPROVEN");
+  // The replacement's address was never recorded as the target's own.
+  expect((await state()).publicIp).not.toBe(aws.staticIp(STATIC_IP)?.address);
+});
+
+test("a denied release after the server is deleted names the address, the unattached charge, and the retry", async () => {
+  const { aws, input, deps } = await fixture();
+  await ensureLightsailServer(input, deps);
+  aws.control.deny.add("ReleaseStaticIp");
+  const failure = await errorOf(destroyLightsailServer({ ...input, deleteData: true }, deps));
+  expect(failure.code).toBe("EVE_LS_ACCESS_DENIED");
+  expect(aws.instanceNames()).toHaveLength(0);
+  expect(aws.staticIpNames()).toHaveLength(1);
+  const billing = failure.diagnostics.find((diagnostic) => diagnostic.code === "AWS-BILLING");
+  expect(billing).toBeDefined();
+  expect(billing!.message).toContain(STATIC_IP);
+  expect(billing!.message).toContain("$0.005/hour");
+  expect(billing!.message).toContain("--delete-data");
+  // The permission repaired, the same command releases the address and finishes.
+  aws.control.deny.clear();
+  const retry = await destroyLightsailServer({ ...input, deleteData: true }, deps);
+  expect(retry.status).toBe("destroyed");
+  expect(aws.staticIpNames()).toHaveLength(0);
+});
+
+// A Ctrl-C or a terminal close mid-create must not strand the lock: the killed child's process is gone, so the
+// next command reclaims the stale lock instead of refusing forever. This spawns real child processes against the
+// fake because the durable evidence is the lock file on disk, and only a real death proves the finally is skipped.
+const CHILD_RUNNERS = {
+  deploy: `const [root, sentinel, mode] = process.argv.slice(2);
+const { ensureLightsailServer } = await import(process.env.LS_HARNESS + "/dist/eve-lightsail-lifecycle.js");
+const { fakeLightsail, fakeClock, fakeSshRunner, CALLER_IPV4 } = await import(process.env.LS_HARNESS + "/dist/test/fixtures/lightsail-fake.js");
+const clock = fakeClock();
+const aws = fakeLightsail(clock);
+const input = { selector: { projectRoot: root, environment: "preview", name: "fixture" }, config: { account: "123456789012", region: "us-east-1" } };
+const api = mode === "hang" ? {
+  assertScope: () => aws.api.assertScope(),
+  read: (action, data) => aws.api.read(action, data),
+  write: async (action, data) => {
+    if (action === "CreateInstances") {
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(sentinel, "create-in-flight");
+      setInterval(() => {}, 60_000);
+      await new Promise(() => {});
+    }
+    return aws.api.write(action, data);
+  },
+} : aws.api;
+try {
+  await ensureLightsailServer(input, { api, clock, ssh: fakeSshRunner(aws, clock, []), discoverCallerIpv4: async () => CALLER_IPV4 });
+  console.log("deploy-ok");
+} catch (error) {
+  console.error("deploy-failed", error?.code ?? String(error));
+  process.exitCode = 1;
+}
+`,
+  destroy: `const [root] = process.argv.slice(2);
+const { destroyLightsailServer } = await import(process.env.LS_HARNESS + "/dist/eve-lightsail-lifecycle.js");
+const { fakeLightsail, fakeClock, fakeSshRunner, CALLER_IPV4 } = await import(process.env.LS_HARNESS + "/dist/test/fixtures/lightsail-fake.js");
+const clock = fakeClock();
+const aws = fakeLightsail(clock);
+const input = { selector: { projectRoot: root, environment: "preview", name: "fixture" }, config: { account: "123456789012", region: "us-east-1" } };
+try {
+  const result = await destroyLightsailServer({ ...input, deleteData: true }, { api: aws.api, clock, ssh: fakeSshRunner(aws, clock, []), discoverCallerIpv4: async () => CALLER_IPV4 });
+  console.log("destroy-ok", result.status);
+} catch (error) {
+  console.error("destroy-failed", error?.code ?? String(error));
+  process.exitCode = 1;
+}
+`,
+};
+
+async function lightsailHarness(root: string) {
+  // A dist-parallel tree the children run against: the compiled sources as npm users get them, plus the fake
+  // transpiled with its test-relative imports rebased onto the flat dist layout.
+  const harness = join(root, "harness");
+  const cliDist = join(__dirname, "../dist");
+  await cp(cliDist, join(harness, "dist"), { recursive: true });
+  await writeFile(join(harness, "package.json"), await readFile(join(__dirname, "../package.json"), "utf8"));
+  await symlink(join(__dirname, "../../../node_modules"), join(harness, "node_modules"));
+  const fixtureSource = (await readFile(join(__dirname, "fixtures/lightsail-fake.ts"), "utf8")).replaceAll("../../src/", "../../");
+  const fixtureTs = join(harness, "lightsail-fake-rebased.ts");
+  await writeFile(fixtureTs, fixtureSource);
+  execFileSync(join(__dirname, "../../../node_modules/.bin/esbuild"), [
+    fixtureTs, "--format=esm", "--platform=node", `--outfile=${join(harness, "dist/test/fixtures/lightsail-fake.js")}`,
+  ]);
+  await rm(fixtureTs, { force: true });
+  const scripts = { deploy: join(harness, "deploy-child.mjs"), destroy: join(harness, "destroy-child.mjs") };
+  await writeFile(scripts.deploy, CHILD_RUNNERS.deploy);
+  await writeFile(scripts.destroy, CHILD_RUNNERS.destroy);
+  const run = (script: "deploy" | "destroy", args: string[]) => {
+    const child = spawn(process.execPath, [scripts[script], ...args],
+      { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, LS_HARNESS: harness } });
+    let out = "", err = "";
+    child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString("utf8"); });
+    child.stderr.on("data", (chunk: Buffer) => { err += chunk.toString("utf8"); });
+    const done = new Promise<{ code: number | null; signal: NodeJS.Signals | null; out: string; err: string }>(
+      (resolve) => child.on("close", (code, signal) => resolve({ code, signal, out: out.trim(), err: err.trim() })));
+    return { child, done };
+  };
+  return { run };
+}
+
+test("a deploy killed mid-create leaves the lock, and the next deploy and destroy still work", async () => {
+  const { root } = await fixture();
+  const project = join(root, "project");
+  await mkdir(project, { recursive: true });
+  const { run } = await lightsailHarness(root);
+  const sentinel = join(root, "create-started");
+  const lockPath = join(project, ".eden/eve-deploy/providers/lightsail/locks/preview-fixture.lock");
+
+  // The first child is provably inside the create write with the lock held; the interrupt never runs its finally.
+  const first = run("deploy", [project, sentinel, "hang"]);
+  await expect.poll(() => existsSync(sentinel), { timeout: 20_000 }).toBe(true);
+  expect(existsSync(lockPath)).toBe(true);
+  first.child.kill("SIGINT");
+  const killed = await first.done;
+  expect(killed.signal ?? killed.code).not.toBe(0);
+  expect(existsSync(lockPath), "the lock survives the kill").toBe(true);
+
+  // The retry deploy reclaims the dead holder's lock and completes instead of refusing busy forever.
+  const retry = await run("deploy", [project, join(root, "never-used"), "normal"]).done;
+  expect(retry.code, `retry deploy: ${retry.err}`).toBe(0);
+  expect(retry.out).toContain("deploy-ok");
+
+  // And the destroy the user actually needs for the paid server completes too.
+  const destroyed = await run("destroy", [project]).done;
+  expect(destroyed.code, `destroy: ${destroyed.err}`).toBe(0);
+  expect(destroyed.out).toContain("destroy-ok");
+}, 60_000);
+
+test("a lock whose process is alive still refuses, and works again once that process is killed", async () => {
+  const { root } = await fixture();
+  const project = join(root, "project");
+  await mkdir(project, { recursive: true });
+  const { run } = await lightsailHarness(root);
+  const sentinel = join(root, "create-started");
+
+  const first = run("deploy", [project, sentinel, "hang"]);
+  await expect.poll(() => existsSync(sentinel), { timeout: 20_000 }).toBe(true);
+
+  // While the holder lives, the lock is real: destroy is refused busy and nothing is reclaimed.
+  const blocked = await run("destroy", [project]).done;
+  expect(blocked.code).toBe(1);
+  expect(blocked.err).toContain("EVE_DEPLOY_BUSY");
+
+  // Once the holder is gone — SIGKILL skips every finally — the same destroy proceeds.
+  first.child.kill("SIGKILL");
+  await first.done;
+  const destroyed = await run("destroy", [project]).done;
+  expect(destroyed.code, `destroy: ${destroyed.err}`).toBe(0);
+  expect(destroyed.out).toContain("destroy-ok");
+}, 60_000);
 
 test("the policy file grants exactly the actions the slice uses", async () => {
   const policy = JSON.parse(await readFile(join(__dirname, "../../../docs/aws-policy/lightsail.json"), "utf8")) as {

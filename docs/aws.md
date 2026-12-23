@@ -270,11 +270,14 @@ needed.
   prove it created is refused with `EVE_LS_CANDIDATE_UNRESOLVED` — never
   adopted, never deleted, and it may be billing. Choose another `--name`, or
   inspect it in the console first.
-- **A command dies mid-way.** Rerun the same command. The server keeps its
-  own operation record; every interrupted update, backup or restore is
-  finished forward from it. One caveat: after a crash, port 22 can stay open
-  for your IPv4 until the next command repairs it — or close it in the
-  console.
+- **A command dies mid-way.** Rerun the same command. A terminal close or
+  Ctrl-C mid-create leaves the operation lock behind; since its process is
+  gone, the next command reclaims it on its own — only a lock whose command
+  is still running, here or on another machine sharing the folder, refuses
+  with `EVE_DEPLOY_BUSY`. The server keeps its own operation record; every
+  interrupted update, backup or restore is finished forward from it. One
+  caveat: after a crash, port 22 can stay open for your IPv4 until the next
+  command repairs it — or close it in the console.
 - **AWS denies an action.** The error names the exact Lightsail action
   (`EVE_LS_ACCESS_DENIED`). Compare it with
   [aws-policy/lightsail.json](./aws-policy/lightsail.json): the identity is

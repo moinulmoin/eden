@@ -2389,6 +2389,7 @@ Cloudflare or Docker commands. The commands are `eden preflight`,
 
 | Code | What to do |
 | --- | --- |
+| `EVE_DEPLOY_BUSY` | Another command for this server is running on this machine or another one. A lock whose process ended — a terminal closed or Ctrl-C mid-create — is reclaimed on its own, so retrying the same command is always the first step. Only when the refusal stays: wait for the other command, or remove the lock file the message names when no such command can still be running anywhere, then retry. |
 | `EVE_LS_ACCESS_DENIED` | AWS denied the exact Lightsail action the message names. Attach the deploy policy in [docs/aws-policy/lightsail.json](./aws-policy/lightsail.json) to the identity, then run the same command again. |
 | `EVE_LS_ACCESS_FAILED` | The AWS credentials could not be loaded or verified. Restore the selected credentials and run the same command again. An ambient `AWS_PROFILE` is refused rather than honored: unset it, or pass the profile explicitly with `--profile`. |
 | `EVE_LS_CALLER_IPV4_UNKNOWN` | The command opens port 22 for the caller's own public IPv4 only and never widens it, and that address could not be discovered. Set a network path with public IPv4 and run the same command again. |

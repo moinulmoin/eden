@@ -794,7 +794,11 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
       }
       const attached = await beforeDeadline(clock, CREATE_SETTLE_MS, async () => {
         const read = await readStaticIp(api, staticIpName).catch(() => undefined);
-        return read?.isAttached === true && read.attachedTo === instanceName ? read : undefined;
+        if (read?.isAttached !== true || read.attachedTo !== instanceName) return undefined;
+        // Attached to the server is not enough: only the pinned ARN proves the attached address is this
+        // target's own. A replacement attached in its place fails here instead of being recorded.
+        verifyStaticIp(read, current, input.config, staticIpName);
+        return read;
       });
       if (attached === undefined) {
         if (refusal !== undefined && !lostWrite(refusal)) throw refusal;
@@ -943,39 +947,49 @@ async function destroyLightsailServerLocked(input: EveLightsailDestroyInput, dep
 
     // Static IP: release only when the identity verifies and a read proves it detached. The deletion detaches it
     // asynchronously, and a missing field means unknown, never detached. While the address exists — whatever it
-    // is attached to — the destroy is failed, never warned past and never written as finished.
-    const ip = await readStaticIp(api, staticIpName);
-    if (ip !== undefined) {
-      verifyStaticIp(ip, state, input.config, staticIpName);
-      if (ip.isAttached === true && ip.attachedTo !== undefined && ip.attachedTo !== instanceName) {
-        lsOwnershipField(`The recorded static IP is attached to another resource (${String(ip.attachedTo)}); it was not released and keeps billing. ` +
-          "Detach it in the Lightsail console, then run destroy again.", { name: "attachedTo", value: ip.attachedTo });
-      }
-      // A failed read never counts as detached or absent: it propagates and fails the destroy, safe to repeat.
-      const detached = await beforeDeadline(clock, DELETE_BUDGET_MS, async () => {
-        const read = await readStaticIp(api, staticIpName);
-        if (read === undefined) return true; // gone already — nothing to release
-        return read.isAttached === false || undefined;
-      });
-      if (detached === undefined) {
-        lsOwnership("The static IP could not be proven detached, so it was not released; it may still be attached and it keeps billing. Run destroy again.");
-      }
-      // Compare the ARN again right before release: the address that detached is only ours when a fresh read
-      // carries the pinned ARN and proves it detached. Anything else fails the destroy instead of releasing.
-      const releasing = await readStaticIp(api, staticIpName);
-      if (releasing !== undefined) {
-        verifyStaticIp(releasing, state, input.config, staticIpName);
-        if (releasing.isAttached !== false) {
-          lsOwnershipField("The static IP is not proven detached right before its release; it was not released.",
-            { name: "isAttached", value: releasing.isAttached });
+    // is attached to — the destroy is failed, never warned past and never written as finished. Once the server
+    // is deleted, every failure in this phase names the address it may have left billing unattached.
+    let ipExisted = false;
+    try {
+      const ip = await readStaticIp(api, staticIpName);
+      ipExisted = ip !== undefined;
+      if (ip !== undefined) {
+        verifyStaticIp(ip, state, input.config, staticIpName);
+        if (ip.isAttached === true && ip.attachedTo !== undefined && ip.attachedTo !== instanceName) {
+          lsOwnershipField(`The recorded static IP is attached to another resource (${String(ip.attachedTo)}); it was not released and keeps billing. ` +
+            "Detach it in the Lightsail console, then run destroy again.", { name: "attachedTo", value: ip.attachedTo });
         }
-        await lsWrite("ReleaseStaticIp", () => api.write("ReleaseStaticIp", { staticIpName })).catch((error: unknown) => {
-          if (!lostWrite(error) && !notFound(error)) throw error;
+        // A failed read never counts as detached or absent: it propagates and fails the destroy, safe to repeat.
+        const detached = await beforeDeadline(clock, DELETE_BUDGET_MS, async () => {
+          const read = await readStaticIp(api, staticIpName);
+          if (read === undefined) return true; // gone already — nothing to release
+          return read.isAttached === false || undefined;
         });
+        if (detached === undefined) {
+          lsOwnership("The static IP could not be proven detached, so it was not released; it may still be attached and it keeps billing. Run destroy again.");
+        }
+        // Compare the ARN again right before release: the address that detached is only ours when a fresh read
+        // carries the pinned ARN and proves it detached. Anything else fails the destroy instead of releasing.
+        const releasing = await readStaticIp(api, staticIpName);
+        if (releasing !== undefined) {
+          verifyStaticIp(releasing, state, input.config, staticIpName);
+          if (releasing.isAttached !== false) {
+            lsOwnershipField("The static IP is not proven detached right before its release; it was not released.",
+              { name: "isAttached", value: releasing.isAttached });
+          }
+          await lsWrite("ReleaseStaticIp", () => api.write("ReleaseStaticIp", { staticIpName })).catch((error: unknown) => {
+            if (!lostWrite(error) && !notFound(error)) throw error;
+          });
+        }
+        const gone = await beforeDeadline(clock, DELETE_BUDGET_MS, async () =>
+          (await readStaticIp(api, staticIpName)) === undefined || undefined);
+        if (gone === undefined) lsOwnership("The static IP could not be proven released.");
       }
-      const gone = await beforeDeadline(clock, DELETE_BUDGET_MS, async () =>
-        (await readStaticIp(api, staticIpName)) === undefined || undefined);
-      if (gone === undefined) lsOwnership("The static IP could not be proven released.");
+    } catch (error: unknown) {
+      // This phase only runs once the server is absent — deleted here or before — so any failure in it can
+      // leave the detached address billing while nothing in the error says so.
+      withBillingNotice(error, `static IP ${staticIpName} ($0.005/hour while unattached)`);
+      throw error;
     }
 
     // Snapshots: automatic ones must prove absent; manual ones stay and bill and are listed, never deleted.
@@ -998,7 +1012,7 @@ async function destroyLightsailServerLocked(input: EveLightsailDestroyInput, dep
       retained.push(entry);
     }
 
-    const hadLiveResources = instance !== undefined || ip !== undefined;
+    const hadLiveResources = instance !== undefined || ipExisted;
     await context.write({ ...state, destroyed: true });
     return { status: state.destroyed === true && !hadLiveResources ? "absent" : "destroyed", retainedSnapshots: retained };
   } catch (error: unknown) {
