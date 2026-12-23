@@ -355,10 +355,10 @@ test("an AWS command sends its own failure code", async () => {
   expect(server.bodies.map((body) => (JSON.parse(body) as { failureCode: unknown }).failureCode)).toEqual(["EVE_AWS_REGION_MISSING"]);
 });
 
-test("every AWS code in the troubleshooting guide is sent and stored as itself, not as other", async () => {
+test("every AWS, Lightsail and server code in the troubleshooting guide is sent and stored as itself, not as other", async () => {
   const guide = await readFile(fileURLToPath(new URL("../../../docs/troubleshooting.md", import.meta.url)), "utf8");
-  const codes = [...new Set([...guide.matchAll(/^\| `(EVE_AWS_[A-Z_]+)`/gmu)].map((match) => match[1]!))].sort();
-  expect(codes).toContain("EVE_AWS_CERTIFICATE_UNSUPPORTED");
+  const codes = [...new Set([...guide.matchAll(/^\| `(EVE_(?:AWS|LS|SERVER)_[A-Z_]+)`/gmu)].map((match) => match[1]!))].sort();
+  expect(codes).toContain("EVE_LS_DELETE_DATA_REQUIRED");
   const where = await machine();
   const script = join(where.root, "stand-in-codes.mjs");
   await writeFile(script, [

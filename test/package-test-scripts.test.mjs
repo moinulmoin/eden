@@ -1,5 +1,4 @@
 import {
-  appendFile,
   mkdir,
   mkdtemp,
   readdir,
@@ -218,10 +217,15 @@ const distributionPackages = [
     ],
     requiredRootFiles: ["README.md"],
     dependencies: {
+      "@aws-sdk/client-lightsail": expect.any(String),
+      "@aws-sdk/client-sts": expect.any(String),
+      "@aws-sdk/credential-provider-ini": expect.any(String),
+      "@aws-sdk/credential-provider-node": expect.any(String),
       "@moinulmoin/eden-runtime-cloudflare": releaseVersion,
+      "@smithy/core": expect.any(String),
       cf: expect.any(String),
     },
-    awsSdkPins: 13,
+    awsRuntimeClients: true,
     bin: {
       eden: "./dist/index.js",
     },
@@ -450,7 +454,6 @@ test.sequential(
       const tarballDirectory = join(cleanRoom, "tarballs");
       await mkdir(tarballDirectory);
       const tarballs = new Map();
-      let awsSdkPins = [];
 
       for (const packageSpec of distributionPackages) {
         const packageRoot = join(repositoryRoot, packageSpec.directory);
@@ -545,13 +548,16 @@ test.sequential(
         if (packageSpec.dependencies !== undefined) {
           expect(packageJson.dependencies).toEqual(packageSpec.dependencies);
         }
-        if (packageSpec.awsSdkPins !== undefined) {
+        if (packageSpec.awsRuntimeClients === true) {
           expect(packageJson.peerDependencies, `${label} peers`).toBeUndefined();
           expect(packageJson.peerDependenciesMeta, `${label} peer meta`).toBeUndefined();
-          const sdk = Object.entries(packageJson.devDependencies).filter(([name]) => name.startsWith("@aws-sdk/"));
-          expect(sdk, `${label} tested AWS SDK pins`).toHaveLength(packageSpec.awsSdkPins);
-          for (const [name, version] of sdk) expect(version, name).toMatch(/^\d+\.\d+\.\d+$/u);
-          awsSdkPins = sdk;
+          const sdkDev = Object.keys(packageJson.devDependencies ?? {}).filter((name) => name.startsWith("@aws-sdk/"));
+          expect(sdkDev, `${label} AWS clients are runtime dependencies, never development ones`).toEqual([]);
+          for (const [name, version] of Object.entries(packageJson.dependencies)) {
+            if (name.startsWith("@aws-sdk/") || name.startsWith("@smithy/")) {
+              expect(version, `${label} exact pin ${name}`).toMatch(/^\d+\.\d+\.\d+$/u);
+            }
+          }
         }
         for (const section of [
           "dependencies",
@@ -599,131 +605,66 @@ test.sequential(
         "npm installed eden help",
       );
       expect(npmHelp.stdout).toContain("Usage: eden <command>");
-      expect(existsSync(join(npmConsumer, "node_modules", "@aws-sdk")), "npm installed no AWS SDK").toBe(false);
       const awsHome = await mkdtemp(join(cleanRoom, "aws-home-"));
-      const runAwsEntry = async (consumer, label, json = true, { inConsumer = false } = {}) => {
+      // The small-server AWS target ships its STS and Lightsail clients as normal runtime dependencies: the
+      // install carries them, nothing else has to be installed, and no AWS SDK directory may be missing.
+      for (const client of ["client-lightsail", "client-sts", "credential-provider-ini", "credential-provider-node"]) {
+        expect(
+          existsSync(join(npmConsumer, "node_modules", "@aws-sdk", client, "package.json")),
+          `npm installed @aws-sdk/${client}`,
+        ).toBe(true);
+      }
+      const runAwsCli = async (consumer, args, label, { inConsumer = false } = {}) => {
         const project = inConsumer ? consumer : await mkdtemp(join(cleanRoom, "aws-project-"));
-        await writeFile(join(project, "aws.json"), JSON.stringify({
-          account: "123456789012", region: "us-east-1", vpc: "vpc-11223344", subnets: ["subnet-11223344", "subnet-55667788"],
-          hostname: "eve.example.test", certificateArn: "arn:aws:acm:us-east-1:123456789012:certificate/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-        }));
-        const entry = join(consumer, "node_modules", "@moinulmoin", "eden", "dist", "eve-aws-cli.js");
-        const argv = ["destroy", "--target", "aws", "--project", ".", "--env", "preview", "--name", "probe", "--aws-config", "aws.json"];
+        const { packageEntryPath } = await packageBin(consumer, label);
         const result = await runPnpm(
-          ["--input-type=module", "-e", `process.exitCode = await (await import(${JSON.stringify(entry)})).runEveAwsCli(${JSON.stringify([...argv, ...(json ? ["--json"] : [])])});`],
+          [packageEntryPath, ...args],
           project,
           { file: process.execPath, label, env: { PATH: process.env.PATH, HOME: awsHome, AWS_EC2_METADATA_DISABLED: "true", EDEN_TELEMETRY: "0" } },
         );
         expectNoReservations(label);
         expect(result.code, outcomeDiagnostic(result, label)).toBe(1);
-        if (!json) return result;
         expect(result.stderr, label).toBe("");
         expect(result.stdout.trimEnd().split("\n"), label).toHaveLength(1);
         return JSON.parse(result.stdout);
       };
-      // The Fargate SDK gate requires every tested AWS pin except the Lightsail client, which the small-server
-      // slice ships in the same manifest but the old target never loads: installed Fargate users must not notice it.
-      const awsSdkGatePins = awsSdkPins.filter(([name]) => name !== "@aws-sdk/client-lightsail");
-      expect(awsSdkGatePins).toHaveLength(awsSdkPins.length - 1);
-      const install = `npm install --global @moinulmoin/eden@${releaseVersion} ${awsSdkGatePins.map((pin) => pin.join("@")).join(" ")},`;
-      expect(install).not.toContain("lightsail");
-      expect(await runAwsEntry(npmConsumer, "npm installed AWS entry without the SDK")).toMatchObject({
-        command: "eden destroy", ok: false, target: "aws", warnings: [],
-        checks: [{ id: "AWS-ACCESS", status: "failed" }],
-        error: { code: "EVE_AWS_SDK_MISSING", source: "aws", remediation: expect.stringContaining(install) },
+
+      // The retired Fargate target is refused before anything is built or created: the --aws-config flag fires the
+      // refusal with the exact replacement command, even in a project with no state at all.
+      const legacyFlag = await runAwsCli(npmConsumer,
+        ["destroy", "--target", "aws", "--project", ".", "--env", "preview", "--name", "probe", "--aws-config", "aws.json", "--json"],
+        "npm installed AWS --aws-config refusal");
+      expect(legacyFlag).toMatchObject({
+        command: "eden destroy", ok: false,
+        error: { code: "EVE_AWS_LEGACY_TARGET", source: "aws" },
       });
+      expect(legacyFlag.error.remediation).toContain("npx @moinulmoin/eden@0.18.0");
+      expect(legacyFlag.error.remediation).toContain("with the same arguments");
+      expect(legacyFlag.error.message).toContain("billing");
 
-      // Run from inside the project, Eden is the project's own and names the project's install, which ends the loop.
-      const pinSpecs = (pins) => pins.map((pin) => pin.join("@"));
-      const npmDevInstall = ["install", "--save-dev", "--save-exact"];
-      const inProject = await runAwsEntry(npmConsumer, "AWS entry without the SDK from inside the project", true, { inConsumer: true });
-      expect(inProject.error).toMatchObject({ code: "EVE_AWS_SDK_MISSING",
-        remediation: expect.stringContaining(`npm ${[...npmDevInstall, ...pinSpecs(awsSdkGatePins)].join(" ")}. Then rerun the same command.`) });
-      expect(inProject.error.remediation).not.toContain("--global");
-      await writeFile(join(npmConsumer, "yarn.lock"), "");
-      const ambiguous = await runAwsEntry(npmConsumer, "AWS entry in a project with a second lockfile", true, { inConsumer: true });
-      expect(ambiguous.error.remediation).toContain(`${install} then rerun the same command with the global eden.`);
-      await rm(join(npmConsumer, "yarn.lock"));
+      // Legacy Fargate state in the project is refused the same way before any credential lookup or AWS call.
+      const legacyProject = await mkdtemp(join(cleanRoom, "aws-legacy-project-"));
+      await mkdir(join(legacyProject, ".eden", "eve-deploy", "providers", "aws"), { recursive: true });
+      await writeFile(join(legacyProject, ".eden", "eve-deploy", "providers", "aws", "target.json"), "{}");
+      const legacyState = await runPnpm(
+        [join(npmConsumer, "node_modules", "@moinulmoin", "eden", "dist", "index.js"),
+          "destroy", "--target", "aws", "--env", "preview", "--name", "probe", "--json"],
+        legacyProject,
+        { file: process.execPath, label: "npm installed AWS legacy-state refusal",
+          env: { PATH: process.env.PATH, HOME: awsHome, AWS_EC2_METADATA_DISABLED: "true", EDEN_TELEMETRY: "0" } },
+      );
+      expectNoReservations("npm installed AWS legacy-state refusal");
+      expect(legacyState.code, outcomeDiagnostic(legacyState, "npm installed AWS legacy-state refusal")).toBe(1);
+      expect(JSON.parse(legacyState.stdout)).toMatchObject({ ok: false, error: { code: "EVE_AWS_LEGACY_TARGET" } });
 
-      // A production SDK dependency keeps its section: the install line skips it, a sentence names its tested version,
-      // and the production-only install the images use still has it.
-      const [, testedSts] = awsSdkPins.find(([name]) => name === "@aws-sdk/client-sts");
-      const [, testedAcm] = awsSdkPins.find(([name]) => name === "@aws-sdk/client-acm");
-      const hasSts = (root) => existsSync(join(root, "node_modules", "@aws-sdk", "client-sts", "package.json"));
-      for (const section of ["dependencies", "optionalDependencies"]) {
-        const consumer = await mkdtemp(join(cleanRoom, `npm-${section}-sdk-consumer-`));
-        await writeTarballConsumerManifest(consumer, `eden-distribution-npm-${section.toLowerCase()}-consumer`, tarballs, { npmOverrides: true });
-        const manifestPath = join(consumer, "package.json");
-        const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-        manifest[section] = { ...manifest[section], "@aws-sdk/client-sts": "3.1182.0" };
-        await writeFile(manifestPath, JSON.stringify(manifest));
-        const npmQuiet = ["--ignore-scripts", "--no-audit", "--no-fund"];
-        expectSuccessfulPackageChild(await runNpm(["install", ...npmQuiet], consumer, { label: `npm install with an older AWS SDK in ${section}` }),
-          `npm install with an older AWS SDK in ${section}`);
-        const stsSentence = `In the project's package.json ${section}, set @aws-sdk/client-sts to ${testedSts}, keeping it under ${section}, then run npm install.`;
-        const withProduction = await runAwsEntry(consumer, `AWS entry with an older AWS SDK in ${section}`, true, { inConsumer: true });
-        expect(withProduction.error.message).toContain(`@aws-sdk/client-sts 3.1182.0 is older than the tested ${testedSts}`);
-        const printed = /Install the tested AWS SDK in the project: npm install --save-dev --save-exact ((?:@aws-sdk\/[a-z0-9-]+@[0-9.]+ ?)+)\. (.*)$/u
-          .exec(withProduction.error.remediation);
-        expect(printed?.[2], withProduction.error.remediation).toBe(`${stsSentence} Then rerun the same command.`);
-        const devSpecs = printed[1].split(" ");
-        expect(devSpecs).toContain(`@aws-sdk/client-acm@${testedAcm}`);
-        expect(devSpecs.filter((spec) => spec.startsWith("@aws-sdk/client-sts@"))).toEqual([]);
-        expectSuccessfulPackageChild(await runNpm([...npmDevInstall, ...devSpecs, ...npmQuiet], consumer, { label: `the printed npm install beside ${section}` }),
-          `the printed npm install beside ${section}`);
-        const afterDev = JSON.parse(await readFile(manifestPath, "utf8"));
-        expect(afterDev[section]["@aws-sdk/client-sts"]).toBe("3.1182.0");
-        expect(afterDev.devDependencies?.["@aws-sdk/client-sts"]).toBeUndefined();
-        expectSuccessfulPackageChild(await runNpm(["ci", "--omit=dev", ...npmQuiet], consumer, { label: `npm production install beside ${section}` }),
-          `npm production install beside ${section}`);
-        expect(hasSts(consumer), `the production install keeps @aws-sdk/client-sts from ${section}`).toBe(true);
-        afterDev[section]["@aws-sdk/client-sts"] = testedSts;
-        await writeFile(manifestPath, JSON.stringify(afterDev));
-        expectSuccessfulPackageChild(await runNpm(["install", ...npmQuiet], consumer, { label: `npm install the tested AWS SDK in ${section}` }),
-          `npm install the tested AWS SDK in ${section}`);
-        // The older client brought newer credential providers along; they only warn, with the project's line.
-        const pastSdk = await runAwsEntry(consumer, `AWS entry after the printed install beside ${section}`, true, { inConsumer: true });
-        expect(pastSdk).toMatchObject({
-          ok: false, error: { code: "EVE_AWS_ACCESS_FAILED", diagnostics: [{ code: "AWS-CREDENTIALS-UNAVAILABLE" }] },
-        });
-        for (const warning of pastSdk.warnings) {
-          expect(warning).toMatchObject({ id: "EVE_AWS_SDK_UNTESTED", remediation: expect.stringContaining("npm install --save-dev --save-exact @aws-sdk/") });
-          expect(warning.remediation).not.toContain("client-sts");
-        }
-      }
-
-      // A project that pins its own AWS SDK still installs Eden; Eden resolves the project's copy.
-      const sdkConsumer = await mkdtemp(join(cleanRoom, "npm-sdk-consumer-"));
-      await writeTarballConsumerManifest(sdkConsumer, "eden-distribution-npm-sdk-consumer", tarballs, { npmOverrides: true });
-      const sdkManifest = JSON.parse(await readFile(join(sdkConsumer, "package.json"), "utf8"));
-      sdkManifest.dependencies["@aws-sdk/client-acm"] = "3.1182.0";
-      await writeFile(join(sdkConsumer, "package.json"), JSON.stringify(sdkManifest));
-      expectSuccessfulPackageChild(await runNpm(
-        ["install", "--ignore-scripts", "--no-audit", "--no-fund"], sdkConsumer, { label: "npm install beside a pinned AWS SDK" },
-      ), "npm install beside a pinned AWS SDK");
-      const older = await runAwsEntry(sdkConsumer, "AWS entry with an older AWS SDK");
-      const acmGlobal = `npm install --global @moinulmoin/eden@${releaseVersion} @aws-sdk/client-acm@${testedAcm}`;
-      expect(older.error).toMatchObject({ code: "EVE_AWS_SDK_MISSING", remediation: expect.stringContaining(`${acmGlobal} @aws-sdk/`) });
-      expect(older.error.remediation).toMatch(/, then rerun the same command with the global eden\.$/u);
-      expect(older.error.message).toContain(`@aws-sdk/client-acm 3.1182.0 is older than the tested ${testedAcm}`);
-
-      // A newer SDK runs with a warning; with no credentials the command stops at AWS access.
-      expectSuccessfulPackageChild(await runNpm(
-        ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--save-exact", `@aws-sdk/client-acm@>${testedAcm} <4`,
-          ...awsSdkGatePins.filter(([name]) => name !== "@aws-sdk/client-acm").map((pin) => pin.join("@"))],
-        sdkConsumer, { label: "npm install a newer AWS SDK" },
-      ), "npm install a newer AWS SDK");
-      const untested = await runAwsEntry(sdkConsumer, "AWS entry with a newer AWS SDK");
-      expect(untested).toMatchObject({
-        ok: false,
-        warnings: [{ id: "EVE_AWS_SDK_UNTESTED", remediation: expect.stringContaining(`${acmGlobal}, then rerun`) }],
-        error: { code: "EVE_AWS_ACCESS_FAILED", diagnostics: [{ code: "AWS-CREDENTIALS-UNAVAILABLE" }] },
-      });
-      expect(untested.warnings[0].message).toMatch(/^1 of 12 AWS SDK packages are newer than the versions Eden was tested with: @aws-sdk\/client-acm 3\.\d+\.\d+\.$/u);
-      const untestedText = await runAwsEntry(sdkConsumer, "AWS entry with a newer AWS SDK, text", false);
-      expect(untestedText.stdout).toBe("");
-      expect(untestedText.stderr).toContain("! EVE_AWS_SDK_UNTESTED — 1 of 12 AWS SDK packages are newer");
-      expect(untestedText.stderr).toContain("EVE_AWS_ACCESS_FAILED");
+      // Without credentials the command stops at AWS access after loading the shipped clients — proof the import
+      // chain works in the installed package. Nothing reaches AWS, and the command never asks for an SDK install.
+      const access = await runAwsCli(npmConsumer,
+        ["destroy", "--target", "aws", "--project", ".", "--env", "preview", "--name", "probe", "--region", "us-east-1", "--json"],
+        "npm installed AWS entry without credentials");
+      expect(access.error?.code, JSON.stringify(access.error)).toMatch(/^EVE_LS_ACCESS_FAILED$/u);
+      expect(JSON.stringify(access)).not.toContain("EVE_AWS_SDK_MISSING");
+      expect(JSON.stringify(access)).not.toContain("npm install");
       const pnpmConsumer = await mkdtemp(join(cleanRoom, "pnpm-consumer-"));
       await writeTarballConsumerManifest(
         pnpmConsumer,
@@ -743,79 +684,6 @@ test.sequential(
         "pnpm installed eden help",
       );
       expect(pnpmHelp.stdout).toContain("Usage: eden <command>");
-
-      // A pnpm project gets a pnpm line; running it adds no npm lockfile, so the packager every target shares still
-      // accepts the project and reaches its builder.
-      const pnpmVersion = (await runPnpm(["--version"], cleanRoom, { label: "pnpm version" })).stdout.trim();
-      const pnpmSdkConsumer = await mkdtemp(join(cleanRoom, "pnpm-sdk-consumer-"));
-      await writeTarballConsumerManifest(pnpmSdkConsumer, "eden-distribution-pnpm-sdk-consumer", tarballs);
-      const pnpmManifestPath = join(pnpmSdkConsumer, "package.json");
-      await writeFile(pnpmManifestPath, JSON.stringify({
-        ...JSON.parse(await readFile(pnpmManifestPath, "utf8")), packageManager: `pnpm@${pnpmVersion}`,
-      }));
-      await writePnpmOverrides(pnpmSdkConsumer, tarballs);
-      // A real pnpm 11 project has settled its build approvals; pnpm 11 fails an add while any are pending.
-      await appendFile(join(pnpmSdkConsumer, "pnpm-workspace.yaml"), "allowBuilds:\n  cbor-extract: false\n  workerd: false\n");
-      expectSuccessfulPackageChild(await runPnpm(
-        ["install", "--prefer-offline", "--ignore-scripts"], pnpmSdkConsumer, { label: "pnpm install without the AWS SDK" },
-      ), "pnpm install without the AWS SDK");
-      const pnpmDevInstall = ["add", "-D", "--save-exact", ...pinSpecs(awsSdkGatePins)];
-      const inPnpm = await runAwsEntry(pnpmSdkConsumer, "AWS entry without the SDK in a pnpm project", true, { inConsumer: true });
-      expect(inPnpm.error).toMatchObject({ code: "EVE_AWS_SDK_MISSING",
-        remediation: expect.stringContaining(`pnpm ${pnpmDevInstall.join(" ")}. Then rerun the same command.`) });
-      expectSuccessfulPackageChild(await runPnpm(pnpmDevInstall, pnpmSdkConsumer, { label: "the printed pnpm AWS SDK install" }),
-        "the printed pnpm AWS SDK install");
-      expect(existsSync(join(pnpmSdkConsumer, "package-lock.json")), "the pnpm line wrote no package-lock.json").toBe(false);
-      expect(await runAwsEntry(pnpmSdkConsumer, "AWS entry after the printed pnpm install", true, { inConsumer: true })).toMatchObject({
-        ok: false, warnings: [], error: { code: "EVE_AWS_ACCESS_FAILED", diagnostics: [{ code: "AWS-CREDENTIALS-UNAVAILABLE" }] },
-      });
-      await mkdir(join(pnpmSdkConsumer, "agent"));
-      await writeFile(join(pnpmSdkConsumer, "agent", "sandbox.ts"), [
-        "import { defineSandbox } from 'eve/sandbox';", "import { JustBashSandbox } from 'eve/sandbox/just-bash';",
-        "export const environment = JustBashSandbox.environment();", "export default defineSandbox(() => environment.open());", "",
-      ].join("\n"));
-      const packagingEntry = join(pnpmSdkConsumer, "node_modules", "@moinulmoin", "eden", "dist", "eve-packaging.js");
-      const packaged = await runPnpm(["--input-type=module", "-e", [
-        `const { buildEveProjectSnapshot } = await import(${JSON.stringify(packagingEntry)});`,
-        "let reached = false;",
-        `const result = await buildEveProjectSnapshot({ projectRoot: process.cwd(), artifactRoot: ${JSON.stringify(join(cleanRoom, "pnpm-sdk-generation"))},`,
-        "  builder: { async build() { reached = true; throw new Error(\"stop at the builder\"); } } });",
-        "console.log(JSON.stringify({ reached, code: result.error?.code ?? null, subject: result.error?.subject ?? null }));",
-      ].join("\n")], pnpmSdkConsumer, { file: process.execPath, label: "packaging the pnpm project" });
-      expect(JSON.parse(packaged.stdout.trim().split("\n").at(-1)), outcomeDiagnostic(packaged, "packaging the pnpm project"))
-        .toMatchObject({ reached: true });
-
-      // An optional SDK dependency of a pnpm project stays optional, so pnpm's production install still has it.
-      const pnpmOptional = await mkdtemp(join(cleanRoom, "pnpm-optional-sdk-consumer-"));
-      await writeTarballConsumerManifest(pnpmOptional, "eden-distribution-pnpm-optional-consumer", tarballs);
-      const pnpmOptionalManifest = join(pnpmOptional, "package.json");
-      await writeFile(pnpmOptionalManifest, JSON.stringify({
-        ...JSON.parse(await readFile(pnpmOptionalManifest, "utf8")), packageManager: `pnpm@${pnpmVersion}`,
-        optionalDependencies: { "@aws-sdk/client-sts": "3.1182.0" },
-      }));
-      await writePnpmOverrides(pnpmOptional, tarballs);
-      await appendFile(join(pnpmOptional, "pnpm-workspace.yaml"), "allowBuilds:\n  cbor-extract: false\n  workerd: false\n");
-      expectSuccessfulPackageChild(await runPnpm(
-        ["install", "--prefer-offline", "--ignore-scripts"], pnpmOptional, { label: "pnpm install with an optional AWS SDK" },
-      ), "pnpm install with an optional AWS SDK");
-      const optionalRun = await runAwsEntry(pnpmOptional, "AWS entry with an optional AWS SDK in a pnpm project", true, { inConsumer: true });
-      const pnpmPrinted = /Install the tested AWS SDK in the project: pnpm add -D --save-exact ((?:@aws-sdk\/[a-z0-9-]+@[0-9.]+ ?)+)\. (.*)$/u
-        .exec(optionalRun.error.remediation);
-      expect(pnpmPrinted?.[2], optionalRun.error.remediation).toBe(
-        `In the project's package.json optionalDependencies, set @aws-sdk/client-sts to ${testedSts}, keeping it under optionalDependencies, then run pnpm install. Then rerun the same command.`);
-      const pnpmDevSpecs = pnpmPrinted[1].split(" ");
-      expect(pnpmDevSpecs.filter((spec) => spec.startsWith("@aws-sdk/client-sts@"))).toEqual([]);
-      expectSuccessfulPackageChild(await runPnpm(["add", "-D", "--save-exact", ...pnpmDevSpecs], pnpmOptional, { label: "the printed pnpm install beside an optional SDK" }),
-        "the printed pnpm install beside an optional SDK");
-      const pnpmAfter = JSON.parse(await readFile(pnpmOptionalManifest, "utf8"));
-      expect(pnpmAfter.optionalDependencies["@aws-sdk/client-sts"]).toBe("3.1182.0");
-      expect(pnpmAfter.devDependencies?.["@aws-sdk/client-sts"]).toBeUndefined();
-      expectSuccessfulPackageChild(await runPnpm(
-        ["install", "--frozen-lockfile", "--prod", "--ignore-scripts", "--config.confirmModulesPurge=false"], pnpmOptional,
-        { label: "pnpm production install beside an optional SDK" },
-      ), "pnpm production install beside an optional SDK");
-      expect(hasSts(pnpmOptional), "the pnpm production install keeps the optional @aws-sdk/client-sts").toBe(true);
-
       expect(bunEntrypoint, "Bun is required for the installer proof").toBeDefined();
       const bunConsumer = await mkdtemp(join(cleanRoom, "bun-consumer-"));
       await writeTarballConsumerManifest(

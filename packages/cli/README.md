@@ -78,15 +78,11 @@ Bun project lockfiles and native Windows are not supported.
 
 ### AWS only
 
-- the 12 AWS SDK packages installed beside Eden; the first AWS command
-  prints the exact install line for where Eden runs
-- the one-time account setup and deploy policy, done once by an
-  administrator: [AWS
-  permissions](https://github.com/moinulmoin/eden/blob/main/docs/aws-permissions.md)
-- a VPC with two public subnets, a classic public Amazon Trust Services ACM
-  server certificate for your hostname (Amazon N2, imported and private-CA
-  certificates are not supported), and a direct TLS Postgres database for
-  the target alone
+- AWS access keys with the documented Lightsail deploy policy:
+  [Deploy to AWS](https://github.com/moinulmoin/eden/blob/main/docs/aws.md)
+- a local ssh client and a local Docker engine
+- nothing else: no config file, no certificate, no database — the server
+  carries both
 
 ## Quick start
 

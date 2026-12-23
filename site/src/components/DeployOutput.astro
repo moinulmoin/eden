@@ -51,13 +51,9 @@ const runs: Run[] = [
     id: "aws",
     tab: "AWS",
     source: "Documented example",
-    measurement: {
-      text: "A measured update took 406s (203s offline)",
-      href: `${links.awsGuide}#how-long-it-takes`,
-    },
     lines: [
       ["cmd", aws.command],
-      ["out", "eden deploy: AWS target preview/my-agent — https://agent.example.com."],
+      ["out", "eden deploy: AWS target my-agent deployed — https://agent.example.com."],
     ],
   },
 ];

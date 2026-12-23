@@ -288,7 +288,7 @@ test("a read denied by the account surfaces as the stable access failure naming 
   const failure = await errorOf(ensureLightsailServer(input, deps));
   expect(failure.code).toBe("EVE_LS_ACCESS_DENIED");
   expect(failure.message).toContain("lightsail:GetInstance");
-  expect(failure.remediation).toContain("lightsail-policy.json");
+  expect(failure.remediation).toContain("aws-policy/lightsail.json");
 });
 
 test("a destroyed server reports missing to find, and ensure refuses to recreate on the tombstone", async () => {
@@ -829,7 +829,7 @@ test("the address proof compares Amazon's times: older than the server is never 
 });
 
 test("the policy file grants exactly the actions the slice uses", async () => {
-  const policy = JSON.parse(await readFile(join(__dirname, "../src/lightsail-policy.json"), "utf8")) as {
+  const policy = JSON.parse(await readFile(join(__dirname, "../../../docs/aws-policy/lightsail.json"), "utf8")) as {
     Statement: { Action: string[] }[];
   };
   const granted = policy.Statement.flatMap((statement) => statement.Action).sort();

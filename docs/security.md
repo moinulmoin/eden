@@ -3,9 +3,8 @@
 This page covers what Eden does with your secrets, what is public, and what
 Eden can change. Most sections are per target: Cloudflare is the default,
 the [Docker security boundary](#docker-security-boundary) covers
-`--target docker`, and the [AWS template security boundary](#aws-template-security-boundary)
-covers `--target aws` — whose deploy identity is equivalent to an account
-administrator, so use a dedicated account. For the overall design
+`--target docker`, and the [AWS security boundary](#aws-security-boundary)
+covers `--target aws`. For the overall design
 see [How Eden works](./how-it-works.md).
 
 ## Secrets and the env file
@@ -84,11 +83,11 @@ How Eden handles it on Cloudflare:
 
 On Docker there is no secret store: Eden passes the values through the
 Docker client's environment and puts only the variable names in Docker
-command arguments. On AWS, Eden stores the whole env file as one Secrets
-Manager secret, and the tasks read it from there; the deploy identity can
-read it indirectly by deploying code that prints it — one reason it is
-equivalent to an administrator, as
-[AWS permissions](./aws-permissions.md#who-can-deploy) explains.
+command arguments. On AWS, the values travel over the verified ssh session
+into root-only files on the server that the containers read at start;
+Docker administrators on the server and anyone who can snapshot its disk in
+the AWS account can read them, as
+[the AWS security boundary](#aws-security-boundary) explains.
 
 ## What is public
 
@@ -685,217 +684,76 @@ An unresolved create remains an intent in the offline snapshot.
 The offline reader refuses staged ledger writes. A restarting broker
 preserves them and starts fenced from the validated committed records.
 
-## AWS template security boundary
+## AWS security boundary
 
-AWS v1 accepts only classic public Amazon-issued ACM server certificates on
-the Amazon Trust Services chain. Imported certificates, including publicly
-trusted imports, private-CA certificates, Amazon N2 certificates and unproved
-trust metadata are refused before deployment writes and again before an
-update quiesces the service. This accepted v1 limit uses DescribeCertificate
-metadata and adds no IAM grants, custom roots or trust configuration.
-The later HTTPS probe still verifies the chain and hostname with Node.js's
-default trust policy; Eden never disables TLS verification. Explicit destroy
-does not depend on certificate acceptance.
+`--target aws` is one Lightsail server in your AWS account. Its boundary is
+what the server's firewall, the ssh credentials and the account's
+administrators decide — Eden adds nothing beyond that and hides nothing.
 
-The templates use private ECR and reference secret keys by version in ECS.
-They contain no runtime values, and the migration task
-definition receives only the database variable. The execution role can read
-the target secret to inject it. The serving task role can mount and write
-only its conversation file system through its access point. One-shot jobs
-have no task role or file system mount.
+**One server, no failover.** Everything the target is runs as containers on
+one instance. If the server, its disk or its availability zone is gone, the
+agent is gone with it. The included Postgres database lives on the same
+disk: losing the server loses the database and every backup pair on it.
+Lightsail manual snapshots and the newest three backup pairs are the only
+copies, and only the manual ones survive the server.
 
-A synchronous CloudFormation refusal is not proof that nothing changed.
-Eden records the structured SDK code, fault and matching HTTP status even
-when a Query-protocol reply has no request-ID header. Native reads must
-still prove the new birth absent or the previous stack unchanged before
-Eden closes that request. Timeouts and incomplete errors stay unknown.
+**Secrets are on the server, visible to whoever controls it.** The env
+file's values travel over the verified ssh session and are written to
+root-only files the containers read at start; they never enter the image or
+the operation record. Anybody who can administer Docker on the server reads
+them, and anybody in the AWS account who can create or read a disk snapshot
+reads them — a snapshot copies the whole disk, secrets included. Do not
+deploy secrets the account's administrators must not see.
 
-Before each guarded request Eden proves the selected identity with
-`sts:GetCallerIdentity` over one STS client per credentials object. A
-failed check reports only a fixed category, an error code from a fixed
-list and the HTTP status: `AWS-CREDENTIALS-REJECTED`, `AWS-STS-UNREACHABLE`,
-`AWS-STS-REFUSED` or `AWS-CREDENTIALS-UNAVAILABLE`. The service's or the
-credential provider's message text never reaches the output. A credential
-refusal is never retried; a transport failure, a throttle or a 5xx is
-retried twice within one 20 second deadline.
+**SSH is narrow but it opens for the caller.** Lightsail issues
+key-and-certificate material valid exactly 13 minutes; Eden fetches fresh
+material before every new connection, and the files are deleted once the
+session stands. Host keys are pinned from the AWS API, with no fallback to
+unverified keys. The firewall carries 80 and 443 open to the world and port
+22 open only to the caller's current public IPv4 /32, only for the duration
+of a command; the closure is read back before the command ends. If the
+laptop dies mid-command, port 22 can stay open for that IPv4 until the next
+command repairs it — or close it in the Lightsail console.
 
-Eden selects AWS credentials only on purpose. With a `profile` in the AWS
-config it reads that profile. Without one it reads only the environment and
-workload roles (ECS, EC2 and web identity) and never the shared files, so a
-`[default]` profile there is not used. The files the SDK can read for
-credentials in the run must be outside the project: the shared credentials
-file, the config file, every `web_identity_token_file` and
-`credential_process` file the selected profile reaches through
-`source_profile` in either file, and the token files the environment names.
-When the profile chain uses SSO or `login_session`, the SDK's token cache
-directory (`~/.aws/sso/cache`, or `AWS_LOGIN_CACHE_DIRECTORY` if set,
-otherwise `~/.aws/login/cache`) must resolve outside the project, and every
-file in it joins the set.
-Preflight and deploy stop with `EVE_AWS_CREDENTIALS_IN_PROJECT` when one
-resolves inside it, or when a project file proves to be the same file as one
-of them at capture time; a file in the set that is missing or unreadable
-stops the run with `EVE_AWS_CREDENTIALS_UNREADABLE`. The snapshot never
-includes a `.aws/credentials` or `.aws/config` file at any depth.
+**The deploy credentials are powerful inside Lightsail.** The deploy policy
+in [docs/aws-policy/lightsail.json](./aws-policy/lightsail.json) is STS plus
+Lightsail actions only, scoped to instance and static-IP ARNs where AWS
+allows it. It cannot touch EC2, ECS, RDS, IAM or the rest of the account —
+a hard change from the retired Fargate target, whose identity was equivalent
+to an account administrator. Creation actions (`CreateInstances`,
+`AllocateStaticIp`) and the snapshot listing accept no resource scope; AWS
+offers none narrower. Within Lightsail, the identity can create servers of
+any size: the policy is not a cost control.
 
-The capture-time identity check is taken once, when the run resolves the
-set. A known limit: if a credential file is replaced by a new inode after
-that resolution and a link to the new inode is added inside the project,
-all within the same command, the capture does not refuse it. A link to the
-replaced inode is still refused, and a link added before or after the
-command is caught.
+**Eden never picks up credentials silently.** The account is what STS
+`GetCallerIdentity` proves, pinned for the command. Without `--profile`
+Eden reads only the environment and workload chain, and an ambient
+`AWS_PROFILE` is refused rather than honored. The files the SDK can read
+for credentials — the shared files, every `web_identity_token_file` and
+`credential_process` file the selected profile reaches, and the SDK token
+caches — must resolve outside the project, because the project is copied
+into the image; the refusal is `EVE_AWS_CREDENTIALS_IN_PROJECT`.
 
-The deploy identity is equivalent to an administrator
-of the AWS account. Through CloudFormation it can create the two ECS roles
-with any inline policy, and it can run ECS tasks with them. The role names,
-the `aws:CalledVia` conditions and the pass-to-ECS condition do not limit
-what those roles can be given. Use AWS v1 only with trusted administrators,
-in an AWS account dedicated to Eden. The documented deploy policy for this
-mode is in [`docs/aws-policy/`](./aws-policy/), described in
-[AWS permissions](./aws-permissions.md#who-can-deploy). It is not a security boundary. It
-limits Eden's own calls to Eden's names, tags and region, allows the writes
-CloudFormation makes for the stack only through CloudFormation, and allows
-the read-backs those handlers use to stabilize each resource on Eden's names
-or in the selected region. It has no
-direct delete of the retained file system or log group. A task that runs
-with a role the identity wrote can still delete them. One live run on
-2026-12-19 and 2026-12-20 ran Eden's internal provider entry through the
-live harness, not the public `eden` CLI, with only this policy in the default
-mode, and every step passed. 43 of its actions never appeared as their own
-event, so a live run has not proved them;
-[AWS permissions](./aws-permissions.md#what-was-not-checked-on-aws) lists them.
-A fresh account also needs four service-linked roles, and a fifth for an RDS
-database, which an administrator creates once; the deploy policy cannot create
-them.
+**HTTPS.** With `--domain`, Caddy issues a publicly trusted certificate for
+the name once DNS points at the server, and renews it itself; the private
+key lives on the server's disk with the same exposure as the secrets.
+Without a domain the site is `<ip>.sslip.io`, which shares sslip.io's
+public certificate rate limits and is for trying out only. Queue callbacks
+stay on loopback; Caddy blocks the public
+`/.well-known/workflow/v1/flow` and `/step` paths. Eve's own authentication
+is required for everything else.
 
-Eden does not support a CloudFormation service role: AWS v1 passes none.
-The CLI refuses an AWS config that sets `cfnRoleArn`, whatever the value,
-before checking any other field and before any AWS access, with
-`EVE_AWS_CONFIG_INVALID`. Only a config that cannot be read, is over 16 KiB
-or is not one JSON object fails first. CloudFormation always uses the
-selected credentials.
-
-The template puts the load balancer, the EFS mount targets and the task
-network on exactly the two subnet IDs the AWS config names; nothing in the
-rendered templates references another subnet. Before any write the network
-reads prove both subnets exist in the configured VPC and share one internet
-gateway on their default route.
-
-A few reads cannot be scoped to one resource, so the
-documented deploy policy allows them on `*` in the selected region. None
-returns a secret value:
-
-- `ecr:GetAuthorizationToken`, which AWS exposes only unscoped. The token
-  authorizes the Docker push and never leaves the disposable configuration.
-- `logs:DescribeLogGroups`. AWS exposes no resource type for it; Eden
-  describes only the exact log-group names the deployment itself uses.
-- `ecs:ListTasks`, constrained by an `ecs:cluster` condition to clusters
-  named `eden-*`.
-
-The documented deploy policy's `NetworkRead`
-statement also allows `ec2:DescribeVpcBlockPublicAccessOptions` and
-`ec2:DescribeVpcBlockPublicAccessExclusions` on `*` in the selected region,
-like the other EC2 describe reads. Eden only reads VPC Block Public Access;
-it never changes the account's block or creates an exclusion, and it never
-changes a route.
-
-A deployer can indirectly access runtime secrets by replacing
-application code. AWS administrators can read or change resources they already
-control. Application stdout and stderr are outside Eden's redaction.
-
-Eden's ECR repository is for Eden alone: it owns the target's repository
-and is its only writer, and exclusive use is a hard prerequisite. Do not let
-another tool publish or delete images there. Destroy relies on the
-repository's `EmptyOnDelete` behavior: CloudFormation empties the
-repository when the stack goes, so a foreign image another writer pushed
-into it is deleted with Eden's own.
-
-The image is published by the Docker daemon Eden already trusts to build:
-`docker image tag` onto the release reference, then `docker push`, with the
-engine pinned the same way as for the build. The registry credential is
-ECR's own authorization token. It goes only into a `config.json` (mode
-`0600`) inside a fresh temporary directory used as the push's `DOCKER_CONFIG`,
-created mode `0700` under the system temporary directory — or the user cache
-when that directory resolves inside the project, since the project tree is
-copied into the next image — and removed when the publication ends, however it
-ends: a failure, an unproved outcome, or a `SIGINT`/`SIGTERM` that interrupts
-the push all remove it, and a removal that fails is reported as a cleanup
-failure rather than ignored. Eden never runs `docker login`, never
-reads or writes the user's own Docker configuration, and never prints the
-token or the push's output: a failed push is recorded as an unlisted error
-kind and answered `DEPLOY_INDETERMINATE`, with the read-back described in
-[How it works](./how-it-works.md). Because the token is ECR's, it grants the
-push only what the deploy policy already grants on `eden-*` repositories.
-
-Each target needs a dedicated Postgres database. The session lock used by
-participating processes is not a hard distributed fence. Eden validates the
-database URL without printing it. Fence exit diagnostics name the task and
-exit status without fetching its logs. The AWS template
-does not manage the database, VPC, subnets, client security group, certificate,
-or DNS. Destroy retains the conversation file system and log group. The
-template sets seven-day event retention; destroy doesn't prove the current
-retention setting.
-Each new birth uses a different log group and ECS names. The documented
-deploy policy matches every birth by name pattern.
-
-Eden uses direct AWS access. It refuses ambient
-`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` (including lower-case
-forms) and `NODE_USE_ENV_PROXY` or `NODE_USE_PROXY`. It prints the names to
-unset, never their values.
-
-AWS preflight refuses the fence wrapper's Postgres environment overrides, so
-they can't override the connection set in `WORKFLOW_POSTGRES_URL`. It also
-refuses `keepAlive` and `keepAliveInitialDelayMillis` URL options before
-provider access; the fence wrapper controls its own keepalives. It
-refuses the wrapper's [Node.js, trust store and loader overrides](./reference.md#reserved-names).
-This guards against accidental misconfiguration. It doesn't protect against
-code that already ran before the wrapper. Eden does not read task logs to
-classify fence exits.
-
-Recovery reads secret version metadata, never the values. Diagnostics and
-errors record AWS error codes and HTTP outcome metadata, not response text
-or bodies. Eden does not adopt resources from a matching name or tag alone,
-resend an unproved request, or restart an older task revision. The one
-exception is a stack update or secret write that got no AWS answer: when the
-reads prove the first send did not land — the stack still settled on a nonce
-and count that are not this command's, or the secret version still absent —
-Eden resends it once under the same token, which CloudFormation and Secrets
-Manager deduplicate. The `AWS-WRITE-FAILED` diagnostic records only the
-failure's kind from a fixed list, never its text. Keep the
-target state file even when a stack is no longer serving; it pins what a
-later command needs to read the live state safely.
+**The retired Fargate target.** Its resources may still be billing in
+accounts that used it; missing local files do not prove otherwise, which is
+why `--aws-config` and the retired state are refused before anything is
+built or created, pointing at the exact `npx @moinulmoin/eden@0.18.0`
+replacement command. Eden never deletes what it cannot prove it created, on
+either target generation.
 
 ## What Eden changes in Eve
 
 Nothing. Eden builds your project and Eve's own files as they are; it patches
 neither.
-
-## AWS container entry and logs
-
-The AWS wrapper reads its database URL from the task environment, not its
-arguments. Put the username, password, DNS hostname, and database in the URL.
-The port defaults to 5432. The wrapper refuses separate Postgres connection
-variables.
-The fence verifies the server certificate and endpoint name. Use a trusted
-CA bundle; an explicit `sslrootcert` must be an absolute path to a regular,
-nonsymlink PEM file up to 1 MiB. Preflight refuses an empty or relative
-`sslrootcert` before any AWS change.
-Use a direct Postgres endpoint, not a pooler. The wrapper uses a random
-session nonce to distinguish its own lock session from one a proxy reused.
-The nonce is not passed to the child or printed in a fence marker. These
-checks do not make pooled endpoints supported.
-
-AWS env-file validation is the primary guard against loader and trust
-overrides. The wrapper refuses `NODE_OPTIONS`, `NODE_PATH`,
-`NODE_EXTRA_CA_CERTS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `SSL_CERT_FILE`,
-`SSL_CERT_DIR`, and any `LD_*` or `DYLD_*` key before its other checks.
-It prints the key name, not the value. This guards against accidental
-preloads, such as a tracer that patches `pg` or `child_process`. It is not a
-boundary against code that already ran before the wrapper.
-
-The wrapper emits fence markers without raw database errors and discards the
-World setup script's output because it includes connection details. Eve's own
-stdout and stderr are not redacted by the wrapper. Authorized AWS
-administrators can access task secrets.
 
 ## The Eden packages
 
@@ -907,19 +765,9 @@ from this repository:
 npm view @moinulmoin/eden dist.attestations
 ```
 
-The AWS target's SDK is not part of that install. Eden records
-the 12 SDK versions it was tested with as exact development dependencies, and
-the user installs them with the line `EVE_AWS_SDK_MISSING` prints, in the
-project or globally, depending on where Eden runs from. The project line uses
-the project's npm or pnpm and never names a package the project declares in
-`dependencies`, `optionalDependencies` or `peerDependencies`, so it does not
-move an application's own SDK out of its production install. The
-installer fetches them from npm and resolves their own dependencies, such as
-`@aws-sdk/core` and the `@smithy` packages, within the SDK's version ranges
-at install time; Eden's lockfile does not pin those for you. Eden refuses a
-missing, older or other-major SDK package. A newer one runs with the warning
-`EVE_AWS_SDK_UNTESTED`. Eden's builds and tests use the tested versions from
-the repository lockfile.
+The AWS target's STS and Lightsail clients are normal dependencies of the
+CLI package: they install with it, pinned in the published lockfile, and
+nothing else has to be installed for AWS.
 
 ## Reporting a problem
 

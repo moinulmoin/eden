@@ -11,10 +11,10 @@ the details.
   sleeps when idle and wakes in about 10–15 seconds.
 - **A machine you own that stays on:** Docker. Eden adds no hosting fee, but
   the URL is loopback; remote access is your own reverse proxy.
-- **Your own AWS account:** AWS. It never sleeps and serves your own hostname
-  over HTTPS. An update takes the agent offline for minutes, and the deploy
-  identity is equivalent to an account administrator, so use a dedicated
-  account.
+- **Your own AWS account:** AWS. One small server, database included, at $12 a
+  month. It never sleeps, serves your own domain or an sslip.io address over
+  HTTPS, and an update takes the agent offline only for seconds. It is one
+  server with no failover.
 
 [Choose a target](./targets.md) compares the three on cost, what you need
 first, idle behavior, updates, where data lives, and limits.
@@ -95,16 +95,18 @@ No. The image is built without them, and your env file, any `.env*` file, and
 credential files such as `.npmrc` and `*.pem` are left out of the project
 copy. Cloudflare uploads the values as Worker secrets and hands them to the
 container as environment variables when it starts. Docker passes the values
-into its container without a secret store. AWS stores the env file as one
-Secrets Manager secret, and the tasks read it from there. See
+into its container without a secret store. AWS writes them to root-only
+files on the server, which Docker administrators there and anyone who can
+snapshot its disk can read. See
 [Security](./security.md).
 
 ### Who can reach my agent?
 
 On Cloudflare, anyone with the `workers.dev` URL can send requests, and on
-AWS anyone who reaches your hostname; your Eve authenticator is what protects
+AWS anyone who reaches your domain or sslip.io address; your Eve
+authenticator is what protects
 the agent. On Cloudflare, Eden blocks Eve's internal queue routes from the
-outside; on AWS the load balancer forwards only `/eve/v1/*`. Docker listens
+outside; on AWS, Caddy blocks them the same way. Docker listens
 on loopback, so only the host can reach it unless you add a reverse proxy.
 See [What is public](./security.md#what-is-public).
 
@@ -118,16 +120,16 @@ runs:
 - **Cloudflare**, the 2026-12-03 release check: updates 255–295 seconds,
   destroy 44 seconds.
 - **Docker**, the GitHub-runner harness: deploy 148–191 seconds.
-- **AWS**, the 2026-12-22 validation: first deploy 567 seconds, update 406
-  seconds, destroy 277 seconds. In one code update the agent was down for
-  203 of the 406 seconds.
+- **AWS**, measured in the emulation of the exact update order: the agent
+  was offline 4.8–5.5 seconds (once 7.9) of an update; the whole-image
+  upload adds about 135–142 seconds at 10 Mb/s while the old version keeps
+  serving. The live end-to-end run on Lightsail will replace these figures.
 
 Cloudflare and Docker update downtime was not measured. The step-by-step
 times, with what each run included, are in the
 [Cloudflare](./eve-compatibility-history.md#cloudflare-check-for-release-0171-2026-12-03)
 and [Docker](./eve-compatibility-history.md#eve-1200-in-the-latest-fixture-2026-12-18)
-validation records and in
-[How long it takes](./aws.md#how-long-it-takes).
+validation records.
 
 
 ### How fast does a sleeping agent wake up?
@@ -159,7 +161,8 @@ See [Where your data lives](./how-it-works.md#where-your-data-lives).
 Run the same `eden deploy` again, with the same `--env-file`. On Cloudflare
 the public URL stays the same; the same Eve version updates in place, so
 running work uses the new code. Docker replaces the container at the same
-loopback origin, and AWS replaces the task with minutes of downtime. Keep
+loopback origin, and AWS swaps the containers on the same server with
+seconds of downtime. Keep
 code and state backward-compatible.
 
 With a World declaring `deploymentAffinity`, a new Eve version keeps the old
@@ -182,8 +185,8 @@ blocking versions and live session counts. There is no override flag.
 
 `--json` gives scripts a machine-readable result. Any machine with Docker,
 Node, and the target's credential can deploy: a `cf` sign-in or
-`CLOUDFLARE_API_TOKEN` for Cloudflare, nothing extra for Docker, the AWS
-SDK packages and configured AWS credentials for AWS. Updating or destroying an existing
+`CLOUDFLARE_API_TOKEN` for Cloudflare, nothing extra for Docker, and AWS
+credentials plus the system ssh for AWS. Updating or destroying an existing
 target needs the `.eden/` folder Eden wrote. Run from the project root that
 holds it, or select that root with `--project`. Keep the folder out of git.
 If it is lost, see
@@ -206,8 +209,7 @@ ENVIRONMENT=preview              # preview or production, as deployed
 TARGET_NAME=my-agent             # the exact name deploy printed
 ```
 
-Destroy stops any session still running, and on AWS it also deletes every
-image in the target's ECR repository. Run the form for your target:
+Destroy stops any session still running. Run the form for your target:
 
 ```sh
 # Cloudflare
@@ -216,8 +218,8 @@ eden destroy --project "$PROJECT_ROOT" --env "$ENVIRONMENT" --name "$TARGET_NAME
 # Docker
 eden destroy --target docker --project "$PROJECT_ROOT" --env "$ENVIRONMENT" --name "$TARGET_NAME"
 
-# AWS: run it from the folder that holds the config file deploy used
-eden destroy --target aws --aws-config aws.json --project "$PROJECT_ROOT" --env "$ENVIRONMENT" --name "$TARGET_NAME"
+# AWS: --delete-data consents to the permanent loss of the database on the server
+eden destroy --target aws --project "$PROJECT_ROOT" --env "$ENVIRONMENT" --name "$TARGET_NAME" --delete-data
 ```
 
 On Cloudflare it deletes only the Worker, Container application, retained
@@ -225,8 +227,10 @@ instances, and registry objects for that target, including legacy
 deployments. It checks what remains and reports any
 [`EVE_REGISTRY_OBJECTS_KEPT`](./troubleshooting.md#eve_registry_objects_kept).
 Docker removes the owned container and conversation volume. AWS deletes the
-stack and keeps the EFS file system and log group, which destroy lists for
-you to delete. Your Postgres database, if you use one, is not touched.
+server, its disk — database, session files and backup pairs included — and
+its automatic snapshots, and lists manual snapshots, which keep billing and
+are never deleted. An external Postgres database, if you use one with another
+target, is not touched.
 
 Cloudflare's registry keeps some objects after that. It refuses to delete
 container snapshots, which still hold the agent's files, and documents that

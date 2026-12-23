@@ -12,7 +12,7 @@ const REMEDIATIONS = {
   // prove nothing is billing.
   EVE_AWS_LEGACY_TARGET: "The Fargate AWS target is retired and its resources may still be billing. To manage or destroy them, run the same command with the last version that supports it: npx @moinulmoin/eden@0.18.0 with the same arguments.",
   EVE_AWS_REGION_MISSING: "Pass --region <region>, set AWS_REGION, or set region in the AWS config file for the selected profile, then rerun the same command.",
-  EVE_LS_ACCESS_DENIED: "Grant the named Lightsail action to the selected AWS identity as the deploy policy in packages/cli/src/lightsail-policy.json documents it, then run the same command again.",
+  EVE_LS_ACCESS_DENIED: "Grant the named Lightsail action to the selected AWS identity as the deploy policy in docs/aws-policy/lightsail.json documents it, then run the same command again.",
   EVE_LS_ACCESS_FAILED: "Restore the selected AWS credentials, then run the same command again.",
   EVE_LS_CALLER_IPV4_UNKNOWN: "The command opens SSH for the caller's own IPv4 only and never widens it. Set a network path with public IPv4 and run the same command again.",
   EVE_LS_CANDIDATE_UNRESOLVED: "A resource with the recorded unique name exists but Eden cannot prove it is the one it created. Do not delete it: it may be billing. Inspect the named candidate in the Lightsail console, remove it by hand only when it is not needed, then run the same command again.",

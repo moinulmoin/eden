@@ -25,9 +25,10 @@ downtime, and where your data lives:
   $5/month plus usage.
 - **Docker**: one always-on machine you own. Eden adds no hosting fee, the
   URL is loopback, and nothing sleeps.
-- **AWS**: a public HTTPS endpoint inside your own AWS account. An update
-  takes the agent offline for minutes, and the deploy identity is equivalent
-  to an account administrator; see [What it costs](./docs/aws.md#what-it-costs).
+- **AWS**: one always-on server in your own AWS account — an HTTPS endpoint
+  on your own hostname, the database included, nothing else to install.
+  It is one server with no failover, and an update takes the agent offline
+  for seconds; see [What it costs](./docs/aws.md#what-it-costs).
 
 [Choose a target](./docs/targets.md) has the full comparison table.
 
@@ -68,24 +69,22 @@ update and destroy.
 
 ### AWS
 
-`--target aws` runs one Eve service on ECS Fargate behind an Application
-Load Balancer in your AWS account, with conversation files on EFS and
-workflows in your own Postgres database. An administrator sets up the
-account once and attaches the documented deploy policy. Install Eden in the
-project with its npm or pnpm (`pnpm add -D --save-exact @moinulmoin/eden`);
-the first AWS command prints the line, for the same manager, that installs
-the tested AWS SDK there. Run it, then rerun the same command. Every option
-is explicit, and the env file stays outside the project:
+`--target aws` runs your Eve agent on one small Lightsail server in your
+AWS account: a public HTTPS endpoint on your own hostname, Caddy with a
+Let's Encrypt certificate, and the Postgres database on the same server.
+You need AWS access keys with the documented Lightsail policy, ssh, and a
+local Docker engine — nothing else to install and no config file:
 
 ```sh
-npm install --save-dev --save-exact @moinulmoin/eden
-npx -- @moinulmoin/eden deploy --target aws --aws-config aws.json \
+npx -- @moinulmoin/eden deploy --target aws \
   --project . --env preview --name my-agent \
   --env-file ~/.config/my-agent/aws.env --json
 ```
 
-[Deploy to AWS](./docs/aws.md) covers the prerequisites, the config file,
-the policy, what destroy keeps, timing and cost.
+The first deploy prints the price before it creates anything and ends
+waiting for your DNS A record; run the same command again once DNS is in.
+[Deploy to AWS](./docs/aws.md) covers the access keys and policy, deploy,
+update, backup, restore, destroy, timing and cost.
 
 ## Install
 
@@ -171,7 +170,7 @@ by its `remediation`, repeat until clean, then deploy.
   the Eve project already needs
 
 For `--target docker`, see the [Docker requirements](./docs/reference.md#docker-target).
-For `--target aws`, see [Deploy to AWS](./docs/aws.md#before-you-start).
+For `--target aws`, see [Deploy to AWS](./docs/aws.md).
 
 Bun project lockfiles and native Windows are not supported yet.
 
@@ -374,8 +373,8 @@ The sandbox limits apply to all three targets. The state, schedule, and scale
 details below are for Cloudflare. Docker is loopback-only and never sleeps —
 see [Deploy to Docker](./docs/docker.md) and the
 [Docker reference](./docs/reference.md#docker-target).
-AWS never sleeps, serves your own hostname, and its deploy identity is
-equivalent to an account administrator — see [Deploy to AWS](./docs/aws.md).
+AWS never sleeps, serves your own hostname, and includes the database on
+the server — see [Deploy to AWS](./docs/aws.md).
 
 - **Sandbox:** the agent's shell is `just-bash`, a simulated shell, not a real
   Linux VM like Vercel Sandbox. Files, `grep`/`sed`/`jq`/`sqlite3`, and `curl`
@@ -538,8 +537,8 @@ The landing page at eden.ideaplexa.com lives in `site/` (Astro). Run it with
   exact cleanup, durability, and current limits
 - [Deploy to Docker](./docs/docker.md): the database, deploy, verify, update
   and destroy on a local Docker engine
-- [Deploy to AWS](./docs/aws.md): prerequisites, config, deploy, timing, cost
-  and failure codes
+- [Deploy to AWS](./docs/aws.md): access, deploy, update, backup, restore,
+  destroy, timing and cost
 - [How Eden works](./docs/how-it-works.md): the Worker, Durable Object, and
   Container, deploy steps, sleep and wake, updates, and where data lives
 - [Security](./docs/security.md): secrets, what is public, the sandbox,
