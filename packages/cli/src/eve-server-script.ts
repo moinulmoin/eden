@@ -39,8 +39,9 @@ phase() { say phase "$1"; }
 result() { say result "$1"; echo "result=$1"; }
 
 die() { # die <step> [detail]: record the terminal failure and stop. Phase stays where it stopped.
-  result "failed-$1"
+  # The detail precedes the result: the watcher stops reading at result=.
   [ -z "\${2:-}" ] || say failure-detail "$2"
+  result "failed-$1"
   exit 1
 }
 
@@ -450,8 +451,10 @@ op_remove() {
     labels=$(docker volume inspect -f '{{json .Labels}}' "$v" 2>/dev/null)
     echo "$labels" | grep -q '"eden.owned":"true"' || die remove "foreign-volume-$v"
   done
-  netlabels=$(docker network inspect -f '{{json .Labels}}' $NET 2>/dev/null || echo '{}')
-  echo "$netlabels" | grep -q '"eden.owned":"true"' || [ "$netlabels" = '{}' ] || die remove foreign-network-$NET
+  if docker network inspect $NET >/dev/null 2>&1; then
+    netlabels=$(docker network inspect -f '{{json .Labels}}' $NET 2>/dev/null)
+    echo "$netlabels" | grep -q '"eden.owned":"true"' || die remove foreign-network-$NET
+  fi
   # Absence is fine at every step; a failed deletion of something present is not.
   for c in "$EVE" $(docker ps -aq --filter name=^/eden-eve-old 2>/dev/null) $(docker ps -aq --filter name=^/eden-migrate 2>/dev/null) eden-caddy $PG; do
     docker inspect "$c" >/dev/null 2>&1 || continue
