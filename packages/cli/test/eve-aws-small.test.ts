@@ -911,6 +911,24 @@ test("through the built CLI: a deploy's derived name never names the destroy com
   expect(parsed.error.remediation).not.toContain("--name 'my-agent");
 });
 
+test("through the built CLI: a typed --env that contradicts the project's single record prints no destroy command", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-cli-legacy-")));
+  roots.push(root);
+  const cli = await cliHarness(root);
+  const project = await legacyProject(root, ["production-paid"]);
+  const envFile = join(project, "agent.env");
+  // The user typed --env preview but the lone record is production/paid: following a printed command in
+  // 0.18.0 would destroy the production deployment the user did not mean, so the refusal lists it and prints none.
+  const run = await cli(
+    ["deploy", "--target", "aws", "--project", project, "--env", "preview", "--env-file", envFile, "--json"],
+    project);
+  expect(run.code, `stderr: ${run.err}`).toBe(1);
+  const parsed = JSON.parse(run.out.split("\n")[0] as string) as { error: { code: string; remediation: string } };
+  expect(parsed.error.code).toBe("EVE_AWS_LEGACY_TARGET");
+  expect(parsed.error.remediation).toContain("production/paid");
+  expect(parsed.error.remediation).not.toContain("npx @moinulmoin/eden@0.18.0 destroy --target aws");
+});
+
 test("through the built CLI: several legacy records list every one and print no destroy command", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "eden-cli-legacy-")));
   roots.push(root);

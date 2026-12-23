@@ -170,7 +170,11 @@ function legacyFailure(evidence: string, options: {
     }
   } else if (records.length === 1) {
     const only = records[0] as { environment: string; name: string };
-    command = legacyCommand(awsConfig, options.project, only.environment, only.name);
+    // One record is certain only when the user's typed environment does not contradict it: --env production
+    // over a lone preview record would print a destroy command for a deployment the user did not mean.
+    if (explicitEnvironment === undefined || explicitEnvironment === only.environment) {
+      command = legacyCommand(awsConfig, options.project, only.environment, only.name);
+    }
   }
   const listing = records.length === 0
     ? ""
