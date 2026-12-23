@@ -274,17 +274,17 @@ sandbox, channel auth, and durable state edits below.
   `--name`, and `.eden` folder. That CLI is frozen and unmaintained.
   Upgrading Eve instead may strand Postgres-World sessions; see
   [session_stranded](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade).
-  The latest tested public-target pair is Eve `1.24.0` with Postgres World
+  The latest tested public-target pair is Eve `1.25.0` with Postgres World
   `5.9.0`, `ai` `7.1.4` and `just-bash` `3.6.5`, which npm, pnpm and bun
-  all install on Eve `1.24.0`. Eve `1.21.0`'s peer range
+  all install on Eve `1.25.0`. Eve `1.21.0`'s peer range
   stops below `5.9.0`, so a project that stays on it installs Postgres
   World `5.8.1`, or `5.9.0` only with pnpm or npm's `--legacy-peer-deps`.
-  Eve `1.11.0` to `1.23.0`
+  Eve `1.11.0` to `1.24.0`
   are accepted; Eve `1.14.0` to `1.16.0` need Postgres World `5.6.3`, and
 `5.7.0` or later fail `EVE_WORLD_PAIRING` there. An Eve
-  newer than `1.24.0` warns `EVE_VERSION_UNTESTED`. When Eden cannot read
+  newer than `1.25.0` warns `EVE_VERSION_UNTESTED`. When Eden cannot read
   what Eve built, it fails with `EVE_COMPILED_AGENT_UNREADABLE` and never
-  assumes a local World or no schedules: pin Eve to `1.24.0` or update Eden.
+  assumes a local World or no schedules: pin Eve to `1.25.0` or update Eden.
   The in-development Docker Linux sandbox stays on its own Eve `1.7.0` /
   Postgres World `5.5.2` pair.
 - **One lockfile.** Either a root `package-lock.json`, or an exact

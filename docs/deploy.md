@@ -516,7 +516,7 @@ easy to miss; `eden preflight` warns when it sees a pooled URL.
 ### 1. Add the version-paired dependency
 
 Use the tested pairs below. Eden checks the installed World after the
-packaging build, before booting the runtime image. Eve `1.24.0`, the latest
+packaging build, before booting the runtime image. Eve `1.25.0`, the latest
 tested, bundles Workflow core `5.13.2` and `@workflow/world` `5.5.3`:
 
 ```sh
