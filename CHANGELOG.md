@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The website now compares Cloudflare, Docker, and AWS, shows deploy output from Eden 0.18.0, and has working install and navigation links on phones.
+
 ### Fixed
 
 - The `eden` help no longer calls preflight read-only toward remote

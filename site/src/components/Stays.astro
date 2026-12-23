@@ -7,27 +7,28 @@ import LockKeyhole from "@lucide/astro/icons/lock-keyhole";
 import EyeOff from "@lucide/astro/icons/eye-off";
 import Check from "@lucide/astro/icons/check";
 import ShieldCheck from "@lucide/astro/icons/shield-check";
+import { links } from "../links";
 
 const rows = [
   { icon: BrainCircuit, label: "Model providers and credentials" },
   { icon: Database, label: "Databases, queues and external APIs" },
   { icon: RadioTower, label: "Channels, schedules and auth" },
-  { icon: Box, label: "Workflow World and skills" },
+  { icon: Box, label: "Skills and agent logic" },
 ];
 ---
 
 <section class="section stays" id="stays" aria-labelledby="stays-title">
   <div class="wrap stays__grid">
     <div class="stays__copy">
-      <span class="tag">03 · What stays yours</span>
-      <h2 id="stays-title" class="section-title">Your stack, untouched.</h2>
+      <span class="tag">What stays yours</span>
+      <h2 id="stays-title" class="section-title">Your agent stays yours.</h2>
       <p class="stays__body">
-        The same models, databases, channels and auth you already use. Eden hosts the app and leaves
-        the rest as you set it up.
+        Keep your agent code. Set up a supported sandbox, World and authenticator as needed.{" "}
+        <a href={`${links.faq}#do-i-have-to-change-my-eve-code`}>See what to configure</a>.
       </p>
       <span class="stays__sticker">
         <ShieldCheck class="icon" aria-hidden="true" />
-        Your code, unchanged
+        Your agent code, unchanged
       </span>
     </div>
 
@@ -51,10 +52,10 @@ const rows = [
         <span class="icon-tile">
           <LockKeyhole class="icon" aria-hidden="true" />
         </span>
-        <span class="owner__label">Values from <code class="mono">--env-file</code></span>
+        <span class="owner__label">Eden keeps env-file values out of args and image layers.</span>
         <span class="owner__chip mono">
           <EyeOff class="icon" size={13} aria-hidden="true" />
-          never in args, image layers or logs
+          App logs aren't redacted
         </span>
       </li>
     </ul>
