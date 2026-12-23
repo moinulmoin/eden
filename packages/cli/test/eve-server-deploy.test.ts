@@ -249,3 +249,18 @@ test("a killed server script surfaces as an interrupted failure within seconds, 
   expect(result.error?.message).toContain("interrupted");
   expect(Date.now() - started).toBeLessThan(30_000);
 });
+
+test("a launch that dies before its run line is interrupted-launch, never a prior ok", { timeout: 60_000 }, async () => {
+  // The record already holds a finished, successful deploy; a new launch that
+  // dies before writing even run= must never inherit that ok.
+  const ws = await workspace();
+  const fake = fakeServer({ diesBeforeRun: true });
+  fake.state.recordLines.push(
+    "run=deploy 1", "op=deploy", "phase=done", `currentimage=${FAKE_IMAGE_ID}`,
+    "generation=server-fakegen", "result=ok",
+  );
+  const result = await deploy(fake.connect, ws);
+  expect(result.ok).toBe(false);
+  expect(result.error?.message).toContain("interrupted-launch");
+  expect(result.error?.message).not.toContain("deployed");
+});

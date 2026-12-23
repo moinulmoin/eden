@@ -61,6 +61,8 @@ export interface FakeServerOptions {
   readonly recordExtra?: readonly string[];
   /** The fake's script dies after writing its run line: no result ever, lock released. */
   readonly scriptDies?: boolean;
+  /** The fake's script dies before writing even its run line: only the run-id anchor exists. */
+  readonly diesBeforeRun?: boolean;
 }
 
 export interface FakeServerState {
@@ -138,13 +140,21 @@ export function fakeServer(options: FakeServerOptions = {}): {
     }
     if (command.includes("docker image inspect")) return ok(`${FAKE_IMAGE_ID}\n`);
     if (command.includes("flock -n")) return ok(options.lockBusy === true || lockHeld ? "busy\n" : "free\n");
-    if (command.startsWith("cp /srv/eden/bin/eden-server.sh")) {
+    if (command.includes("cp /srv/eden/bin/eden-server.sh")) {
       const operation = /eden-op-run\.sh (\w+)/u.exec(command)?.[1] ?? "unknown";
+      const runIdMatch = /run-id=([0-9a-f]+)/u.exec(command)?.[1];
+      if (runIdMatch !== undefined) state.recordLines.push(`run-id=${runIdMatch}`);
+      if (options.diesBeforeRun === true) {
+        // The script died before its first line: the anchor is in the record
+        // but no run= ever appears, and the lock is free immediately.
+        lockHeld = false;
+        return ok("launched\n");
+      }
       state.recordLines.push(`run=${operation} ${Date.now()}`, `op=${operation}`);
       lockHeld = true;
       return ok("launched\n");
     }
-    if (command.includes("cat /srv/eden/state/op.env")) {
+    if (command.includes("tail -c 262144 /srv/eden/state/op.env")) {
       if (options.scriptDies === true && !scriptDiedOnce && lockHeld && state.recordLines.some((line) => line.startsWith("run="))) {
         scriptDiedOnce = true;
         deadRunLine = state.recordLines.filter((line) => line.startsWith("run=")).at(-1) ?? "";

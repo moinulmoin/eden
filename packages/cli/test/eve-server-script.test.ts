@@ -1,0 +1,428 @@
+/**
+ * Behavior tests of the server-side bash script itself, run on a tmpdir with
+ * a file-backed fake docker on PATH. What is asserted is what the operator
+ * sees: exit codes, the record's result lines, and which destructive docker
+ * calls the fake daemon received or never received.
+ */
+import { execFile } from "node:child_process";
+import { mkdtemp, mkdir, readFile, rm, writeFile, readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterEach, expect, test } from "vitest";
+
+import { EVE_SERVER_SCRIPT } from "../src/eve-server-script.js";
+
+const execFileAsync = promisify(execFile);
+const linux = process.platform === "linux" ? test : test.skip;
+
+let scratch: string | undefined;
+
+afterEach(async () => {
+  if (scratch !== undefined) {
+    await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+    scratch = undefined;
+  }
+});
+
+const FAKE_DOCKER = `#!/bin/bash
+# A file-backed fake docker: state lives in $EDEN_DOCKER_STATE, every call is logged.
+D="$EDEN_DOCKER_STATE"
+mkdir -p "$D/containers" "$D/volumes" "$D/networks" "$D/images"
+echo "$*" >> "$D/calls.log"
+cmd="$1"; shift 2>/dev/null || true
+volpath() { [ -d "$1" ] && echo "$1" || echo "$D/volumes/$1.content"; }
+case "$cmd" in
+  info)
+    [ -f "$D/down" ] && exit 1
+    exit 0;;
+  inspect)
+    fmt=""; name=""
+    while [ $# -gt 0 ]; do
+      case "$1" in -f) fmt="$2"; shift 2;; *) name="$1"; shift;; esac
+    done
+    [ -f "$D/containers/$name" ] || exit 1
+    if [ -n "$fmt" ]; then
+      case "$fmt" in
+        *State.Status*)
+          st=$(cat "$D/containers/$name.state" 2>/dev/null || echo running)
+          rs=$(cat "$D/containers/$name.restart" 2>/dev/null || echo unless-stopped)
+          echo "name=$name id=fakeid state=$st restart=$rs image=$name-image";;
+        *Config.Labels*) cat "$D/containers/$name.labels" 2>/dev/null || echo null;;
+        *.Name*) echo "/$name";;
+        *.Image*) echo "$name-image";;
+        *) echo x;;
+      esac
+      exit 0
+    fi
+    echo "{}"
+    exit 0;;
+  network)
+    sub="$1"; shift 2>/dev/null || true
+    case "$sub" in
+      inspect)
+        fmt=""; name=""
+        while [ $# -gt 0 ]; do
+          case "$1" in -f) fmt="$2"; shift 2;; *) name="$1"; shift;; esac
+        done
+        [ -f "$D/networks/$name" ] || exit 1
+        case "$fmt" in *Labels*) cat "$D/networks/$name.labels" 2>/dev/null || echo null;; *) echo "{}";; esac
+        exit 0;;
+      create)
+        name="\${!#}"
+        touch "$D/networks/$name"
+        case "$*" in *eden.owned=true*) echo '{"eden.owned":"true"}' > "$D/networks/$name.labels";; esac
+        exit 0;;
+      rm)
+        rc=0
+        for name in "$@"; do
+          [ -f "$D/networks/$name" ] || { rc=1; continue; }
+          rm -f "$D/networks/$name" "$D/networks/$name.labels"
+        done
+        exit $rc;;
+      ls) exit 0;;
+    esac
+    exit 0;;
+  volume)
+    sub="$1"; shift 2>/dev/null || true
+    case "$sub" in
+      inspect)
+        fmt=""; name=""
+        while [ $# -gt 0 ]; do
+          case "$1" in -f) fmt="$2"; shift 2;; *) name="$1"; shift;; esac
+        done
+        [ -f "$D/volumes/$name" ] || exit 1
+        case "$fmt" in *Labels*) cat "$D/volumes/$name.labels" 2>/dev/null || echo null;; *) echo "{}";; esac
+        exit 0;;
+      create)
+        name="\${!#}"
+        touch "$D/volumes/$name"
+        mkdir -p "$D/volumes/$name.content"
+        case "$*" in *eden.owned=true*) echo '{"eden.owned":"true"}' > "$D/volumes/$name.labels";; esac
+        exit 0;;
+      rm)
+        rc=0
+        for name in "$@"; do
+          [ -f "$D/volumes/$name" ] || { rc=1; continue; }
+          rm -rf "$D/volumes/$name" "$D/volumes/$name.labels" "$D/volumes/$name.content"
+        done
+        exit $rc;;
+      ls)
+        for f in "$D"/volumes/eden-*; do
+          [ -f "$f" ] || continue
+          case "$f" in *.labels) continue;; esac
+          basename "$f"
+        done 2>/dev/null
+        exit 0;;
+    esac
+    exit 0;;
+  ps)
+    if [ "$1" = "-aq" ] || [ "$1" = "-a" ]; then
+      for f in "$D"/containers/eden-*; do
+        [ -f "$f" ] || continue
+        base=$(basename "$f")
+        case "$base" in *.state|*.restart|*.labels) continue;; esac
+        case "$*" in
+          *name=^/eden-migrate*) case "$base" in eden-migrate*) echo "$base";; esac;;
+          *name=^/eden-eve-old*) case "$base" in eden-eve-old*) echo "$base";; esac;;
+          *) echo "$base";;
+        esac
+      done 2>/dev/null
+    fi
+    exit 0;;
+  images|image)
+    exit 0;;
+  run)
+    # Parse -d, --name, -v mappings, the image (last bare word), and a trailing -c command.
+    detach=""; name=""; cmdstr=""
+    declare -a volspec=()
+    prev=""
+    for a in "$@"; do
+      case "$prev" in
+        -v) volspec+=("$a");;
+        --name) name="$a";;
+        -c) cmdstr="$a";;
+      esac
+      case "$a" in
+        -d) detach=1;;
+        postgres:16|caddy:2) image="$a";;
+      esac
+      prev="$a"
+    done
+    if [ -n "$name" ]; then
+      touch "$D/containers/$name"
+      echo running > "$D/containers/$name.state"
+      echo unless-stopped > "$D/containers/$name.restart"
+      case "$*" in *eden.owned=true*) echo '{"eden.owned":"true"}' > "$D/containers/$name.labels";; esac
+    fi
+    if [ -n "$cmdstr" ]; then
+      # Emulate the two tar forms and the volume wipe the script uses.
+      to=""; from=""
+      for spec in "\${volspec[@]}"; do
+        src="\${spec%%:*}"; rest="\${spec#*:}"; dst="\${rest%%:*}"
+        host=$(volpath "$src")
+        mkdir -p "$host" 2>/dev/null || true
+        case "$dst" in
+          /to) to="$host";;
+          /from) from="$host";;
+        esac
+      done
+      case "$cmdstr" in
+        "tar czf /to/sessions.tar.gz -C /from .")
+          tar czf "$to/sessions.tar.gz" -C "$from" . 2>/dev/null || exit 1
+          # The backup pair test: mark the pair directory unwritable if asked.
+          [ -f "$D/lock-pair-dir" ] && chmod 0555 "$to" 2>/dev/null
+          exit 0;;
+        "tar xzf /from/sessions.tar.gz -C /to")
+          tar xzf "$from/sessions.tar.gz" -C "$to" 2>/dev/null || exit 1
+          exit 0;;
+        "find /to -mindepth 1 -delete")
+          find "$to" -mindepth 1 -delete 2>/dev/null
+          exit 0;;
+      esac
+    fi
+    exit 0;;
+  create)
+    exit 0;;
+  exec)
+    shift_args=("$@")
+    # drop leading flags like -i
+    while [ $# -gt 0 ]; do
+      case "$1" in -i) shift;; *) break;; esac
+    done
+    container="$1"; shift 2>/dev/null || true
+    inner="$*"
+    case "$inner" in
+      pg_isready*) exit 0;;
+      "pg_dump"*)
+        echo FAKE-DUMP
+        exit 0;;
+      pg_restore*--list*)
+        echo "1; 0 0 TABLE DATA public x postgres"
+        exit 0;;
+      pg_restore*)
+        cat >/dev/null 2>&1 || true
+        exit 0;;
+      psql*) exit 0;;
+      "caddy reload"*) exit 0;;
+    esac
+    exit 0;;
+  stop)
+    for c in "$@"; do
+      case "$c" in -t|[0-9]*) continue;; esac
+      [ -f "$D/containers/$c" ] && echo exited > "$D/containers/$c.state"
+    done
+    exit 0;;
+  start)
+    for c in "$@"; do
+      [ -f "$D/containers/$c" ] || exit 1
+      echo running > "$D/containers/$c.state"
+    done
+    exit 0;;
+  restart)
+    for c in "$@"; do
+      [ -f "$D/containers/$c" ] && echo running > "$D/containers/$c.state"
+    done
+    exit 0;;
+  update)
+    restartval=""; c=""
+    for a in "$@"; do
+      case "$a" in
+        --restart=*) restartval="\${a#--restart=}";;
+        eden-*) c="$a";;
+      esac
+    done
+    [ -n "$c" ] && [ -f "$D/containers/$c" ] || exit 1
+    echo "$restartval" > "$D/containers/$c.restart"
+    exit 0;;
+  rm)
+    force=""
+    rc=0
+    for c in "$@"; do
+      case "$c" in -f|-v) continue;; esac
+      [ -f "$D/containers/$c" ] || { rc=1; continue; }
+      rm -f "$D/containers/$c" "$D/containers/$c.state" "$D/containers/$c.restart" "$D/containers/$c.labels"
+    done
+    exit $rc;;
+  rmi)
+    exit 0;;
+esac
+exit 0
+`;
+
+interface Harness {
+  srv: string;
+  dockerState: string;
+  bin: string;
+  run: (operation: string, args?: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
+  record: () => Promise<string>;
+  calls: () => Promise<string>;
+}
+
+async function harness(): Promise<Harness> {
+  scratch = await mkdtemp(join(tmpdir(), "edensrv-script-"));
+  const srv = join(scratch, "srv");
+  const dockerState = join(scratch, "docker");
+  const bin = join(scratch, "bin");
+  await mkdir(join(srv, "state"), { recursive: true });
+  await mkdir(join(srv, "etc"), { recursive: true });
+  await mkdir(join(srv, "gen"), { recursive: true });
+  await mkdir(join(srv, "backups"), { recursive: true });
+  await mkdir(dockerState, { recursive: true });
+  await mkdir(bin, { recursive: true });
+  await writeFile(join(bin, "docker"), FAKE_DOCKER, { mode: 0o755 });
+  await writeFile(join(srv, "etc", "site.env"), "SITE_HOST=\n");
+  const scriptPath = join(scratch, "eden-server.sh");
+  await writeFile(scriptPath, EVE_SERVER_SCRIPT, { mode: 0o700 });
+  const run = async (operation: string, args: string[] = []) => {
+    try {
+      const { stdout, stderr } = await execFileAsync("bash", [scriptPath, operation, ...args], {
+        env: {
+          ...process.env,
+          EDEN_SRV: srv,
+          EDEN_DOCKER_STATE: dockerState,
+          PATH: `${bin}:/usr/bin:/bin`,
+        },
+        timeout: 30_000,
+      });
+      return { code: 0, stdout, stderr };
+    } catch (error) {
+      const err = error as { code?: number; stdout?: string; stderr?: string };
+      return { code: err.code ?? 1, stdout: err.stdout ?? "", stderr: err.stderr ?? "" };
+    }
+  };
+  return {
+    srv,
+    dockerState,
+    bin,
+    run,
+    record: () => readFile(join(srv, "state", "op.env"), "utf8").catch(() => ""),
+    calls: () => readFile(join(dockerState, "calls.log"), "utf8").catch(() => ""),
+  };
+}
+
+/** Seed the fake daemon with an owned, running eden-eve and owned volumes/network. */
+async function seedOwnedDaemon(h: Harness): Promise<void> {
+  const d = h.dockerState;
+  await mkdir(join(d, "containers"), { recursive: true });
+  await mkdir(join(d, "volumes"), { recursive: true });
+  await mkdir(join(d, "networks"), { recursive: true });
+  for (const container of ["eden-eve", "eden-postgres", "eden-caddy"]) {
+    await writeFile(join(d, "containers", container), "");
+    await writeFile(join(d, "containers", `${container}.state`), "running");
+    await writeFile(join(d, "containers", `${container}.restart`), "unless-stopped");
+    await writeFile(join(d, "containers", `${container}.labels`), '{"eden.owned":"true"}');
+  }
+  for (const volume of ["eden-sessions", "eden-pgdata", "eden-caddy-data"]) {
+    await writeFile(join(d, "volumes", volume), "");
+    await writeFile(join(d, "volumes", `${volume}.labels`), '{"eden.owned":"true"}');
+    await mkdir(join(d, "volumes", `${volume}.content`), { recursive: true });
+  }
+  await writeFile(join(d, "networks", "eden-net"), "");
+  await writeFile(join(d, "networks", "eden-net.labels"), '{"eden.owned":"true"}');
+}
+
+linux("restore with a corrupt pair leaves the database and sessions untouched and exits non-zero", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  await seedOwnedDaemon(h);
+  // A pair whose checksums do not match its dump.
+  const pair = join(h.srv, "backups", "corrupt-pair");
+  await mkdir(pair, { recursive: true });
+  await writeFile(join(pair, "db.dump"), "corrupted-content");
+  await writeFile(join(pair, "sessions.tar.gz"), "corrupted-content");
+  await writeFile(join(pair, "SHA256S"), "0000000000000000000000000000000000000000000000000000000000000000  db.dump\n0000000000000000000000000000000000000000000000000000000000000000  sessions.tar.gz\n");
+  await writeFile(join(pair, "PAIR-OK"), "ok");
+  // A live generation and a session file that must survive.
+  await writeFile(join(h.srv, "gen", "eve-gen-g1.sh"), "GEN_ARGS=(a b image-pinned)\n");
+  await writeFile(join(h.srv, "state", "op.env"), "phase=done\ngeneration=g1\n");
+  const sessionFile = join(h.dockerState, "volumes", "eden-sessions.content", "session-1");
+  await writeFile(sessionFile, "session-bytes");
+
+  const out = await h.run("restore", [pair]);
+  expect(out.code).not.toBe(0);
+  const record = await h.record();
+  expect(record).toContain("result=failed-restore-checksum");
+  // Nothing destructive ran: no drop, no wipe, no pg_restore, no tar extract.
+  const calls = await h.calls();
+  expect(calls).not.toContain("drop database");
+  expect(calls).not.toContain("mindepth 1 -delete");
+  expect(calls).not.toContain("sessions.tar.gz -C /to");
+  // The database container and the session bytes are untouched.
+  expect(await readFile(sessionFile, "utf8")).toBe("session-bytes");
+  // The phase never claimed the wipe started: a refused restore must not
+  // poison the record, or every later deploy would reconcile as blocked.
+  expect(record).not.toContain("phase=restoring");
+});
+
+linux("remove with Docker down exits non-zero with /srv/eden and the backups intact", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  await seedOwnedDaemon(h);
+  await writeFile(join(h.srv, "backups", "keep-pair"), "pair-content");
+  await writeFile(join(h.dockerState, "down"), "");
+
+  const out = await h.run("remove");
+  expect(out.code).not.toBe(0);
+  const record = await h.record();
+  expect(record).toContain("result=failed-remove-docker-down");
+  // /srv/eden and the backups survive; not one destructive docker call went out.
+  expect(await readFile(join(h.srv, "backups", "keep-pair"), "utf8")).toBe("pair-content");
+  const calls = await h.calls();
+  expect(calls).not.toMatch(/^rm /mu);
+  expect(calls).not.toContain("volume rm");
+  expect(calls).not.toContain("network rm");
+});
+
+linux("backup with an unwritable pair directory exits non-zero", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  await seedOwnedDaemon(h);
+  // Sessions content so the tar step has something to pack.
+  await writeFile(join(h.dockerState, "volumes", "eden-sessions.content", "session-1"), "bytes");
+  // The fake daemon chmods the pair directory unwritable right after the tar lands.
+  await writeFile(join(h.dockerState, "lock-pair-dir"), "");
+
+  const out = await h.run("backup");
+  expect(out.code).not.toBe(0);
+  const record = await h.record();
+  expect(record).toContain("result=failed-pair-resumed-old");
+  // No backup claimed success: no PAIR-OK file exists anywhere.
+  const backupDirs = await readdir(join(h.srv, "backups")).catch(() => [] as string[]);
+  for (const dir of backupDirs) {
+    const entries = await readdir(join(h.srv, "backups", dir)).catch(() => [] as string[]);
+    expect(entries).not.toContain("PAIR-OK");
+  }
+  // The old Eve was resumed: it runs again with its restart policy.
+  expect(await readFile(join(h.dockerState, "containers", "eden-eve.state"), "utf8")).toContain("running");
+});
+
+linux("remove on a server with a foreign eden-pgdata refuses", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  await seedOwnedDaemon(h);
+  // eden-pgdata exists but carries no eden.owned label: foreign.
+  await rm(join(h.dockerState, "volumes", "eden-pgdata.labels"));
+  await writeFile(join(h.srv, "backups", "keep-pair"), "pair-content");
+
+  const out = await h.run("remove");
+  expect(out.code).not.toBe(0);
+  const record = await h.record();
+  expect(record).toContain("result=failed-remove");
+  expect(record).toContain("foreign-volume-eden-pgdata");
+  // The foreign volume was never touched, and neither was anything else.
+  const calls = await h.calls();
+  expect(calls).not.toContain("volume rm");
+  expect(calls).not.toMatch(/^rm /mu);
+  expect(await readFile(join(h.srv, "backups", "keep-pair"), "utf8")).toBe("pair-content");
+});
+
+linux("remove with an owned daemon deletes the containers, volumes, network and the tree", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  await seedOwnedDaemon(h);
+  await writeFile(join(h.srv, "backups", "keep-pair"), "pair-content");
+
+  const out = await h.run("remove");
+  expect(out.code).toBe(0);
+  // Everything Eden-owned is gone from the fake daemon.
+  expect(await readdir(join(h.dockerState, "containers"))).toHaveLength(0);
+  expect(await readdir(join(h.dockerState, "volumes"))).toHaveLength(0);
+  // The server tree itself is gone.
+  await expect(readdir(h.srv)).rejects.toThrow();
+});

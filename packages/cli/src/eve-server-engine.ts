@@ -7,7 +7,7 @@
  */
 
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
@@ -337,13 +337,18 @@ export async function runEveServerOperation(
     throw serverFailure("EVE_SERVER_BUSY", "The server-side operation lock is held; another operation is still running.");
   }
   const argString = args.map((arg) => shellQuote(arg)).join(" ");
+  // The nonce is the watcher's anchor: only a result written after this exact
+  // line belongs to this launch. A stale result from any earlier operation can
+  // never masquerade as this run's, and a script that died before its first
+  // line is interrupted-launch, never a prior ok.
+  const runId = randomBytes(8).toString("hex");
   const launch = await session.ssh(
-    `cp ${SERVER_ROOT}/bin/eden-server.sh /tmp/eden-op-run.sh && chmod 700 /tmp/eden-op-run.sh && (setsid /tmp/eden-op-run.sh ${operation}${argString === "" ? "" : ` ${argString}`} >>${SERVER_ROOT}/state/op.log 2>&1 </dev/null &) && echo launched`,
+    `mkdir -p ${SERVER_ROOT}/state 2>/dev/null; echo "run-id=${runId}" >> ${SERVER_ROOT}/state/op.env && cp ${SERVER_ROOT}/bin/eden-server.sh /tmp/eden-op-run.sh && chmod 700 /tmp/eden-op-run.sh && (setsid /tmp/eden-op-run.sh ${operation}${argString === "" ? "" : ` ${argString}`} >>${SERVER_ROOT}/state/op.log 2>&1 </dev/null &) && echo launched`,
     { timeoutMs: 20_000 },
   );
   if (launch.code !== 0 || !launch.stdout.includes("launched")) {
     const record = await readEveServerRecord(session).catch(() => undefined);
-    if (record !== undefined && eveServerRunResult(record.text) === undefined && record.map.get("run") !== undefined) {
+    if (record !== undefined && eveServerRunStarted(record.text, runId)) {
       throw serverFailure("EVE_SERVER_LAUNCH_UNPROVEN",
         "The launch reply was lost but the server record shows activity; the operation may be running detached.");
     }
@@ -363,8 +368,8 @@ export async function runEveServerOperation(
         lastPhase = phase;
         options?.onProgress?.(phase);
       }
-      if (read.map.get("run") !== undefined) sawRun = true;
-      const done = eveServerRunResult(read.text);
+      if (eveServerRunStarted(read.text, runId)) sawRun = true;
+      const done = eveServerRunResult(read.text, runId);
       if (done !== undefined) {
         return {
           status: done.result === "ok" ? "ok" : done.result.startsWith("blocked") ? "blocked" : "failed",
@@ -378,8 +383,9 @@ export async function runEveServerOperation(
     // signal: the script holds it from its first second to its last, so a
     // free lock twice in a row (never on the first read after a result check,
     // which covers the result-write-to-exit window) means the operation died
-    // in the phase the record last named.
-    if (sawRun && operation !== "remove") {
+    // in the phase the record last named — or before it named anything at
+    // all, which is interrupted-launch and never a prior run's ok.
+    if (operation !== "remove" && read !== undefined && read.text.includes(`run-id=${runId}`)) {
       const lockState = await session.ssh(
         `(flock -n ${SERVER_ROOT}/state/lock -c true 2>/dev/null && echo free || echo busy)`,
         { timeoutMs: 15_000 },
@@ -390,7 +396,10 @@ export async function runEveServerOperation(
         freeConfirmations = 0;
       }
       if (freeConfirmations >= 2) {
-        const record = read?.map ?? new Map<string, string>();
+        const record = read.map;
+        if (!sawRun) {
+          return { status: "failed", result: "interrupted-launch", record };
+        }
         const phase = record.get("phase") ?? "unknown";
         return {
           status: phase === "restoring" ? "blocked" : "failed",
@@ -417,7 +426,9 @@ export async function runEveServerOperation(
 }
 
 export async function readEveServerRecord(session: EveServerLink): Promise<{ readonly text: string; readonly map: Map<string, string> } | undefined> {
-  const out = await session.ssh(`cat ${SERVER_ROOT}/state/op.env 2>/dev/null || echo __absent__`, { timeoutMs: 15_000, maxOutputBytes: 256 * 1024 });
+  // tail -c server-side: the run-id anchor and every line after it live at the
+  // end of the record, so a truncated head can never blind the watcher.
+  const out = await session.ssh(`tail -c 262144 ${SERVER_ROOT}/state/op.env 2>/dev/null || echo __absent__`, { timeoutMs: 15_000, maxOutputBytes: 300 * 1024 });
   if (out.code !== 0) return undefined;
   if (out.stdout.trim() === "__absent__") return undefined;
   const text = out.stdout.replace("__absent__", "");
@@ -425,25 +436,37 @@ export async function readEveServerRecord(session: EveServerLink): Promise<{ rea
 }
 
 /**
- * The terminal result of the run that started with the last `run=` line, or
- * undefined while it still runs. Line order is the proof: a stale terminal
- * result from an earlier operation can never masquerade as this run's.
+ * The terminal result of the run the caller launched, or undefined while it
+ * still runs. The launch writes `run-id=<nonce>` to the record before the
+ * script starts; only a `result=` written after that exact line belongs to
+ * this run. A stale terminal result from any earlier operation can never
+ * masquerade as this run's, because the nonce exists exactly once.
  */
-export function eveServerRunResult(text: string): { readonly result: string; readonly record: Map<string, string> } | undefined {
-  const lines = text.split("\n");
-  let lastRun = -1;
-  for (let index = 0; index < lines.length; index += 1) {
-    if (lines[index]?.startsWith("run=")) lastRun = index;
-  }
-  if (lastRun === -1) return undefined;
-  for (let index = lastRun + 1; index < lines.length; index += 1) {
-    const line = lines[index] ?? "";
+export function eveServerRunResult(text: string, runId: string): { readonly result: string; readonly record: Map<string, string> } | undefined {
+  const anchor = `run-id=${runId}`;
+  const anchorAt = text.indexOf(anchor);
+  if (anchorAt === -1) return undefined;
+  const after = text.slice(anchorAt + anchor.length);
+  const runAt = after.indexOf("\nrun=");
+  if (runAt === -1) return undefined;
+  const rest = after.slice(runAt + 1);
+  let consumed = 0;
+  for (const line of rest.split("\n")) {
+    consumed += line.length + 1;
     if (!line.startsWith("result=")) continue;
     const value = line.slice("result=".length);
     if (value === "" || value === "running") return undefined;
-    return { result: value, record: parseRecord(lines.slice(0, index + 1).join("\n")) };
+    return { result: value, record: parseRecord(text.slice(0, anchorAt) + rest.slice(0, consumed)) };
   }
   return undefined;
+}
+
+/** Whether the script of this launch wrote its first `run=` line: it started. */
+export function eveServerRunStarted(text: string, runId: string): boolean {
+  const anchor = `run-id=${runId}`;
+  const anchorAt = text.indexOf(anchor);
+  if (anchorAt === -1) return false;
+  return text.slice(anchorAt + anchor.length).includes("\nrun=");
 }
 
 export async function listEveServerPairs(session: EveServerLink): Promise<readonly string[]> {
@@ -455,19 +478,21 @@ export async function listEveServerPairs(session: EveServerLink): Promise<readon
   return out.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0).map((line) => line.replace(/\/$/u, ""));
 }
 
-/** Prove the removal: no eden-owned containers, volumes, network or images left. */
+/** Prove the removal: no eden-owned containers, volumes, network or images left.
+ *  A listing that cannot answer is never absence: any docker failure makes the
+ *  whole verification unverifiable. */
 export async function verifyEveServerRemoved(session: EveServerLink): Promise<string[]> {
   const out = await session.ssh(
     [
-      `docker ps -aq --filter name=^/eden- 2>/dev/null`,
-      `docker volume ls -q --filter name=^eden- 2>/dev/null`,
-      `docker network ls -q --filter name=^eden-net$ 2>/dev/null`,
-      `docker images --filter label=eden.eve.generation -q 2>/dev/null`,
+      `docker ps -aq --filter name=^/eden- 2>/dev/null || echo DOCKER-FAILED`,
+      `docker volume ls -q --filter name=^eden- 2>/dev/null || echo DOCKER-FAILED`,
+      `docker network ls -q --filter name=^eden-net$ 2>/dev/null || echo DOCKER-FAILED`,
+      `docker images -a --filter label=eden.eve.generation -q 2>/dev/null || echo DOCKER-FAILED`,
       `test -e ${SERVER_ROOT} && echo srv-present || true`,
     ].join("; echo ---; "),
     { timeoutMs: 20_000 },
   );
-  if (out.code !== 0) return ["unverifiable"];
+  if (out.code !== 0 || out.stdout.includes("DOCKER-FAILED")) return ["unverifiable"];
   return out.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0 && line !== "---");
 }
 
