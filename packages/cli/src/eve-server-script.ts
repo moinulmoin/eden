@@ -44,7 +44,15 @@ setd() { # setd <key> <value>: durable state, rewritten atomically under the loc
   # Returns nonzero when the state could not be written: a fence that silently
   # fails to record is no fence at all, and the one caller whose correctness
   # depends on the write — the restore's lastrestore key — stops the run there.
-  grep -vE "^$1=" "$ST" 2>/dev/null > "$ST.tmp" 2>/dev/null || true
+  if [ -f "$ST" ]; then
+    # A state file that exists but cannot be read must never be replaced by a
+    # file missing its keys: that is the fence and the serving record lost.
+    grep -vE "^$1=" "$ST" 2>/dev/null > "$ST.tmp" 2>/dev/null
+    grc=$?
+    [ "$grc" -le 1 ] || { rm -f "$ST.tmp" 2>/dev/null; return 1; }
+  else
+    : > "$ST.tmp" 2>/dev/null || { rm -f "$ST.tmp" 2>/dev/null; return 1; }
+  fi
   if echo "$1=$2" >> "$ST.tmp" 2>/dev/null && mv -f "$ST.tmp" "$ST" 2>/dev/null; then
     return 0
   fi
@@ -350,17 +358,18 @@ start_eve() { # start_eve <generation> [image-override]: create and start the ca
   # The user's runtime values are sourced only inside the subshell around
   # docker create: a variable named SRV, LOG, NET, PG, IMAGE or OP belongs to
   # the container's environment there, never to the engine's own shell, where
-  # it would break the engine and the redaction scans.
-  net="$NET"; eve="$EVE"; vol="$VOL_SESSIONS"; override="\${2:-}"
-  err=$( ( . "$genscript"
-    if [ -n "$override" ]; then
-      GEN_ARGS[$((\${#GEN_ARGS[@]}-1))]="$override"
+  # it would break the engine and the redaction scans. The engine's own values
+  # travel as positional parameters, which no amount of sourcing can override.
+  err=$( ( set -- "$NET" "$EVE" "$VOL_SESSIONS" "\${2:-}"
+    . "$genscript"
+    if [ -n "$4" ]; then
+      GEN_ARGS[$((\${#GEN_ARGS[@]}-1))]="$4"
     fi
-    docker create --name "$eve" --restart no --stop-timeout 30 \
-      --network $net \
+    docker create --name "$2" --restart no --stop-timeout 30 \
+      --network $1 \
       --label eden.owned=true \
       --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
-      --mount type=volume,src=$vol,dst=/workspace/.eve/sandbox-cache/just-bash/sessions \
+      --mount type=volume,src=$3,dst=/workspace/.eve/sandbox-cache/just-bash/sessions \
       "\${GEN_ARGS[@]}" ) 2>&1 >/dev/null) || { say failure-detail "$(redact "create: $(echo "$err" | tr -cd '[:alnum:] ._:=-' | head -c 120)")"; return 1; }
   docker inspect "$EVE" >/dev/null 2>&1 || { say failure-detail "create-incomplete"; return 1; }
   err=$(docker start "$EVE" 2>&1 >/dev/null) || { say failure-detail "$(redact "start: $(echo "$err" | tr -cd '[:alnum:] ._:=-' | head -c 120)")"; return 1; }
@@ -563,8 +572,28 @@ op_restore() { # op_restore <pair-dir> [--again]
   setd lastrestore "$PAIR" || { say failure-detail "state-write"; die restore-state; }
   migrate "$image" || die restore-migrate
   docker inspect "$EVE" >/dev/null 2>&1 && { docker rm -f "$EVE" >/dev/null 2>&1 || die restore-remove-old; }
-  out=$(start_eve "$gen" "$image") || { setd lastrestore "" || true; die restore-start; }
-  health 45 || { setd lastrestore "" || true; die restore-health; }
+  # A start or health failure the script itself sees clears the fence so an
+  # ordinary retry works — but only once the half-started agent is stopped and
+  # proven stopped: a slow agent must not go on serving and then be wiped by
+  # the retry. If it cannot be stopped the key stays and the retry refuses.
+  stop_candidate() {
+    docker inspect "$EVE" >/dev/null 2>&1 || return 0
+    docker update --restart=no "$EVE" >/dev/null 2>&1 || true
+    docker stop -t 30 "$EVE" >/dev/null 2>&1 || true
+    out=$(svc "$EVE")
+    echo "$out" | grep -q "state=exited" || echo "$out" | grep -q "state=created" || return 1
+    return 0
+  }
+  clear_fence_when_stopped() { # clear_fence_when_stopped <step>: never returns
+    if stop_candidate; then
+      setd lastrestore "" || true
+    else
+      say failure-detail "agent-still-running"
+    fi
+    die "$1"
+  }
+  out=$(start_eve "$gen" "$image") || clear_fence_when_stopped restore-start
+  health 45 || clear_fence_when_stopped restore-health
   promote >/dev/null || die restore-promote
   setd servinggen "$gen"
   setd servingimage "$image"

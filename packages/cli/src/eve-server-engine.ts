@@ -221,10 +221,11 @@ export async function uploadEveServerFile(
   mode: string,
 ): Promise<void> {
   const bytes = Buffer.byteLength(contents);
-  // Staging lands in a temporary file and is renamed into place: a write cut
-  // short never leaves a truncated live configuration for a running operation.
+  // Staging lands in a temporary file whose size is proven before the rename:
+  // a write cut short never leaves a truncated live configuration for a
+  // running operation.
   const result = await session.ssh(
-    `umask 077; mkdir -p ${SERVER_ROOT}/${path.split("/").slice(0, -1).join("/")} 2>/dev/null; cat > ${SERVER_ROOT}/${path}.part && chmod ${mode} ${SERVER_ROOT}/${path}.part && mv -f ${SERVER_ROOT}/${path}.part ${SERVER_ROOT}/${path} && stat -c %s ${SERVER_ROOT}/${path}`,
+    `umask 077; mkdir -p ${SERVER_ROOT}/${path.split("/").slice(0, -1).join("/")} 2>/dev/null; cat > ${SERVER_ROOT}/${path}.part && chmod ${mode} ${SERVER_ROOT}/${path}.part && [ "$(stat -c %s ${SERVER_ROOT}/${path}.part 2>/dev/null)" = "${bytes}" ] && mv -f ${SERVER_ROOT}/${path}.part ${SERVER_ROOT}/${path} && stat -c %s ${SERVER_ROOT}/${path}`,
     { input: contents, timeoutMs: 30_000 },
   );
   if (result.code !== 0 || result.stdout.trim() !== String(bytes)) {
@@ -370,7 +371,7 @@ export async function stageEveServerImage(
   const parser = new TarConfigDigest();
   const gzipped = createGzip({ level: 1 });
   child.stdout.pipe(parser).pipe(gzipped);
-  const result = await session.ssh("gunzip | docker load", { input: gzipped, timeoutMs: 60 * 60_000, maxOutputBytes: 64 * 1024 });
+  const result = await session.ssh("set -o pipefail; gunzip | docker load", { input: gzipped, timeoutMs: 60 * 60_000, maxOutputBytes: 64 * 1024 });
   const saveCode = await new Promise<number | null>((resolvePromise) => {
     if (child.exitCode !== null) { resolvePromise(child.exitCode); return; }
     child.on("close", (code) => resolvePromise(code));
