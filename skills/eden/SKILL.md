@@ -203,7 +203,8 @@ install beyond AWS credentials, Docker and the system ssh.
    A backup writes one verified pair on the server, which keeps the newest
    three — writing a new pair can prune the oldest one, possibly the only
    pre-corruption pair, so never run `eden backup` just to list pairs. The
-   `pairs` list in the backup output is the only listing; keep it. A restore
+   `pairs` list in the backup output is the only listing; keep it. A backup
+   takes the agent offline for seconds while the pair is written. A restore
    takes the agent offline; `--pair` takes the full path exactly as the
    output printed it — the same directory spelled any other way, a trailing
    slash included, is refused — and the default is the newest pair whose

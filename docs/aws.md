@@ -207,8 +207,9 @@ eden backup --target aws --name my-agent --region us-east-1
 ```
 
 A backup writes one verified pair on the server: the database dump plus the
-session files. Verification means `pg_restore --list` and a full tar listing
-pass before the pair is marked complete. The server keeps the newest three
+session files, and it takes the agent offline for seconds while the pair is
+written. Verification means `pg_restore --list` and a full tar listing pass
+before the pair is marked complete. The server keeps the newest three
 complete pairs; writing a new pair can prune the oldest one.
 
 Lightsail's automatic daily snapshots complement the pairs. They die with
@@ -304,7 +305,7 @@ Every failure code and its fix is in
   targets and need separate servers.
 - No external database. `WORKFLOW_POSTGRES_URL` in the env file is refused.
 - No registry and no layer reuse: every deploy uploads the whole image.
-- Every update and restore takes the agent offline for seconds.
+- Every update, backup and restore takes the agent offline for seconds.
 - Sessions on the Postgres World do not survive an Eve upgrade.
 - The sandbox limits are the same as on every target: `just-bash` is a
   simulated shell; `python`, `git` and `npm` do not run in it.

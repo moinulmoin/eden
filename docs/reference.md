@@ -421,7 +421,8 @@ the same command resuming. An update ships the image while the old version
 serves, and the agent is offline for seconds during the swap.
 
 Backup writes one verified pair (database dump plus session files) on the
-server, which keeps the newest three complete pairs. Restore recreates the
+server, which keeps the newest three complete pairs; the agent is offline
+for seconds while the pair is written. Restore recreates the
 whole database from a pair and takes the agent offline while it runs. Destroy
 requires `--delete-data`, deletes by verified identity, and lists manual
 snapshots, which keep billing and are never deleted. See

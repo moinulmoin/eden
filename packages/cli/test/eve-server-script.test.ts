@@ -232,6 +232,9 @@ case "$cmd" in
         [ -f "$D/fail-caddy-reload" ] && exit 1
         exit 0;;
       wget*)
+        # fail-health: the agent answers but never reports ready, exactly like
+        # one still booting or wedged.
+        [ -f "$D/fail-health" ] && exit 1
         echo '{"status":"ready"}'
         exit 0;;
     esac
@@ -313,6 +316,9 @@ async function harness(): Promise<Harness> {
           ...process.env,
           EDEN_SRV: srv,
           EDEN_DOCKER_STATE: dockerState,
+          // Health waits run in seconds here; the engine never sets this, so
+          // a deployed server keeps its real deadline.
+          EDEN_HEALTH_SECONDS: "2",
           PATH: `${bin}:/usr/bin:/bin`,
         },
         timeout: 30_000,
@@ -435,6 +441,17 @@ linux("backup with an unwritable pair directory exits non-zero", { timeout: 60_0
   }
   // The old Eve was resumed: it runs again with its restart policy.
   expect(await readFile(join(h.dockerState, "containers", "eden-eve.state"), "utf8")).toContain("running");
+
+  // The same failed pair with an agent that never answers again must not be
+  // reported resumed: the record says the old agent is not answering, and the
+  // phase stays where it stopped so the next operation's reconcile retries
+  // the resume instead of believing the failure closed.
+  await writeFile(join(h.dockerState, "fail-health"), "");
+  const unanswered = await h.run("backup");
+  expect(unanswered.code).not.toBe(0);
+  const recordAfter = await h.record();
+  expect(recordAfter).toContain("result=failed-pair-old-not-answering");
+  expect(recordAfter).not.toContain("phase=done\nresult=failed-pair-old-not-answering");
 });
 
 linux("remove on a server with a foreign eden-pgdata refuses", { timeout: 60_000 }, async () => {
@@ -536,6 +553,35 @@ linux("a backup whose listing fails is never marked verified", { timeout: 60_000
     expect(entries).not.toContain("PAIR-OK");
   }
   expect(await readFile(join(h.dockerState, "containers", "eden-eve.state"), "utf8")).toContain("running");
+});
+
+linux("a backup is not ok while the agent does not answer; the retry reports done only once it answers", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  await seedOwnedDaemon(h);
+  await writeFile(join(h.dockerState, "volumes", "eden-sessions.content", "session-1"), "bytes");
+  // The pair is written and verified, the container starts, but health never
+  // reports ready — the exact failure a backup must not report as done.
+  await writeFile(join(h.dockerState, "fail-health"), "");
+
+  const failed = await h.run("backup");
+  expect(failed.code).not.toBe(0);
+  const record = await h.record();
+  expect(record).toContain("result=failed-backup-health");
+  expect(record).not.toContain("result=ok");
+  // The pair itself is complete and the record names it: the failure is the
+  // agent not answering, never the backup.
+  expect(record).toMatch(/pair=\S+\/backups\/\S+/u);
+  const pairDirs = await readdir(join(h.srv, "backups"));
+  expect(pairDirs).toHaveLength(1);
+  expect(await readdir(join(h.srv, "backups", pairDirs[0] as string))).toContain("PAIR-OK");
+
+  // Once the agent answers again, the same command is the working retry:
+  // a fresh pair, health proven, result ok.
+  await rm(join(h.dockerState, "fail-health"));
+  const retried = await h.run("backup");
+  expect(retried.code).toBe(0);
+  expect(retried.stdout).toContain("result=ok");
+  expect(await readFile(join(h.dockerState, "containers", "eden-eve.restart"), "utf8")).toContain("unless-stopped");
 });
 
 linux("a restore refuses a pair whose listings fail before anything is wiped", { timeout: 60_000 }, async () => {

@@ -544,6 +544,10 @@ try {
         assert(duplicateError(error),
           `The duplicate-${kind} refusal was not a recognized Lightsail name-conflict error: ` +
           `${redact(error?.name ?? "unknown")}: ${redact(error?.message ?? "no message")}`);
+        // AWS's real refusal text goes on the record exactly as AWS worded
+        // it: the premise stands on what Lightsail actually says, and a
+        // wording change is visible in the next run's output.
+        console.error(`  duplicate-${kind} refusal: ${redact(error?.name ?? "unknown")}: ${redact(error?.message ?? "no message")}`);
       }
     }
   });
@@ -639,11 +643,17 @@ try {
 
   let pair;
   await step("BACKUP", edenFix, async () => {
-    const backup = await eden("backup", []);
+    // The backup stops the agent for the pairing, like the update's swap: the
+    // outage is measured the same way, and ok must mean the agent answers
+    // again — the step proves health after the command reports done.
+    const measured = await watching(() => eden("backup", []));
+    const backup = measured.result;
     assert(backup.ok, `eden refused the backup (${backup.error?.code ?? "unknown"}): ${redact(backup.error?.message ?? "")}`);
     assert(typeof backup.backup?.pair === "string" && backup.backup.pair.length > 0, "The backup did not report its pair.");
     assert(Array.isArray(backup.backup.pairs) && backup.backup.pairs.includes(backup.backup.pair), "The backup pair is not in the retained list.");
+    summary.backup = { offlineSeconds: Math.round(measured.state.longestMs / 100) / 10, samples: measured.state.samples };
     pair = backup.backup.pair;
+    await health();
   });
 
   await step("MUTATE", "The mutation step only changes what the backup captured; investigate the session.", async () => {
