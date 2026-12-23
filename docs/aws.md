@@ -23,8 +23,10 @@ The server never sleeps.
 
 - **$12 a month** for the server. That is the Lightsail `small_3_0` bundle:
   2 GB memory, 2 vCPUs, 60 GB SSD, 3 TB transfer.
-- **Automatic daily snapshots**: $0.05 per GB-month of disk used. Worst case
-  about $3 a month for a full 60 GB disk, less for a mostly empty one.
+- **Automatic daily snapshots**: $0.05 per GB-month of stored snapshot data,
+  about $0.50 a month for 10 GB. Lightsail keeps the newest seven, and later
+  snapshots are charged only for the data that changed
+  ([AWS's billing FAQ](https://docs.aws.amazon.com/lightsail/latest/userguide/amazon-lightsail-frequently-asked-questions-faq-billing-and-account-management.html)).
 - **Manual snapshots**: if anyone in the account creates one, it bills at
   $0.05 per GB-month until someone deletes it. Eden never deletes them.
 - **Transfer beyond 3 TB a month**: AWS's published per-GB price.
@@ -34,8 +36,9 @@ Eden prints the price before the first create, every time:
 ```text
 This creates a Lightsail server (2 GB memory, 60 GB disk) for $12/month in
 your AWS account, plus automatic daily snapshots at $0.05 per GB-month of
-disk (worst case about $3/month, less for a mostly empty disk). The static
-IP is free while attached and is released on destroy.
+stored snapshot data (about $0.50/month for 10 GB; the newest seven are
+kept, and later ones are charged only for changed data). The static IP is
+free while attached and is released on destroy.
 ```
 
 There is no Eden fee and nothing billed by anyone but AWS.

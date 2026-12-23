@@ -14,8 +14,9 @@ you upgrade.
   AWS account: 2 GB memory and 60 GB disk. It runs your Eve agent, a Postgres
   database and Caddy, which serves HTTPS with a Let's Encrypt certificate.
 - The server costs $12 a month. Automatic daily snapshots add $0.05 per
-  GB-month of disk used, at worst about $3 a month. The first deploy prints
-  the price before it creates anything.
+  GB-month of stored snapshot data, about $0.50 a month for 10 GB. Lightsail
+  keeps the newest seven, and later ones are charged only for the data that
+  changed. The first deploy prints the price before it creates anything.
 - You need AWS access keys with the policy in
   `docs/aws-policy/lightsail.json`, a local ssh client, a local Docker
   engine, and a project set up for the Postgres World. There is no config

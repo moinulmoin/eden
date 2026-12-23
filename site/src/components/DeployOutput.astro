@@ -57,7 +57,7 @@ const runs: Run[] = [
     },
     lines: [
       ["cmd", aws.command],
-      ["out", "This creates a Lightsail server (2 GB memory, 60 GB disk) for $12/month in your AWS account, plus automatic daily snapshots at $0.05 per GB-month of disk (worst case about $3/month, less for a mostly empty disk). The static IP is free while attached and is released on destroy."],
+      ["out", "This creates a Lightsail server (2 GB memory, 60 GB disk) for $12/month in your AWS account, plus automatic daily snapshots at $0.05 per GB-month of stored snapshot data (about $0.50/month for 10 GB; the newest seven are kept, and later ones are charged only for changed data). The static IP is free while attached and is released on destroy."],
       ["dim", "... checking inputs and building the image before anything is created"],
       ["dim", "... creating the server, uploading over ssh, starting Eve, Postgres and Caddy"],
       ["out", "eden deploy: AWS target my-agent deployed — https://<ip>.sslip.io"],

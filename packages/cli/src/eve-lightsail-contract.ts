@@ -16,7 +16,7 @@ export const LS_BUNDLE_PRICE_USD_MONTHLY = 12;
 // Shown before anything is created. The static IP is free while attached; a detached one bills $0.005/hour.
 export const LS_PRICE_TEXT =
   `This creates a Lightsail server (2 GB memory, 60 GB disk) for $${LS_BUNDLE_PRICE_USD_MONTHLY}/month in your AWS account, ` +
-  "plus automatic daily snapshots at $0.05 per GB-month of disk (worst case about $3/month, less for a mostly empty disk). " +
+  "plus automatic daily snapshots at $0.05 per GB-month of stored snapshot data (about $0.50/month for 10 GB; the newest seven are kept, and later ones are charged only for changed data). " +
   "The static IP is free while attached and is released on destroy.";
 
 export const LS_AUTOSNAPSHOT_TIME_UTC = "03:00";
