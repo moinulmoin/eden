@@ -221,8 +221,10 @@ export async function uploadEveServerFile(
   mode: string,
 ): Promise<void> {
   const bytes = Buffer.byteLength(contents);
+  // Staging lands in a temporary file and is renamed into place: a write cut
+  // short never leaves a truncated live configuration for a running operation.
   const result = await session.ssh(
-    `umask 077; mkdir -p ${SERVER_ROOT}/${path.split("/").slice(0, -1).join("/")} 2>/dev/null; cat > ${SERVER_ROOT}/${path} && chmod ${mode} ${SERVER_ROOT}/${path} && stat -c %s ${SERVER_ROOT}/${path}`,
+    `umask 077; mkdir -p ${SERVER_ROOT}/${path.split("/").slice(0, -1).join("/")} 2>/dev/null; cat > ${SERVER_ROOT}/${path}.part && chmod ${mode} ${SERVER_ROOT}/${path}.part && mv -f ${SERVER_ROOT}/${path}.part ${SERVER_ROOT}/${path} && stat -c %s ${SERVER_ROOT}/${path}`,
     { input: contents, timeoutMs: 30_000 },
   );
   if (result.code !== 0 || result.stdout.trim() !== String(bytes)) {
@@ -353,42 +355,12 @@ class TarConfigDigest extends Transform {
  * containerd store. A truncated stream fails the load; a load of anything
  * other than the exact image fails the digest comparison.
  */
-/**
- * The config digest of an image on the pinned local engine, read from its own
- * saved archive: the one identity both Docker image stores preserve verbatim.
- * The stream is parsed as it passes, never materialized on disk.
- */
-export async function localImageConfigDigest(
-  imageRef: string,
-  localDockerEnv: NodeJS.ProcessEnv,
-  localDockerHostArgs: readonly string[],
-): Promise<string | undefined> {
-  const child = spawn("docker", [...localDockerHostArgs, "save", imageRef], {
-    env: localDockerEnv,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  const parser = new TarConfigDigest();
-  child.stdout.pipe(parser);
-  // Nothing consumes the parsed copy here: resume() keeps the transform's
-  // readable side flowing so backpressure never stalls the save stream.
-  parser.resume();
-  const code = await new Promise<number | null>((resolvePromise) => {
-    child.on("close", (exitCode) => resolvePromise(exitCode));
-  });
-  if (code !== 0) return undefined;
-  return parser.configDigest;
-}
-
 export async function stageEveServerImage(
   session: EveServerLink,
   imageRef: string,
   localDockerEnv: NodeJS.ProcessEnv,
   localDockerHostArgs: readonly string[],
 ): Promise<void> {
-  const present = await session.ssh(`docker image inspect ${shellQuote(imageRef)} >/dev/null 2>&1 && echo present || echo absent`, { timeoutMs: 20_000 });
-  // The reference names this exact generation's image; it lands on the server
-  // only through this verified transfer, so presence alone is proof enough.
-  if (present.stdout.trim() === "present") return;
   const child = spawn("docker", [...localDockerHostArgs, "save", imageRef], {
     env: localDockerEnv,
     stdio: ["ignore", "pipe", "pipe"],
@@ -418,10 +390,13 @@ export async function stageEveServerImage(
   // The loaded image re-saved on the server must name the same config digest:
   // the one comparison that is byte-identical across both image stores.
   const scan = await session.ssh(
-    `docker save ${shellQuote(imageRef)} 2>/dev/null | tar -xO manifest.json 2>/dev/null | grep -oE 'blobs/sha256/[0-9a-f]{64}' | head -1`,
+    `set -o pipefail; docker save ${shellQuote(imageRef)} 2>/dev/null | tar -xO manifest.json | grep -oE '"Config":"blobs/sha256/[0-9a-f]{64}"'`,
     { timeoutMs: 300_000, maxOutputBytes: 64 * 1024 },
   );
-  const serverDigest = scan.stdout.trim().replace("blobs/sha256/", "sha256:");
+  // The Config entry the manifest itself names, never the first blob anywhere
+  // in the stream: grep consumes the whole archive, so pipefail proves the
+  // re-export was complete as well as the digest matching.
+  const serverDigest = (scan.stdout.trim().split("\n")[0] ?? "").replace('"Config":"blobs/sha256/', "sha256:").replace('"', "");
   if (scan.code !== 0 || serverDigest !== localDigest) {
     throw serverFailure("EVE_SERVER_STAGE_FAILED",
       "The loaded image does not carry the exact config digest of the image that was built; the transfer is not trusted.");
@@ -480,7 +455,7 @@ export async function runEveServerOperation(
     }
     if (!saw) {
       throw serverFailure("EVE_SERVER_LAUNCH_UNPROVEN",
-        "The launch reply was lost and the server's record shows no trace of the operation, so it never started. Run the same command again: a restore of the same pair refuses itself unless it is genuinely wanted again.");
+        "The launch reply was lost and the server's record shows no trace of the operation: whether it started is unknown. Check the server and the agent, then run the same command again when it is clear nothing is running: a restore of the same pair refuses itself unless it is genuinely wanted again.");
     }
     // The launch landed but its reply never arrived: fall into the watch and
     // settle the answer from this run's own file, exactly like a reconnect.
@@ -572,38 +547,16 @@ export async function readEveServerRunFile(session: EveServerLink, nonce: string
   return { text: out.stdout, map: parseRecord(out.stdout) };
 }
 
-/**
- * The server's newest finished run: the truth a restore is checked against.
- * Only files that carry both an operation and a terminal result count; an
- * interrupted run has no result and never satisfies the same-pair refusal.
- */
-export async function readLatestEveServerRun(session: EveServerLink): Promise<{ readonly operation: string; readonly result: string; readonly map: Map<string, string> } | undefined> {
-  // The server's last operation — not its last finished one. An interrupted
-  // run is an operation too and lifts the same-pair refusal, because a retry
-  // of a restore that died mid-wipe is the only recovery and must be allowed
-  // to run. Busy-only and refused runs never ran an operation, so they skip.
-  const out = await session.ssh(
-    `for f in ${RUNS_NEWEST_FIRST}; do grep -q '^result=refused' "$f" 2>/dev/null && continue; grep -q '^op=' "$f" 2>/dev/null || continue; cat "$f"; echo __endrun__; break; done 2>/dev/null; true`,
-    { timeoutMs: 15_000, maxOutputBytes: 300 * 1024 },
-  );
-  if (out.code !== 0) return undefined;
-  const text = out.stdout.split("__endrun__")[0] ?? "";
-  if (text.trim() === "") return undefined;
-  const map = parseRecord(text);
-  const operation = map.get("op") ?? "";
-  const result = map.get("result") ?? "";
-  if (operation === "") return undefined;
-  return { operation, result, map };
-}
-
 export async function readEveServerRecord(session: EveServerLink): Promise<{ readonly text: string; readonly map: Map<string, string> } | undefined> {
   // Durable state only: what serves, which generation is current. Run state
   // lives in the per-run files; this file is rewritten atomically under the
-  // server lock, so a read never sees a partial write.
-  const out = await session.ssh(`cat ${SERVER_ROOT}/state/op.env 2>/dev/null || echo __absent__`, { timeoutMs: 15_000, maxOutputBytes: 64 * 1024 });
+  // server lock, so a read never sees a partial write. A file that does not
+  // exist yet is empty state, never an unreadable one — only a read failure
+  // is undefined.
+  const out = await session.ssh(`cat ${SERVER_ROOT}/state/op.env 2>/dev/null; echo __rc_$?`, { timeoutMs: 15_000, maxOutputBytes: 64 * 1024 });
   if (out.code !== 0) return undefined;
-  if (out.stdout.trim() === "__absent__") return undefined;
-  const text = out.stdout.replace("__absent__", "");
+  if (!out.stdout.includes("__rc_0")) return undefined;
+  const text = out.stdout.replace(/__rc_\d+\s*$/u, "");
   return { text, map: parseRecord(text) };
 }
 

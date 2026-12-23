@@ -40,13 +40,10 @@ import {
   SERVER_ROOT,
   eveServerGenerationScript,
   eveServerSiteEnv,
-  localImageConfigDigest,
   listEveServerPairs,
   newestProvenEveServerPair,
-  provenEveServerPairs,
   probeEveServer,
   readEveServerRecord,
-  readLatestEveServerRun,
   runEveServerOperation,
   stageEveServerImage,
   serverTargetIdentity,
@@ -280,13 +277,19 @@ export async function runEveServerCommand(
 
     // The public name the server serves, read back from the server itself:
     // restores carry no domain of their own, and a later deploy may repeat one.
-    const serverSiteHost = async (): Promise<string | undefined> => {
+    // Three distinct answers: a name (trusted HTTPS), an explicitly empty
+    // SITE_HOST line (plain HTTP by design), or an unreadable file — which is
+    // unverified, never silently downgraded to HTTP.
+    const serverSiteHost = async (): Promise<{ host: string | undefined } | undefined> => {
       const out = await link.ssh(
-        `sed -n 's/^SITE_HOST=//p' ${SERVER_ROOT}/etc/site.env 2>/dev/null`,
+        `cat ${SERVER_ROOT}/etc/site.env 2>/dev/null; echo __rc_$?`,
         { timeoutMs: 15_000 },
       ).catch(() => undefined);
-      const value = out?.stdout.trim() ?? "";
-      return value === "" ? undefined : value;
+      if (out === undefined || out.code !== 0 || !out.stdout.includes("__rc_0")) return undefined;
+      const line = out.stdout.split("\n").find((l) => l.startsWith("SITE_HOST="));
+      if (line === undefined) return undefined;
+      const value = line.slice("SITE_HOST=".length).trim();
+      return { host: value === "" ? undefined : value };
     };
 
     // The public proof a "deployed" or "restored" report must carry: trusted
@@ -344,6 +347,17 @@ export async function runEveServerCommand(
     }
 
     if (input.command === "backup" || input.command === "restore") {
+      // A pair is only ever one of the server's own listed pairs, spelled
+      // exactly: the same directory written another way — a trailing slash,
+      // a doubled separator — must never slip past the refusal comparisons.
+      if (input.command === "restore" && input.pair !== undefined) {
+        const listed = await listEveServerPairs(link);
+        if (!listed.includes(input.pair)) {
+          throw serverFailure("EVE_SERVER_RESTORE_FAILED",
+            `The pair ${input.pair} is not one of the server's complete backup pairs.`,
+            `Run eden server backup first or check the exact pair name with eden server status, then rerun the same command.`);
+        }
+      }
       const args = input.command === "restore"
         ? [input.pair ?? await newestProvenEveServerPair(link) ?? ""]
         : [];
@@ -354,43 +368,50 @@ export async function runEveServerCommand(
             : "There is no complete backup pair on the server to restore.");
       }
       await uploadEveServerScript(link);
-      // Only a repeated restore destroys something, so before the launch the
-      // server's own record is the truth: if the last finished operation
-      // already restored this exact pair, refuse — running it again discards
-      // everything since — unless the user passed --again. A record that
-      // cannot be read stops the command before anything is wiped; any later
-      // operation lifts the refusal. The server re-checks the same refusal
-      // under its lock before the wipe.
+      // Only a repeated restore destroys something. The durable fence key in
+      // the server's own state — written after the data was extracted and
+      // before the agent started — is the truth: while it names this exact
+      // pair, the same restore is refused unless the user passed --again.
+      // The server re-checks the same fence under its lock before the wipe.
       if (input.command === "restore" && input.again !== true) {
-        const last = await readLatestEveServerRun(link);
-        if (last !== undefined && last.operation === "restore" && last.result === "ok" &&
-          (last.map.get("pair") ?? "") === args[0]) {
-          const when = last.map.get("pair-already-restored") ?? "";
+        const record = await readEveServerRecord(link);
+        if (record === undefined) {
+          throw serverFailure("EVE_SERVER_RESTORE_FAILED",
+            "The server's state cannot be read; nothing is wiped against an unreadable record.",
+            "Check the server connection and rerun the same restore command.");
+        }
+        if ((record.map.get("lastrestore") ?? "") !== "" && (record.map.get("lastrestore") ?? "") === args[0]) {
           throw serverFailure("EVE_SERVER_ALREADY_RESTORED",
-            `The pair ${args[0]} was already restored${when === "" ? "" : ` at ${when}`}; running it again discards everything since. Add --again to do it anyway.`);
+            `The pair ${args[0]} is already restored: running it again discards everything since. If the data is restored but the agent does not answer, add --again. Add --again to restore the same pair again anyway.`);
         }
       }
       const restoreArgs = input.command === "restore" && input.again === true ? [...args, "--again"] : args;
       const outcome = await runServerOpTracked(input.command, restoreArgs);
       if (outcome.status !== "ok") {
         if (input.command === "restore") {
-          // An interrupted restore may have died mid-wipe: the working retry
-          // is the same restore of the same pair, and it runs — the refusal
-          // only applies to a restore that ended ok. A restore that ran its
-          // course and failed leaves the retry of an older proven pair.
           const failed = args[0] ?? "";
+          // The server's own refusal under its lock — raced past the laptop's
+          // pre-check — is the same refusal, not a restore failure.
+          if (outcome.result === "refused-already-restored") {
+            throw serverFailure("EVE_SERVER_ALREADY_RESTORED",
+              `The pair ${failed} is already restored: running it again discards everything since. If the data is restored but the agent does not answer, add --again. Add --again to restore the same pair again anyway.`);
+          }
           if (outcome.result === "blocked-interrupted-restore") {
             throw serverFailure("EVE_SERVER_RESTORE_FAILED",
               `The restore of ${failed} was interrupted after the wipe began (${outcome.result}); the server may be inconsistent until it completes.`,
               `Run the same restore command again: the same pair is re-verified before anything is wiped, and the interrupted attempt never refuses itself.`);
           }
-          const older = (await provenEveServerPairs(link)).filter((pair) => pair < failed).at(-1);
-          const remediation = older === undefined
-            ? "No other proven backup pair remains on the server. Deploy again to bring the agent back; a partial restore is never trusted."
-            : `Retry the restore command with the older proven pair ${older}: it brings the agent back without this pair. A partial restore is never trusted.`;
+          // Anything past the wipe leaves no working database behind: the one
+          // recovery is to finish the same restore, and the server accepts it.
+          const pastWipe = (outcome.record.get("phase") ?? "") === "restoring";
+          if (pastWipe) {
+            throw serverFailure("EVE_SERVER_RESTORE_FAILED",
+              `The restore of ${failed} failed after the data was already wiped (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}).`,
+              "Run the same restore command again: it completes the recovery. If the server answers that the pair is already restored, add --again.");
+          }
           throw serverFailure("EVE_SERVER_RESTORE_FAILED",
-            `The restore of ${failed} did not complete (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}).`,
-            remediation);
+            `The restore of ${failed} did not complete (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}). Nothing was wiped.`,
+            "Fix the cause named in the failure, then rerun the same restore command.");
         }
         throw operationFailure(input.command, outcome);
       }
@@ -400,7 +421,12 @@ export async function runEveServerCommand(
         checks.push(check("SERVER-BACKUP", "passed", `A verified paired backup is complete on the server (${pairs.length} retained).`));
         return finish(undefined, { backup: { pair, pairs } });
       }
-      await verifyPublic(await serverSiteHost());
+      const restoreSite = await serverSiteHost();
+      if (restoreSite === undefined) {
+        throw serverFailure("EVE_SERVER_PUBLIC_UNVERIFIED",
+          "The operation is done and must not be repeated, but the site name on the server could not be read, so the public endpoint is unverified. Check that ports 80 and 443 are open to the server and open its address yourself.");
+      }
+      await verifyPublic(restoreSite.host);
       checks.push(check("SERVER-RESTORE", "passed", "The paired backup was restored and the agent is healthy again."));
       return finish(undefined, { restore: { pair } });
     }
@@ -408,7 +434,7 @@ export async function runEveServerCommand(
     if (input.prebuilt === undefined && input.envFile === undefined) {
       throw serverFailure("EVE_SERVER_PROBE_FAILED", "Deploy requires the runtime env file.");
     }
-    let generationId = input.prebuilt?.generationId ?? input.generationId ?? `server-${randomUUID().replaceAll("-", "")}`;
+    const generationId = input.prebuilt?.generationId ?? input.generationId ?? `server-${randomUUID().replaceAll("-", "")}`;
     let localImageRetained = false;
     let imageId: string | undefined;
     let generationRoot = input.prebuilt?.generationRoot ?? layout.generationsRoot;
@@ -472,19 +498,11 @@ export async function runEveServerCommand(
 
       const injection = await prepareEveRuntimeInjection(runtimeConfig, { mode: "preflight" });
       generationRoot = built.generationRoot;
-      // The generation label lands inside the image's config. A random value
-      // there defeats the layer cache for every rebuild, so the config digest
-      // could never be stable and the unchanged-image skip could never engage.
-      // The label is stable per target instead: unchanged content then reuses
-      // the byte-identical cached config, and the generation tag keyed by that
-      // config is the same on every no-change deploy.
-      const stableGenerationId = `server-${identity.project.slice(0, 8)}-${identity.name.replace(/[^a-z0-9._-]/gu, "-").slice(0, 24)}-${identity.environment.replace(/[^a-z0-9._-]/gu, "-").slice(0, 12)}`;
-      const stableCandidate = { ...built, generationId: stableGenerationId };
       try {
         await withEveDockerPostgresProbe(engine.socket, input.projectRoot, probeEvidence, async (probeEnv) => {
           await engine.assertPinned();
           const tested = await buildEveRuntimeImage({
-            candidate: stableCandidate,
+            candidate: built,
             nodeImage: prepared.nodeImage,
             hostRequirements: DEFAULT_EVE_HOST_REQUIREMENTS,
             target: "docker",
@@ -547,18 +565,6 @@ export async function runEveServerCommand(
       checks.push(check("SERVER-BUILD-ENGINE", "passed", "The pinned local Docker engine is available for the image transfer."));
     }
     const builtImageId = imageId as string;
-    // The generation id the server knows is keyed by the image's config
-    // digest — the one identity byte-stable across both Docker image stores
-    // and across cache-hit rebuilds of unchanged content. A no-change deploy
-    // therefore re-keys to the same tag, and the server-side transfer skips on
-    // its presence alone. The laptop-side artifact root keeps the random id
-    // the build started with; only the server identity is content-keyed.
-    const configDigest = await localImageConfigDigest(builtImageId, pinnedEveDockerEnvironment(), eveDockerHostArgs(engine.socket));
-    if (configDigest === undefined) {
-      throw serverFailure("EVE_SERVER_UPDATE_FAILED",
-        "The built image did not yield its config digest; the server identity cannot be proven in both image stores.");
-    }
-    generationId = `server-${configDigest.replace("sha256:", "").slice(0, 32)}`;
     // The tag is the one reference that resolves in both Docker image stores:
     // the classic store keys images by the config digest, the containerd store
     // by the manifest digest, and neither digest resolves on the other. The

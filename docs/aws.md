@@ -78,11 +78,10 @@ There is no Eden fee and nothing billed by anyone but AWS.
   with the server. OS security updates apply themselves and the containers
   restart on boot, but neither ever updates the Eve, Postgres or Caddy
   images — only a new `eden deploy` does.
-- **A code change ships the whole image.** There is no registry, so a code
-  change uploads the compressed image again. A deploy whose image is unchanged
-  — same content, bit for bit — skips the upload entirely. The old version keeps serving
-  throughout the upload; the agent is offline only for the few seconds of
-  the swap. See [Measured figures](#measured-figures) for the numbers and
+- **Every deploy ships the whole image.** There is no registry, so every
+  deploy uploads the compressed image again, changed or not. The old version
+  keeps serving throughout the upload; the agent is offline only for the few
+  seconds of the swap. See [Measured figures](#measured-figures) for the numbers and
   where they were measured.
 - **The deploying machine's port 22 opens during every command.** The
   server's firewall opens ssh for your current public IPv4 only, for the
@@ -295,8 +294,7 @@ Every failure code and its fix is in
 - One target per server. `--env preview` and `--env production` are separate
   targets and need separate servers.
 - No external database. `WORKFLOW_POSTGRES_URL` in the env file is refused.
-- No registry and no layer reuse: every code update uploads the whole image
-  (an unchanged image is recognized by its content and never re-uploaded).
+- No registry and no layer reuse: every deploy uploads the whole image.
 - Every update and restore takes the agent offline for seconds.
 - Sessions on the Postgres World do not survive an Eve upgrade.
 - The sandbox limits are the same as on every target: `just-bash` is a

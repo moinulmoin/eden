@@ -589,10 +589,8 @@ linux("a restore of the pair the last operation already restored is refused befo
   await writeFile(join(pair, "PAIR-OK"), "ok");
   await writeFile(join(h.srv, "gen", "eve-gen-g1.sh"), "GEN_ARGS=(a b image-pinned)\n");
   await mkdir(join(h.srv, "state", "runs"), { recursive: true });
-  await writeFile(join(h.srv, "state", "op.env"), "generation=g1\n");
-  // The server's last operation restored this exact pair and ended ok.
-  await writeFile(join(h.srv, "state", "runs", "r-aaaa1111.env"),
-    `run=restore 1700000000000\nop=restore\nphase=done\npair=${pair}\nresult=ok\n`);
+  // The durable fence: this exact pair's data was extracted and recorded.
+  await writeFile(join(h.srv, "state", "op.env"), `generation=g1\nlastrestore=${pair}\n`);
 
   const refused = await h.run("restore", [pair]);
   expect(refused.code).not.toBe(0);
@@ -627,16 +625,17 @@ linux("a restore interrupted before it finished never refuses the retry of the s
   await writeFile(join(pair, "PAIR-OK"), "ok");
   await writeFile(join(h.srv, "gen", "eve-gen-g1.sh"), "GEN_ARGS=(a b image-pinned)\n");
   await mkdir(join(h.srv, "state", "runs"), { recursive: true });
-  await writeFile(join(h.srv, "state", "op.env"), "generation=g1\n");
-  // The exact trap: an older finished restore of this pair ended ok, and the
-  // LATEST operation is a restore of the same pair that died mid-wipe —
-  // no result line. The retry must run, or the user has no recovery at all.
-  await writeFile(join(h.srv, "state", "runs", "r-aaaa1111.env"),
-    `run=restore 1700000000000\nop=restore\nphase=done\npair=${pair}\nresult=ok\n`);
-  await writeFile(join(h.srv, "state", "runs", "r-bbbb2222.env"),
-    `run=restore 1700000060000\nop=restore\nphase=restoring\npair=${pair}\n`);
+  // The exact trap: the same pair's restore died after its data was
+  // extracted but before it finished — the durable fence survives the crash.
+  // The plain retry is refused with the --again guidance, and --again is the
+  // working recovery: the user is never without a way forward.
+  await writeFile(join(h.srv, "state", "op.env"), `generation=g1\nlastrestore=${pair}\n`);
 
-  const out = await h.run("restore", [pair]);
+  const refused = await h.run("restore", [pair]);
+  expect(refused.code).not.toBe(0);
+  expect(refused.stdout).toContain("result=refused-already-restored");
+
+  const out = await h.run("restore", [pair, "--again"]);
   expect(out.code).toBe(0);
   expect(out.stdout).toContain("result=ok");
   const calls = await h.calls();

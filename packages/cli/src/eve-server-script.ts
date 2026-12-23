@@ -40,9 +40,16 @@ IMAGE=
 # record can ever interleave two runs and a busy launch still records its own
 # terminal busy result.
 say() { echo "$1=$2" >> "$RUNST"; echo "$(date +%s%3N) $1=$2" >> "$LOG"; }
-setd() { # setd <key> <value>: durable state, rewritten atomically under the lock
+setd() { # setd <key> <value>: durable state, rewritten atomically under the lock.
+  # Returns nonzero when the state could not be written: a fence that silently
+  # fails to record is no fence at all, and the one caller whose correctness
+  # depends on the write — the restore's lastrestore key — stops the run there.
   grep -vE "^$1=" "$ST" 2>/dev/null > "$ST.tmp" 2>/dev/null || true
-  echo "$1=$2" >> "$ST.tmp" && mv -f "$ST.tmp" "$ST" 2>/dev/null || rm -f "$ST.tmp" 2>/dev/null
+  if echo "$1=$2" >> "$ST.tmp" 2>/dev/null && mv -f "$ST.tmp" "$ST" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$ST.tmp" 2>/dev/null
+  return 1
 }
 get() { [ -f "$ST" ] && grep -E "^$1=" "$ST" | tail -1 | cut -d= -f2- || true; }
 rget() { [ -f "$RUNST" ] && grep -E "^$1=" "$RUNST" | tail -1 | cut -d= -f2- || true; }
@@ -339,24 +346,29 @@ b.on("error", () => process.exit(1));
 start_eve() { # start_eve <generation> [image-override]: create and start the candidate from its own generation file
   genscript="$SRV/gen/eve-gen-$1.sh"
   [ -s "$genscript" ] || { say failure-detail "gen-file-missing"; return 1; }
-  . "$genscript" || { say failure-detail "gen-file-source"; return 1; }
-  if [ -n "\${2:-}" ]; then
-    GEN_ARGS[$((\${#GEN_ARGS[@]}-1))]="$2"
-  fi
-  docker inspect "$EVE" >/dev/null 2>&1 && { say failure-detail "name-still-taken"; return 1; }
-  err=$(docker create --name "$EVE" --restart no --stop-timeout 30 \\
-    --network $NET \\
-    --label eden.owned=true \\
-    --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \\
-    --mount type=volume,src=$VOL_SESSIONS,dst=/workspace/.eve/sandbox-cache/just-bash/sessions \\
-    "\${GEN_ARGS[@]}" 2>&1 >/dev/null) || { say failure-detail "$(redact "create: $(echo "$err" | tr -cd '[:alnum:] ._:=-' | head -c 120)")"; return 1; }
+  ( . "$genscript" ) 2>/dev/null || { say failure-detail "gen-file-source"; return 1; }
+  # The user's runtime values are sourced only inside the subshell around
+  # docker create: a variable named SRV, LOG, NET, PG, IMAGE or OP belongs to
+  # the container's environment there, never to the engine's own shell, where
+  # it would break the engine and the redaction scans.
+  net="$NET"; eve="$EVE"; vol="$VOL_SESSIONS"; override="\${2:-}"
+  err=$( ( . "$genscript"
+    if [ -n "$override" ]; then
+      GEN_ARGS[$((\${#GEN_ARGS[@]}-1))]="$override"
+    fi
+    docker create --name "$eve" --restart no --stop-timeout 30 \
+      --network $net \
+      --label eden.owned=true \
+      --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
+      --mount type=volume,src=$vol,dst=/workspace/.eve/sandbox-cache/just-bash/sessions \
+      "\${GEN_ARGS[@]}" ) 2>&1 >/dev/null) || { say failure-detail "$(redact "create: $(echo "$err" | tr -cd '[:alnum:] ._:=-' | head -c 120)")"; return 1; }
+  docker inspect "$EVE" >/dev/null 2>&1 || { say failure-detail "create-incomplete"; return 1; }
   err=$(docker start "$EVE" 2>&1 >/dev/null) || { say failure-detail "$(redact "start: $(echo "$err" | tr -cd '[:alnum:] ._:=-' | head -c 120)")"; return 1; }
   out=$(svc "$EVE")
   echo "$out" | grep -q "state=running" || { say failure-detail "not-running"; return 1; }
   say candidate "$(docker inspect -f '{{.Id}}' $EVE)"
   echo "$out"
 }
-
 rename_old() {
   docker inspect "$EVE" >/dev/null 2>&1 || return 0
   oldname="eden-eve-old-$(date +%s%3N)"
@@ -417,6 +429,18 @@ cleanup() { # remove the predecessor, prune pairs and owned unused images; prune
 
 op_deploy() { # op_deploy <generation> <image-id>
   GEN="$1"; IMAGE="$2"
+  # A deploy supersedes any restore: the data it makes is newer than every
+  # pair, so the repeated-restore fence no longer protects anything.
+  setd lastrestore "" || true
+  # Under the lock, before anything is stopped: the inputs this run was
+  # launched with must exist. A truncated upload or a file another operation
+  # pruned fails the deploy while the old version still serves.
+  [ -s "$SRV/gen/eve-gen-$GEN.sh" ] || { say failure-detail "gen-file-missing"; die deploy-inputs; }
+  docker image inspect "$IMAGE" >/dev/null 2>&1 || { say failure-detail "image-missing"; die deploy-inputs; }
+  # The generation and image are recorded before the intent phase, so an
+  # interrupted deploy always reconciles forward from complete state.
+  say new "$IMAGE"
+  setd generation "$GEN" || { say failure-detail "state-write"; die deploy-state; }
   phase restart-disabled
   out=$(disable_eve) || die disable
   phase stopped
@@ -433,8 +457,6 @@ op_deploy() { # op_deploy <generation> <image-id>
   fi
   phase intent
   say old "$(get currentimage)"
-  say new "$IMAGE"
-  setd generation "$GEN"
   [ -n "$dir" ] && say pair "$dir"
   # From this line until a version is promoted healthy again, no pair can
   # claim a version that served healthily with this database.
@@ -465,6 +487,9 @@ op_deploy() { # op_deploy <generation> <image-id>
 }
 
 op_backup() {
+  # A backup means the serving data is newer than every restored pair: the
+  # repeated-restore fence no longer protects anything.
+  setd lastrestore "" || true
   phase backup-stopped
   out=$(disable_eve) || die backup-disable
   out=$(stop_eve) || die backup-stop
@@ -482,42 +507,40 @@ op_backup() {
 op_restore() { # op_restore <pair-dir> [--again]
   PAIR="$1"
   AGAIN="\${2:-}"
-  # Only a repeated restore destroys something. If the server's last operation
-  # already restored this exact pair and ended ok, running it again discards
-  # everything since — refuse unless the user passed --again. Any later
-  # operation — even one interrupted or failed — lifts the refusal, because it
-  # means the wipe may already have begun and re-running the restore is then
-  # the only recovery.
-  if [ "$AGAIN" != "--again" ]; then
-    lastf=$(runs_newest_first | while read -r f; do
-      [ "$f" = "$RUNST" ] && continue
-      grep -q '^result=refused' "$f" 2>/dev/null && continue
-      grep -q '^op=' "$f" 2>/dev/null || continue
-      echo "$f"; break
-    done | head -1)
-    if [ -n "$lastf" ] \
-      && grep -q '^op=restore$' "$lastf" 2>/dev/null \
-      && grep -q '^result=ok$' "$lastf" 2>/dev/null \
-      && grep -qx "pair=$PAIR" "$lastf" 2>/dev/null; then
-      att=$(sed -n 's/^run=restore //p' "$lastf" | head -1)
-      when=$(date -u -d "@$((att / 1000))" '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo unknown)
-      say pair-already-restored "$when"
-      result refused-already-restored
-      exit 1
-    fi
+  # Only a repeated restore destroys something. The durable key is written
+  # after the data is extracted and before the agent starts: while it names
+  # this exact pair, the same restore is refused — running it again discards
+  # everything since — unless the user passed --again.
+  last="$(get lastrestore)"
+  if [ "$AGAIN" != "--again" ] && [ -n "$last" ] && [ "$last" = "$PAIR" ]; then
+    say pair-already-restored "$PAIR"
+    result refused-already-restored
+    exit 1
   fi
   say pair "$PAIR"
   # Prove everything restorable before anything is destroyed: the pair, its
-  # checksums, the generation file and Eve stopped. A corrupt pair leaves the
-  # database and sessions untouched, and the phase untouched too — restoring
-  # only ever means the wipe has started, so a refused restore never poisons
-  # the record for the next deploy.
+  # checksums, the generation file, the image and Eve stopped. A failure here
+  # leaves the database and sessions untouched, and the phase untouched too —
+  # restoring only ever means the wipe has started.
   [ -f "$PAIR/PAIR-OK" ] || die restore-pair-missing
   ( cd "$PAIR" && sha256sum -c --status SHA256S ) || die restore-checksum
   verify_pair "$PAIR" || die restore-pair-invalid
   gen="$(get generation)"
   genscript="$SRV/gen/eve-gen-$gen.sh"
   [ -n "$gen" ] && [ -s "$genscript" ] || die restore-generation-unknown
+  # The generation file pins the exact image; migrate and start use the same
+  # one. It must exist before anything is wiped, not first after the data is
+  # already gone.
+  image=$(. "$genscript"; echo "\${GEN_ARGS[$((\${#GEN_ARGS[@]}-1))]}")
+  [ -n "$image" ] || die restore-generation-unknown
+  # A pair with provenance belongs to the version that served healthily with
+  # this database. Restore uses that pair's own image instead, so recovering
+  # from a failed migration never needs the failed version's migration.
+  if [ -f "$PAIR/pair.env" ]; then
+    . "$PAIR/pair.env" 2>/dev/null || true
+    [ -n "\${pairimage:-}" ] && image="$pairimage"
+  fi
+  docker image inspect "$image" >/dev/null 2>&1 || { say failure-detail "image-missing"; die restore-image-missing; }
   out=$(disable_eve) || die restore-disable
   out=$(stop_eve) || die restore-stop
   wait_migration_jobs || die restore-migrate
@@ -532,21 +555,16 @@ op_restore() { # op_restore <pair-dir> [--again]
   docker exec -i $PG pg_restore -U postgres --exit-on-error -d postgres < "$PAIR/db.dump" 2>/dev/null || die restore-db
   docker run --rm --entrypoint sh -v $VOL_SESSIONS:/to -v "$PAIR":/from:ro --label eden.owned=true caddy:2 \\
     -c 'tar xzf /from/sessions.tar.gz -C /to' >/dev/null 2>&1 || die restore-sessions
-  # The generation file pins the exact image; migrate and start use the same one.
-  image=$(. "$genscript"; echo "\${GEN_ARGS[$((\${#GEN_ARGS[@]}-1))]}")
-  [ -n "$image" ] || die restore-generation-unknown
-  # A pair with provenance belongs to the version that served healthily with
-  # this database. Restore uses that pair's own image instead, so recovering
-  # from a failed migration never needs the failed version's migration.
-  if [ -f "$PAIR/pair.env" ]; then
-    . "$PAIR/pair.env" 2>/dev/null || true
-    [ -n "\${pairimage:-}" ] && image="$pairimage"
-  fi
-  docker image inspect "$image" >/dev/null 2>&1 || { say failure-detail "image-missing"; die restore-migrate; }
+  # The data is in place: from here this exact pair must never wipe it again.
+  # The durable key is written before the agent starts; if the write itself
+  # fails the run stops here, because an unrecorded crash would leave the
+  # wipe unprotected. A start or health failure the script itself sees clears
+  # the key again, so an ordinary retry works; a crash or a reboot leaves it.
+  setd lastrestore "$PAIR" || { say failure-detail "state-write"; die restore-state; }
   migrate "$image" || die restore-migrate
   docker inspect "$EVE" >/dev/null 2>&1 && { docker rm -f "$EVE" >/dev/null 2>&1 || die restore-remove-old; }
-  out=$(start_eve "$gen" "$image") || die restore-start
-  health 45 || die restore-health
+  out=$(start_eve "$gen" "$image") || { setd lastrestore "" || true; die restore-start; }
+  health 45 || { setd lastrestore "" || true; die restore-health; }
   promote >/dev/null || die restore-promote
   setd servinggen "$gen"
   setd servingimage "$image"
@@ -555,7 +573,6 @@ op_restore() { # op_restore <pair-dir> [--again]
   phase done
   result ok
 }
-
 op_remove() {
   phase removing
   # Nothing is deleted while the daemon cannot answer: with Docker down every
@@ -626,16 +643,18 @@ reconcile() { # the failure table, applied at the top of every locked run
       wait_migration_jobs || { echo "error=migration-job-stuck"; return 2; }
       migrate "$image" || { result failed-migrate; return 1; }
       probe "$image" || { result failed-probe; return 1; }
-      cur=$(docker inspect -f '{{.Image}}' "$EVE" 2>/dev/null || echo none)
-      if [ "$cur" != "$image" ]; then
+      # The container's .Image is a daemon id and the generation names a tag:
+      # the two never compare equal, and a rename alone leaves the old agent
+      # running on the same database. The predecessor is stopped and proven
+      # stopped before it is renamed, whatever version it carries.
+      if docker inspect "$EVE" >/dev/null 2>&1; then
+        docker update --restart=no "$EVE" >/dev/null 2>&1 || true
+        docker stop -t 30 "$EVE" >/dev/null 2>&1 || true
+        out=$(svc "$EVE")
+        echo "$out" | grep -q "state=exited" || echo "$out" | grep -q "state=created" || { result failed-stop; return 1; }
         rename_old || { result failed-rename; return 1; }
       fi
-      out=$(svc "$EVE")
-      if echo "$out" | grep -q "image=$image"; then
-        echo "$out" | grep -q "state=running" || docker start "$EVE" >/dev/null 2>&1 || true
-      else
-        start_eve "$gen" >/dev/null || { result failed-start; return 1; }
-      fi
+      start_eve "$gen" "$image" >/dev/null || { result failed-start; return 1; }
       health 45 || { result failed-health; return 1; }
       promote >/dev/null || { result failed-promote; return 1; }
       setd previousimage "$(pget old)"
@@ -684,7 +703,17 @@ main() {
     [ "$f" = "$RUNST" ] && continue
     grep -q '^phase=' "$f" 2>/dev/null && { PREV="$f"; break; }
   done
-  runs_newest_first | tail -n +21 | xargs -r rm -f 2>/dev/null || true
+  # Prune run history, but never the newest file that carries a phase: it is
+  # the only recovery evidence reconcile() can read, and a flood of fast
+  # failing runs must not erase it.
+  keepphase=""
+  for f in $(runs_newest_first); do
+    grep -q '^phase=' "$f" 2>/dev/null && { keepphase="$f"; break; }
+  done
+  runs_newest_first | tail -n +21 | while read -r f; do
+    [ "$f" = "$keepphase" ] && continue
+    rm -f "$f" 2>/dev/null || true
+  done
   if [ "$OP" != remove ]; then
     install_prereqs
     reconcile

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { lstat, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -369,13 +369,7 @@ async function buildAwsServerCandidate(
       });
     });
     checks.push(check("AWS-BUILD-ENGINE", "passed", "The pinned local Docker engine is available for the image build."));
-    // A short stable fragment of the project identity for the runtime image's
-// generation label: same shape as the server engine's own derivation.
-function serverTargetProjectHashForLabel(projectRoot: string): string {
-  return createHash("sha256").update(projectRoot).digest("hex").slice(0, 8);
-}
-
-const generationId = options.deploy ? `server-${randomUUID().replaceAll("-", "")}` : `aws-preflight`;
+    const generationId = options.deploy ? `server-${randomUUID().replaceAll("-", "")}` : `aws-preflight`;
     const writer = { writeEvidence: () => Promise.resolve(), promote: () => Promise.resolve("") };
     const generationsRoot = join(input.projectRoot, ".eden", "eve-deploy", "providers", "server", "targets",
       `${input.invocation.environment}-${input.invocation.name ?? "preflight"}`, "generations");
@@ -426,17 +420,8 @@ const generationId = options.deploy ? `server-${randomUUID().replaceAll("-", "")
     try {
       await withEveDockerPostgresProbe(engine.socket, input.projectRoot, probeEvidence, async (probeEnv) => {
         await engine.assertPinned();
-        // The generation label lands inside the image's config: a random one
-        // defeats the layer cache on every rebuild and the unchanged-image
-        // skip could never engage, so it is stable per target — unchanged
-        // content reuses the byte-identical cached config. The server engine
-        // re-keys the generation it ships by that config's digest.
-        const stableCandidate = {
-          ...built,
-          generationId: `server-${serverTargetProjectHashForLabel(input.projectRoot)}-${(input.invocation.name ?? "preflight").replace(/[^a-z0-9._-]/gu, "-").slice(0, 24)}-${input.invocation.environment.replace(/[^a-z0-9._-]/gu, "-").slice(0, 12)}`,
-        };
         const tested = await buildEveRuntimeImage({
-          candidate: stableCandidate,
+          candidate: built,
           nodeImage: prepared.nodeImage,
           hostRequirements: DEFAULT_EVE_HOST_REQUIREMENTS,
           target: "docker",

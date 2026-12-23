@@ -30,9 +30,10 @@ vi.mock("../src/eve-server-engine.js", async (original) => {
   const actual = await original<typeof import("../src/eve-server-engine.js")>();
   return {
     ...actual,
-    // The content-keyed generation scan needs no docker in tests: one fixed
-    // config digest keys every generation the same way a cache-hit rebuild does.
-    localImageConfigDigest: async () => "sha256:" + "cc".repeat(32),
+    // The image transfer is the one seam that cannot run against the scripted
+    // fake: its real behavior across both Docker image stores is covered by
+    // the live matrix proof, not by a unit test of the plumbing.
+    stageEveServerImage: async () => {},
   };
 });
 
@@ -218,10 +219,9 @@ test("a prebuilt candidate deploys its exact generation and image with no local 
   expect(probed.inputChecks).toBe(0);
   expect(probed.candidateBuilds).toBe(0);
   expect(probed.runtimeImageBuilds).toBe(0);
-  // The image reaches the server under the content-keyed generation the config
-  // digest yields — the id the unchanged-image skip recognizes — never a
-  // caller-minted one, and the exact image id is preserved.
-  const generationId = `server-${"c".repeat(32)}`;
+  // The image reaches the server under the exact generation the caller built
+  // and named, and the exact image id is preserved.
+  const generationId = "server-prebuilt-proof";
   expect(result.deployment?.generationId).toBe(generationId);
   expect(result.deployment?.imageId).toBe(FAKE_IMAGE_ID);
   const generations = [...fake.state.uploads.keys()].filter((path) => path.includes("gen/eve-gen-"));
@@ -335,7 +335,7 @@ test("a launch that dies before its run line is interrupted-launch, never a prio
   expect(result.error?.message).not.toContain("deployed");
 });
 
-test("a failed restore names the pair it tried and the concrete older pair that works", { timeout: 60_000 }, async () => {
+test("a restore that fails past the wipe names the pair and says to run the same restore again", { timeout: 60_000 }, async () => {
   const ws = await workspace();
   const fake = deployedFake(ws, {
     operationResult: "failed-restore-migrate",
@@ -353,14 +353,16 @@ test("a failed restore names the pair it tried and the concrete older pair that 
   expect(result.error?.code).toBe("EVE_SERVER_RESTORE_FAILED");
   // The default chose the newest proven pair, and the failure names it.
   expect(result.error?.message).toContain("/srv/eden/backups/p2");
-  // The remediation is the command that works: the older proven pair, in full.
-  expect(result.error?.remediation).toContain("/srv/eden/backups/p1");
+  // Nothing behind the failure can serve: the one recovery is to finish the
+  // same restore, and the refusal it may meet names --again.
+  expect(result.error?.remediation).toContain("same restore command again");
+  expect(result.error?.remediation).toContain("--again");
 });
 
-test("a failed restore with no older proven pair falls back to deploy again", { timeout: 60_000 }, async () => {
+test("a restore that fails before the wipe says nothing was wiped and to fix the named cause", { timeout: 60_000 }, async () => {
   const ws = await workspace();
   const fake = deployedFake(ws, {
-    operationResult: "failed-restore-migrate",
+    operationResult: "failed-restore-pair-invalid",
     provenPairs: ["/srv/eden/backups/p1"],
   });
   const result = await runEveServerCommand({
@@ -372,6 +374,7 @@ test("a failed restore with no older proven pair falls back to deploy again", { 
     environment: "production",
   });
   expect(result.ok).toBe(false);
-  expect(result.error?.remediation).toContain("Deploy again");
-  expect(result.error?.remediation).not.toContain("/srv/eden/backups/p1");
+  expect(result.error?.message).toContain("Nothing was wiped");
+  expect(result.error?.remediation).toContain("Fix the cause");
+  expect(result.error?.remediation).not.toContain("Deploy again");
 });

@@ -14,9 +14,10 @@ vi.mock("../src/eve-server-engine.js", async (original) => {
   const actual = await original<typeof import("../src/eve-server-engine.js")>();
   return {
     ...actual,
-    // The content-keyed generation scan needs no docker in tests: one fixed
-    // config digest keys every generation the same way a cache-hit rebuild does.
-    localImageConfigDigest: async () => "sha256:" + "cc".repeat(32),
+    // The image transfer is the one seam that cannot run against the scripted
+    // fake: its real behavior across both Docker image stores is covered by
+    // the live matrix proof, not by a unit test of the plumbing.
+    stageEveServerImage: async () => {},
   };
 });
 

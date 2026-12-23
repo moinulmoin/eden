@@ -366,13 +366,14 @@ eden restore   --target aws --name my-agent --region us-east-1
 ```
 
 `--pair <pair>` on restore takes the full pair path exactly as the backup
-output prints it, for an older pair. The default is the newest pair whose
+output prints it — the same directory spelled any other way, a trailing
+slash included, is refused. The default is the newest pair whose
 version served healthily, so the plain form above is the common one.
 
-A restore refuses itself when the server's last operation already restored
-that exact pair and finished: running it again would discard everything since.
-Any later operation — even one interrupted — lifts the refusal, because a
-restore that died mid-wipe must always be retried; `--again` overrides the
+A restore refuses itself when this exact pair's data was already extracted
+and recorded: running it again would discard everything since, and the fence
+survives a crash or a reboot of the server. If the data is restored but the
+agent does not answer, `--again` overrides the
 refusal when discarding everything since that restore is exactly what you
 want.
 
@@ -417,9 +418,7 @@ shared claim, and a foreign resource occupying one is refused, never adopted.
 With `--domain`, a name that does not yet resolve to the server's static IP
 ends in the waiting state: exit 0, the address and the one A record printed,
 the same command resuming. An update ships the image while the old version
-serves — skipped entirely when the image content is unchanged, since the
-server recognizes it bit for bit — and the agent is offline for seconds
-during the swap.
+serves, and the agent is offline for seconds during the swap.
 
 Backup writes one verified pair (database dump plus session files) on the
 server, which keeps the newest three complete pairs. Restore recreates the

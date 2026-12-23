@@ -205,12 +205,14 @@ install beyond AWS credentials, Docker and the system ssh.
    pre-corruption pair, so never run `eden backup` just to list pairs. The
    `pairs` list in the backup output is the only listing; keep it. A restore
    takes the agent offline; `--pair` takes the full path exactly as the
-   output printed it, and the default is the newest pair whose version
-   served healthily. A restore refuses itself when the server's last
-   operation already restored that exact pair and finished — running it
-   again would discard everything since; any later operation, even one
-   interrupted, lifts the refusal, and `--again` overrides it when
-   discarding everything since is exactly what the user wants. Backup, restore and destroy need the exact `--name`;
+   output printed it — the same directory spelled any other way, a trailing
+   slash included, is refused — and the default is the newest pair whose
+   version served healthily. A restore refuses itself when this exact
+   pair's data was already extracted and recorded — running it again
+   would discard everything since, and the fence survives a crash or a
+   reboot of the server. If the data is restored but the agent does not
+   answer, `--again` is the override; a deploy or a backup clears the
+   fence. Backup, restore and destroy need the exact `--name`;
    they never derive one.
 8. Destroy is its own step, only on the user's explicit go-ahead, and it
    requires `--delete-data`: the server, its whole disk — database, session

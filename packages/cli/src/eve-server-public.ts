@@ -81,13 +81,16 @@ export async function verifyEveServerPublicEndpoint(
   if (siteHost !== undefined) {
     for (;;) {
       const resolved = await dnsLookup(siteHost, { all: true }).then(
-        (addresses) => addresses.map((entry) => entry.address),
+        // Every IPv4 address the name advertises must be the server's own:
+        // one stale address beside the right one still sends real clients
+        // somewhere else, and no pinned check may call that success.
+        (addresses) => addresses.filter((entry) => entry.family === 4).map((entry) => entry.address),
         () => [] as readonly string[],
       );
-      if (resolved.includes(serverAddress)) break;
+      if (resolved.length > 0 && resolved.every((address) => address === serverAddress)) break;
       lastReason = resolved.length === 0
         ? `the name ${siteHost} does not resolve yet`
-        : `the name ${siteHost} resolves to ${resolved.slice(0, 3).join(", ")}, not the server's own address`;
+        : `the name ${siteHost} resolves to ${resolved.slice(0, 3).join(", ")}, and every one of them must be the server's own address`;
       if (Date.now() > deadline) return { ok: false, reason: lastReason };
       await new Promise((resolvePromise) => { setTimeout(resolvePromise, 3_000); });
     }

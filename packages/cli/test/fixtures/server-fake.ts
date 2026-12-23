@@ -169,7 +169,11 @@ export function fakeServer(options: FakeServerOptions = {}): {
     if (command.includes("/etc/os-release")) return ok(`${probeOutput}\n`);
     if (command.startsWith("umask 077; mkdir -p") && input !== undefined) {
       const match = /cat > (\S+)/u.exec(command);
-      if (match?.[1] !== undefined) state.uploads.set(match[1], input);
+      if (match?.[1] !== undefined) {
+        // The upload lands in a temporary file and is renamed into place;
+        // the recorded state is the final path, as on a real server.
+        state.uploads.set(match[1].replace(/\.part$/u, ""), input);
+      }
       return ok(`${Buffer.byteLength(input)}\n`);
     }
     if (command.includes("docker image inspect") && command.includes("echo present || echo absent")) return ok("present\n");
@@ -232,7 +236,16 @@ export function fakeServer(options: FakeServerOptions = {}): {
         }
         if (opLine === "op=restore") {
           const [restorePair = "/srv/eden/backups/p1"] = launchArgs.get(nonce) ?? [];
+          // Pre-wipe failures die before the restoring phase is written, exactly
+          // like the script: the laptop's retry advice depends on the difference.
+          const preWipe = /failed-restore-(pair-missing|checksum|pair-invalid|generation-unknown|image-missing|disable|stop)/u
+            .test(options.operationResult ?? "");
           lines.push(`pair=${restorePair}`);
+          if (!preWipe && (options.operationResult ?? "ok") !== "ok") lines.push("phase=restoring");
+          if ((options.operationResult ?? "ok") === "ok") {
+            lines.push("phase=restoring");
+            state.durableLines.push(`lastrestore=${restorePair}`);
+          }
         }
         for (const extra of options.recordExtra ?? []) {
           lines.push(extra);
@@ -257,8 +270,12 @@ export function fakeServer(options: FakeServerOptions = {}): {
     }
     // Durable state reads (gen file upload path / consistency checks).
     if (command.includes("cat /srv/eden/state/op.env")) {
-      if (state.durableLines.length === 0) return ok("__absent__\n");
-      return ok(`${state.durableLines.join("\n")}\n`);
+      return ok(`${state.durableLines.join("\n")}\n__rc_0\n`);
+    }
+    // The site-name read the restore's public verification performs: a real
+    // server answers the file's content plus the cat exit marker.
+    if (command.includes("cat /srv/eden/etc/site.env")) {
+      return ok(`SITE_HOST=\n__rc_0\n`);
     }
     if (command.includes("echo srv-present")) return ok("---\n---\n---\n---\n");
     const runFileTest = /test -f \/srv\/eden\/state\/runs\/r-([0-9a-f]+)\.env/u.exec(command);
@@ -269,7 +286,10 @@ export function fakeServer(options: FakeServerOptions = {}): {
       return ok(options.provenPairs === undefined ? "" : `${options.provenPairs.map((pair) => `${pair}/`).join("\n")}\n`);
     }
     if (command.includes("/srv/eden/backups/")) {
-      return ok(options.completePairs === undefined ? "" : `${options.completePairs.map((pair) => `${pair}/`).join("\n")}\n`);
+      // Every proven pair is a complete pair: when a test only seeds proven
+      // ones, the complete listing answers with the same set, as on a server.
+      const complete = options.completePairs ?? options.provenPairs;
+      return ok(complete === undefined ? "" : `${complete.map((pair) => `${pair}/`).join("\n")}\n`);
     }
     return ok("");
   };

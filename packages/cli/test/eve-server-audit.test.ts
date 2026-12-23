@@ -26,9 +26,10 @@ vi.mock("../src/eve-server-engine.js", async (original) => {
   const actual = await original<typeof import("../src/eve-server-engine.js")>();
   return {
     ...actual,
-    // The content-keyed generation scan needs no docker in tests: one fixed
-    // config digest keys every generation the same way a cache-hit rebuild does.
-    localImageConfigDigest: async () => "sha256:" + "cc".repeat(32),
+    // The image transfer is the one seam that cannot run against the scripted
+    // fake: its real behavior across both Docker image stores is covered by
+    // the live matrix proof, not by a unit test of the plumbing.
+    stageEveServerImage: async () => {},
   };
 });
 
@@ -238,25 +239,29 @@ test("a retry after the restore was interrupted runs: the refusal never applies 
   expect(fake.state.launches.length).toBe(launchesAfterFirst + 1);
 });
 
-test("a retry after the restore died mid-wipe is never refused: the interrupted operation is the server's last", { timeout: 60_000 }, async () => {
+test("a restore that died after its data was extracted leaves the fence: the plain retry refuses with --again guidance, and --again is the recovery", { timeout: 60_000 }, async () => {
   const ws = await workspace();
   const fake = deployedFake(ws, { provenPairs: ["/srv/eden/backups/p1"] });
   const first = await restore(ws, fake.connect);
   expect(first.ok).toBe(true);
-  // The exact trap: the restore above finished ok, then the user retried it,
-  // the server took the lock — a newer seq — and died mid-wipe before any
-  // result. Only the finished file scores a refusal in a scan that skips
-  // unfinished runs, which would leave the user with no recovery at all.
-  const lines = fake.state.runFiles.get(fake.state.launches.at(-1) ?? "") ?? [];
-  const seq = Number(lines.filter((line) => line.startsWith("seq=")).at(-1)?.slice(4) ?? "1") + 1;
-  fake.state.runFiles.set("interrupted-retry", [
-    `seq=${seq}`, "run=restore 9999999999999", "op=restore",
-    "phase=restoring", "pair=/srv/eden/backups/p1",
-  ]);
-
+  // The durable fence survives any crash or reboot: the same restore is
+  // refused, because running it again discards everything since — and the
+  // refusal itself names the working recovery.
   const retry = await restore(ws, fake.connect);
-  expect(retry.error?.code).not.toBe("EVE_SERVER_ALREADY_RESTORED");
-  expect(retry.ok).toBe(true);
+  expect(retry.error?.code).toBe("EVE_SERVER_ALREADY_RESTORED");
+  expect(retry.error?.message).toContain("--again");
+
+  const recovered = await runEveServerCommand({
+    command: "restore",
+    connect: fake.connect,
+    cwd: ws.cwd,
+    projectRoot: ws.projectRoot,
+    name: "proof-agent",
+    environment: "production",
+    pair: "/srv/eden/backups/p1",
+    again: true,
+  });
+  expect(recovered.ok).toBe(true);
 });
 
 test("a command arriving while another operation runs reports busy and says to wait", { timeout: 60_000 }, async () => {
