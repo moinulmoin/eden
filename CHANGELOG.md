@@ -35,9 +35,9 @@
   seconds — 4.8 to 5.5, once 7.9, measured in an emulation of the exact
   update order on a machine of the server's size, not yet in a live run. Know
   before you start: it is one server with no failover, the database lives
-  and dies with it, every deploy ships the whole image (156.9 MB compressed
-  in the same emulation), and Docker administrators on the server and anyone who can
-  snapshot its disk can read the secrets on it. `destroy` requires
+  and dies with it, the image ships whole on every deploy (156.9 MB
+  compressed in the same emulation), and Docker administrators on the server
+  and anyone who can snapshot its disk can read the secrets on it. `destroy` requires
   `--delete-data` and deletes the database and the backup pairs with the
   server; manual snapshots keep billing at $0.05 per GB-month and are never
   deleted.
@@ -78,6 +78,31 @@
   A lock held by a live process — here or on another machine sharing the
   folder — still refuses with `EVE_DEPLOY_BUSY`, which now names the lock
   file.
+- The small server's operations are atomic in every sense a retry can test:
+  the laptop keeps no pending state of its own, the server's own record is
+  the only truth, and a lost ssh reply is settled by reading that run's
+  result instead of ever running the operation twice. A restore records
+  its pair as restored the moment the data is extracted — before the agent
+  starts — so the same restore is refused before it would wipe again, even
+  after a crash or a reboot of the server; the refusal says the data may
+  already be serving and `--again` is the explicit consent. A start or
+  health failure the script itself sees clears the fence, so an ordinary
+  retry works, and a deploy or a backup clears it too. `--pair` accepts
+  only a pair path exactly as backup prints it. Two commands racing for
+  the server see one winner and one honest busy answer. A backup pair
+  is read in full — the dump's data streams, not only its table of contents
+  — when it is written and again before a restore wipes, so a damaged dump
+  never reaches the wipe. Failure output is redacted on the server before
+  it is written: every runtime value of eight characters or more is
+  replaced, in the record, the log and the error the laptop prints. The
+  public-endpoint verification resolves the name the way a client does and
+  requires the server's own address in the answer before it trusts a
+  certificate, and a verification input that cannot be read is unverified,
+  never success. Deploys work the same whether the local Docker engine uses
+  the classic or the containerd image store: everything server-side names
+  the generation tag that travels inside the saved archive, the transfer is
+  verified by the config digest byte-identical in both stores, and a
+  truncated upload is refused before anything runs.
 - The deploy policy in `docs/aws-policy/lightsail.json` now works against
   real AWS: `GetInstance`, `GetStaticIp` and `EnableAddOn` accept no
   resource scope there, so they move to `Resource "*"` bound to the deploy

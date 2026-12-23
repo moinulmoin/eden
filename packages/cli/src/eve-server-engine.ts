@@ -8,6 +8,8 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { createGzip } from "node:zlib";
+import { Transform } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
@@ -75,6 +77,8 @@ export class EveServerLink {
     readonly input?: string | Uint8Array | NodeJS.ReadableStream;
     readonly timeoutMs?: number;
     readonly maxOutputBytes?: number;
+    /** Commands that must never run twice: the transport failure returns instead of retrying. */
+    readonly once?: boolean;
   }): Promise<EveServerExecResult> {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const session = await this.session();
@@ -94,6 +98,9 @@ export class EveServerLink {
       }
       this.abandon();
       this.failures += 1;
+      // A once command may have run already: re-sending it is the one retry
+      // that is never safe, so the caller settles its lost answer by reading.
+      if (options?.once === true) return result;
       if (this.failures >= 4) {
         throw serverFailure("EVE_SERVER_UNREACHABLE",
           "The server stayed unreachable across repeated fresh connections.");
@@ -130,6 +137,12 @@ export interface EveServerProbe {
   readonly currentImage: string | undefined;
 }
 
+// The run files in lock order, newest first: the order operations actually
+// took the server lock, which file mtimes cannot reproduce at nanosecond
+// granularity. Files without a sequence — busy results, interrupted launches
+// — sort oldest, which is harmless because scans skip them for other reasons.
+const RUNS_NEWEST_FIRST = `$(for x in ${SERVER_ROOT}/state/runs/r-*.env; do [ -e "$x" ] || continue; echo "$(sed -n 's/^seq=//p' "$x" 2>/dev/null | head -1) $x"; done 2>/dev/null | sort -rn | sed 's/^[^ ]* //')`;
+
 const PROBE_COMMAND = `
 echo "os=$(. /etc/os-release 2>/dev/null; echo \${ID:-unknown})"
 echo "arch=$(uname -m)"
@@ -139,7 +152,7 @@ echo "caddy=$(docker inspect eden-caddy >/dev/null 2>&1 && echo present || echo 
 echo "listeners=$(ss -ltnH 2>/dev/null | awk '{print $4}' | grep -cE ':(80|443)$')"
 echo "diskkb=$(df --output=avail -k /srv 2>/dev/null | tail -1 | tr -d ' ')"
 echo "record=$(test -f ${SERVER_ROOT}/state/op.env && echo present || echo absent)"
-echo "phase=$(grep -E '^phase=' ${SERVER_ROOT}/state/op.env 2>/dev/null | tail -1 | cut -d= -f2-)"
+for f in ${RUNS_NEWEST_FIRST}; do p=$(grep -h '^phase=' "$f" 2>/dev/null | tail -1 | cut -d= -f2-); [ -n "$p" ] && break; done; echo "phase=$p"
 echo "others=$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -vc '^eden-')"
 echo "currentimage=$(grep -E '^currentimage=' ${SERVER_ROOT}/state/op.env 2>/dev/null | tail -1 | cut -d= -f2-)"
 `.trim().replaceAll("\n", "; ");
@@ -208,8 +221,11 @@ export async function uploadEveServerFile(
   mode: string,
 ): Promise<void> {
   const bytes = Buffer.byteLength(contents);
+  // Staging lands in a temporary file whose size is proven before the rename:
+  // a write cut short never leaves a truncated live configuration for a
+  // running operation.
   const result = await session.ssh(
-    `umask 077; mkdir -p ${SERVER_ROOT}/${path.split("/").slice(0, -1).join("/")} 2>/dev/null; cat > ${SERVER_ROOT}/${path} && chmod ${mode} ${SERVER_ROOT}/${path} && stat -c %s ${SERVER_ROOT}/${path}`,
+    `umask 077; mkdir -p ${SERVER_ROOT}/${path.split("/").slice(0, -1).join("/")} 2>/dev/null; cat > ${SERVER_ROOT}/${path}.part && chmod ${mode} ${SERVER_ROOT}/${path}.part && [ "$(stat -c %s ${SERVER_ROOT}/${path}.part 2>/dev/null)" = "${bytes}" ] && mv -f ${SERVER_ROOT}/${path}.part ${SERVER_ROOT}/${path} && stat -c %s ${SERVER_ROOT}/${path}`,
     { input: contents, timeoutMs: 30_000 },
   );
   if (result.code !== 0 || result.stdout.trim() !== String(bytes)) {
@@ -260,26 +276,102 @@ export function eveServerSiteEnv(domain: string | undefined, host: string | unde
 }
 
 /**
- * Stream the image: docker save | gzip -1 | ssh 'gunzip | docker load'.
- * The image id is checked on both ends after the load; a partial load is
- * discarded by Docker and the next run restages from zero.
+ * A Transform that passes the save stream through byte for byte while parsing
+ * tar headers, extracting the config digest the archive's manifest.json names.
+ * The config blob is the one identity both Docker image stores preserve:
+ * the classic store keys the image by it, and the containerd store rewrites
+ * nothing of it — unlike the manifest digest, which only the containerd store
+ * keeps. Zero padding ends the stream without ever masking a digest.
+ */
+class TarConfigDigest extends Transform {
+  private buffered = Buffer.alloc(0);
+  private skipping = 0;
+  private collecting = 0;
+  private collected = Buffer.alloc(0);
+  configDigest: string | undefined;
+
+  // Reads at most one tar entry header per call. Payload bytes of every entry
+  // except the small manifest.json are dropped as they pass, so the stream's
+  // memory use stays bounded by one chunk instead of the image's size.
+  private scan(): void {
+    for (;;) {
+      if (this.collecting > 0) {
+        if (this.buffered.length === 0) return;
+        const take = Math.min(this.collecting, this.buffered.length);
+        this.collected = Buffer.concat([this.collected, this.buffered.subarray(0, take)]);
+        this.buffered = this.buffered.subarray(take);
+        this.collecting -= take;
+        if (this.collecting === 0 && this.configDigest === undefined) {
+          try {
+            const entries = JSON.parse(this.collected.toString("utf8")) as Array<{ Config?: string }>;
+            const match = /blobs\/sha256\/([0-9a-f]{64})/u.exec(entries[0]?.Config ?? "");
+            if (match !== null) this.configDigest = `sha256:${match[1] as string}`;
+          } catch { /* absent means corrupt; the stage check reports it */ }
+        }
+        continue;
+      }
+      if (this.skipping > 0) {
+        if (this.buffered.length === 0) return;
+        const take = Math.min(this.skipping, this.buffered.length);
+        this.buffered = this.buffered.subarray(take);
+        this.skipping -= take;
+        continue;
+      }
+      if (this.buffered.length < 512) return;
+      const header = this.buffered.subarray(0, 512);
+      if (header.every((byte) => byte === 0)) { this.buffered = Buffer.alloc(0); return; }
+      const name = header.subarray(0, 100).toString("utf8").replace(/\0.*$/u, "");
+      const sizeText = header.subarray(124, 136).toString("utf8").replace(/\0.*$/u, "").trim();
+      const size = Number.parseInt(sizeText, 8);
+      const payload = Math.ceil((Number.isFinite(size) ? size : 0) / 512) * 512;
+      this.buffered = this.buffered.subarray(512);
+      if (name === "manifest.json" && this.configDigest === undefined) {
+        this.collecting = size;
+        this.collected = Buffer.alloc(0);
+        this.skipping = payload - size;
+      } else {
+        this.skipping = payload;
+      }
+    }
+  }
+
+  override _transform(chunk: Buffer, _encoding: string, callback: (error?: Error) => void): void {
+    this.buffered = Buffer.concat([this.buffered, chunk]);
+    this.scan();
+    this.push(chunk);
+    callback();
+  }
+
+  override _flush(callback: (error?: Error) => void): void {
+    this.scan();
+    callback();
+  }
+}
+
+/**
+ * Stream the image to the server: docker save | gzip | ssh 'gunzip | docker load'.
+ * Identity is the config digest read from the saved archive here and from the
+ * re-saved image on the server — the same value in both Docker image stores,
+ * so a deploy works whether the laptop's Docker uses the classic or the
+ * containerd store. A truncated stream fails the load; a load of anything
+ * other than the exact image fails the digest comparison.
  */
 export async function stageEveServerImage(
   session: EveServerLink,
-  imageId: string,
+  imageRef: string,
   localDockerEnv: NodeJS.ProcessEnv,
   localDockerHostArgs: readonly string[],
 ): Promise<void> {
-  const channel = await session.ssh(`docker image inspect -f '{{.Id}}' ${shellQuote(imageId)} 2>/dev/null || echo absent`, { timeoutMs: 20_000 });
-  if (channel.stdout.trim() === imageId) return;
-  const remote = "gunzip | docker load";
-  const child = spawn("sh", ["-c", `docker ${localDockerHostArgs.join(" ")} save ${shellQuote(imageId)} | gzip -1`], {
+  const child = spawn("docker", [...localDockerHostArgs, "save", imageRef], {
     env: localDockerEnv,
     stdio: ["ignore", "pipe", "pipe"],
   });
   let saveErr = "";
   child.stderr.on("data", (chunk: Buffer) => { saveErr += chunk.toString("utf8"); });
-  const result = await session.ssh(remote, { input: child.stdout, timeoutMs: 60 * 60_000, maxOutputBytes: 64 * 1024 });
+  const parser = new TarConfigDigest();
+  const gzipped = createGzip({ level: 1 });
+  child.stdout.pipe(parser).pipe(gzipped);
+  const result = await session.ssh("set -o pipefail; gunzip | docker load", { input: gzipped, timeoutMs: 60 * 60_000, maxOutputBytes: 64 * 1024 });
   const saveCode = await new Promise<number | null>((resolvePromise) => {
     if (child.exitCode !== null) { resolvePromise(child.exitCode); return; }
     child.on("close", (code) => resolvePromise(code));
@@ -291,10 +383,24 @@ export async function stageEveServerImage(
       `The image transfer did not complete (save=${String(saveCode)} load=${String(result.code)}${saveErr === "" ? "" : `; ${saveErr.slice(0, 120)}`}).`,
     );
   }
-  const verify = await session.ssh(`docker image inspect -f '{{.Id}}' ${shellQuote(imageId)} 2>/dev/null || echo absent`, { timeoutMs: 20_000 });
-  if (verify.stdout.trim() !== imageId) {
+  const localDigest = parser.configDigest;
+  if (localDigest === undefined) {
     throw serverFailure("EVE_SERVER_STAGE_FAILED",
-      "The loaded image id does not match the locally built image id.");
+      "The saved archive carried no readable config digest; the image cannot be proven on the server.");
+  }
+  // The loaded image re-saved on the server must name the same config digest:
+  // the one comparison that is byte-identical across both image stores.
+  const scan = await session.ssh(
+    `set -o pipefail; docker save ${shellQuote(imageRef)} 2>/dev/null | tar -xO manifest.json | grep -oE '"Config":"blobs/sha256/[0-9a-f]{64}"'`,
+    { timeoutMs: 300_000, maxOutputBytes: 64 * 1024 },
+  );
+  // The Config entry the manifest itself names, never the first blob anywhere
+  // in the stream: grep consumes the whole archive, so pipefail proves the
+  // re-export was complete as well as the digest matching.
+  const serverDigest = (scan.stdout.trim().split("\n")[0] ?? "").replace('"Config":"blobs/sha256/', "sha256:").replace('"', "");
+  if (scan.code !== 0 || serverDigest !== localDigest) {
+    throw serverFailure("EVE_SERVER_STAGE_FAILED",
+      "The loaded image does not carry the exact config digest of the image that was built; the transfer is not trusted.");
   }
 }
 
@@ -327,65 +433,72 @@ export async function runEveServerOperation(
   session: EveServerLink,
   operation: EveServerOperation,
   args: readonly string[],
-  options?: { readonly onProgress?: (phase: string) => void },
+  options?: {
+    readonly onProgress?: (phase: string) => void,
+  },
 ): Promise<EveServerOpOutcome> {
-  const lockCheck = await session.ssh(
-    `mkdir -p ${SERVER_ROOT}/state 2>/dev/null; (flock -n ${SERVER_ROOT}/state/lock -c true 2>/dev/null && echo free || echo busy) 2>/dev/null || echo unknown`,
-    { timeoutMs: 20_000 },
-  );
-  if (lockCheck.stdout.trim() === "busy") {
-    throw serverFailure("EVE_SERVER_BUSY", "The server-side operation lock is held; another operation is still running.");
-  }
   const argString = args.map((arg) => shellQuote(arg)).join(" ");
-  // The nonce is the watcher's anchor: only a result written after this exact
-  // line belongs to this launch. A stale result from any earlier operation can
-  // never masquerade as this run's, and a script that died before its first
-  // line is interrupted-launch, never a prior ok.
+  // The nonce is the run file's name: exactly one script invocation writes
+  // state/runs/r-<nonce>.env, so no record can ever interleave two runs, and
+  // the answer is settled by reading that file when the launch reply is lost.
   const runId = randomBytes(8).toString("hex");
   const launch = await session.ssh(
-    `mkdir -p ${SERVER_ROOT}/state 2>/dev/null; echo "run-id=${runId}" >> ${SERVER_ROOT}/state/op.env && cp ${SERVER_ROOT}/bin/eden-server.sh /tmp/eden-op-run.sh && chmod 700 /tmp/eden-op-run.sh && (setsid /tmp/eden-op-run.sh ${operation}${argString === "" ? "" : ` ${argString}`} >>${SERVER_ROOT}/state/op.log 2>&1 </dev/null &) && echo launched`,
-    { timeoutMs: 20_000 },
+    `mkdir -p ${SERVER_ROOT}/state/runs && cp ${SERVER_ROOT}/bin/eden-server.sh /tmp/eden-op-run.sh && chmod 700 /tmp/eden-op-run.sh && (setsid /tmp/eden-op-run.sh ${runId} ${operation}${argString === "" ? "" : ` ${argString}`} >>${SERVER_ROOT}/state/op.log 2>&1 </dev/null &) && echo launched`,
+    { timeoutMs: 20_000, once: true },
   );
+  const runPath = `${SERVER_ROOT}/state/runs/r-${runId}.env`;
   if (launch.code !== 0 || !launch.stdout.includes("launched")) {
-    const record = await readEveServerRecord(session).catch(() => undefined);
-    if (record !== undefined && eveServerRunStarted(record.text, runId)) {
-      throw serverFailure("EVE_SERVER_LAUNCH_UNPROVEN",
-        "The launch reply was lost but the server record shows activity; the operation may be running detached.");
+    let saw = false;
+    for (let attempt = 0; attempt < 4 && !saw; attempt += 1) {
+      if (attempt > 0) await delay(2_000);
+      const probe = await session.ssh(`test -f ${runPath} && echo present || echo absent`, { timeoutMs: 15_000 }).catch(() => undefined);
+      if (probe?.stdout.trim() === "present") saw = true;
     }
-    throw serverFailure("EVE_SERVER_LAUNCH_UNPROVEN", "The detached server operation could not be proved launched.");
+    if (!saw) {
+      throw serverFailure("EVE_SERVER_LAUNCH_UNPROVEN",
+        "The launch reply was lost and the server's record shows no trace of the operation: whether it started is unknown. Check the server and the agent, then run the same command again when it is clear nothing is running: a restore of the same pair refuses itself unless it is genuinely wanted again.");
+    }
+    // The launch landed but its reply never arrived: fall into the watch and
+    // settle the answer from this run's own file, exactly like a reconnect.
   }
   const deadline = Date.now() + WATCH_DEADLINE_MS;
   const startDeadline = Date.now() + 120_000;
   let sawRun = false;
   let lastPhase = "";
   let freeConfirmations = 0;
+  let firstRead = true;
   for (;;) {
-    await delay(2_000);
-    const read = await readEveServerRecord(session).catch(() => undefined);
+    // The first read is immediate: the run file appears with the launch, so a
+    // fast operation is already terminal and a user should not wait a full
+    // poll interval for it. Later rounds keep the 2s cadence.
+    if (firstRead) { firstRead = false; } else { await delay(2_000); }
+    const read = await readEveServerRunFile(session, runId).catch(() => undefined);
     if (read !== undefined) {
       const phase = read.map.get("phase") ?? "";
       if (phase !== lastPhase) {
         lastPhase = phase;
         options?.onProgress?.(phase);
       }
-      if (eveServerRunStarted(read.text, runId)) sawRun = true;
-      const done = eveServerRunResult(read.text, runId);
-      if (done !== undefined) {
+      if ((read.map.get("run") ?? "") !== "") sawRun = true;
+      // The CLI accepts a result only when nonce — the file itself — and
+      // operation both match what it launched; a busy launch's own terminal
+      // result matches nothing else because a busy file never records an op.
+      const resultValue = read.map.get("result") ?? "";
+      const opMatches = resultValue === "busy" || (read.map.get("op") ?? "") === operation;
+      if (resultValue !== "" && resultValue !== "running" && opMatches) {
         return {
-          status: done.result === "ok" ? "ok" : done.result.startsWith("blocked") ? "blocked" : "failed",
-          result: done.result,
-          record: done.record,
-          ...(done.record.get("failure-detail") !== undefined ? { detail: done.record.get("failure-detail") } : {}),
+          status: resultValue === "ok" ? "ok" : resultValue.startsWith("blocked") ? "blocked" : "failed",
+          result: resultValue,
+          record: read.map,
+          ...(read.map.get("failure-detail") !== undefined ? { detail: read.map.get("failure-detail") } : {}),
         };
       }
     }
     // A killed script never writes its result. The lock is the liveness
     // signal: the script holds it from its first second to its last, so a
-    // free lock twice in a row (never on the first read after a result check,
-    // which covers the result-write-to-exit window) means the operation died
-    // in the phase the record last named — or before it named anything at
-    // all, which is interrupted-launch and never a prior run's ok.
-    if (operation !== "remove" && read !== undefined && read.text.includes(`run-id=${runId}`)) {
+    // free lock twice in a row means the operation died in the phase its run
+    // file last named — or before it named anything at all.
+    if (operation !== "remove" && read !== undefined) {
       const lockState = await session.ssh(
         `(flock -n ${SERVER_ROOT}/state/lock -c true 2>/dev/null && echo free || echo busy)`,
         { timeoutMs: 15_000 },
@@ -396,27 +509,26 @@ export async function runEveServerOperation(
         freeConfirmations = 0;
       }
       if (freeConfirmations >= 2) {
-        const record = read.map;
         if (!sawRun) {
-          return { status: "failed", result: "interrupted-launch", record };
+          return { status: "failed", result: "interrupted-launch", record: read.map };
         }
-        const phase = record.get("phase") ?? "unknown";
+        const phase = read.map.get("phase") ?? "unknown";
         return {
           status: phase === "restoring" ? "blocked" : "failed",
           result: phase === "restoring" ? "blocked-interrupted-restore" : `interrupted-${phase}`,
-          record,
+          record: read.map,
         };
       }
     }
     if (operation === "remove") {
       const gone = await session.ssh(`test -e ${SERVER_ROOT} && echo present || echo absent`, { timeoutMs: 15_000 }).catch(() => undefined);
       if (gone?.stdout.trim() === "absent") {
-        return { status: "ok", result: "ok", record: new Map() };
+        return { status: "ok", result: "ok", record: read?.map ?? new Map() };
       }
     }
     if (!sawRun && Date.now() > startDeadline) {
       throw serverFailure("EVE_SERVER_LAUNCH_UNPROVEN",
-        "The operation never appeared in the server's record within two minutes of its launch.");
+        "The operation never appeared in the server's record within two minutes of its launch. Run the same command again.");
     }
     if (Date.now() > deadline) {
       throw serverFailure("EVE_SERVER_WATCH_TIMEOUT",
@@ -425,48 +537,28 @@ export async function runEveServerOperation(
   }
 }
 
-export async function readEveServerRecord(session: EveServerLink): Promise<{ readonly text: string; readonly map: Map<string, string> } | undefined> {
-  // tail -c server-side: the run-id anchor and every line after it live at the
-  // end of the record, so a truncated head can never blind the watcher.
-  const out = await session.ssh(`tail -c 262144 ${SERVER_ROOT}/state/op.env 2>/dev/null || echo __absent__`, { timeoutMs: 15_000, maxOutputBytes: 300 * 1024 });
-  if (out.code !== 0) return undefined;
-  if (out.stdout.trim() === "__absent__") return undefined;
-  const text = out.stdout.replace("__absent__", "");
-  return { text, map: parseRecord(text) };
-}
-
 /**
- * The terminal result of the run the caller launched, or undefined while it
- * still runs. The launch writes `run-id=<nonce>` to the record before the
- * script starts; only a `result=` written after that exact line belongs to
- * this run. A stale terminal result from any earlier operation can never
- * masquerade as this run's, because the nonce exists exactly once.
+ * One run's own file: written by exactly one script invocation. A transport
+ * failure is undefined (retry next round); an absent file is the empty run.
  */
-export function eveServerRunResult(text: string, runId: string): { readonly result: string; readonly record: Map<string, string> } | undefined {
-  const anchor = `run-id=${runId}`;
-  const anchorAt = text.indexOf(anchor);
-  if (anchorAt === -1) return undefined;
-  const after = text.slice(anchorAt + anchor.length);
-  const runAt = after.indexOf("\nrun=");
-  if (runAt === -1) return undefined;
-  const rest = after.slice(runAt + 1);
-  let consumed = 0;
-  for (const line of rest.split("\n")) {
-    consumed += line.length + 1;
-    if (!line.startsWith("result=")) continue;
-    const value = line.slice("result=".length);
-    if (value === "" || value === "running") return undefined;
-    return { result: value, record: parseRecord(text.slice(0, anchorAt) + rest.slice(0, consumed)) };
-  }
-  return undefined;
+export async function readEveServerRunFile(session: EveServerLink, nonce: string): Promise<{ readonly text: string; readonly map: Map<string, string> } | undefined> {
+  const out = await session.ssh(`cat ${SERVER_ROOT}/state/runs/r-${nonce}.env 2>/dev/null || echo __absent__`, { timeoutMs: 15_000, maxOutputBytes: 300 * 1024 });
+  if (out.code !== 0) return undefined;
+  if (out.stdout.trim() === "__absent__") return { text: "", map: new Map() };
+  return { text: out.stdout, map: parseRecord(out.stdout) };
 }
 
-/** Whether the script of this launch wrote its first `run=` line: it started. */
-export function eveServerRunStarted(text: string, runId: string): boolean {
-  const anchor = `run-id=${runId}`;
-  const anchorAt = text.indexOf(anchor);
-  if (anchorAt === -1) return false;
-  return text.slice(anchorAt + anchor.length).includes("\nrun=");
+export async function readEveServerRecord(session: EveServerLink): Promise<{ readonly text: string; readonly map: Map<string, string> } | undefined> {
+  // Durable state only: what serves, which generation is current. Run state
+  // lives in the per-run files; this file is rewritten atomically under the
+  // server lock, so a read never sees a partial write. A file that does not
+  // exist yet is empty state, never an unreadable one — only a read failure
+  // is undefined.
+  const out = await session.ssh(`cat ${SERVER_ROOT}/state/op.env 2>/dev/null; echo __rc_$?`, { timeoutMs: 15_000, maxOutputBytes: 64 * 1024 });
+  if (out.code !== 0) return undefined;
+  if (!out.stdout.includes("__rc_0")) return undefined;
+  const text = out.stdout.replace(/__rc_\d+\s*$/u, "");
+  return { text, map: parseRecord(text) };
 }
 
 export async function listEveServerPairs(session: EveServerLink): Promise<readonly string[]> {

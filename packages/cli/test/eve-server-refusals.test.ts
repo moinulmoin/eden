@@ -10,6 +10,22 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import { fakeServer, runServerCommandThroughFake, serverTargetProjectHash, setActiveServerDispatch } from "./fixtures/server-fake.js";
 
+vi.mock("../src/eve-server-engine.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-server-engine.js")>();
+  return {
+    ...actual,
+    // The image transfer is the one seam that cannot run against the scripted
+    // fake: its real behavior across both Docker image stores is covered by
+    // the live matrix proof, not by a unit test of the plumbing.
+    stageEveServerImage: async () => {},
+  };
+});
+
+vi.mock("../src/eve-server-public.js", async (original) => {
+  const actual = await original<typeof import("../src/eve-server-public.js")>();
+  return { ...actual, verifyEveServerPublicEndpoint: async () => ({ ok: true }) };
+});
+
 vi.mock("../src/eve-server-ssh.js", async (original) => {
   const actual = await original<typeof import("../src/eve-server-ssh.js")>();
   return { ...actual, runEveServerCommand: runServerCommandThroughFake };
