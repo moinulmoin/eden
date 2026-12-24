@@ -2,40 +2,56 @@
 
 ## Unreleased
 
+## 0.19.1 — 2026-12-24
+
+Eden works with Eve `1.26.0` and `1.27.0`. Eden `0.19.0` refuses them with
+`EVE_COMPILED_AGENT_UNREADABLE`.
+
+### Eve 1.26.0 and 1.27.0
+
+- Eden reads the compiled bundle format 2 that these releases write. Eve
+  `1.27.0` is now the latest tested version. `1.25.0` and `1.26.0` are
+  accepted.
+- Eve `1.26.0` and `1.27.0` themselves keep only one of two schedules that
+  have the same file name in different folders, such as
+  `schedules/billing/sweep.ts` and `schedules/other/sweep.ts`, and print no
+  warning. Give such schedules different file names before you upgrade Eve.
+- On these releases, an `agent.ts` that holds code, such as a function, and
+  names its model as a string gets no `EVE_AI_GATEWAY_KEY_MISSING` warning.
+  Eve no longer records that routing. Supply the key all the same.
+
+### AWS fixes
+
+- A new AWS server could refuse every ssh login with
+  `Permission denied (publickey)`. Eden now restarts ssh once at first boot.
+  If a server made earlier does this, reboot it once in the Lightsail
+  console, then run the same command again.
 - A new AWS server is no longer left without an HTTPS certificate for good
   after one failed attempt. Caddy now keeps retrying on Let's Encrypt
-  production. When a command finds no certificate, it restarts Caddy once.
-  If there is still none, it prints Caddy's last reason. The operation is
-  done, and Caddy keeps asking for the certificate by itself.
-- A new AWS server could refuse every SSH login with
-  `Permission denied (publickey)`. Eden now restarts ssh once at first boot. A
-  server made earlier that does this needs one reboot in the Lightsail console,
-  then the same command again.
-- A throttled AWS write is no longer reported as `EVE_LS_REFUSED`, "permanently
-  refused". It is now `EVE_LS_OWNERSHIP_UNPROVEN`; run the same command again.
-- Eve `1.27.0` is now the latest tested version. `1.25.0` and `1.26.0` are
-  accepted.
-- Eden reads what Eve `1.26.0` and later build. Those releases write compiled
-  bundle format 2, which earlier Eden releases refuse with
-  `EVE_COMPILED_AGENT_UNREADABLE`.
-- On Eve `1.26.0` and later, `EVE_AI_GATEWAY_KEY_MISSING` is not printed when
-  `agent.ts` holds code, such as a function, and names its model as a string.
-  Eve no longer records that routing in the build.
-- An AWS deploy no longer fails when the temp folder path is too long for
-  ssh's control socket. Eden then keeps the ssh session files in a private
-  folder under `/tmp`.
+  production. When a command finds no certificate, it restarts Caddy once. If
+  there is still none, it prints Caddy's last reason. The operation is done,
+  and Caddy keeps asking for the certificate by itself.
+- A throttled AWS write is no longer reported as `EVE_LS_REFUSED`,
+  "permanently refused". It is now `EVE_LS_OWNERSHIP_UNPROVEN`. Run the same
+  command again.
+- An AWS deploy no longer fails at login when the temp folder path is too
+  long for ssh. Eden then keeps the ssh session files in a private folder
+  under `/tmp`.
 - AWS commands no longer delete old `edl-*` session folders, because that
-  could delete a folder Eden did not make. A command still removes its own
-  folder when it closes. A killed command can leave one behind; a key in it
-  expires after 13 minutes.
-- The `EVE_AWS_LEGACY_TARGET` refusal no longer guesses which deployment you
-  mean. It prints the 0.18.0 destroy command with placeholders and lists the
-  folders in `.eden/eve-deploy/providers/aws/targets`.
+  could delete a folder Eden did not make. A command still removes its own.
+  A killed command can leave one behind; a key in it expires after 13
+  minutes.
+
+### Smaller changes
+
+- The `EVE_AWS_LEGACY_TARGET` refusal no longer guesses your deployment. It
+  prints the 0.18.0 destroy command with placeholders and lists the folders
+  in `.eden/eve-deploy/providers/aws/targets`.
 - The `EVE_PREFLIGHT_FAILED` message no longer says that nothing remote
   changed. With the Postgres World, preflight can migrate the database.
-- On an AWS server whose Docker service does not start, the deploy fails.
-  Eden no longer starts `dockerd` by hand, because that daemon would not
-  survive a reboot.
+- An AWS deploy now fails if the server's Docker service does not start.
+  Eden no longer starts `dockerd` by hand, because that would not survive a
+  reboot.
 - A failed AWS deploy no longer quotes Docker's error text. It still names
   the failing step.
 

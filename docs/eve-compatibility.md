@@ -88,6 +88,11 @@ Eve `1.26.0` removes the default limit on model steps in a turn. An agent that
 relied on it opts back in with Eve's `createMaxStepsHarness()`. It also caps a
 tool output the model sees at 48,000 bytes by default.
 
+Eve `1.26.0` and `1.27.0` keep only one of two schedules that have the same
+file name in different folders, such as `schedules/billing/sweep.ts` and
+`schedules/other/sweep.ts`, and print no warning. Eve `1.25.0` keeps both.
+Give such schedules different file names before upgrading Eve.
+
 Eve `1.13.0` changes the Workflow step IDs of runs Eve starts from compiled
 package files without a versioned module specifier: they become
 package-relative, and upstream says runs persisted under the old IDs do not
