@@ -3,8 +3,8 @@
  *
  * The caller owns making the server, its firewall, and its ssh credentials
  * (slice C). The engine owns everything from the ssh session inward: the
- * image, the containers, the update transaction, backups, restore and
- * removal. Facts that shaped this boundary:
+ * image, the containers, the update transaction, backups and restore.
+ * Facts that shaped this boundary:
  *
  * - Lightsail ssh credentials live about 13 minutes, and the firewall closes
  *   port 22 the moment a session is verified open. The engine therefore runs
@@ -70,7 +70,6 @@ export type EveServerFailureCode =
   | "EVE_SERVER_HEALTH_FAILED"
   | "EVE_SERVER_BACKUP_FAILED"
   | "EVE_SERVER_RESTORE_FAILED"
-  | "EVE_SERVER_REMOVE_FAILED"
   | "EVE_SERVER_BLOCKED_RESTORE"
   | "EVE_SERVER_INCONSISTENT"
   | "EVE_SERVER_WATCH_TIMEOUT"
@@ -81,11 +80,11 @@ export type EveServerFailureCode =
 const SERVER_REMEDIATIONS: Readonly<Record<EveServerFailureCode, string>> = {
   EVE_SERVER_CONNECTION_INVALID: "Fix the ssh connection the caller supplied: host, user, key material and the pinned host key, then retry the same command.",
   EVE_SERVER_UNREACHABLE: "Check the server is up and the firewall lets this machine reach ssh, then retry the same command; the engine reconnects through the caller.",
-  EVE_SERVER_PROBE_FAILED: "The server is not the dedicated Ubuntu-with-Docker host this target requires. Fix what the message names, or remove the agent with the remove command, then retry.",
+  EVE_SERVER_PROBE_FAILED: "The server is not the dedicated Ubuntu-with-Docker host this target requires. Fix what the message names, then retry.",
   EVE_BUILD_FAILED: "Read the failed build check, resolve its cause on the local Docker engine, then retry the same deploy.",
   EVE_SERVER_BUSY: "Another operation holds the server lock. Wait for it to finish, then retry the same command; the next deploy finishes any interrupted update from the server's own record.",
   EVE_SERVER_OCCUPIED: "This server already serves a different target, or something else listens on port 80 or 443. Use a dedicated server, or remove the other target first.",
-  EVE_SERVER_NOT_DEPLOYED: "This server has no deployed agent. Run the deploy command first, or use remove to clean a partially removed server.",
+  EVE_SERVER_NOT_DEPLOYED: "This server has no deployed agent. Run the deploy command first.",
   EVE_SERVER_EXTERNAL_DATABASE: "Remove WORKFLOW_POSTGRES_URL from the env file; the server target owns its included Postgres. External databases are not supported.",
   EVE_SERVER_LOW_DISK: "Free space on the server or use a larger disk, then retry the same command; the image transfer needs the size the message names.",
   EVE_SERVER_STAGE_FAILED: "Retry the same command. The image transfer restarts from zero; the old version keeps serving throughout.",
@@ -96,8 +95,7 @@ const SERVER_REMEDIATIONS: Readonly<Record<EveServerFailureCode, string>> = {
   EVE_SERVER_HEALTH_FAILED: "The new version did not report ready. Read the container logs on the server, fix the cause, then rerun the same deploy; the recorded backup pair is the restore point.",
   EVE_SERVER_BACKUP_FAILED: "Retry the backup command. An incomplete pair is never trusted and is removed by the next cleanup.",
   EVE_SERVER_RESTORE_FAILED: "Retry the restore command with the older proven pair the remediation names, or deploy again when none remains. A partial restore is never trusted.",
-  EVE_SERVER_REMOVE_FAILED: "Inspect the named resources on the server, remove them by exact id, then retry the remove command.",
-  EVE_SERVER_BLOCKED_RESTORE: "A restore was interrupted mid-wipe; the database state is unknown. Rerun the restore command, or remove the agent.",
+  EVE_SERVER_BLOCKED_RESTORE: "A restore was interrupted mid-wipe; the database state is unknown. Rerun the restore command.",
   EVE_SERVER_INCONSISTENT: "The server's record contradicts the live containers. Inspect the record at /srv/eden/state/op.env and the exact containers before retrying; never restart the old version after a migration intent.",
   EVE_SERVER_WATCH_TIMEOUT: "The server stopped reporting progress. Check the server is up, then retry the same command; an interrupted update finishes forward from the server's record.",
   EVE_SERVER_PUBLIC_UNVERIFIED: "The operation is done and must not be repeated. Check that DNS resolves the name to the server, that ports 80 and 443 are open to it, and open the address the message names.",

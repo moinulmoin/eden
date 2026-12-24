@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { fakeServer, runServerCommandThroughFake, serverTargetProjectHash, setActiveServerDispatch } from "./fixtures/server-fake.js";
+import { fakePrebuilt, fakeServer, runServerCommandThroughFake, serverTargetProjectHash, setActiveServerDispatch } from "./fixtures/server-fake.js";
 
 vi.mock("../src/eve-server-engine.js", async (original) => {
   const actual = await original<typeof import("../src/eve-server-engine.js")>();
@@ -54,25 +54,24 @@ afterEach(async () => {
 
 async function runCommand(
   connect: Awaited<ReturnType<typeof fakeServer>>["connect"],
-  command: "deploy" | "backup" | "restore" | "remove",
+  command: "deploy" | "backup" | "restore",
   ws: { cwd: string; projectRoot: string; envFile: string },
-  envFile?: string,
 ) {
-  return runEveServerCommand({
-    command,
+  const input = {
     connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",
-    ...(envFile === undefined ? {} : { envFile: join(ws.cwd, envFile) }),
-  });
+  } as const;
+  return runEveServerCommand(command === "deploy"
+    ? { ...input, command, prebuilt: await fakePrebuilt(ws.envFile) }
+    : { ...input, command });
 }
 
 test("a non-Ubuntu server is refused with EVE_SERVER_PROBE_FAILED before any mutation", async () => {
   const fake = fakeServer({ os: "debian" });
   const ws = await workspace();
-  const result = await runCommand(fake.connect, "deploy", ws, "agent.env");
+  const result = await runCommand(fake.connect, "deploy", ws);
   expect(result.ok).toBe(false);
   expect(result.error?.code).toBe("EVE_SERVER_PROBE_FAILED");
   expect(result.error?.message).toContain("os=debian");
@@ -83,7 +82,7 @@ test("a non-Ubuntu server is refused with EVE_SERVER_PROBE_FAILED before any mut
 test("a non-amd64 server is refused with EVE_SERVER_PROBE_FAILED", async () => {
   const fake = fakeServer({ arch: "aarch64" });
   const ws = await workspace();
-  const result = await runCommand(fake.connect, "deploy", ws, "agent.env");
+  const result = await runCommand(fake.connect, "deploy", ws);
   expect(result.ok).toBe(false);
   expect(result.error?.code).toBe("EVE_SERVER_PROBE_FAILED");
   expect(result.error?.message).toContain("arch=aarch64");
@@ -94,7 +93,7 @@ test("a server already serving a different target is refused with EVE_SERVER_OCC
     target: { project: "some-other-project", name: "other-agent", environment: "production" },
   });
   const ws = await workspace();
-  const result = await runCommand(fake.connect, "deploy", ws, "agent.env");
+  const result = await runCommand(fake.connect, "deploy", ws);
   expect(result.ok).toBe(false);
   expect(result.error?.code).toBe("EVE_SERVER_OCCUPIED");
   expect(result.error?.message).toContain("other-agent");
@@ -104,7 +103,7 @@ test("a server already serving a different target is refused with EVE_SERVER_OCC
 test("a foreign listener on 80 or 443 without Eden's Caddy is refused with EVE_SERVER_OCCUPIED", async () => {
   const fake = fakeServer({ portsOccupied: true });
   const ws = await workspace();
-  const result = await runCommand(fake.connect, "deploy", ws, "agent.env");
+  const result = await runCommand(fake.connect, "deploy", ws);
   expect(result.ok).toBe(false);
   expect(result.error?.code).toBe("EVE_SERVER_OCCUPIED");
   expect(result.error?.message).toContain("80 or 443");
@@ -125,7 +124,6 @@ test("the same project, name and environment is accepted past the probe", async 
   const result = await runEveServerCommand({
     command: "backup",
     connect: fake.connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",
@@ -176,9 +174,8 @@ test("a busy server lock fails with EVE_SERVER_BUSY and its remediation names th
     lockBusy: true,
   });
   const result = await runEveServerCommand({
-    command: "remove",
+    command: "backup",
     connect: fake.connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",

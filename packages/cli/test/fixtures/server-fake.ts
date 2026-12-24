@@ -10,6 +10,8 @@
 
 import { createHash } from "node:crypto";
 
+import { readEveRuntimeConfig } from "../../src/eve-runtime-config.js";
+
 type Dispatch = (
   session: unknown,
   command: string,
@@ -89,6 +91,26 @@ export interface FakeServerState {
 
 export const FAKE_IMAGE_ID = "sha256:aa168a16a16b09b4ae6daf5416de7f00a16f0a16a16a16a16a16a16a16a16a16";
 
+/** What the AWS caller hands a deploy: a built candidate on the engine it selected. */
+export async function fakePrebuilt(envFile: string, mutations: string[][] = []) {
+  return {
+    generationId: "server-prebuilt-proof",
+    imageId: FAKE_IMAGE_ID,
+    runtimeConfig: await readEveRuntimeConfig(envFile, { cwd: "/" }),
+    engine: {
+      id: "fake-engine",
+      socket: "unix:///fake.sock",
+      assertPinned: async () => undefined,
+      read: async () => "1048576\n",
+      mutate: async (args: readonly string[]) => {
+        mutations.push([...args]);
+        return "";
+      },
+      inspect: async () => undefined,
+    },
+  };
+}
+
 export function serverTargetProjectHash(projectRoot: string): string {
   return createHash("sha256").update(projectRoot).digest("hex");
 }
@@ -137,9 +159,7 @@ export function fakeServer(options: FakeServerOptions = {}): {
     "caddy=absent",
     `listeners=${options.portsOccupied === true ? "2" : "0"}`,
     "diskkb=40000000",
-    `record=${options.target === undefined ? "absent" : "present"}`,
     `phase=${options.phase ?? ""}`,
-    "others=0",
   ].join("\n");
 
   const launchArgs = new Map<string, string[]>();
@@ -149,7 +169,11 @@ export function fakeServer(options: FakeServerOptions = {}): {
   let scriptDiedOnce = false;
   let deadRunLine = "";
 
-  const dispatch: Dispatch = async (_session, command, execOptions) => {
+  const dispatch: Dispatch = async (_session, wrapped, execOptions) => {
+    // The login is not root: a command outside the sudo wrapper fails, as on the server.
+    const sudo = "sudo -n bash -c ";
+    if (!wrapped.startsWith(sudo)) return { code: 1, stdout: "", stderr: "permission denied", transport: false };
+    const command = wrapped.slice(sudo.length + 1, -1).replaceAll("'\\''", "'");
     commandCount += 1;
     state.commands.push(command.slice(0, 120));
     if (!killFired && options.killTransportAtCommand !== undefined && commandCount === options.killTransportAtCommand) {
@@ -165,7 +189,6 @@ export function fakeServer(options: FakeServerOptions = {}): {
     const ok = (stdout: string, code = 0) => loseReply
       ? { code: null, stdout: "", stderr: "Connection closed after the command ran", transport: true }
       : { code, stdout, stderr: "", transport: false };
-    if (command === "id -u") return ok("0\n");
     if (command.includes("/etc/os-release")) return ok(`${probeOutput}\n`);
     if (command.startsWith("umask 077; mkdir -p") && input !== undefined) {
       const match = /cat > (\S+)/u.exec(command);
@@ -277,11 +300,8 @@ export function fakeServer(options: FakeServerOptions = {}): {
     if (command.includes("cat /srv/eden/etc/site.env")) {
       return ok(`SITE_HOST=\n__rc_0\n`);
     }
-    if (command.includes("echo srv-present")) return ok("---\n---\n---\n---\n");
     const runFileTest = /test -f \/srv\/eden\/state\/runs\/r-([0-9a-f]+)\.env/u.exec(command);
     if (runFileTest !== null) return ok(state.runFiles.has(runFileTest[1] as string) ? "present\n" : "absent\n");
-    if (command.includes("test -e /srv/eden")) return ok("absent\n");
-    if (command.includes("docker ps -aq") || command.includes("docker volume ls")) return ok("---\n---\n---\n---\n");
     if (command.includes("/srv/eden/backups/") && command.includes("pairimage=")) {
       return ok(options.provenPairs === undefined ? "" : `${options.provenPairs.map((pair) => `${pair}/`).join("\n")}\n`);
     }

@@ -703,7 +703,10 @@ root-only files the containers read at start; they never enter the image or
 the operation record. Anybody who can administer Docker on the server reads
 them, and anybody in the AWS account who can create or read a disk snapshot
 reads them — a snapshot copies the whole disk, secrets included. Do not
-deploy secrets the account's administrators must not see.
+deploy secrets the account's administrators must not see. When Docker fails
+to create or start the agent, or to save its image, Eden names the failing
+step and does not copy Docker's error text into its record or message,
+because that text can quote a value.
 
 **SSH is narrow but it opens for the caller.** Lightsail issues
 key-and-certificate material valid exactly 13 minutes; Eden fetches fresh

@@ -1,26 +1,15 @@
 /**
- * The small-server engine's command layer: deploy (first or update), backup,
- * restore and remove. Not wired to the public CLI; slice C drives these
+ * The small-server engine's command layer: deploy (first or update), backup
+ * and restore. Not wired to the public CLI; slice C drives these
  * functions and the caller-facing CLI will be a thin wrapper later. Every
  * failure carries a stable code and remediation, every run shapes exactly one
  * result object, and secrets never enter argv, logs, or the image.
  */
 
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
-import {
-  buildEveCandidate,
-  checkEveCandidateInputs,
-  checkEveWorldPairing,
-  DEFAULT_EVE_HOST_REQUIREMENTS,
-  DEFAULT_EVE_NODE_IMAGE,
-  EveCompiledAgentError,
-  readCompiledAgent,
-  readInstalledManifest,
-  runtimeConfigExclusion,
-} from "./eve-candidate.js";
 import { check, safeText } from "./eve-checks.js";
 import type { EvePreflightCheck, EvePreflightWarning } from "./eve-control-plane.js";
 import {
@@ -29,11 +18,7 @@ import {
   type EveServerConnector,
   type EveServerFailureCode,
 } from "./eve-server-connection.js";
-import {
-  DOCKER_IMAGE_ID,
-  selectDockerEngine,
-} from "./eve-docker-engine.js";
-import { EveDockerPostgresError, withEveDockerPostgresProbe } from "./eve-docker-postgres.js";
+import type { DockerEngine } from "./eve-docker-engine.js";
 import {
   assertProbeAcceptable,
   EveServerLink,
@@ -49,24 +34,12 @@ import {
   serverTargetIdentity,
   uploadEveServerFile,
   uploadEveServerScript,
-  verifyEveServerRemoved,
   type EveServerOperation,
   type EveServerOpOutcome,
 } from "./eve-server-engine.js";
-import {
-  createDockerEveProjectBuilder,
-  eveDockerHostArgs,
-  pinnedEveDockerEnvironment,
-  revalidateEveProjectCandidateInputs,
-} from "./eve-packaging.js";
+import { eveDockerHostArgs, pinnedEveDockerEnvironment } from "./eve-packaging.js";
 import { verifyEveServerPublicEndpoint } from "./eve-server-public.js";
-import {
-  EveRuntimeConfigError,
-  prepareEveRuntimeInjection,
-  readEveRuntimeConfig,
-  type EveRuntimeConfig,
-} from "./eve-runtime-config.js";
-import { buildEveRuntimeImage, discardEveRuntimeImage, revalidateEveRuntimeCandidate } from "./eve-runtime-image.js";
+import { EveRuntimeConfigError, type EveRuntimeConfig } from "./eve-runtime-config.js";
 import {
   acquireEveTargetLock,
   releaseEveTargetLock,
@@ -74,37 +47,33 @@ import {
 } from "./eve-target-state.js";
 import { EveCliError, type EveCliEnvironment } from "./eve.js";
 
-export interface EveServerCommandInput {
-  readonly command: "deploy" | "backup" | "restore" | "remove";
+/**
+ * A candidate the caller built, boot-proved and revalidated, with its exact image retained on the engine the
+ * caller selected. The caller keeps ownership: it discards the local image and disposes the config afterwards.
+ */
+export interface EveServerPrebuilt {
+  readonly generationId: string;
+  readonly imageId: string;
+  readonly runtimeConfig: EveRuntimeConfig;
+  readonly engine: DockerEngine;
+}
+
+export type EveServerCommandInput = {
   /** The caller's fresh-session factory; the engine reconnects through it. */
   readonly connect: EveServerConnector;
-  readonly cwd: string;
   readonly projectRoot: string;
   readonly name: string;
   readonly environment: EveCliEnvironment;
-  /** Deploy only: the opaque runtime env file. */
-  readonly envFile?: string;
   /** Deploy only: the public HTTPS name; absent means <host>.sslip.io when the host is a public IPv4. */
   readonly domain?: string;
-  /**
-   * Deploy only, optional: a candidate already built, boot-proved and revalidated by the caller, with its exact
-   * runtime image retained on the local engine and the validated runtime config alive. When it is present the
-   * command performs no input checks and no local build — the caller owns that whole phase and its checks —
-   * and the command owns the image's local discard and the config's disposal from here on.
-   */
-  readonly prebuilt?: {
-    readonly generationId: string;
-    readonly imageId: string;
-    readonly runtimeConfig: EveRuntimeConfig;
-    readonly generationRoot: string;
-  };
   /** Restore only: the pair directory on the server; absent means the newest pair whose version served healthily. */
   readonly pair?: string;
   /** Restore only: run the restore even when this exact pair was the last operation completed — everything since is discarded. */
   readonly again?: boolean;
-  /** Test hook: a fixed generation id. */
-  readonly generationId?: string;
-}
+} & (
+  | { readonly command: "deploy"; readonly prebuilt: EveServerPrebuilt }
+  | { readonly command: "backup" | "restore"; readonly prebuilt?: undefined }
+);
 
 export interface EveServerResult {
   readonly command: `server ${EveServerCommandInput["command"]}`;
@@ -122,7 +91,6 @@ export interface EveServerResult {
   };
   readonly backup?: { readonly pair: string; readonly pairs: readonly string[] };
   readonly restore?: { readonly pair: string };
-  readonly status?: "removed" | "absent";
   readonly error?: {
     readonly code: string;
     readonly message: string;
@@ -167,10 +135,6 @@ function operationFailure(
     return serverFailure("EVE_SERVER_RESTORE_FAILED",
       `The restore did not complete (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}).`);
   }
-  if (command === "remove") {
-    return serverFailure("EVE_SERVER_REMOVE_FAILED",
-      `The removal did not complete (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}).`);
-  }
   if (command === "backup") {
     return serverFailure("EVE_SERVER_BACKUP_FAILED",
       `The backup did not complete (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}).`);
@@ -196,7 +160,6 @@ export async function runEveServerCommand(
 ): Promise<EveServerResult> {
   const checks: EvePreflightCheck[] = [];
   const warnings: EvePreflightWarning[] = [];
-  let runtimeConfig: EveRuntimeConfig | undefined;
   const base = {
     command: `server ${input.command}` as const,
     target: "server" as const,
@@ -204,7 +167,6 @@ export async function runEveServerCommand(
     name: input.name,
   };
   const finish = (error: EveCliError | undefined, extra: Partial<EveServerResult> = {}): EveServerResult => {
-    runtimeConfig?.dispose();
     return {
       ...base,
       ok: error === undefined,
@@ -226,7 +188,6 @@ export async function runEveServerCommand(
   let lock: { readonly path: string; readonly serialized: string } | undefined;
   const link = new EveServerLink(input.connect);
   try {
-    await mkdir(layout.generationsRoot, { recursive: true });
     await mkdir(layout.lockRoot, { recursive: true });
     const serializeLock = () => `${JSON.stringify({ pid: process.pid, command: input.command, target: "server", nonce: randomBytes(16).toString("hex") })}\n`;
     const busyError = () => serverFailure("EVE_SERVER_BUSY",
@@ -268,7 +229,7 @@ export async function runEveServerCommand(
       operation: EveServerOperation,
       opArgs: readonly string[],
     ): Promise<EveServerOpOutcome> => {
-      const outcome = await runEveServerOperation(link, operation, opArgs, {});
+      const outcome = await runEveServerOperation(link, operation, opArgs);
       if (outcome.result === "busy") {
         throw serverFailure("EVE_SERVER_BUSY",
           `Another operation is still running on the server. Wait for it to finish, then run the same command again.`);
@@ -322,29 +283,11 @@ export async function runEveServerCommand(
     checks.push(check("SERVER-HOST", "passed",
       `The server is a dedicated Ubuntu x86_64 host${probe.docker === "ready" ? " with Docker ready" : "; Docker will be installed"}.`));
 
-    if (input.command !== "remove") {
-      if (probe.target === undefined) {
-        if (input.command !== "deploy") {
-          throw serverFailure("EVE_SERVER_NOT_DEPLOYED", "This server has no deployed agent.");
-        }
-      }
-      if (probe.phase === "restoring" && input.command !== "restore") {
-        throw serverFailure("EVE_SERVER_BLOCKED_RESTORE", "An interrupted restore left the database state unknown.");
-      }
+    if (probe.target === undefined && input.command !== "deploy") {
+      throw serverFailure("EVE_SERVER_NOT_DEPLOYED", "This server has no deployed agent.");
     }
-
-    if (input.command === "remove") {
-      const existed = probe.recordExists || probe.caddyPresent;
-      await uploadEveServerScript(link);
-      const outcome = await runServerOpTracked("remove", []);
-      if (outcome.status !== "ok") throw operationFailure("remove", outcome);
-      const leftovers = await verifyEveServerRemoved(link);
-      if (leftovers.length > 0) {
-        throw serverFailure("EVE_SERVER_REMOVE_FAILED",
-          `Resources remained after removal: ${leftovers.slice(0, 5).join(", ")}.`);
-      }
-      checks.push(check("SERVER-REMOVE", "passed", "Every Eden-owned container, volume, network, image and file is verified absent."));
-      return finish(undefined, { status: existed ? "removed" : "absent" });
+    if (probe.phase === "restoring" && input.command !== "restore") {
+      throw serverFailure("EVE_SERVER_BLOCKED_RESTORE", "An interrupted restore left the database state unknown.");
     }
 
     if (input.command === "backup" || input.command === "restore") {
@@ -368,7 +311,7 @@ export async function runEveServerCommand(
       if (input.command === "restore" && (args[0] ?? "") === "") {
         throw serverFailure("EVE_SERVER_RESTORE_FAILED",
           input.pair === undefined
-            ? "There is no proven backup pair on the server: no backup was taken while a version served healthily with the database. Remove the agent or deploy again to establish one."
+            ? "There is no proven backup pair on the server: no backup was taken while a version served healthily with the database. Deploy again to establish one."
             : "There is no complete backup pair on the server to restore.");
       }
       await uploadEveServerScript(link);
@@ -438,9 +381,9 @@ export async function runEveServerCommand(
         }
         throw operationFailure(input.command, outcome);
       }
-      const pairs = await listEveServerPairs(link);
       const pair = outcome.record.get("pair") ?? args[0] ?? "";
       if (input.command === "backup") {
+        const pairs = await listEveServerPairs(link);
         checks.push(check("SERVER-BACKUP", "passed", `A verified paired backup is complete on the server (${pairs.length} retained).`));
         return finish(undefined, { backup: { pair, pairs } });
       }
@@ -454,143 +397,9 @@ export async function runEveServerCommand(
       return finish(undefined, { restore: { pair } });
     }
 
-    if (input.prebuilt === undefined && input.envFile === undefined) {
-      throw serverFailure("EVE_SERVER_PROBE_FAILED", "Deploy requires the runtime env file.");
-    }
-    const generationId = input.prebuilt?.generationId ?? input.generationId ?? `server-${randomUUID().replaceAll("-", "")}`;
-    let localImageRetained = false;
-    let imageId: string | undefined;
-    let generationRoot = input.prebuilt?.generationRoot ?? layout.generationsRoot;
-    const engine = await selectDockerEngine(input.projectRoot);
-    if (input.prebuilt === undefined) {
-      const request = {
-        command: "deploy" as const,
-        cwd: input.cwd,
-        projectRoot: input.projectRoot,
-        environment: input.environment,
-        name: input.name,
-        envFile: input.envFile as string,
-      };
-      const inputs = await checkEveCandidateInputs(request, {
-        runtimeConfigLoader: (path: string, cwd: string) => readEveRuntimeConfig(path, { cwd }),
-      });
-      runtimeConfig = inputs.runtimeConfig;
-      checks.push(...inputs.checks);
-      warnings.push(...inputs.warnings);
-      if (runtimeConfig === undefined) {
-        throw serverFailure("EVE_SERVER_PROBE_FAILED", "The runtime env file did not validate.");
-      }
-      const hasOwnDatabase = runtimeConfig.withProtectedValues((values) => values.WORKFLOW_POSTGRES_URL !== undefined);
-      if (hasOwnDatabase) {
-        throw serverFailure("EVE_SERVER_EXTERNAL_DATABASE",
-          "The env file defines WORKFLOW_POSTGRES_URL; the server target owns its included Postgres.");
-      }
-
-      checks.push(check("SERVER-BUILD-ENGINE", "passed", "The pinned local Docker engine is available for the image build."));
-      const preparationWriter = {
-        writeEvidence: () => Promise.resolve(),
-        promote: () => Promise.resolve(""),
-      };
-      // The probe evidence is validated as 32 hex characters, which only a
-      // random nonce guarantees — a caller-minted generation id of any other
-      // shape must never reach the probe's identity checks.
-      const probeEvidence = { engineId: engine.id, nonce: randomBytes(16).toString("hex"), writer: preparationWriter };
-      const prepared = await buildEveCandidate(request, {
-        generationId,
-        builder: createDockerEveProjectBuilder({
-          nodeImage: DEFAULT_EVE_NODE_IMAGE,
-          scope: { socket: engine.socket, engineId: engine.id, assertPinned: engine.assertPinned, writer: preparationWriter },
-        }),
-      }, layout.generationsRoot, runtimeConfig, checks);
-      const built = prepared.packaging.candidate;
-      await prepared.discardPackagingImage();
-      if (built === null || !prepared.packaging.deployable) {
-        throw serverFailure("EVE_BUILD_FAILED", "The immutable Eve candidate could not be built.");
-      }
-      let compiled;
-      try {
-        compiled = await readCompiledAgent(built);
-      } catch (error) {
-        if (!(error instanceof EveCompiledAgentError)) throw error;
-        throw serverFailure("EVE_SERVER_PROBE_FAILED", error.message, error.remediation);
-      }
-      const pairing = await checkEveWorldPairing(built, compiled.world);
-      const worldVersion = (await readInstalledManifest(built.snapshotRoot, "@workflow/world-postgres"))?.version;
-      if (compiled.world !== "@workflow/world-postgres" || pairing?.status !== "passed" || typeof worldVersion !== "string") {
-        throw serverFailure("EVE_SERVER_PROBE_FAILED",
-          "The compiled project does not prove an Eve-compatible Postgres World; the server target requires @workflow/world-postgres.");
-      }
-      checks.push(check("SERVER-WORLD", "passed", "The compiled Postgres World pairs with the installed Eve build."));
-
-      const injection = await prepareEveRuntimeInjection(runtimeConfig, { mode: "preflight" });
-      generationRoot = built.generationRoot;
-      try {
-        await withEveDockerPostgresProbe(engine.socket, input.projectRoot, probeEvidence, async (probeEnv) => {
-          await engine.assertPinned();
-          const tested = await buildEveRuntimeImage({
-            candidate: built,
-            nodeImage: prepared.nodeImage,
-            hostRequirements: DEFAULT_EVE_HOST_REQUIREMENTS,
-            target: "docker",
-            dockerHost: engine.socket,
-            assertPinned: engine.assertPinned,
-            bootNetwork: probeEnv.network,
-            bootPostgresUrl: probeEnv.postgresUrl,
-            bootProbeEvidence: probeEvidence,
-            runtimeInjection: injection,
-            workflowWorld: "@workflow/world-postgres",
-            publicOrigin: "http://127.0.0.1:8080",
-            retainImage: true,
-          });
-          checks.push(...tested.checks.map((item) => check(
-            item.id, item.status === "pass" ? "passed" : "failed", item.reason, item.remediation ?? undefined,
-          )));
-          const testedId = tested.image?.imageId;
-          if (testedId !== undefined && DOCKER_IMAGE_ID.test(testedId) && tested.cleanup.imageRetained) {
-            imageId = testedId;
-            localImageRetained = true;
-          }
-          if (!tested.deployable || !tested.cleanup.verified || tested.cleanup.imageIdentity !== "exact" ||
-            !tested.cleanup.bootContainerRemoved || imageId === undefined) {
-            throw serverFailure("EVE_BUILD_FAILED",
-              "The disposable runtime boot did not prove boot, exact image identity, health and cleanup.");
-          }
-        });
-      } catch (error: unknown) {
-        if (error instanceof EveDockerPostgresError) {
-          throw serverFailure(error.code === "WORLD_MIGRATION_FAILED" ? "EVE_BUILD_FAILED" as EveServerFailureCode : "EVE_SERVER_PROBE_FAILED",
-            error.message, error.remediation);
-        }
-        throw error;
-      }
-      if (imageId === undefined) {
-        throw serverFailure("EVE_BUILD_FAILED", "The runtime image did not prove an exact identity.");
-      }
-      try {
-        await revalidateEveRuntimeCandidate(built);
-        await revalidateEveProjectCandidateInputs(built, runtimeConfigExclusion(runtimeConfig));
-        await runtimeConfig.revalidate();
-      } catch (error: unknown) {
-        if (localImageRetained && imageId !== undefined) {
-          await discardEveRuntimeImage({
-            imageId, generationId, generationRoot,
-            dockerHost: engine.socket, assertPinned: engine.assertPinned,
-          }).catch(() => false);
-          localImageRetained = false;
-        }
-        throw error;
-      }
-    } else {
-      // The caller owns the whole build phase: the candidate is built, boot-proved and revalidated, the exact
-      // image is retained on this engine, and the validated runtime config arrives alive. Ownership of both
-      // passes here: the image's local discard in the finally below, the config's disposal in finish().
-      runtimeConfig = input.prebuilt.runtimeConfig;
-      imageId = input.prebuilt.imageId;
-      localImageRetained = true;
-      await runtimeConfig.revalidate();
-      checks.push(check("SERVER-BUILD-ENGINE", "passed", "The pinned local Docker engine is available for the image transfer."));
-    }
-    const builtImageId = imageId as string;
+    const { generationId, imageId: builtImageId, runtimeConfig, engine } = input.prebuilt as EveServerPrebuilt;
+    await runtimeConfig.revalidate();
+    checks.push(check("SERVER-BUILD-ENGINE", "passed", "The pinned local Docker engine is available for the image transfer."));
     // The tag is the one reference that resolves in both Docker image stores:
     // the classic store keys images by the config digest, the containerd store
     // by the manifest digest, and neither digest resolves on the other. The
@@ -677,15 +486,7 @@ export async function runEveServerCommand(
         },
       });
     } finally {
-      if (localImageRetained) {
-        await discardEveRuntimeImage({
-          imageId: builtImageId, generationId, generationRoot,
-          dockerHost: engine.socket, assertPinned: engine.assertPinned,
-        }).catch(() => false);
-      }
-      // The tag always leaves with the command: for an owned image the discard
-      // already removed it and this is a harmless miss; for a caller-owned
-      // prebuilt image it removes only the tag, never the image itself.
+      // The tag always leaves with the command; the image is the caller's to discard.
       await engine.mutate(["image", "rm", imageTag], undefined).catch(() => undefined);
     }
   } catch (failure: unknown) {
@@ -704,9 +505,6 @@ function serverCommandFailure(error: unknown): EveCliError {
     return serverFailure(
       serverFailureCode(error.code) ? error.code as EveServerFailureCode : "EVE_SERVER_PROBE_FAILED",
       error.message, error.remediation);
-  }
-  if (error instanceof EveDockerPostgresError) {
-    return serverFailure("EVE_SERVER_PROBE_FAILED", error.message, error.remediation);
   }
   return serverFailure("EVE_SERVER_UPDATE_FAILED",
     `The server operation stopped without a verified outcome: ${error instanceof Error ? error.message.slice(0, 200) : "unknown"}.`);

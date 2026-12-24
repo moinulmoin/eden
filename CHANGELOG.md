@@ -7,6 +7,11 @@
   folders in `.eden/eve-deploy/providers/aws/targets`.
 - The `EVE_PREFLIGHT_FAILED` message no longer says that nothing remote
   changed. With the Postgres World, preflight can migrate the database.
+- On an AWS server whose Docker service does not start, the deploy fails.
+  Eden no longer starts `dockerd` by hand, because that daemon would not
+  survive a reboot.
+- A failed AWS deploy no longer quotes Docker's error text. It still names
+  the failing step.
 
 ## 0.19.0 — 2026-12-23
 

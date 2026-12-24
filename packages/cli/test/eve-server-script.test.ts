@@ -187,8 +187,8 @@ case "$cmd" in
     exit 0;;
   create)
     if [ -f "$D/echo-secret" ]; then
-      tok=$(sed -n "s/^export EVE_COMPAT_AUTH_TOKEN='\\([^']*\\)'.*/\\1/p" "\${EDEN_SRV}"/gen/eve-gen-*.sh 2>/dev/null | head -1)
-      echo "Error response from daemon: create failed: invalid value $tok rejected" >&2
+      echo "Error response from daemon: create failed: invalid value in" >&2
+      cat "\${EDEN_SRV}"/gen/eve-gen-*.sh >&2
       exit 1
     fi
     cname=""
@@ -403,17 +403,21 @@ linux("restore with a corrupt pair leaves the database and sessions untouched an
   expect(record).not.toContain("phase=restoring");
 });
 
-linux("remove with Docker down exits non-zero with /srv/eden and the backups intact", { timeout: 60_000 }, async () => {
+linux("an install with Docker down fails with the backups intact and nothing removed", { timeout: 60_000 }, async () => {
   const h = await harness();
   await seedOwnedDaemon(h);
   await writeFile(join(h.srv, "backups", "keep-pair"), "pair-content");
   await writeFile(join(h.dockerState, "down"), "");
+  // The daemon never comes up: the host's service manager and the wait are stand-ins.
+  for (const name of ["systemctl", "sleep"]) {
+    await writeFile(join(h.bin, name), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+  }
 
-  const out = await h.run("remove");
+  const out = await h.run("prepare");
   expect(out.code).not.toBe(0);
   const record = await h.record();
-  expect(record).toContain("result=failed-remove-docker-down");
-  // /srv/eden and the backups survive; not one destructive docker call went out.
+  expect(record).toContain("result=failed-install");
+  expect(record).toContain("dockerd-not-running");
   expect(await readFile(join(h.srv, "backups", "keep-pair"), "utf8")).toBe("pair-content");
   const calls = await h.calls();
   expect(calls).not.toMatch(/^rm /mu);
@@ -454,18 +458,18 @@ linux("backup with an unwritable pair directory exits non-zero", { timeout: 60_0
   expect(recordAfter).not.toContain("phase=done\nresult=failed-pair-old-not-answering");
 });
 
-linux("remove on a server with a foreign eden-pgdata refuses", { timeout: 60_000 }, async () => {
+linux("an install on a server with a foreign eden-pgdata refuses", { timeout: 60_000 }, async () => {
   const h = await harness();
   await seedOwnedDaemon(h);
   // eden-pgdata exists but carries no eden.owned label: foreign.
   await rm(join(h.dockerState, "volumes", "eden-pgdata.labels"));
   await writeFile(join(h.srv, "backups", "keep-pair"), "pair-content");
 
-  const out = await h.run("remove");
+  const out = await h.run("prepare");
   expect(out.code).not.toBe(0);
   const record = await h.record();
-  expect(record).toContain("result=failed-remove");
-  expect(record).toContain("foreign-volume-eden-pgdata");
+  expect(record).toContain("result=failed-install");
+  expect(record).toContain("foreign-eden-eden-pgdata");
   // The foreign volume was never touched, and neither was anything else.
   const calls = await h.calls();
   expect(calls).not.toContain("volume rm");
@@ -473,18 +477,24 @@ linux("remove on a server with a foreign eden-pgdata refuses", { timeout: 60_000
   expect(await readFile(join(h.srv, "backups", "keep-pair"), "utf8")).toBe("pair-content");
 });
 
-linux("remove with an owned daemon deletes the containers, volumes, network and the tree", { timeout: 60_000 }, async () => {
+linux("an interrupted run is still finished after more than twenty runs that failed before any step", { timeout: 60_000 }, async () => {
   const h = await harness();
   await seedOwnedDaemon(h);
-  await writeFile(join(h.srv, "backups", "keep-pair"), "pair-content");
+  await mkdir(join(h.srv, "state", "runs"), { recursive: true });
+  await writeFile(join(h.srv, "state", "runs", "r-interrupted.env"), "seq=1\nop=deploy\nphase=stopped\n");
+  await writeFile(join(h.srv, "state", "seq"), "1\n");
+  await writeFile(join(h.dockerState, "containers", "eden-eve.state"), "exited");
+  const label = join(h.dockerState, "volumes", "eden-pgdata.labels");
+  await rm(label);
+  for (let run = 0; run < 22; run += 1) {
+    expect((await h.run("prepare")).stdout).toContain("result=failed-install");
+  }
 
-  const out = await h.run("remove");
+  await writeFile(label, '{"eden.owned":"true"}');
+  const out = await h.run("prepare");
   expect(out.code).toBe(0);
-  // Everything Eden-owned is gone from the fake daemon.
-  expect(await readdir(join(h.dockerState, "containers"))).toHaveLength(0);
-  expect(await readdir(join(h.dockerState, "volumes"))).toHaveLength(0);
-  // The server tree itself is gone.
-  await expect(readdir(h.srv)).rejects.toThrow();
+  expect(await h.record()).toContain("recovered=before-intent-fresh-start phase=stopped");
+  expect(await readFile(join(h.dockerState, "containers", "eden-eve.state"), "utf8")).toContain("running");
 });
 
 linux("a launch that loses the server lock records busy and runs nothing", { timeout: 60_000 }, async () => {
@@ -518,8 +528,10 @@ linux("a runtime secret in a failure detail is redacted in the record, never wri
   // The generation file holds the secret exactly as a real deploy writes it;
   // the fake docker's create step echoes it back in its error, the free-text
   // channel a leak could travel through.
+  // Long, short, punctuated and multiline values.
+  const secrets = ["leak-secret-token-123", "zq~7", "p@$w[*]?\\x;&|", "first-secret-line\nsecond-secret-line"];
   await writeFile(join(h.srv, "gen", "eve-gen-g1.sh"),
-    "export EVE_COMPAT_AUTH_TOKEN='leak-secret-token-123'\nGEN_ARGS=(a b image-pinned)\n");
+    `${secrets.map((value, index) => `export SECRET_${index}='${value}'`).join("\n")}\nGEN_ARGS=(a b image-pinned)\n`);
   await writeFile(join(h.srv, "state", "op.env"), "generation=g1\n");
   await writeFile(join(h.dockerState, "echo-secret"), "");
   // A first deploy: no eden-eve container yet, so start_eve reaches create —
@@ -532,8 +544,11 @@ linux("a runtime secret in a failure detail is redacted in the record, never wri
   expect(out.code).not.toBe(0);
   const record = await h.record();
   expect(record).toContain("result=failed-start");
-  expect(record).not.toContain("leak-secret-token-123");
-  expect(record).toContain("[redacted]");
+  expect(record).toContain("failure-detail=create: [redacted]");
+  const log = await readFile(join(h.srv, "state", "op.log"), "utf8");
+  for (const value of secrets.flatMap((secret) => secret.split("\n"))) {
+    for (const channel of [record, log, out.stdout, out.stderr]) expect(channel).not.toContain(value);
+  }
 });
 
 linux("a backup whose listing fails is never marked verified", { timeout: 60_000 }, async () => {
