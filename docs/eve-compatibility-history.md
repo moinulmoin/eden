@@ -1,5 +1,47 @@
 # Eve compatibility history
 
+## Validation of 0.19.1 (2026-12-24)
+
+**AWS.** One run on real Lightsail, us-east-1, in the maintainer's test
+account, with nothing patched, on commit
+`09a9357cfc1cee5c640051b66c70d6da9df2a4a9`, from 17:13 to 17:27 UTC. The test
+project pins Eve `1.27.0`. All 13 steps passed in 13.3 minutes:
+
+| Step | Seconds |
+| --- | --- |
+| Setup | 2.1 |
+| Preflight | 70.6 |
+| First deploy | 263.0 |
+| A duplicate server and static IP are refused | 2.0 |
+| A session runs bash and writes a file | 8.6 |
+| Update | 170.0 |
+| Secrets change | 146.4 |
+| Reboot | 46.6 |
+| Backup | 23.0 |
+| Change data after the backup | 4.6 |
+| Restore | 31.1 |
+| Destroy without `--delete-data` is refused | 0.1 |
+| Destroy, and again | 16.0 |
+
+The agent was offline 6.9 seconds for the update, 3.4 for the backup, 23.2
+for the reboot and 4.6 for the restore. Afterwards the account held no
+instance, static IP, instance snapshot or disk.
+
+Two earlier runs the same day, on commit
+`e0eebd702bf695506819208c13eca13b77c6a5b1`, failed at the first deploy. Both
+cleaned up to an empty account.
+
+- At 14:35 UTC: `EVE_SERVER_UNREACHABLE`. The server refused the ssh login for
+  300 seconds.
+- At 15:00 UTC: `EVE_SERVER_PUBLIC_UNVERIFIED`. There was no HTTPS certificate
+  within 120 seconds.
+
+Causes found afterwards are fixed in the commit that passed. It is not proven
+that they are what stopped these two runs.
+
+**Cloudflare and Docker.** No live check was run for 0.19.1. For these targets
+only the reading of Eve's build changed, and CI covers it.
+
 ## Validation of 0.19.0 (2026-12-23)
 
 Three live checks ran on 2026-12-23 on commit

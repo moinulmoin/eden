@@ -341,8 +341,8 @@ ships the whole image; upload time is not measured separately.
 | Update, end to end | 154–380 s | Live runs on Lightsail |
 | Agent offline during an update | 5.7–9.1 s | Live runs on Lightsail; the outage is the stop-and-swap only |
 | Agent offline during a backup | 2.3–4.6 s, two measurements | Live runs on Lightsail; two measurements, an observation and not a promise |
-| Agent offline during a restore | 4.7–5.7 s | Live runs on Lightsail |
-| Reboot to HTTPS back | 24–26 s | Live runs on Lightsail; both containers return on their restart policies |
+| Agent offline during a restore | 4.6–5.7 s | Live runs on Lightsail |
+| Reboot to HTTPS back | 23–26 s | Live runs on Lightsail; both containers return on their restart policies |
 | Destroy, end to end | 16–18 s | Live runs on Lightsail |
 | Compressed image size | 156.9 MB | Emulation of the update order on a 2 GB machine (design experiment 1) |
 | Same update with the image already uploaded | about 13 s end to end | Same emulation |
