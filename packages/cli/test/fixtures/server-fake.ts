@@ -75,6 +75,8 @@ export interface FakeServerOptions {
   readonly provenPairs?: readonly string[];
   /** Plant an operation still running on the server: its run file has no result, the lock is held. */
   readonly runningOperation?: "deploy" | "backup" | "restore";
+  /** The line the fake answers a read of Caddy's log with. */
+  readonly caddyLog?: string;
 }
 
 export interface FakeServerState {
@@ -300,6 +302,7 @@ export function fakeServer(options: FakeServerOptions = {}): {
     if (command.includes("cat /srv/eden/etc/site.env")) {
       return ok(`SITE_HOST=\n__rc_0\n`);
     }
+    if (command.startsWith("docker logs eden-caddy")) return ok(`${options.caddyLog ?? ""}\n`);
     const runFileTest = /test -f \/srv\/eden\/state\/runs\/r-([0-9a-f]+)\.env/u.exec(command);
     if (runFileTest !== null) return ok(state.runFiles.has(runFileTest[1] as string) ? "present\n" : "absent\n");
     if (command.includes("/srv/eden/backups/") && command.includes("pairimage=")) {

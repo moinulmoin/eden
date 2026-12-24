@@ -18,6 +18,22 @@ import {
   setActiveServerDispatch,
 } from "./fixtures/server-fake.js";
 
+// HTTPS answers for the one test that runs the real public check; every other request goes through.
+const httpsAnswers = vi.hoisted(() => ({ next: undefined as ((attempt: number) => string) | undefined, count: 0 }));
+vi.mock("node:https", async (original) => {
+  const actual = await original<typeof import("node:https")>();
+  const { EventEmitter } = await import("node:events");
+  const request = (...args: Parameters<typeof actual.request>) => {
+    if (httpsAnswers.next === undefined) return actual.request(...args);
+    const code = httpsAnswers.next(++httpsAnswers.count);
+    const fake = new EventEmitter();
+    return Object.assign(fake, {
+      end: () => queueMicrotask(() => fake.emit("error", Object.assign(new Error(code), { code }))),
+    });
+  };
+  return { ...actual, request };
+});
+
 vi.mock("../src/eve-server-ssh.js", async (original) => {
   const actual = await original<typeof import("../src/eve-server-ssh.js")>();
   return { ...actual, runEveServerCommand: runServerCommandThroughFake };
@@ -203,6 +219,52 @@ test("a completed operation that fails public verification reports honestly and 
   expect(result.error?.message).toContain("ECONNREFUSED");
   // The operation itself ran exactly once and is settled: the failure added no launch.
   expect(fake.state.launches.length).toBe(1);
+  expect(fake.state.commands.some((command) => command.includes("docker restart"))).toBe(false);
+
+  // No certificate is the one answer that restarts Caddy and names Caddy's own reason.
+  vi.mocked(verifyEveServerPublicEndpoint).mockImplementationOnce(async (_address, _siteHost, options) => {
+    await options?.onNoCertificate?.();
+    return { ok: false, reason: "EPROTO: tlsv1 alert internal error", noCertificate: true };
+  });
+  const uncertified = deployedFake(ws, {
+    caddyLog: JSON.stringify({
+      msg: "will retry",
+      error: "[203-0-113-10.sslip.io] Obtain: creating new order: HTTP 429 urn:ietf:params:acme:error:rateLimited - " +
+        'too many certificates already issued for "sslip.io": see https://letsencrypt.org/docs/rate-limits/ (ca=https://acme.example/dir)',
+    }),
+  });
+  const deployed = await deploy(ws, uncertified.connect);
+  expect(deployed.error?.code).toBe("EVE_SERVER_PUBLIC_UNVERIFIED");
+  // The look for a held certificate and the restart travel as one command.
+  expect(uncertified.state.commands.filter((command) => command.includes("|| docker restart")).length).toBe(1);
+  expect(deployed.error?.message).toContain('HTTP 429 rateLimited - too many certificates already issued for "sslip.io"');
+  expect(deployed.error?.message).not.toContain("letsencrypt.org");
+  expect(deployed.error?.message).not.toContain("acme.example");
+  expect(deployed.error?.remediation).toContain("keeps asking for the certificate by itself");
+  expect(deployed.error?.remediation).not.toMatch(/again\b.*command|command again|eden deploy/);
+  expect(deployed.error?.remediation).toContain("--domain");
+});
+
+test("another answer starts the 20 seconds again, and Caddy is restarted once", async () => {
+  const { verifyEveServerPublicEndpoint: verify } = await vi.importActual<typeof import("../src/eve-server-public.js")>(
+    "../src/eve-server-public.js");
+  const alert = "ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR";
+  httpsAnswers.next = (attempt) => (attempt === 3 ? "ECONNRESET" : alert);
+  vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+  try {
+    const restart = vi.fn(async () => {});
+    let done = false;
+    const result = verify("127.0.0.1", "localhost", { onNoCertificate: restart }).finally(() => { done = true; });
+    while (!done) {
+      await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(await result).toMatchObject({ ok: false, noCertificate: true });
+    expect(restart).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.useRealTimers();
+    httpsAnswers.next = undefined;
+  }
 });
 
 test("the deploy report carries the public proof check", { timeout: 60_000 }, async () => {

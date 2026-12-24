@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A new AWS server is no longer left without an HTTPS certificate for good
+  after one failed attempt. Caddy now keeps retrying on Let's Encrypt
+  production. When a command finds no certificate, it restarts Caddy once.
+  If there is still none, it prints Caddy's last reason. The operation is
+  done, and Caddy keeps asking for the certificate by itself.
 - A new AWS server could refuse every SSH login with
   `Permission denied (publickey)`. Eden now restarts ssh once at first boot. A
   server made earlier that does this needs one reboot in the Lightsail console,

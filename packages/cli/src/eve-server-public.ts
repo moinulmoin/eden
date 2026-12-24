@@ -16,6 +16,8 @@ export interface EveServerPublicEndpointResult {
   readonly ok: boolean;
   /** Why the endpoint did not prove out, for the failure message. */
   readonly reason?: string;
+  /** The last answer was the server's TLS "internal error": it holds no certificate for the name. */
+  readonly noCertificate?: boolean;
 }
 
 type LookupFunction = (
@@ -69,6 +71,8 @@ export async function verifyEveServerPublicEndpoint(
     readonly deadlineMs?: number,
     /** Test seam only: trust an extra certificate authority. Production never passes this. */
     readonly ca?: string,
+    /** Called once, after about 20 seconds in a row of "no certificate" answers; the window then starts again. */
+    readonly onNoCertificate?: () => Promise<void>,
   },
 ): Promise<EveServerPublicEndpointResult> {
   const deadlineMs = options?.deadlineMs ?? (siteHost === undefined ? 15_000 : 120_000);
@@ -112,7 +116,11 @@ export async function verifyEveServerPublicEndpoint(
   const url = siteHost === undefined
     ? `http://${serverAddress}/eve/v1/health`
     : `https://${siteHost}/eve/v1/health`;
+  let noCertificate = false;
+  let onNoCertificate = siteHost === undefined ? undefined : options?.onNoCertificate;
+  let noCertificateSince: number | undefined;
   for (;;) {
+    noCertificate = false;
     try {
       const answer = await once(url, {
         ...(lookup === undefined ? {} : { lookup }),
@@ -131,9 +139,16 @@ export async function verifyEveServerPublicEndpoint(
       lastReason = code !== undefined && code !== ""
         ? `${code}: ${message.slice(0, 120)}`
         : message.slice(0, 120);
+      noCertificate = /alert internal error|ALERT_INTERNAL_ERROR/.test(`${code} ${message}`);
+    }
+    noCertificateSince = noCertificate ? noCertificateSince ?? Date.now() : undefined;
+    if (onNoCertificate !== undefined && noCertificateSince !== undefined && Date.now() - noCertificateSince >= 20_000) {
+      await onNoCertificate();
+      onNoCertificate = undefined;
+      deadline = Date.now() + deadlineMs;
     }
     if (Date.now() > deadline) break;
     await new Promise((resolvePromise) => { setTimeout(resolvePromise, 3_000); });
   }
-  return { ok: false, reason: lastReason };
+  return { ok: false, reason: lastReason, noCertificate };
 }
