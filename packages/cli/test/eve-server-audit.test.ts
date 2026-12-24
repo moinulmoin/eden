@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 
 import {
+  fakePrebuilt,
   fakeServer,
   runServerCommandThroughFake,
   serverTargetProjectHash,
@@ -38,90 +39,9 @@ vi.mock("../src/eve-server-public.js", async (original) => {
   return { ...actual, verifyEveServerPublicEndpoint: vi.fn(async () => ({ ok: true })) };
 });
 
-vi.mock("../src/eve-candidate.js", async (original) => {
-  const actual = await original<typeof import("../src/eve-candidate.js")>();
-  return {
-    ...actual,
-    checkEveCandidateInputs: async (request: { envFile?: string }, options: {
-      runtimeConfigLoader?: (path: string, cwd: string) => Promise<unknown>;
-    }) => ({
-      runtimeConfig: request.envFile === undefined || options.runtimeConfigLoader === undefined
-        ? undefined
-        : await options.runtimeConfigLoader(request.envFile, "/"),
-      checks: [],
-      warnings: [],
-    }),
-    buildEveCandidate: async () => ({
-      packaging: {
-        candidate: {
-          generationRoot: "/fake/generation",
-          snapshotRoot: "/fake/snapshot",
-        },
-        deployable: true,
-      },
-      discardPackagingImage: async () => undefined,
-      nodeImage: "node:24",
-    }),
-    readCompiledAgent: async () => ({ world: "@workflow/world-postgres" }),
-    checkEveWorldPairing: async () => ({ status: "passed" }),
-    readInstalledManifest: async () => ({ version: "5.9.0" }),
-  };
-});
-
-vi.mock("../src/eve-docker-postgres.js", async (original) => {
-  const actual = await original<typeof import("../src/eve-docker-postgres.js")>();
-  return {
-    ...actual,
-    withEveDockerPostgresProbe: async (
-      _socket: unknown, _root: unknown, _evidence: unknown,
-      run: (probe: { network: string; postgresUrl: string }) => Promise<unknown>,
-    ) => run({ network: "fake", postgresUrl: "postgres://fake" }),
-  };
-});
-
-vi.mock("../src/eve-runtime-image.js", async (original) => {
-  const actual = await original<typeof import("../src/eve-runtime-image.js")>();
-  return {
-    ...actual,
-    buildEveRuntimeImage: async () => ({
-      deployable: true,
-      checks: [],
-      cleanup: {
-        verified: true,
-        imageIdentity: "exact",
-        bootContainerRemoved: true,
-        imageRetained: true,
-      },
-      image: { imageId: "sha256:aa168a16a16b09b4ae6daf5416de7f00a16f0a16a16a16a16a16a16a16a16a16" },
-    }),
-    discardEveRuntimeImage: async () => true,
-    revalidateEveRuntimeCandidate: async () => undefined,
-  };
-});
-
 vi.mock("../src/eve-packaging.js", async (original) => {
   const actual = await original<typeof import("../src/eve-packaging.js")>();
-  return {
-    ...actual,
-    createDockerEveProjectBuilder: () => ({}),
-    eveDockerHostArgs: () => [],
-    pinnedEveDockerEnvironment: () => ({}),
-    revalidateEveProjectCandidateInputs: async () => undefined,
-  };
-});
-
-vi.mock("../src/eve-docker-engine.js", async (original) => {
-  const actual = await original<typeof import("../src/eve-docker-engine.js")>();
-  return {
-    ...actual,
-    selectDockerEngine: async () => ({
-      id: "fake-engine",
-      socket: "unix:///fake.sock",
-      assertPinned: async () => undefined,
-      read: async () => "1048576\n",
-      mutate: async () => "",
-    }),
-  };
+  return { ...actual, eveDockerHostArgs: () => [], pinnedEveDockerEnvironment: () => ({}) };
 });
 
 const { runEveServerCommand } = await import("../src/eve-server-command.js");
@@ -162,22 +82,20 @@ async function restore(ws: { cwd: string; projectRoot: string; envFile: string }
   return runEveServerCommand({
     command: "restore",
     connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",
   });
 }
 
-async function deploy(ws: { cwd: string; projectRoot: string; envFile: string }, connect: Parameters<typeof runEveServerCommand>[0]["connect"], tokenlessEnv?: string) {
+async function deploy(ws: { cwd: string; projectRoot: string; envFile: string }, connect: Parameters<typeof runEveServerCommand>[0]["connect"]) {
   return runEveServerCommand({
     command: "deploy",
     connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",
-    envFile: tokenlessEnv ?? ws.envFile,
+    prebuilt: await fakePrebuilt(ws.envFile),
   });
 }
 
@@ -213,7 +131,6 @@ test("a repeated restore of the pair the server already restored is refused, and
   const forced = await runEveServerCommand({
     command: "restore",
     connect: fake.connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",
@@ -254,7 +171,6 @@ test("a restore that died after its data was extracted leaves the fence: the pla
   const recovered = await runEveServerCommand({
     command: "restore",
     connect: fake.connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",

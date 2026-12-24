@@ -191,8 +191,7 @@ only to change it:
 eden deploy --target aws --name my-agent --env-file ~/agent.env --region us-east-1
 ```
 
-The image streams to the server while the old version keeps serving — or
-the upload is skipped when the same image content is already there.
+The image streams to the server while the old version keeps serving.
 Then one server-side transaction stops Eve, writes a verified backup pair,
 migrates, starts the new version, proves health and promotes it. The agent
 is offline for seconds during the swap. An interrupted update is never

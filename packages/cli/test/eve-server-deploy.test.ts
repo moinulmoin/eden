@@ -3,8 +3,7 @@
  * fake server. Everything the caller can observe is asserted here: the one
  * result object, the uploaded file set, secrets staying out of argv and the
  * record, reconnection after transport death, and removal verification. The
- * image build and disposable-boot proof are mocked at their seams exactly
- * like the aws target tests do.
+ * built candidate a deploy takes is handed in, as the aws target does.
  */
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,18 +12,12 @@ import { afterEach, expect, test, vi } from "vitest";
 
 import {
   FAKE_IMAGE_ID,
+  fakePrebuilt,
   fakeServer,
   runServerCommandThroughFake,
   serverTargetProjectHash,
   setActiveServerDispatch,
 } from "./fixtures/server-fake.js";
-
-const probed = vi.hoisted(() => ({
-  inputChecks: 0,
-  candidateBuilds: 0,
-  runtimeImageBuilds: 0,
-  discards: [] as string[],
-}));
 
 vi.mock("../src/eve-server-engine.js", async (original) => {
   const actual = await original<typeof import("../src/eve-server-engine.js")>();
@@ -47,102 +40,6 @@ vi.mock("../src/eve-server-ssh.js", async (original) => {
   return { ...actual, runEveServerCommand: runServerCommandThroughFake };
 });
 
-vi.mock("../src/eve-candidate.js", async (original) => {
-  const actual = await original<typeof import("../src/eve-candidate.js")>();
-  return {
-    ...actual,
-    checkEveCandidateInputs: async (request: { envFile?: string }, options: {
-      runtimeConfigLoader?: (path: string, cwd: string) => Promise<unknown>;
-    }) => {
-      probed.inputChecks += 1;
-      return {
-        runtimeConfig: request.envFile === undefined || options.runtimeConfigLoader === undefined
-          ? undefined
-          : await options.runtimeConfigLoader(request.envFile, "/"),
-        checks: [],
-        warnings: [],
-      };
-    },
-    buildEveCandidate: async () => {
-      probed.candidateBuilds += 1;
-      return {
-        packaging: {
-          candidate: {
-            generationRoot: "/fake/generation",
-            snapshotRoot: "/fake/snapshot",
-          },
-          deployable: true,
-        },
-        discardPackagingImage: async () => undefined,
-        nodeImage: "node:24",
-      };
-    },
-    readCompiledAgent: async () => ({ world: "@workflow/world-postgres" }),
-    checkEveWorldPairing: async () => ({ status: "passed" }),
-    readInstalledManifest: async () => ({ version: "5.9.0" }),
-  };
-});
-
-vi.mock("../src/eve-docker-postgres.js", async (original) => {
-  const actual = await original<typeof import("../src/eve-docker-postgres.js")>();
-  return {
-    ...actual,
-    withEveDockerPostgresProbe: async (
-      _socket: unknown, _root: unknown, _evidence: unknown,
-      run: (probe: { network: string; postgresUrl: string }) => Promise<unknown>,
-    ) => run({ network: "fake", postgresUrl: "postgres://fake" }),
-  };
-});
-
-vi.mock("../src/eve-runtime-image.js", async (original) => {
-  const actual = await original<typeof import("../src/eve-runtime-image.js")>();
-  return {
-    ...actual,
-    buildEveRuntimeImage: async () => {
-      probed.runtimeImageBuilds += 1;
-      return {
-        deployable: true,
-        checks: [],
-        cleanup: {
-          verified: true,
-          imageIdentity: "exact",
-          bootContainerRemoved: true,
-          imageRetained: true,
-        },
-        image: { imageId: FAKE_IMAGE_ID },
-      };
-    },
-    discardEveRuntimeImage: async (input: { imageId: string }) => {
-      probed.discards.push(input.imageId);
-      return true;
-    },
-    revalidateEveRuntimeCandidate: async () => undefined,
-  };
-});
-
-vi.mock("../src/eve-packaging.js", async (original) => {
-  const actual = await original<typeof import("../src/eve-packaging.js")>();
-  return {
-    ...actual,
-    revalidateEveProjectCandidateInputs: async () => undefined,
-    createDockerEveProjectBuilder: () => ({}),
-  };
-});
-
-vi.mock("../src/eve-docker-engine.js", async (original) => {
-  const actual = await original<typeof import("../src/eve-docker-engine.js")>();
-  return {
-    ...actual,
-    selectDockerEngine: async () => ({
-      id: "fake-engine",
-      socket: "unix:///fake.sock",
-      assertPinned: async () => undefined,
-      read: async () => "1048576\n",
-      mutate: async () => "",
-    }),
-  };
-});
-
 const { runEveServerCommand } = await import("../src/eve-server-command.js");
 
 let scratch: string | undefined;
@@ -157,10 +54,6 @@ async function workspace(token = "unit-test-secret-token"): Promise<{ cwd: strin
 }
 
 afterEach(async () => {
-  probed.inputChecks = 0;
-  probed.candidateBuilds = 0;
-  probed.runtimeImageBuilds = 0;
-  probed.discards.length = 0;
   setActiveServerDispatch(undefined);
   if (scratch !== undefined) {
     await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
@@ -172,11 +65,10 @@ async function deploy(connect: Parameters<typeof runEveServerCommand>[0]["connec
   return runEveServerCommand({
     command: "deploy",
     connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",
-    envFile: ws.envFile,
+    prebuilt: await fakePrebuilt(ws.envFile),
   });
 }
 
@@ -189,36 +81,25 @@ test("a first deploy reports deployed with its origin, image and generation in o
   expect(result.command).toBe("server deploy");
   expect(result.deployment?.status).toBe("deployed");
   expect(result.deployment?.imageId).toBe(FAKE_IMAGE_ID);
-  expect(result.deployment?.generationId).toMatch(/^server-/u);
+  expect(result.deployment?.generationId).toBe("server-prebuilt-proof");
   expect(result.deployment?.origin).toContain("203.0.113.10.sslip.io");
   expect(result.checks.some((item) => item.id === "SERVER-DEPLOY" && item.status === "passed")).toBe(true);
 });
 
-test("a prebuilt candidate deploys its exact generation and image with no local checks and no rebuild", { timeout: 60_000 }, async () => {
+test("a deploy ships its exact generation and image and leaves the local image to the caller", { timeout: 60_000 }, async () => {
   const ws = await workspace();
   const fake = fakeServer();
-  const { readEveRuntimeConfig } = await import("../src/eve-runtime-config.js");
-  const runtimeConfig = await readEveRuntimeConfig(ws.envFile, { cwd: ws.cwd });
+  const mutations: string[][] = [];
   const result = await runEveServerCommand({
     command: "deploy",
     connect: fake.connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",
-    prebuilt: {
-      generationId: "server-prebuilt-proof",
-      imageId: FAKE_IMAGE_ID,
-      runtimeConfig,
-      generationRoot: "/fake/prebuilt-generation",
-    },
+    prebuilt: await fakePrebuilt(ws.envFile, mutations),
   });
   expect(result.error).toBeUndefined();
   expect(result.ok).toBe(true);
-  // Nothing of the local build phase ran: the caller owns it, checks and all.
-  expect(probed.inputChecks).toBe(0);
-  expect(probed.candidateBuilds).toBe(0);
-  expect(probed.runtimeImageBuilds).toBe(0);
   // The image reaches the server under the exact generation the caller built
   // and named, and the exact image id is preserved.
   const generationId = "server-prebuilt-proof";
@@ -228,8 +109,11 @@ test("a prebuilt candidate deploys its exact generation and image with no local 
   expect(generations).toEqual([expect.stringContaining(`gen/eve-gen-${generationId}.sh`)]);
   const contents = fake.state.uploads.get(generations[0] as string) ?? "";
   expect(contents).toContain(`eden-runtime:${generationId}`);
-  // The engine owns the local image copy from handoff: it is discarded exactly once, after the transfer.
-  expect(probed.discards).toEqual([FAKE_IMAGE_ID]);
+  // Only the transfer tag leaves the local engine; the image is never removed here.
+  expect(mutations).toEqual([
+    ["tag", FAKE_IMAGE_ID, `eden-runtime:${generationId}`],
+    ["image", "rm", `eden-runtime:${generationId}`],
+  ]);
 });
 
 test("deploy uploads exactly the script, site, target and generation files, and secrets stay inside the generation file only", { timeout: 60_000 }, async () => {
@@ -282,7 +166,6 @@ test("backup returns the pair and the retained pair list", { timeout: 60_000 }, 
   const result = await runEveServerCommand({
     command: "backup",
     connect: fake.connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",
@@ -299,7 +182,6 @@ test("backup returns the pair and the retained pair list", { timeout: 60_000 }, 
   const failed = await runEveServerCommand({
     command: "backup",
     connect: unhealthy.connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",
@@ -320,7 +202,6 @@ test("remove verifies absence and reports removed; a second remove reports absen
   const first = await runEveServerCommand({
     command: "remove",
     connect: fake.connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",
@@ -365,7 +246,6 @@ test("a restore that fails past the wipe names the pair and says to run the same
   const result = await runEveServerCommand({
     command: "restore",
     connect: fake.connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",
@@ -389,7 +269,6 @@ test("a restore that fails before the wipe says nothing was wiped and to fix the
   const result = await runEveServerCommand({
     command: "restore",
     connect: fake.connect,
-    cwd: ws.cwd,
     projectRoot: ws.projectRoot,
     name: "proof-agent",
     environment: "production",

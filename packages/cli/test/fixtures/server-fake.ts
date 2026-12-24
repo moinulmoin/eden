@@ -10,6 +10,8 @@
 
 import { createHash } from "node:crypto";
 
+import { readEveRuntimeConfig } from "../../src/eve-runtime-config.js";
+
 type Dispatch = (
   session: unknown,
   command: string,
@@ -88,6 +90,26 @@ export interface FakeServerState {
 }
 
 export const FAKE_IMAGE_ID = "sha256:aa168a16a16b09b4ae6daf5416de7f00a16f0a16a16a16a16a16a16a16a16a16";
+
+/** What the AWS caller hands a deploy: a built candidate on the engine it selected. */
+export async function fakePrebuilt(envFile: string, mutations: string[][] = []) {
+  return {
+    generationId: "server-prebuilt-proof",
+    imageId: FAKE_IMAGE_ID,
+    runtimeConfig: await readEveRuntimeConfig(envFile, { cwd: "/" }),
+    engine: {
+      id: "fake-engine",
+      socket: "unix:///fake.sock",
+      assertPinned: async () => undefined,
+      read: async () => "1048576\n",
+      mutate: async (args: readonly string[]) => {
+        mutations.push([...args]);
+        return "";
+      },
+      inspect: async () => undefined,
+    },
+  };
+}
 
 export function serverTargetProjectHash(projectRoot: string): string {
   return createHash("sha256").update(projectRoot).digest("hex");

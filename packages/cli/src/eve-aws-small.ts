@@ -241,10 +241,7 @@ interface AwsServerBuild {
   readonly imageId: string | undefined;
   readonly runtimeConfig: EveRuntimeConfig;
   readonly generationRoot: string;
-  readonly engine: {
-    readonly socket: string;
-    readonly assertPinned: () => Promise<void>;
-  };
+  readonly engine: Awaited<ReturnType<typeof selectDockerEngine>>;
   readonly eveVersion?: string;
   readonly world?: string;
 }
@@ -432,7 +429,7 @@ async function buildAwsServerCandidate(
       imageId: options.deploy ? imageId : undefined,
       runtimeConfig,
       generationRoot: built.generationRoot,
-      engine: { socket: engine.socket, assertPinned: engine.assertPinned },
+      engine,
       eveVersion: built.eveVersion,
       world: compiled.world,
     };
@@ -571,7 +568,6 @@ export async function runEveAwsSmallCommand(
         ...(built.eveVersion === undefined ? {} : { eveVersion: built.eveVersion }),
         ...(built.world === undefined ? {} : { world: built.world }),
       };
-      let handoff = false;
       try {
         // 6. Print the price before anything can be created: to stderr at once, for --json too, and into the
         // final object as the AWS-PRICE check row. A retry after a create that never landed prints it again.
@@ -625,7 +621,6 @@ export async function runEveAwsSmallCommand(
           const outcome = await runServer({
             command: "deploy",
             connect: () => handle.connect(),
-            cwd: input.cwd,
             projectRoot: input.projectRoot,
             name: selector.name,
             environment: invocation.environment,
@@ -633,11 +628,10 @@ export async function runEveAwsSmallCommand(
               generationId: built.generationId,
               imageId: built.imageId as string,
               runtimeConfig: built.runtimeConfig,
-              generationRoot: built.generationRoot,
+              engine: built.engine,
             },
             ...(effectiveDomain === undefined ? {} : { domain: effectiveDomain }),
           });
-          handoff = true; // the engine owns the config and the image from here, discard or not
           checks.push(...outcome.checks);
           warnings.push(...outcome.warnings);
           if (!outcome.ok || outcome.deployment === undefined) {
@@ -660,10 +654,8 @@ export async function runEveAwsSmallCommand(
           };
         }
       } finally {
-        // The runtime config belongs to the engine once it starts; before that it is this layer's. The local
-        // image copy is useless after the command either way: the engine discards its own when it runs, and a
-        // second discard is a safe no-op — so the copy always leaves with the command.
-        if (!handoff) built.runtimeConfig.dispose();
+        // The config and the local image copy are useless after the command either way.
+        built.runtimeConfig.dispose();
         if (built.imageId !== undefined) {
           await discardEveRuntimeImage({
             imageId: built.imageId, generationId: built.generationId, generationRoot: built.generationRoot,
@@ -691,7 +683,6 @@ export async function runEveAwsSmallCommand(
       const outcome = await runServer({
         command: invocation.command,
         connect: () => found.handle.connect(),
-        cwd: input.cwd,
         projectRoot: input.projectRoot,
         name: selector.name,
         environment: invocation.environment,
