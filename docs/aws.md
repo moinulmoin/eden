@@ -216,8 +216,8 @@ session files, and it takes the agent offline for seconds while the pair is
 written. Verification means `pg_restore --list` and a full tar listing pass
 before the pair is marked complete. The server keeps the newest three
 complete pairs; writing a new pair can prune the oldest one. Every update and
-secrets change also writes a pair, so a backup you made by hand is gone after
-three more of them.
+secrets change also writes a pair, so three of them can prune a backup you made
+by hand.
 
 Lightsail's automatic daily snapshots complement the pairs. They die with
 the instance. They are a rollback of the whole server, never a backup of the
