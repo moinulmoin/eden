@@ -48,7 +48,7 @@ importers:
         specifier: 3.972.100
         version: 3.972.100
       '@moinulmoin/eden-runtime-cloudflare':
-        specifier: 0.19.0
+        specifier: 0.19.1
         version: link:../runtime-cloudflare
       '@smithy/core':
         specifier: 3.41.1
@@ -67,7 +67,7 @@ importers:
         specifier: 5.20261006.1
         version: 5.20261006.1
       '@moinulmoin/eden-world-cloudflare':
-        specifier: 0.19.0
+        specifier: 0.19.1
         version: link:../world-cloudflare
 
   packages/sandbox-docker:
