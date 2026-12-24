@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Eve `1.27.0` is now the latest tested version. `1.25.0` and `1.26.0` are
+  accepted.
+- Eden reads what Eve `1.26.0` and later build. Those releases write compiled
+  bundle format 2, which earlier Eden releases refuse with
+  `EVE_COMPILED_AGENT_UNREADABLE`.
+- On Eve `1.26.0` and later, `EVE_AI_GATEWAY_KEY_MISSING` is not printed when
+  `agent.ts` holds code, such as a function, and names its model as a string.
+  Eve no longer records that routing in the build.
 - An AWS deploy no longer fails when the temp folder path is too long for
   ssh's control socket. Eden then keeps the ssh session files in a private
   folder under `/tmp`.

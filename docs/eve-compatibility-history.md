@@ -77,6 +77,36 @@ times depend on the uplink, because every deploy ships the whole image:
   containers returning on their restart policies.
 - A destroy passed in 16 to 18 seconds.
 
+## Eve 1.27.0 as the latest tested Eve (2026-12-24)
+
+Eve `1.26.0` changed what Eden reads. `agent-entry.mjs` is now
+`bundleFormatVersion` 2: the World is still in `hostMetadata`, but the data
+is split into `nodeSlots` and `staticResources`, schedules are named in the
+slots, and no model routing is recorded. Eden `0.19.0` and earlier refuse
+such a build with `EVE_COMPILED_AGENT_UNREADABLE`. Eden now reads formats 1
+and 2; see [what Eden reads from a build](./eve-compatibility.md#what-eden-reads-from-a-build).
+
+Between the published `1.25.0`, `1.26.0` and `1.27.0` packages the
+dependencies, peer ranges and Node.js engine are identical: Workflow core
+`5.13.2`, `@workflow/world` `5.5.3`, and `@workflow/world-postgres`
+`>=5.5.0 <5.10.0`. Postgres World stays `5.9.0`.
+
+On 2026-12-24, on a Linux x86_64 cloud machine (Node `24.22.3`, Docker
+Engine `29.10.2`, `postgres:16`), each proof ran once:
+
+- The latest fixture was built and booted on all three versions with a
+  scripted local model that called `bash`. Health, the 401 and 202 session
+  answers, the stream headers (version 27), the order of stream events, the
+  `bash` result and the just-bash `sessions` folder layout matched. The built
+  server held the same route strings.
+- `compat:eve:local` passed both legs for the floor and for latest on
+  `1.27.0`, and both legs with the latest fixture pinned to `1.26.0` by hand.
+- The fresh-project steps ran with `npx eve@1.27.0 init` in npm, pnpm and bun
+  projects, and `eve build` passed in each. In the pnpm project with pnpm
+  `11.21.0`, `pnpm install` exited 1 on ignored build scripts, as on `1.25.0`,
+  and `pnpm add` exited 0. With pnpm `12.11.2`, `pnpm add` exited 1 on ignored
+  build scripts, on `1.25.0` as on `1.27.0`.
+
 ## Eve 1.25.0 as the latest tested Eve (2026-12-23)
 
 Eve `1.25.0` compiles the same shape Eden reads. For the latest fixture

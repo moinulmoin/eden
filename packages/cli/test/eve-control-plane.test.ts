@@ -4400,7 +4400,7 @@ export default eveChannel({
     { label: "a manifest and an entry together", options: { manifest: JSON.stringify({ config: {}, schedules: [] }) }, reason: "Eden found both a compiled manifest and an agent entry." },
     { label: "an entry without a binding Eden knows", options: { entry: "export const agentEntry = makeEntry();\n" }, reason: "Eden cannot read a JSON literal in the compiled agent entry." },
     { label: "a literal that is not JSON", options: { entry: "export const bundleFormatVersion = 1;\nexport const agentEntryData = {hostMetadata: make()};\n" }, reason: "Eden cannot read a JSON literal in the compiled agent entry." },
-    { label: "bundle format 2", options: { format: 2 }, reason: "Eden does not know compiled bundle format 2." },
+    { label: "bundle format 3", options: { format: 3 }, reason: "Eden does not know compiled bundle format 3." },
     { label: "no build summary", options: { summary: null }, reason: "Eden found no build summary with the schedules." },
     { label: "a build summary that omits a schedule", options: { summary: JSON.stringify({ kind: "vercel-eve-agent-summary", schemaVersion: 5, schedules: [] }) }, reason: "Eden cannot read the cron of a schedule in Eve's build summary." },
     { label: "a build summary row with an empty cron", options: { summary: JSON.stringify({ kind: "vercel-eve-agent-summary", schemaVersion: 5, schedules: [{ name: "probe", cron: " ", logicalPath: "schedules/probe.ts" }] }) }, reason: "Eden cannot read a schedule's cron or time zone in Eve's build summary." },
@@ -4421,7 +4421,7 @@ export default eveChannel({
         cwd: root,
         stdout: (line) => output.push(line),
         eveControlPlane: {
-          ...passingControlPlane(root, entryBuilder({ eveVersion: "1.26.0", ...options })),
+          ...passingControlPlane(root, entryBuilder({ eveVersion: "1.28.0", ...options })),
           publish: async () => { throw new Error("nothing may be published"); },
         },
       },
@@ -4443,7 +4443,7 @@ export default eveChannel({
       remediation: expect.stringContaining(remediation),
     });
     expect(result.checks.find((value) => value.id === "EVE_COMPILED_AGENT_UNREADABLE")?.message).toContain(
-      `Eve 1.26.0 built it; the newest Eve Eden has tested is ${EVE_LATEST_TESTED_VERSION}.`,
+      `Eve 1.28.0 built it; the newest Eve Eden has tested is ${EVE_LATEST_TESTED_VERSION}.`,
     );
     expect(result.checks.map((value) => value.id)).not.toContain("EVE-SCHEDULES");
     expect(result.warnings.map((warning) => warning.id)).not.toContain("EVE_WORLD_LOCAL");
@@ -4461,7 +4461,7 @@ export default eveChannel({
         cwd: root,
         stdout: (line) => output.push(line),
         eveControlPlane: {
-          ...passingControlPlane(root, entryBuilder({ eveVersion: "1.26.0", gateway: false })),
+          ...passingControlPlane(root, entryBuilder({ eveVersion: "1.28.0", gateway: false })),
           containerImageReference: `registry.cloudflare.com/account-test/eve@sha256:${"a".repeat(64)}`,
           cloudflareRead: async () => ({
             accountAccess: "available" as const,
@@ -4487,7 +4487,7 @@ export default eveChannel({
     };
     expect(result.warnings).toEqual([expect.objectContaining({
       id: "EVE_VERSION_UNTESTED",
-      message: expect.stringContaining(`Eve 1.26.0 is newer than Eve ${EVE_LATEST_TESTED_VERSION}`),
+      message: expect.stringContaining(`Eve 1.28.0 is newer than Eve ${EVE_LATEST_TESTED_VERSION}`),
     })]);
     expect(result.warnings[0]?.message).toContain("could read the build");
     expect(result.warnings[0]?.message).toContain("no compatibility fixture");

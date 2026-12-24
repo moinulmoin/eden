@@ -8,7 +8,7 @@ This is the maintainer runbook. First-time users should start with
 
 The gate tests two frozen fixtures: `validation/eve-compat/floor/` pins Eve
 0.91.0 and `@workflow/world-postgres` 5.0.5; `validation/eve-compat/latest/`
-pins Eve 1.25.0, `ai` 7.1.4, Postgres World 5.9.0, and just-bash 3.6.5, and
+pins Eve 1.27.0, `ai` 7.1.4, Postgres World 5.9.0, and just-bash 3.6.5, and
 carries one TypeScript schedule, `agent/schedules/digest.ts`, whose cron
 exists only in Eve's build summary. Renovate updates only the latest
 fixture's exact pins, in separate pull requests without automerge, once a

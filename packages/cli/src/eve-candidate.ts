@@ -173,17 +173,18 @@ function sourcePath(source: unknown, fallback: string): string {
 
 /**
  * The JSON data Eve 1.11.0 passes to `createAgentEntry`, or that bundle
- * format 1 binds to `agentEntryData` (1.12.0 and later). The module is read
+ * formats 1 (1.12.0 and later) and 2 (1.26.0 and later) bind to
+ * `agentEntryData`. The module is read
  * as text and its bound literal is parsed as data; Eden never imports it.
  * Returns the bundle format for one Eden does not know, and undefined when
  * neither binding is there or the literal is not JSON.
  */
 function compiledEntryData(text: string):
-  | { readonly kind: "data"; readonly value: unknown }
+  | { readonly kind: "data"; readonly value: unknown; readonly format: string | undefined }
   | { readonly kind: "format"; readonly version: string }
   | undefined {
   const format = /^export const bundleFormatVersion = (\d+);\s*$/mu.exec(text)?.[1];
-  if (format !== undefined && format !== "1") return { kind: "format", version: format };
+  if (format !== undefined && format !== "1" && format !== "2") return { kind: "format", version: format };
   const bound = (format === undefined
     ? /^export const agentEntry = createAgentEntry\(/mu
     : /^export const agentEntryData = /mu).exec(text);
@@ -207,7 +208,7 @@ function compiledEntryData(text: string):
   if (text[start] !== "{" || depth !== 0) return undefined;
   if (!text.slice(end + 1).startsWith(format === undefined ? ")" : ";")) return undefined;
   try {
-    return { kind: "data", value: JSON.parse(text.slice(start, end + 1)) as unknown };
+    return { kind: "data", value: JSON.parse(text.slice(start, end + 1)) as unknown, format };
   } catch {
     return undefined;
   }
@@ -312,8 +313,6 @@ export async function readCompiledAgent(
   if (data === undefined) refuse("Eden cannot read a JSON literal in the compiled agent entry.");
   if (data.kind === "format") refuse(`Eden does not know compiled bundle format ${data.version}.`);
   const value = record(data.value, entryShape);
-  const root = record(record(value.nodes, entryShape).__root__, entryShape);
-  const config = record(root.config, entryShape);
   const world = record(value.hostMetadata, entryShape).workflowWorld;
   if (world !== undefined && typeof world !== "string") refuse(entryShape);
 
@@ -328,16 +327,37 @@ export async function readCompiledAgent(
     refuse(summaryShape);
   }
   const schedules = rows.schedules.map((row) => record(row, summaryShape));
-  for (const resource of Array.isArray(root.resources) ? root.resources : refuse(entryShape)) {
-    if (record(resource, entryShape).kind !== "schedule") continue;
-    const path = record(record(resource, entryShape).source, entryShape).logicalPath;
-    if (typeof path !== "string" || !schedules.some((row) => row.logicalPath === path)) {
-      refuse("Eden cannot read the cron of a schedule in Eve's build summary.");
+  const noCron = "Eden cannot read the cron of a schedule in Eve's build summary.";
+  let gateway: string | undefined;
+  if (data.format === "2") {
+    const slots = record(record(value.nodeSlots, entryShape).__root__, entryShape);
+    // The summary names a module schedule by its file name, so match on names.
+    for (const name of Object.keys(record(slots.schedules, entryShape))) {
+      if (!schedules.some((row) => row.name === name)) refuse(noCron);
     }
+    // Format 2 records no routing. A plain config is in the data, where a model
+    // that is a string or absent means the gateway. A config with code is not;
+    // only the summary's "gateway/" id then proves the gateway.
+    const id = typeof slots.configSourceId === "string" ? slots.configSourceId : "agent.ts";
+    const config = record(value.staticResources, entryShape)[id];
+    const model = record(rows.agent, summaryShape).modelId;
+    const routed = isRecord(config)
+      ? config.model === undefined || typeof config.model === "string"
+      : typeof model === "string" && model.startsWith("gateway/");
+    gateway = routed ? id.replace(/^eve:[a-z-]+:/u, "") : undefined;
+  } else {
+    const root = record(record(value.nodes, entryShape).__root__, entryShape);
+    const config = record(root.config, entryShape);
+    for (const resource of Array.isArray(root.resources) ? root.resources : refuse(entryShape)) {
+      if (record(resource, entryShape).kind !== "schedule") continue;
+      const path = record(record(resource, entryShape).source, entryShape).logicalPath;
+      if (typeof path !== "string" || !schedules.some((row) => row.logicalPath === path)) refuse(noCron);
+    }
+    gateway = gatewaySource(config.modelRouting, sourcePath(config.source, "agent.ts"));
   }
   return {
     world: typeof world === "string" ? world : undefined,
-    gatewaySource: gatewaySource(config.modelRouting, sourcePath(config.source, "agent.ts")),
+    gatewaySource: gateway,
     schedules: schedules.flatMap((row) => compiledSchedule(row) ?? refuse("Eden cannot read a schedule's cron or time zone in Eve's build summary.")),
   };
 }
