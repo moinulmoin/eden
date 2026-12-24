@@ -10,6 +10,8 @@
 - On an AWS server whose Docker service does not start, the deploy fails.
   Eden no longer starts `dockerd` by hand, because that daemon would not
   survive a reboot.
+- A failed AWS deploy no longer quotes Docker's error text. It still names
+  the failing step.
 
 ## 0.19.0 — 2026-12-23
 

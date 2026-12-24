@@ -187,8 +187,8 @@ case "$cmd" in
     exit 0;;
   create)
     if [ -f "$D/echo-secret" ]; then
-      tok=$(sed -n "s/^export EVE_COMPAT_AUTH_TOKEN='\\([^']*\\)'.*/\\1/p" "\${EDEN_SRV}"/gen/eve-gen-*.sh 2>/dev/null | head -1)
-      echo "Error response from daemon: create failed: invalid value $tok rejected" >&2
+      echo "Error response from daemon: create failed: invalid value in" >&2
+      cat "\${EDEN_SRV}"/gen/eve-gen-*.sh >&2
       exit 1
     fi
     cname=""
@@ -528,8 +528,10 @@ linux("a runtime secret in a failure detail is redacted in the record, never wri
   // The generation file holds the secret exactly as a real deploy writes it;
   // the fake docker's create step echoes it back in its error, the free-text
   // channel a leak could travel through.
+  // Long, short, punctuated and multiline values.
+  const secrets = ["leak-secret-token-123", "zq~7", "p@$w[*]?\\x;&|", "first-secret-line\nsecond-secret-line"];
   await writeFile(join(h.srv, "gen", "eve-gen-g1.sh"),
-    "export EVE_COMPAT_AUTH_TOKEN='leak-secret-token-123'\nGEN_ARGS=(a b image-pinned)\n");
+    `${secrets.map((value, index) => `export SECRET_${index}='${value}'`).join("\n")}\nGEN_ARGS=(a b image-pinned)\n`);
   await writeFile(join(h.srv, "state", "op.env"), "generation=g1\n");
   await writeFile(join(h.dockerState, "echo-secret"), "");
   // A first deploy: no eden-eve container yet, so start_eve reaches create —
@@ -542,8 +544,11 @@ linux("a runtime secret in a failure detail is redacted in the record, never wri
   expect(out.code).not.toBe(0);
   const record = await h.record();
   expect(record).toContain("result=failed-start");
-  expect(record).not.toContain("leak-secret-token-123");
-  expect(record).toContain("[redacted]");
+  expect(record).toContain("failure-detail=create: [redacted]");
+  const log = await readFile(join(h.srv, "state", "op.log"), "utf8");
+  for (const value of secrets.flatMap((secret) => secret.split("\n"))) {
+    for (const channel of [record, log, out.stdout, out.stderr]) expect(channel).not.toContain(value);
+  }
 });
 
 linux("a backup whose listing fails is never marked verified", { timeout: 60_000 }, async () => {

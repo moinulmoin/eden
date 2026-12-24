@@ -330,10 +330,8 @@ export async function stageEveServerImage(
 ): Promise<void> {
   const child = spawn("docker", [...localDockerHostArgs, "save", imageRef], {
     env: localDockerEnv,
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "ignore"],
   });
-  let saveErr = "";
-  child.stderr.on("data", (chunk: Buffer) => { saveErr += chunk.toString("utf8"); });
   const parser = new TarConfigDigest();
   const gzipped = createGzip({ level: 1 });
   child.stdout.pipe(parser).pipe(gzipped);
@@ -346,7 +344,7 @@ export async function stageEveServerImage(
   if (result.code !== 0 || saveCode !== 0) {
     child.kill("SIGKILL");
     throw serverFailure("EVE_SERVER_STAGE_FAILED",
-      `The image transfer did not complete (save=${String(saveCode)} load=${String(result.code)}${saveErr === "" ? "" : `; ${saveErr.slice(0, 120)}`}).`,
+      `The image transfer did not complete (save=${String(saveCode)} load=${String(result.code)}).`,
     );
   }
   const localDigest = parser.configDigest;

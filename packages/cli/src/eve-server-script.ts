@@ -77,28 +77,10 @@ pget() { [ -n "\${PREV:-}" ] && [ -f "$PREV" ] && grep -E "^$1=" "$PREV" | tail 
 phase() { say phase "$1"; }
 result() { say result "$1"; echo "result=$1"; }
 
-redact() { # redact <text>: runtime values never reach the record, the log or the laptop
-  text="$1"
-  for gf in "$SRV"/gen/eve-gen-*.sh "$SRV/etc/postgres.env"; do
-    [ -f "$gf" ] || continue
-    while IFS= read -r line; do
-      case "$line" in
-        export\\ *=*) kv=\${line#export }; ;;
-        *=*) kv="$line"; ;;
-        *) continue;;
-      esac
-      val=$(eval "printf %s \${kv#*=}" 2>/dev/null || true)
-      [ \${#val} -ge 8 ] || continue
-      esc=$(printf '%s' "$val" | sed 's/[*?[\\]/\\&/g')
-      text=\${text//$esc/[redacted]}
-    done < "$gf"
-  done
-  printf '%s' "$text"
-}
-
 die() { # die <step> [detail]: record the terminal failure and stop. Phase stays where it stopped.
+  # A detail is a fixed token, never command output: that could carry a secret.
   # The detail precedes the result: the watcher stops reading at result=.
-  [ -z "\${2:-}" ] || say failure-detail "$(redact "$2")"
+  [ -z "\${2:-}" ] || say failure-detail "$2"
   result "failed-$1"
   exit 1
 }
@@ -338,9 +320,10 @@ start_eve() { # start_eve <generation> [image-override]: create and start the ca
   # The user's runtime values are sourced only inside the subshell around
   # docker create: a variable named SRV, LOG, NET, PG, IMAGE or OP belongs to
   # the container's environment there, never to the engine's own shell, where
-  # it would break the engine and the redaction scans. The engine's own values
+  # it would break the engine. The engine's own values
   # travel as positional parameters, which no amount of sourcing can override.
-  err=$( ( set -- "$NET" "$EVE" "$VOL_SESSIONS" "\${2:-}"
+  # Docker's error text is dropped at the source: it can quote a runtime value.
+  ( set -- "$NET" "$EVE" "$VOL_SESSIONS" "\${2:-}"
     . "$genscript"
     if [ -n "$4" ]; then
       GEN_ARGS[$((\${#GEN_ARGS[@]}-1))]="$4"
@@ -350,9 +333,9 @@ start_eve() { # start_eve <generation> [image-override]: create and start the ca
       --label eden.owned=true \
       --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
       --mount type=volume,src=$3,dst=/workspace/.eve/sandbox-cache/just-bash/sessions \
-      "\${GEN_ARGS[@]}" ) 2>&1 >/dev/null) || { say failure-detail "$(redact "create: $(echo "$err" | tr -cd '[:alnum:] ._:=-' | head -c 120)")"; return 1; }
+      "\${GEN_ARGS[@]}" ) >/dev/null 2>&1 || { say failure-detail "create: [redacted]"; return 1; }
   docker inspect "$EVE" >/dev/null 2>&1 || { say failure-detail "create-incomplete"; return 1; }
-  err=$(docker start "$EVE" 2>&1 >/dev/null) || { say failure-detail "$(redact "start: $(echo "$err" | tr -cd '[:alnum:] ._:=-' | head -c 120)")"; return 1; }
+  docker start "$EVE" >/dev/null 2>&1 || { say failure-detail "start: [redacted]"; return 1; }
   out=$(svc "$EVE")
   echo "$out" | grep -q "state=running" || { say failure-detail "not-running"; return 1; }
   say candidate "$(docker inspect -f '{{.Id}}' $EVE)"
