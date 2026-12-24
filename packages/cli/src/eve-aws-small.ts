@@ -361,7 +361,6 @@ async function buildAwsServerCandidate(
           candidate: built,
           nodeImage: prepared.nodeImage,
           hostRequirements: DEFAULT_EVE_HOST_REQUIREMENTS,
-          target: "docker",
           dockerHost: engine.socket,
           assertPinned: engine.assertPinned,
           bootNetwork: probeEnv.network,

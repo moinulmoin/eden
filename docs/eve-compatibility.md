@@ -154,9 +154,7 @@ boundaries. Its release notes name no change to the sandbox interface Eve
 selects. The `eden skill` setup and the Cloudflare live check install this
 same version. The latest fixture carries one TypeScript schedule,
 `agent/schedules/digest.ts`, so the gate proves Eden reads a schedule from
-Eve `1.27.0`'s build. The in-development Docker Linux sandbox
-has its own reviewed Eve `1.7.0` / Postgres World `5.5.2` pair; its socket-free
-build proof does not follow the latest compatibility fixture.
+Eve `1.27.0`'s build.
 
 Projects that use Eve's experimental MCP event subscriptions need to switch
 to the new `eve__search` and `eve__subscribe` tools. See the
