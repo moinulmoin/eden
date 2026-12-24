@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 
 import type { AwsApi } from "../src/eve-aws-api.js";
@@ -627,6 +627,19 @@ test("the ssh master argv isolates host trust to the API pin and bounds the pers
   expect(masterArgv).toContain("KnownHostsCommand=none");
   expect(masterArgv).toContain("ControlPersist=600");
   await session.close();
+});
+
+test("a temp folder too long for the ssh control socket puts the private session folder under /tmp", async () => {
+  const { root, input, deps } = await fixture();
+  const sessionRoot = join(root, "x".repeat(100));
+  await mkdir(sessionRoot);
+  const first = await ensureLightsailServer(input, { ...deps, sessionRoot });
+  const session = await first.handle.connect();
+  const dir = dirname(session.controlPath);
+  expect(dirname(dir)).toBe("/tmp");
+  expect((await stat(dir)).mode & 0o777).toBe(0o700);
+  await session.close();
+  await expect(stat(dir)).rejects.toThrow("ENOENT");
 });
 
 test("a handle made before a restore never touches the replacement: connect refuses before the first firewall write and reports the exposure", async () => {

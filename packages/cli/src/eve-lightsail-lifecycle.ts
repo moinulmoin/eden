@@ -5,7 +5,7 @@ import {
 import { isAwsAccessDenied } from "./eve-aws-api.js";
 import { awsFailure, awsWithCleanupFailure } from "./eve-aws-contract.js";
 import {
-  fetchAccessDetails, openLightsailSession, systemSshRunner, type EveLightsailAccessDeps, type EveLightsailSession,
+  fetchAccessDetails, lightsailSessionRoot, openLightsailSession, systemSshRunner, type EveLightsailAccessDeps, type EveLightsailSession,
 } from "./eve-lightsail-access.js";
 import {
   LS_AUTOSNAPSHOT_TIME_UTC, LS_BIRTH_TAG_KEY, LS_BLUEPRINT_ID, LS_BUNDLE_ID, LS_BUNDLE_PRICE_USD_MONTHLY, LS_CONNECT_ALIAS, LS_PRICE_TEXT,
@@ -17,7 +17,6 @@ import {
 } from "./eve-lightsail-state.js";
 import { randomUUID } from "node:crypto";
 import { lstat, readdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AwsSelector } from "./eve-aws-contract.js";
 import { EveCliError, type EveCliDiagnostic } from "./eve.js";
@@ -375,7 +374,7 @@ async function discoverCallerIpv4Default(fetchImpl: typeof fetch): Promise<strin
 // Directories of dead session runs: only one at least twenty minutes old whose control socket has no live
 // master is removed — keys in it are dead after the 13-minute credential lifetime.
 async function sweepDeadSessions(deps: EveLightsailDeps): Promise<void> {
-  const root = deps.sessionRoot ?? tmpdir();
+  const root = lightsailSessionRoot(deps.sessionRoot);
   const entries = await readdir(root).catch(() => [] as string[]);
   // Directory mtimes are real time no matter which clock the rest of the slice is injected with.
   const cutoff = Date.now();
