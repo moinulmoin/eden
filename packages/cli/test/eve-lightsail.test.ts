@@ -86,6 +86,9 @@ test("first deploy creates one server, pins the record, shows the price and conn
   expect(pinned.birth).toMatch(/^[a-f0-9]{16}$/u);
   // The server carries exactly the recorded birth value in its birth tag: the proof after a lost reply.
   expect(aws.instance(INSTANCE)?.tags).toEqual([{ key: "eden-birth", value: pinned.birth }]);
+  // Ubuntu 24.04 needs ssh restarted after Lightsail installs the login key at first boot.
+  expect(aws.writes.find(({ action }) => action === "CreateInstances")?.input.userData)
+    .toBe("systemctl try-restart ssh.service\n");
 
   // Automatic daily snapshots are on.
   expect(aws.instance(INSTANCE)?.addOns).toEqual([expect.objectContaining({ name: "AutoSnapshot", status: "Enabled" })]);
@@ -272,6 +275,22 @@ test("a create whose write never landed is retried once and lands exactly one se
   expect(aws.instanceNames()).toHaveLength(1);
   // Two attempts were refused and never landed; only the recovered create is a real AWS write.
   expect(aws.writes.filter(({ action }) => action === "CreateInstances")).toHaveLength(1);
+});
+
+test("a throttled attach is never called a permanent refusal, and the same command then finishes", async () => {
+  const { input, deps } = await fixture();
+  const api = {
+    assertScope: () => deps.api!.assertScope(),
+    read: deps.api!.read,
+    write: async (action: string, inputData: Readonly<Record<string, unknown>>) => {
+      if (action === "AttachStaticIp") throw serviceError("ThrottlingException");
+      return deps.api!.write(action, inputData);
+    },
+  };
+  const failure = await errorOf(ensureLightsailServer(input, { ...deps, api: api as never }));
+  expect(failure.code).toBe("EVE_LS_OWNERSHIP_UNPROVEN");
+  expect(failure.diagnostics.some((diagnostic) => diagnostic.message.includes("Throttling"))).toBe(true);
+  await expect(ensureLightsailServer(input, deps)).resolves.toMatchObject({ created: false });
 });
 
 test("a foreign instance holding the fixed name is reported as a billing candidate, never adopted", async () => {
