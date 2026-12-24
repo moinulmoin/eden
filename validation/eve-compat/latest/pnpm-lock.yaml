@@ -15,8 +15,8 @@ importers:
         specifier: 7.1.4
         version: 7.1.4(zod@4.5.4)
       eve:
-        specifier: 1.25.0
-        version: 1.25.0(@workflow/world-postgres@5.9.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3))(ai@7.1.4(zod@4.5.4))(just-bash@3.6.5(supports-color@7.2.0))
+        specifier: 1.27.0
+        version: 1.27.0(@workflow/world-postgres@5.9.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3))(ai@7.1.4(zod@4.5.4))(just-bash@3.6.5(supports-color@7.2.0))
       just-bash:
         specifier: 3.6.5
         version: 3.6.5(supports-color@7.2.0)
@@ -473,8 +473,8 @@ packages:
     resolution: {integrity: sha512-WUj2qlxaQtO4g6Pq5c29GTcWGDyd8itL8zTlipgECz3JesAiiOKotd8JU6otB3PACgG6xkJUyVhboMS+bje/jA==}
     engines: {node: '>=6'}
 
-  eve@1.25.0:
-    resolution: {integrity: sha512-r/vEIGbb59HVP86+dUWs9r/j+SJx4UqPXyV7Qw7GdcmiZy93Ug6YkrZ18QYsd1II8MRfsw69XMXecerR0/JNZQ==}
+  eve@1.27.0:
+    resolution: {integrity: sha512-P/Zxa2Zwl6n/1PFUHnxYeMGQULyeHEhcHYKjwM35I7nA1o6/bQL47oqhrS7678QCTmQSWeZmCmjnE/7hiZBeKQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -1210,7 +1210,7 @@ snapshots:
 
   escalade@3.2.0: {}
 
-  eve@1.25.0(@workflow/world-postgres@5.9.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3))(ai@7.1.4(zod@4.5.4))(just-bash@3.6.5(supports-color@7.2.0)):
+  eve@1.27.0(@workflow/world-postgres@5.9.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3))(ai@7.1.4(zod@4.5.4))(just-bash@3.6.5(supports-color@7.2.0)):
     dependencies:
       '@opentelemetry/api': 1.10.0
       ai: 7.1.4(zod@4.5.4)

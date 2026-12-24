@@ -615,27 +615,27 @@ Postgres-World sessions; read
 [session_stranded](#old-sessions-return-session_stranded-after-an-eve-upgrade)
 before upgrading.
 
-The latest tested pair is Eve `1.25.0` with Postgres World `5.9.0`. Eve
-`1.8.0` to `1.24.0` are accepted; the CI gate tests only the floor and
+The latest tested pair is Eve `1.27.0` with Postgres World `5.9.0`. Eve
+`1.8.0` to `1.26.0` are accepted; the CI gate tests only the floor and
 latest. See the [compatibility table](./eve-compatibility.md#supported-versions)
 for the Postgres World each accepted Eve needs.
 
 ### `EVE_COMPILED_AGENT_UNREADABLE` — Eden cannot read what Eve built
 
 > Eden <reason> Eve <version> built it; the newest Eve Eden has tested is
-> `1.25.0`.
+> `1.27.0`.
 
 Eden reads the World, the AI Gateway routing and the schedules from Eve's
 build: the compiled manifest up to Eve `1.10.0`, and since `1.11.0` the JSON
 data in `agent-entry.mjs` plus Eve's build summary with every schedule's
 cron. It reads them as data and never imports them. It stops with this code
-when it finds none of those files, a `bundleFormatVersion` other than `1`, a
+when it finds none of those files, a `bundleFormatVersion` other than `1` or `2`, a
 literal that is not JSON, a build summary without the cron of a compiled
 schedule, or a field with a shape it does not know, such as a numeric
 `timezone` or a compiled World that is not a string. It never reads an
 unknown build as a local World or as no schedules.
 
-Pin Eve to `1.25.0`, or update Eden to a release that tests the installed
+Pin Eve to `1.27.0`, or update Eden to a release that tests the installed
 Eve. The same failure ends `eden preflight --target docker` with this code.
 
 Eden also refuses a compiled manifest, compiled agent entry or build summary
@@ -648,11 +648,11 @@ descriptions, rebuild with the same Eve version, and rerun the same command.
 
 ### `EVE_VERSION_UNTESTED`
 
-> Eve <version> is newer than Eve `1.25.0`, the newest version Eden has
+> Eve <version> is newer than Eve `1.27.0`, the newest version Eden has
 > tested.
 
 This is a warning. Eden could read the build, but it has no compatibility
-fixture for this Eve. Pin Eve to `1.25.0` to
+fixture for this Eve. Pin Eve to `1.27.0` to
 stay on a tested version, or keep it and report anything that differs from
 [the compatibility table](./eve-compatibility.md#supported-versions).
 
@@ -1526,6 +1526,10 @@ and supply `AI_GATEWAY_API_KEY` through `--env-file`. Alternatively, switch
 to a direct provider: for example, import `openai` from `@ai-sdk/openai`,
 use `openai("…")` instead of gateway routing, and supply `OPENAI_API_KEY`
 through `--env-file`.
+
+On Eve `1.26.0` and later the build records no routing. An `agent.ts` that
+holds code, such as a function, and names its model as a string gets no
+warning; supply the key all the same.
 
 ### `EVE_WORLD_LOCAL`
 

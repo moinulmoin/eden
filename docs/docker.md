@@ -18,9 +18,9 @@ control, and route filtering are yours.
 For a fresh project, scaffold Eve and install the paired Postgres World:
 
 ```sh
-npx eve@1.25.0 init my-agent --non-interactive
+npx eve@1.27.0 init my-agent --non-interactive
 cd my-agent
-npm pkg set dependencies.eve="1.25.0"
+npm pkg set dependencies.eve="1.27.0"
 npm install just-bash@3.6.5 @workflow/world-postgres@5.9.0
 ```
 
