@@ -36,8 +36,11 @@ export class EveServerLink {
   private async session(): Promise<EveServerSession> {
     if (this.current !== undefined) return this.current;
     this.current = await this.connector().catch((error: unknown) => {
-      throw serverFailure("EVE_SERVER_UNREACHABLE",
-        `The caller could not supply a fresh server connection: ${error instanceof Error ? error.message : "unknown"}.`);
+      const reason = error instanceof Error ? error.message : "unknown";
+      throw serverFailure("EVE_SERVER_UNREACHABLE", `The caller could not supply a fresh server connection: ${reason}.`,
+        reason.includes("Permission denied (publickey)")
+          ? "The server refused the SSH login. If it refuses every attempt, reboot it once in the Lightsail console, then run the same command again."
+          : undefined);
     });
     return this.current;
   }

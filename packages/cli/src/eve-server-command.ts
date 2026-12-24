@@ -278,7 +278,7 @@ export async function runEveServerCommand(
         );
         const error = String((JSON.parse(out.stdout) as { error: unknown }).error);
         return error.slice(Math.max(0, error.search(/HTTP \d{3} /)))
-          .replace(/ \(ca=[^)]*\)|:? see https?:\/\/\S+|Fetching https?:\/\/\S+ |urn:ietf:params:acme:error:/g, "")
+          .replace(/\[[^\]]*\] (?:Obtain: )?| \(ca=[^)]*\)|:? see https?:\/\/\S+|Fetching https?:\/\/\S+ |urn:ietf:params:acme:error:/g, "")
           .slice(0, 240);
       } catch {
         return undefined;

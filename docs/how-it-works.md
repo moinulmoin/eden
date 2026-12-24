@@ -738,7 +738,10 @@ unverified keys. Lightsail collects those host keys over port 22 itself, so
 port 22's rule carries the `lightsail-connect` source — AWS's own ssh
 infrastructure, never a cidr — right after the server is first created and
 during every command's connection cycle, and the key read waits for them
-within a bounded time. The firewall opens port 22 for the caller's current
+within a bounded time. A new server also gets one line of first-boot user
+data, `systemctl try-restart ssh.service`: Lightsail's own script restarts a
+unit that Ubuntu 24.04 does not have, so an ssh server that had already
+started would never read the login key. The firewall opens port 22 for the caller's current
 public IPv4 /32 only, for the duration of a command, and the closure is
 read back before the command ends. A server rebuilt from a snapshot is the
 exception:

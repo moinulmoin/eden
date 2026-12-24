@@ -113,7 +113,7 @@ function lsClassify(error: unknown, action: string): never {
     if (isAwsAccessDenied(error.response)) {
       throw awsFailure("EVE_LS_ACCESS_DENIED", `AWS denied the lightsail:${action} action in the selected account and region.`, diagnostics);
     }
-    if (error.response.kind === "service-error" && error.response.fault === "client" && error.response.retryable !== true) {
+    if (error.response.kind === "service-error" && error.response.fault === "client" && error.response.retryable !== true && !error.kind.transient) {
       throw awsFailure("EVE_LS_REFUSED", `AWS permanently refused the lightsail:${action} action (${error.response.code}).`,
         [...diagnostics, { code: "AWS-REFUSAL", source: "aws", message: `${error.response.code} HTTP ${error.response.httpStatus}` }]);
     }
@@ -693,6 +693,9 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
         blueprintId: LS_BLUEPRINT_ID,
         bundleId: LS_BUNDLE_ID,
         tags: [{ key: LS_BIRTH_TAG_KEY, value: current.birth }],
+        // Lightsail's first-boot script restarts "sshd", a unit Ubuntu 24.04 does not have. An ssh server that an
+        // early connection already started would then never read the login key.
+        userData: "systemctl try-restart ssh.service\n",
       };
       // Every failure once the create write is attempted carries what may be billing: the first write may have
       // landed even when its reply, the settle reads and the retry all fail.
