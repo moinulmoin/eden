@@ -746,7 +746,7 @@ export async function runEveControlPlane(
         message:
           request.command === "deploy"
             ? "The inline Eve deploy checks failed; nothing was published for this target."
-            : "The Eve preflight checks failed; no remote mutation or active-state promotion was attempted.",
+            : "The Eve preflight checks failed; nothing was published for this target.",
       });
     }
     if (request.command === "deploy") {

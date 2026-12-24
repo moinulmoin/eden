@@ -509,28 +509,15 @@ export async function runEdenCli(
     }
     if (aws) {
       // The retired Fargate target's only flag is refused before anything is parsed, built or created: its
-      // resources may still be billing, and the exact replacement command names the last supporting version.
+      // resources may still be billing, and the replacement command names the last supporting version.
       if (args.some((argument) => argument === "--aws-config" || argument.startsWith("--aws-config="))) {
-        const { legacyAwsConfigFailure } = await import("./eve-aws-small.js");
-        const rawValue = (flag: string) => {
-          const position = args.findIndex((entry) => entry === flag || entry.startsWith(`${flag}=`));
-          if (position === -1) return undefined;
-          const argument = args[position] as string;
-          return argument.startsWith(`${flag}=`) ? argument.slice(flag.length + 1) : args[position + 1];
-        };
-        const value = rawValue("--aws-config");
-        // The printed 0.18.0 command must work pasted from any folder: its --project is the caller's own
-        // --project value, absolute against this command's working directory.
-        const projectValue = rawValue("--project");
-        const project = resolve(cwd0, typeof projectValue === "string" ? projectValue : ".");
-        // Only what the user typed is a selector: the parser's preview default is not, and a destroyed
-        // deployment is worse than no printed command.
-        const environment = rawValue("--env");
-        const name = rawValue("--name");
-        throw await legacyAwsConfigFailure(typeof value === "string" ? value : undefined, project, {
-          ...(typeof environment === "string" ? { environment } : {}),
-          ...(typeof name === "string" ? { name } : {}),
-        });
+        const { legacyAwsFailure } = await import("./eve-aws-small.js");
+        const position = args.findIndex((entry) => entry === "--project" || entry.startsWith("--project="));
+        const flag = args[position];
+        const project = flag?.startsWith("--project=") === true
+          ? flag.slice("--project=".length)
+          : position === -1 ? undefined : args[position + 1];
+        throw await legacyAwsFailure(resolve(cwd0, project ?? "."), "the --aws-config file");
       }
       requireNode();
       const parsedAws = parseEveArguments(args);
@@ -548,24 +535,15 @@ export async function runEdenCli(
       }
       const { runEveAwsSmallCommand } = await import("./eve-aws-small.js");
       const projectRoot = await selectedEveProjectRoot(parsedAws.projectRoot, cwd0);
-      // The retired-target refusal names the user's own selectors only: what was typed, never the parser's
-      // preview default and never the derived name.
-      const explicitEnvironment = args.some((argument) => argument === "--env" || argument.startsWith("--env="));
       let name = parsedAws.name;
       // The data commands never derive a target name: a wrong guess touches the wrong server's data, so
       // backup, restore and destroy require the explicit flag, which the command layer enforces.
       const derivesName = parsedAws.command === "preflight" || parsedAws.command === "deploy";
-      const derivedName = name === undefined && derivesName;
-      if (derivedName) {
+      if (name === undefined && derivesName) {
         name = await derivedEveTargetName(projectRoot);
       }
       const outcome = await runEveAwsSmallCommand(
-        {
-          invocation: { ...parsedAws, ...(name === undefined ? {} : { name }) },
-          cwd: cwd0, projectRoot,
-          ...(explicitEnvironment ? { explicitEnvironment: true } : {}),
-          ...(derivedName ? { derivedName: true } : {}),
-        },
+        { invocation: { ...parsedAws, ...(name === undefined ? {} : { name }) }, cwd: cwd0, projectRoot },
         (line) => writeStdout(line),
         (line) => stderr(line),
       );

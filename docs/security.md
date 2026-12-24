@@ -756,7 +756,7 @@ accounts that used it; missing local files do not prove otherwise, which is
 why `--aws-config` and the retired state are refused before anything is
 built or created, pointing at Eden 0.18.0 with its own required flags —
 [the retired Fargate target](./aws.md#the-retired-fargate-target) has the
-exact command. Eden never deletes what it cannot prove it created, on
+command. Eden never deletes what it cannot prove it created, on
 either target generation.
 
 ## What Eden changes in Eve

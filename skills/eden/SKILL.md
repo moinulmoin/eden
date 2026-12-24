@@ -236,14 +236,13 @@ install beyond AWS credentials, Docker and the system ssh.
    restore at all. The destroy form is:
 
    ```sh
-   AWS_CONFIG=~/aws-config.json   # the --aws-config file the deploy used
-   npx @moinulmoin/eden@0.18.0 destroy --target aws \
-     --aws-config "$AWS_CONFIG" --project . --env preview --name my-agent --json
+   npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config <aws-config> --project <project> --env <env> --name <name>
    ```
 
-   with the original config file, selectors and the project's `.eden` folder
-   in place. Adjust `--project`, `--env` and `--name` to the original
-   deploy's values. 0.18.0 also needs the 12 AWS SDK packages installed
+   with the project's `.eden` folder in place. Fill in all four from the
+   original deploy. The folders in `.eden/eve-deploy/providers/aws/targets`
+   are named `<env>-<name>`; ask the user which one is meant and never pick
+   one yourself. 0.18.0 also needs the 12 AWS SDK packages installed
    where it runs; its own docs at the `v0.18.0` tag explain that. Never work
    around the refusal by deleting the state directory.
 
@@ -648,7 +647,7 @@ On AWS:
   result, have the user fix DNS, and run the same command again.
 - `EVE_AWS_LEGACY_TARGET`: the retired Fargate target's flag or state. Its
   resources may still be billing. Only Eden 0.18.0 manages that deployment —
-  with its own required `--aws-config` and explicit selectors, not this
+  with its own required `--aws-config`, `--project`, `--env` and `--name`, not this
   version's flags; see step 9 of the AWS target section for the exact form —
   and you never work around the refusal by deleting state.
 

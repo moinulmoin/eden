@@ -359,21 +359,17 @@ otherwise.
 Only Eden **0.18.0** can still manage that deployment. Its syntax differs
 from today's in three ways: every option except `--json` is required, it has
 no `--region`, `--profile` or `--delete-data`, and it has no backup or
-restore at all. Run it with the original project's `.eden` folder in place
-and the values the original deploy used — the config file path, the project
-path, the environment and the name:
+restore at all. Run it with the original project's `.eden` folder in place,
+and replace all four placeholders with the values the original deploy used:
 
 ```sh
-AWS_CONFIG=~/aws-config.json   # the --aws-config file the deploy used
-npx @moinulmoin/eden@0.18.0 destroy --target aws \
-  --aws-config "$AWS_CONFIG" --project . --env preview --name my-agent --json
+npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config <aws-config> --project <project> --env <env> --name <name>
 ```
 
 Its `deploy` and `preflight` take the same required options plus
-`--env-file`. When the refusal can tell which deployment yours was — from
-your own `--env` and `--name`, or because the project carries exactly one —
-it prints the exact destroy command with those values; when it cannot, it
-lists the records it found and prints no command rather than a wrong one.
+`--env-file`. The refusal prints this command with the placeholders and lists
+the folders in `.eden/eve-deploy/providers/aws/targets`, which 0.18.0 named
+`<env>-<name>`. Eden does not pick a deployment for you.
 
 Eden 0.18.0's destroy keeps the EFS file system and the log group and lists
 them in `retained`: they still hold the conversations and still bill. Its

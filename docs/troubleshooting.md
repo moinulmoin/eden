@@ -1074,9 +1074,9 @@ exactly as deploy does, so back the database up first.
 
 ### `EVE_PREFLIGHT_FAILED`
 
-`The Eve preflight checks failed; no remote mutation or active-state
-promotion was attempted.` Fix each failed check using its remediation, then
-rerun `eden preflight`.
+`The Eve preflight checks failed; nothing was published for this target.`
+With the Postgres World, preflight may already have migrated the database.
+Fix each failed check using its remediation, then rerun `eden preflight`.
 
 ### `EVE_DEPLOY_PROMOTION_FAILED`
 
@@ -2378,7 +2378,7 @@ Cloudflare or Docker commands. The commands are `eden preflight`,
 
 | Code | What to do |
 | --- | --- |
-| `EVE_AWS_LEGACY_TARGET` | The retired Fargate target left its flag (`--aws-config`) or its state (`.eden/eve-deploy/providers/aws`) in this project, and its resources may still be billing. Nothing was built or created. Only Eden 0.18.0 manages that deployment, and its syntax differs: every option except `--json` is required, it has no `--region`, `--profile` or `--delete-data`, and it has no backup or restore. See [the retired Fargate target](./aws.md#the-retired-fargate-target) for the exact command before running anything. |
+| `EVE_AWS_LEGACY_TARGET` | The retired Fargate target left its flag (`--aws-config`) or its state (`.eden/eve-deploy/providers/aws`) in this project, and its resources may still be billing. Nothing was built or created. Only Eden 0.18.0 manages that deployment, and its syntax differs: every option except `--json` is required, it has no `--region`, `--profile` or `--delete-data`, and it has no backup or restore. See [the retired Fargate target](./aws.md#the-retired-fargate-target) for the command before running anything. |
 | `EVE_AWS_REGION_MISSING` | No AWS region was selected. Pass `--region <region>`, set `AWS_REGION`, or set `region` in the AWS config file for the selected profile, then rerun the same command. There is never a silent default. |
 | `EVE_AWS_SCOPE_MISMATCH` | The target's record pins another account or region. Select the recorded account and region before retrying, or destroy the target first. |
 | `EVE_AWS_OWNERSHIP_UNPROVEN` | A shared AWS read or write could not be confirmed. Keep the target state and run the same command again; it re-reads live state and never replays a write blindly. |

@@ -249,53 +249,18 @@ async function run(
   };
 }
 
-test("the retired --aws-config flag is refused before anything else, guessing nothing", async () => {
-  const { legacyAwsConfigFailure } = await import("../src/eve-aws-small.js");
-  // An empty project folder: nothing the records scan could pick up anywhere the suite runs.
-  const empty = await realpath(await mkdtemp(join(tmpdir(), "eden-legacy-empty-")));
-  roots.push(empty);
-  const failure = await legacyAwsConfigFailure("aws.json", empty);
-  expect(failure.code).toBe("EVE_AWS_LEGACY_TARGET");
-  expect(failure.message).toContain("may still be billing");
-  // No selectors were typed and no records exist: no command is printed, because a placeholder name could be a
-  // real namesake deployment, and following it in 0.18.0 destroys whatever it names.
-  expect(failure.remediation).not.toContain("npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config 'aws.json'");
-  expect(failure.remediation).toContain("https://github.com/moinulmoin/eden/blob/v0.18.0/docs/aws.md");
-  expect(failure.remediation).toContain("Backup and restore have no 0.18.0 equivalent");
-  // With both selectors typed, the command names exactly what the user asked for — never a defaulted guess.
-  const explicit = await legacyAwsConfigFailure("aws.json", empty, { environment: "production", name: "paid" });
-  expect(explicit.remediation).toContain(
-    `npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config 'aws.json' --project '${empty}' --env 'production' --name 'paid'`);
-  const partial = await legacyAwsConfigFailure("aws.json", empty, { name: "paid" });
-  expect(partial.remediation).not.toContain("destroy --target aws --aws-config 'aws.json' --project");
-});
-
-test("legacy recovery names the deployment the user asked for, never another record", async () => {
+test("legacy state with several records lists every folder and fills in no value", async () => {
   const setup = await fixture();
   const legacy = join(setup.projectRoot, ".eden", "eve-deploy", "providers", "aws", "targets");
   await mkdir(join(legacy, "preview-alpha"), { recursive: true });
-  await mkdir(join(legacy, "preview-beta"), { recursive: true });
-  await writeFile(join(legacy, "preview-alpha", "target.json"), "{}");
-  await writeFile(join(legacy, "preview-beta", "target.json"), "{}");
-  const result = await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1", name: "beta" }));
+  await mkdir(join(legacy, "staging-beta"), { recursive: true });
+  const result = await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1", name: "alpha" }));
   expect(result.error?.code).toBe("EVE_AWS_LEGACY_TARGET");
-  // The printed command names beta — the deployment asked for — with the real absolute project, never alpha.
-  expect(result.error?.remediation).toContain("--name 'beta'");
-  expect(result.error?.remediation).not.toContain("--name 'alpha'");
-  expect(result.error?.remediation).toContain(`--project '${setup.projectRoot}'`);
-  expect(result.error?.remediation).not.toContain("--project .");
-});
-
-test("legacy recovery with no name asked and several records lists them and prints no command", async () => {
-  const setup = await fixture();
-  const legacy = join(setup.projectRoot, ".eden", "eve-deploy", "providers", "aws", "targets");
-  await mkdir(join(legacy, "preview-alpha"), { recursive: true });
-  await mkdir(join(legacy, "preview-beta"), { recursive: true });
-  const result = await run(setup, invocation({ envFile: setup.envFile, region: "us-east-1", name: undefined }));
-  expect(result.error?.code).toBe("EVE_AWS_LEGACY_TARGET");
-  expect(result.error?.remediation).toContain("preview/alpha");
-  expect(result.error?.remediation).toContain("preview/beta");
-  expect(result.error?.remediation).not.toContain("npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config '<path-to-your-aws-config>' --project");
+  expect(result.error?.remediation).toContain(
+    "npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config <aws-config> --project <project> --env <env> --name <name>");
+  expect(result.error?.remediation).toContain(": preview-alpha, staging-beta.");
+  expect(result.error?.remediation).toContain("https://github.com/moinulmoin/eden/blob/v0.18.0/docs/aws.md");
+  expect(result.error?.remediation).toContain("Backup and restore have no 0.18.0 equivalent");
 });
 
 test("unreadable or malformed legacy state is refused rather than treated as absent", async () => {
@@ -894,77 +859,18 @@ async function legacyProject(root: string, records: string[]): Promise<string> {
   return project;
 }
 
-test("through the built CLI: a deploy's derived name never names the destroy command for another deployment", async () => {
+test("through the built CLI: the --aws-config refusal lists the folders and fills in no value", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "eden-cli-legacy-")));
   roots.push(root);
   const cli = await cliHarness(root);
   const project = await legacyProject(root, ["production-paid"]);
-  const envFile = join(project, "agent.env");
-  const run = await cli(["deploy", "--target", "aws", "--project", project, "--env-file", envFile, "--json"], project);
-  expect(run.code, `stderr: ${run.err}`).toBe(1);
-  const parsed = JSON.parse(run.out.split("\n")[0] as string) as { ok: boolean; error: { code: string; remediation: string } };
+  const result = await cli(
+    ["deploy", "--target", "aws", "--aws-config", "aws.json", "--project", project, "--env", "preview", "--name", "other", "--json"],
+    root);
+  expect(result.code, `stderr: ${result.err}`).toBe(1);
+  const parsed = JSON.parse(result.out.split("\n")[0] as string) as { error: { code: string; remediation: string } };
   expect(parsed.error.code).toBe("EVE_AWS_LEGACY_TARGET");
-  // The one record is the only deployment that exists, so the printed command names it — and never the derived
-  // target name, which is where the refusal used to point: destroying what that command names is a real loss.
-  expect(parsed.error.remediation).toContain("--env 'production' --name 'paid'");
-  expect(parsed.error.remediation).toContain(`--project '${project}'`);
-  expect(parsed.error.remediation).not.toContain("--name 'my-agent");
-});
-
-test("through the built CLI: a typed --env that contradicts the project's single record prints no destroy command", async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-cli-legacy-")));
-  roots.push(root);
-  const cli = await cliHarness(root);
-  const project = await legacyProject(root, ["production-paid"]);
-  const envFile = join(project, "agent.env");
-  // The user typed --env preview but the lone record is production/paid: following a printed command in
-  // 0.18.0 would destroy the production deployment the user did not mean, so the refusal lists it and prints none.
-  const run = await cli(
-    ["deploy", "--target", "aws", "--project", project, "--env", "preview", "--env-file", envFile, "--json"],
-    project);
-  expect(run.code, `stderr: ${run.err}`).toBe(1);
-  const parsed = JSON.parse(run.out.split("\n")[0] as string) as { error: { code: string; remediation: string } };
-  expect(parsed.error.code).toBe("EVE_AWS_LEGACY_TARGET");
-  expect(parsed.error.remediation).toContain("production/paid");
-  expect(parsed.error.remediation).not.toContain("npx @moinulmoin/eden@0.18.0 destroy --target aws");
-});
-
-test("through the built CLI: several legacy records list every one and print no destroy command", async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-cli-legacy-")));
-  roots.push(root);
-  const cli = await cliHarness(root);
-  const project = await legacyProject(root, ["production-paid", "preview-paid"]);
-  const envFile = join(project, "agent.env");
-  const run = await cli(["deploy", "--target", "aws", "--project", project, "--env-file", envFile, "--json"], project);
-  expect(run.code, `stderr: ${run.err}`).toBe(1);
-  const parsed = JSON.parse(run.out.split("\n")[0] as string) as { error: { code: string; remediation: string } };
-  expect(parsed.error.code).toBe("EVE_AWS_LEGACY_TARGET");
-  expect(parsed.error.remediation).toContain("production/paid");
-  expect(parsed.error.remediation).toContain("preview/paid");
-  expect(parsed.error.remediation).not.toContain("npx @moinulmoin/eden@0.18.0 destroy --target aws");
-});
-
-test("through the built CLI: the --aws-config refusal keeps the explicit selectors and guesses nothing without them", async () => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), "eden-cli-legacy-")));
-  roots.push(root);
-  const cli = await cliHarness(root);
-  const project = await legacyProject(root, []);
-  // Explicit --env and --name: the printed command names exactly what was typed, in the old-style order.
-  const explicit = await cli(
-    ["deploy", "--target", "aws", "--aws-config", "aws.json", "--project", project, "--env", "production", "--name", "paid", "--json"],
-    project);
-  expect(explicit.code, `stderr: ${explicit.err}`).toBe(1);
-  const first = JSON.parse(explicit.out.split("\n")[0] as string) as { error: { code: string; remediation: string } };
-  expect(first.error.code).toBe("EVE_AWS_LEGACY_TARGET");
-  expect(first.error.remediation).toContain(
-    `npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config 'aws.json' --project '${project}' --env 'production' --name 'paid'`);
-  // Without them: no placeholder command — a template name can be a real namesake deployment.
-  const bare = await cli(
-    ["deploy", "--target", "aws", "--aws-config", "aws.json", "--project", project, "--json"],
-    project);
-  expect(bare.code, `stderr: ${bare.err}`).toBe(1);
-  const second = JSON.parse(bare.out.split("\n")[0] as string) as { error: { code: string; remediation: string } };
-  expect(second.error.code).toBe("EVE_AWS_LEGACY_TARGET");
-  expect(second.error.remediation).not.toContain("destroy --target aws --aws-config");
-  expect(second.error.remediation).not.toContain("--name '<name>'");
+  expect(parsed.error.remediation).toContain(
+    "npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config <aws-config> --project <project> --env <env> --name <name>");
+  expect(parsed.error.remediation).toContain(": production-paid.");
 });

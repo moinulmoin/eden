@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { lstat, readdir } from "node:fs/promises";
+import { readdir, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { refuseAwsCredentialsInProject } from "./eve-aws-config.js";
@@ -50,10 +50,6 @@ export interface EveAwsSmallInput {
   readonly invocation: EveCliInvocation;
   readonly cwd: string;
   readonly projectRoot: string;
-  /** The invocation's environment came from an explicit --env, never the parser's preview default. */
-  readonly explicitEnvironment?: boolean;
-  /** The invocation's name was derived from the project, never typed by the user. */
-  readonly derivedName?: boolean;
 }
 
 export interface EveAwsSmallDeps {
@@ -70,7 +66,8 @@ export interface EveAwsSmallOutcome {
 }
 
 const LEGACY_DOCS = "https://github.com/moinulmoin/eden/blob/v0.18.0/docs/aws.md";
-const LEGACY_VERSION = "npx @moinulmoin/eden@0.18.0";
+const LEGACY_DESTROY =
+  "npx @moinulmoin/eden@0.18.0 destroy --target aws --aws-config <aws-config> --project <project> --env <env> --name <name>";
 
 // A pasted command must work from any folder: every value the user gave is shell-quoted, and the project is
 // absolute, resolved against the directory this command runs in.
@@ -128,137 +125,45 @@ function billingDiagnostic(evidence: { readonly resources: string; readonly dest
   };
 }
 
-// The retired Fargate target's refusal. The remediation carries a real 0.18.0 command template — the new CLI's
-// arguments are not the old one's, so "the same arguments" never worked: old-style selectors, the original
-// config file, and a link to the immutable 0.18.0 documentation with its SDK setup. Backup and restore have no
-// 0.18.0 equivalent: they never existed there.
-function legacyCommand(awsConfig: string, project: string, environment: string, name: string): string {
-  return `${LEGACY_VERSION} destroy --target aws --aws-config ${shq(awsConfig)} --project ${shq(project)} ` +
-    `--env ${shq(environment)} --name ${shq(name)}`;
-}
-
-// The retired Fargate target's refusal. The remediation carries a real 0.18.0 command — the new CLI's
-// arguments are not the old one's, so "the same arguments" never worked. The command's selectors are certain
-// and nothing else: the user's own explicit --env and --name together, or the one record whose name matches
-// the explicit --name, or the single deployment the project holds. A derived name, the defaulted preview
-// environment, or a guess across several records can point at the wrong deployment, and following the printed
-// command in 0.18.0 destroys whatever it names — so then the records are listed and no command is printed at
-// all. Either way the immutable 0.18.0 documentation carries the setup. Backup and restore have no 0.18.0
-// equivalent: they never existed there.
-function legacyFailure(evidence: string, options: {
-  readonly project: string;
-  readonly awsConfig?: string | undefined;
-  readonly match?: { environment?: string | undefined; name?: string | undefined } | undefined;
-  readonly records?: readonly { environment: string; name: string }[] | undefined;
-}): EveCliError {
-  const awsConfig = options.awsConfig ?? "<path-to-your-aws-config>";
-  const records = options.records ?? [];
-  const explicitName = typeof options.match?.name === "string" && options.match.name !== "" ? options.match.name : undefined;
-  const explicitEnvironment = typeof options.match?.environment === "string" && options.match.environment !== ""
-    ? options.match.environment : undefined;
-  let command: string | undefined;
-  if (explicitName !== undefined && explicitEnvironment !== undefined) {
-    // The user's own selectors can never be the wrong deployment: the command names exactly what they asked
-    // for, and a 0.18.0 run against a deployment that never existed removes nothing.
-    command = legacyCommand(awsConfig, options.project, explicitEnvironment, explicitName);
-  } else if (explicitName !== undefined) {
-    // The name without its environment: certain only when exactly one record carries it.
-    const matching = records.filter((record) => record.name === explicitName);
-    if (matching.length === 1) {
-      const only = matching[0] as { environment: string; name: string };
-      command = legacyCommand(awsConfig, options.project, only.environment, only.name);
-    }
-  } else if (records.length === 1) {
-    const only = records[0] as { environment: string; name: string };
-    // One record is certain only when the user's typed environment does not contradict it: --env production
-    // over a lone preview record would print a destroy command for a deployment the user did not mean.
-    if (explicitEnvironment === undefined || explicitEnvironment === only.environment) {
-      command = legacyCommand(awsConfig, options.project, only.environment, only.name);
-    }
+// The retired Fargate target's refusal, before any build, credential resolution or AWS call. Eden never guesses
+// which deployment to destroy: the 0.18.0 command keeps its placeholders and the folder names are listed as found.
+export async function legacyAwsFailure(project: string, evidence: string): Promise<EveCliError> {
+  const targets = join(project, ".eden", "eve-deploy", "providers", "aws", "targets");
+  const folders: string[] = [];
+  for (const entry of await readdir(targets).catch(() => [] as string[])) {
+    if ((await stat(join(targets, entry)).catch(() => undefined))?.isDirectory() === true) folders.push(entry);
   }
-  const listing = records.length === 0
+  const listing = folders.length === 0
     ? ""
-    : ` The project holds ${records.length} retired ${records.length === 1 ? "deployment" : "deployments"}: ` +
-      records.map((record) => `${record.environment}/${record.name}`).join(", ") + ".";
-  const guidance = command === undefined
-    ? "No retired deployment is picked out with certainty, so no destroy command is printed: destroying the wrong one is worse than no command." +
-      ` Read the original --env and --name of the deployment${listing === "" ? "" : " from the list"} and the 0.18.0 setup at ${LEGACY_DOCS}, ` +
-      `then run ${LEGACY_VERSION} destroy with those old-style selectors and your original config file.${listing}`
-    : "Manage or destroy the retired deployment with the last version that supports it, for example " +
-      `${command} (its own --project/--env/--name, not this command's). Its setup and config file are documented at ${LEGACY_DOCS}.${listing}`;
+    : ` Folders in ${targets} (0.18.0 named them <env>-<name>): ${folders.join(", ")}.`;
   return new EveCliError({
     code: "EVE_AWS_LEGACY_TARGET", source: "aws",
     message:
       `This version's AWS target is the small Lightsail server; ${evidence} belongs to the retired Fargate target. ` +
       "Nothing was built or created. Its resources may still be billing.",
     remediation:
-      `${guidance} Backup and restore have no 0.18.0 equivalent: they never existed for the retired target.`,
+      `Destroy the retired deployment with Eden 0.18.0, filling in the values of its original deploy: ${LEGACY_DESTROY} ` +
+      `(0.18.0's own options, not this command's).${listing} Its setup is documented at ${LEGACY_DOCS}. ` +
+      "Backup and restore have no 0.18.0 equivalent: they never existed for the retired target.",
     diagnostics: [{ code: "AWS-LEGACY", source: "aws", message: evidence }],
   });
 }
 
-// The retired layout keeps one directory per target under targets/, named <environment>-<name>; each one is
-// a deployment the printed command could name. Directory names are the evidence — a corrupt record file
-// never erases the deployment it stood for.
-async function readLegacyFargateRecords(legacyRoot: string): Promise<{ environment: string; name: string }[]> {
-  const records: { environment: string; name: string }[] = [];
-  const targetEntries = await readdir(join(legacyRoot, "targets")).catch(() => [] as string[]);
-  for (const entry of targetEntries) {
-    const info = await lstat(join(legacyRoot, "targets", entry)).catch(() => undefined);
-    if (info?.isDirectory() !== true) continue;
-    const split = /^(preview|production)-(.+)$/u.exec(entry);
-    if (split !== null && split[1] !== undefined && split[2] !== undefined) {
-      records.push({ environment: split[1], name: split[2] });
-    }
-  }
-  return records;
-}
-
 // The retired target's only local evidence is the providers/aws state tree. Anything there — a target record,
 // a lock, a generation — means a Fargate deployment once existed in this project, and missing files never prove
-// nothing is billing. The refusal fires before any build, any credential resolution and any AWS call. Only a
-// confirmed-empty or confirmed-absent directory is not evidence: an unreadable one is, because absence cannot
-// be proven.
-async function assertNoLegacyFargate(
-  input: EveAwsSmallInput,
-  invocation: EveCliInvocation,
-): Promise<void> {
-  const legacyRoot = join(input.projectRoot, ".eden", "eve-deploy", "providers", "aws");
-  const entries = await readdir(legacyRoot).catch((error: unknown) => {
+// nothing is billing. Only a confirmed-empty or confirmed-absent directory is not evidence: an unreadable one is,
+// because absence cannot be proven.
+async function assertNoLegacyFargate(input: EveAwsSmallInput): Promise<void> {
+  const project = projectPath(input);
+  const entries = await readdir(join(project, ".eden", "eve-deploy", "providers", "aws")).catch(async (error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw legacyFailure("the unreadable state at .eden/eve-deploy/providers/aws", { project: projectPath(input) });
+    throw await legacyAwsFailure(project, "the unreadable state at .eden/eve-deploy/providers/aws");
   });
   if (entries === undefined) return;
-  const records = await readLegacyFargateRecords(legacyRoot);
-  // The match is the user's own selectors and nothing else: a derived name or the defaulted preview environment
-  // must never print a command for a deployment the user did not name, because following it in 0.18.0 destroys
-  // whatever it names.
-  throw legacyFailure(
-    `the state at .eden/eve-deploy/providers/aws (${entries.length} ${entries.length === 1 ? "entry" : "entries"})`,
-    {
-      project: projectPath(input),
-      match: {
-        environment: input.explicitEnvironment === true ? invocation.environment : undefined,
-        name: input.derivedName === true ? undefined : invocation.name,
-      },
-      records,
-    });
-}
-
-// --aws-config never reaches the parser: index.ts refuses it before anything else. This is the same refusal for
-// a config path that arrived through a programmatic invocation, with the explicit selectors the command itself
-// carried — a defaulted preview environment is not the user's selector, so it never narrows the match.
-export async function legacyAwsConfigFailure(
-  awsConfig: string | undefined, project: string,
-  selectors: { environment?: string | undefined; name?: string | undefined } = {},
-): Promise<EveCliError> {
-  const records = await readLegacyFargateRecords(join(project, ".eden", "eve-deploy", "providers", "aws"));
-  return legacyFailure("the --aws-config file", {
+  throw await legacyAwsFailure(
     project,
-    ...(awsConfig === undefined ? {} : { awsConfig }),
-    match: selectors,
-    records,
-  });
+    `the state at .eden/eve-deploy/providers/aws (${entries.length} ${entries.length === 1 ? "entry" : "entries"})`,
+  );
 }
 
 async function resolveConfig(
@@ -559,7 +464,7 @@ export async function runEveAwsSmallCommand(
   const command = `eden ${invocation.command}` as const;
   try {
     // 1. Local state first: the retired target's refusal fires before anything is built or created.
-    await assertNoLegacyFargate(input, invocation);
+    await assertNoLegacyFargate(input);
 
     // 2. Input validation, before credentials, builds or AWS reads.
     if ((invocation.command === "preflight" || invocation.command === "deploy") && invocation.envFile === undefined) {
