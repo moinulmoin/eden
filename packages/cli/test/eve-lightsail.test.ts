@@ -749,15 +749,21 @@ test("the start of a command sweeps a dead session directory while a live sessio
   const session = await first.handle.connect();
   const liveDir = session.identityFile.split("/").slice(0, -1).join("/");
   const tmp = liveDir.split("/").slice(0, -1).join("/");
-  const stale = join(tmp, "edl-staledead");
+  const stale = join(tmp, "edl-stale1");
   await mkdir(stale, { recursive: true });
   await writeFile(join(stale, "key"), "dead material");
   const past = new Date(Date.now() - 30 * 60 * 1000);
   const { utimes } = await import("node:fs/promises");
   await utimes(stale, past, past);
+  const foreign = join(tmp, "edl-notes1");
+  await mkdir(foreign, { recursive: true });
+  await writeFile(join(foreign, "notes.txt"), "not Eden's");
+  await utimes(foreign, past, past);
+  roots.push(foreign);
   // The next connect runs the sweep.
   const second = await first.handle.connect();
-  expect(await readdir(tmp).then((entries) => entries.includes("edl-staledead"))).toBe(false);
+  expect(await readdir(tmp).then((entries) => entries.includes("edl-stale1"))).toBe(false);
+  expect(await readFile(join(foreign, "notes.txt"), "utf8")).toBe("not Eden's");
   const liveName = liveDir.split("/").pop()!;
   expect(await readdir(tmp).then((entries) => entries.includes(liveName))).toBe(true);
   await session.close();
