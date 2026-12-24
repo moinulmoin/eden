@@ -23,9 +23,15 @@ export function cloudflareAuthProfile(): string {
   return named !== undefined && named.length > 0 ? named : "default";
 }
 
-/** The cf auth command to run by hand so that it reads the login Eden reads. */
+/**
+ * The cf auth command to run by hand so that it reaches the login Eden reads.
+ * cf refuses --profile on "auth login", which signs in the default profile; a
+ * named one is signed in with "auth create".
+ */
 export function cfAuthCommand(command: "login" | "whoami"): string {
-  return `${CF_COMMAND} auth ${command} --profile ${cloudflareAuthProfile()}`;
+  const profile = cloudflareAuthProfile();
+  if (command === "whoami") return `${CF_COMMAND} auth whoami --profile ${profile}`;
+  return profile === "default" ? `${CF_COMMAND} auth login` : `${CF_COMMAND} auth create ${profile}`;
 }
 
 /** The cf package installed beside Eden, looked up when a command needs it, so help works without it. */

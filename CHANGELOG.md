@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Cloudflare: Eden runs Cloudflare's `cf` CLI `1.4.0`, a stable release,
+  instead of the release candidate `1.0.0-rc.9`. The commands that Eden's
+  messages and docs tell you to run name `npx cf@1.4.0`.
+- Cloudflare: fixed the sign-in command in Eden's remediations. It printed
+  `cf auth login --profile <name>`, which `cf` refuses. It now prints `cf auth
+  login`, or `cf auth create <name>` when `CLOUDFLARE_AUTH_PROFILE` is set.
+
 ## 0.19.1 — 2026-12-24
 
 Eden works with Eve `1.26.0` and `1.27.0`. Eden `0.19.0` refuses them with
