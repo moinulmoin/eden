@@ -237,9 +237,9 @@ function requireOidc() {
   }
 }
 
-// npm can take several minutes to expose a newly published version; 0.2.0's
-// runtime package needed more than 60s.
-const REGISTRY_VISIBILITY_ATTEMPTS = 60;
+// npm can take several minutes to expose a newly published version; 0.19.1's
+// runtime package needed 5 minutes 7 seconds. Wait up to 15 minutes.
+const REGISTRY_VISIBILITY_ATTEMPTS = 180;
 const REGISTRY_VISIBILITY_DELAY_MS = 5_000;
 
 async function waitForRegistry(record, version) {

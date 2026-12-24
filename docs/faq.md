@@ -123,7 +123,7 @@ runs:
 - **AWS**, ranges over the validation runs on real Lightsail: a first
   deploy 235–434 seconds, an update 154–380 seconds end to end with the
   agent offline 5.7–9.1 seconds of it, a backup 2.3–4.6 seconds offline
-  (two measurements), a restore 4.7–5.7 seconds offline, a destroy 16–18
+  (two measurements), a restore 4.6–5.7 seconds offline, a destroy 16–18
   seconds. Deploy and update times depend on the uplink,
   because every deploy ships the whole image while the old version keeps
   serving.
