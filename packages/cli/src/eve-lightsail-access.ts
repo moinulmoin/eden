@@ -165,6 +165,12 @@ function sshArgs(session: Omit<EveLightsailSession, "close">, extra: readonly st
   ];
 }
 
+// OpenSSH first binds the control socket at its path plus 17 characters; macOS allows 103 bytes, Linux 107.
+export function lightsailSessionRoot(root: string = tmpdir()): string {
+  const bound = Buffer.byteLength(join(root, `${LS_SESSION_PREFIX}XXXXXX`, "ctl")) + 17;
+  return bound > (process.platform === "linux" ? 107 : 103) ? "/tmp" : root;
+}
+
 // Establish one verified ssh session to the server: fresh credentials in a short, private temp directory; a
 // ControlMaster that survives the firewall closing port 22; a multiplexed round trip proving the socket works.
 // On failure the temp directory is always removed and nothing is left listening.
@@ -173,7 +179,7 @@ export async function openLightsailSession(
 ): Promise<EveLightsailSession> {
   const ssh = deps.ssh ?? systemSshRunner();
   const clock = deps.clock ?? { now: Date.now, sleep: (ms) => new Promise((done) => setTimeout(done, ms)), jitter: Math.random };
-  const root = deps.sessionRoot ?? tmpdir();
+  const root = lightsailSessionRoot(deps.sessionRoot);
   const dir = await mkdtemp(join(root, LS_SESSION_PREFIX)).catch(() => sessionFailure("The SSH session directory could not be created."));
   const wipe = () => rm(dir, { recursive: true, force: true }).then(() => undefined).catch(() => undefined);
   const identityFile = join(dir, "key");
