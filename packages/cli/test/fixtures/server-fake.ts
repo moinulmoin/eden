@@ -160,7 +160,6 @@ export function fakeServer(options: FakeServerOptions = {}): {
     `listeners=${options.portsOccupied === true ? "2" : "0"}`,
     "diskkb=40000000",
     `phase=${options.phase ?? ""}`,
-    "others=0",
   ].join("\n");
 
   const launchArgs = new Map<string, string[]>();
@@ -170,7 +169,11 @@ export function fakeServer(options: FakeServerOptions = {}): {
   let scriptDiedOnce = false;
   let deadRunLine = "";
 
-  const dispatch: Dispatch = async (_session, command, execOptions) => {
+  const dispatch: Dispatch = async (_session, wrapped, execOptions) => {
+    // The login is not root: a command outside the sudo wrapper fails, as on the server.
+    const sudo = "sudo -n bash -c ";
+    if (!wrapped.startsWith(sudo)) return { code: 1, stdout: "", stderr: "permission denied", transport: false };
+    const command = wrapped.slice(sudo.length + 1, -1).replaceAll("'\\''", "'");
     commandCount += 1;
     state.commands.push(command.slice(0, 120));
     if (!killFired && options.killTransportAtCommand !== undefined && commandCount === options.killTransportAtCommand) {
@@ -186,7 +189,6 @@ export function fakeServer(options: FakeServerOptions = {}): {
     const ok = (stdout: string, code = 0) => loseReply
       ? { code: null, stdout: "", stderr: "Connection closed after the command ran", transport: true }
       : { code, stdout, stderr: "", transport: false };
-    if (command === "id -u") return ok("0\n");
     if (command.includes("/etc/os-release")) return ok(`${probeOutput}\n`);
     if (command.startsWith("umask 077; mkdir -p") && input !== undefined) {
       const match = /cat > (\S+)/u.exec(command);

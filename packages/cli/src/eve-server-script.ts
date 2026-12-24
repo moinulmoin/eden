@@ -103,8 +103,6 @@ die() { # die <step> [detail]: record the terminal failure and stop. Phase stays
   exit 1
 }
 
-pgurl() { . "$SRV/etc/postgres.env"; echo "postgres://postgres:$POSTGRES_PASSWORD@eden-postgres:5432/postgres"; }
-
 svc() { # svc <name>: inspect one container by name
   docker inspect -f "name=$1 id={{.Id}} state={{.State.Status}} restart={{.HostConfig.RestartPolicy.Name}} image={{.Image}}" "$1" 2>/dev/null || echo "name=$1 state=absent"
 }
@@ -130,7 +128,6 @@ install_prereqs() {
     if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
       systemctl enable --now docker >/dev/null 2>&1 || true
     fi
-    docker info >/dev/null 2>&1 || (nohup dockerd >/var/log/eden-dockerd.log 2>&1 9>&- &) || true
     for i in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 1; done
     docker info >/dev/null 2>&1 || die install dockerd-not-running
   fi
@@ -690,12 +687,8 @@ main() {
   # Prune run history, but never the newest file that carries a phase: it is
   # the only recovery evidence reconcile() can read, and a flood of fast
   # failing runs must not erase it.
-  keepphase=""
-  for f in $(runs_newest_first); do
-    grep -q '^phase=' "$f" 2>/dev/null && { keepphase="$f"; break; }
-  done
   runs_newest_first | tail -n +21 | while read -r f; do
-    [ "$f" = "$keepphase" ] && continue
+    [ "$f" = "$PREV" ] && continue
     rm -f "$f" 2>/dev/null || true
   done
   install_prereqs

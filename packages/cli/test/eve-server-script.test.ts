@@ -409,7 +409,7 @@ linux("an install with Docker down fails with the backups intact and nothing rem
   await writeFile(join(h.srv, "backups", "keep-pair"), "pair-content");
   await writeFile(join(h.dockerState, "down"), "");
   // The daemon never comes up: the host's service manager and the wait are stand-ins.
-  for (const name of ["systemctl", "dockerd", "sleep"]) {
+  for (const name of ["systemctl", "sleep"]) {
     await writeFile(join(h.bin, name), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
   }
 
@@ -475,6 +475,26 @@ linux("an install on a server with a foreign eden-pgdata refuses", { timeout: 60
   expect(calls).not.toContain("volume rm");
   expect(calls).not.toMatch(/^rm /mu);
   expect(await readFile(join(h.srv, "backups", "keep-pair"), "utf8")).toBe("pair-content");
+});
+
+linux("an interrupted run is still finished after more than twenty runs that failed before any step", { timeout: 60_000 }, async () => {
+  const h = await harness();
+  await seedOwnedDaemon(h);
+  await mkdir(join(h.srv, "state", "runs"), { recursive: true });
+  await writeFile(join(h.srv, "state", "runs", "r-interrupted.env"), "seq=1\nop=deploy\nphase=stopped\n");
+  await writeFile(join(h.srv, "state", "seq"), "1\n");
+  await writeFile(join(h.dockerState, "containers", "eden-eve.state"), "exited");
+  const label = join(h.dockerState, "volumes", "eden-pgdata.labels");
+  await rm(label);
+  for (let run = 0; run < 22; run += 1) {
+    expect((await h.run("prepare")).stdout).toContain("result=failed-install");
+  }
+
+  await writeFile(label, '{"eden.owned":"true"}');
+  const out = await h.run("prepare");
+  expect(out.code).toBe(0);
+  expect(await h.record()).toContain("recovered=before-intent-fresh-start phase=stopped");
+  expect(await readFile(join(h.dockerState, "containers", "eden-eve.state"), "utf8")).toContain("running");
 });
 
 linux("a launch that loses the server lock records busy and runs nothing", { timeout: 60_000 }, async () => {

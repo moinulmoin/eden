@@ -17,7 +17,6 @@ import {
   type EveServerConnector,
   type EveServerSession,
 } from "./eve-server-connection.js";
-import { EveCliError } from "./eve.js";
 import { EVE_SERVER_SCRIPT } from "./eve-server-script.js";
 import { runEveServerCommand, type EveServerExecResult } from "./eve-server-ssh.js";
 
@@ -30,7 +29,6 @@ export const SERVER_ROOT = "/srv/eden";
  */
 export class EveServerLink {
   private current: EveServerSession | undefined;
-  private sudoPrefix: string | undefined;
   private failures = 0;
 
   constructor(private readonly connector: EveServerConnector) {}
@@ -47,24 +45,7 @@ export class EveServerLink {
   private abandon(): void {
     const session = this.current;
     this.current = undefined;
-    this.sudoPrefix = undefined;
     void session?.close().catch(() => undefined);
-  }
-
-  /**
-   * Wrap the command for privilege. Server logins are not root; everything
-   * the engine does on the server runs as root through noninteractive sudo.
-   */
-  private async wrap(session: EveServerSession, command: string): Promise<string> {
-    if (this.sudoPrefix === undefined) {
-      const probe = await runEveServerCommand(session, "id -u", { timeoutMs: 15_000 });
-      if (probe.transport || probe.code !== 0) {
-        throw serverFailure("EVE_SERVER_UNREACHABLE", "The server session could not answer its first command.");
-      }
-      this.sudoPrefix = probe.stdout.trim() === "0" ? "" : "sudo -n ";
-    }
-    if (this.sudoPrefix === "") return command;
-    return `${this.sudoPrefix}bash -c ${shellQuote(command)}`;
   }
 
   /**
@@ -80,17 +61,10 @@ export class EveServerLink {
     /** Commands that must never run twice: the transport failure returns instead of retrying. */
     readonly once?: boolean;
   }): Promise<EveServerExecResult> {
+    // The login is ubuntu, never root: every command runs through noninteractive sudo.
+    const wrapped = `sudo -n bash -c ${shellQuote(command)}`;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const session = await this.session();
-      const wrapped = await this.wrap(session, command).catch((error: unknown) => {
-        if (error instanceof EveCliError) return undefined;
-        throw error;
-      });
-      if (wrapped === undefined) {
-        this.abandon();
-        this.failures += 1;
-        continue;
-      }
       const result = await runEveServerCommand(session, wrapped, options);
       if (!result.transport) {
         this.failures = 0;
@@ -131,7 +105,6 @@ export interface EveServerProbe {
   readonly portsOccupied: boolean;
   readonly diskFreeKb: number;
   readonly phase: string;
-  readonly otherContainers: number;
   readonly currentImage: string | undefined;
 }
 
@@ -150,7 +123,6 @@ echo "caddy=$(docker inspect eden-caddy >/dev/null 2>&1 && echo present || echo 
 echo "listeners=$(ss -ltnH 2>/dev/null | awk '{print $4}' | grep -cE ':(80|443)$')"
 echo "diskkb=$(df --output=avail -k /srv 2>/dev/null | tail -1 | tr -d ' ')"
 for f in ${RUNS_NEWEST_FIRST}; do p=$(grep -h '^phase=' "$f" 2>/dev/null | tail -1 | cut -d= -f2-); [ -n "$p" ] && break; done; echo "phase=$p"
-echo "others=$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -vc '^eden-')"
 echo "currentimage=$(grep -E '^currentimage=' ${SERVER_ROOT}/state/op.env 2>/dev/null | tail -1 | cut -d= -f2-)"
 `.trim().replaceAll("\n", "; ");
 
@@ -159,10 +131,7 @@ export async function probeEveServer(session: EveServerLink): Promise<EveServerP
   if (out.code !== 0) {
     throw serverFailure("EVE_SERVER_PROBE_FAILED", "The server did not answer the read-only probe.");
   }
-  const fields = new Map(out.stdout.split("\n").filter((line) => line.includes("=")).map((line) => {
-    const at = line.indexOf("=");
-    return [line.slice(0, at).trim(), line.slice(at + 1).trim()] as const;
-  }));
+  const fields = parseRecord(out.stdout);
   const targetProject = fields.get("target-project");
   const targetName = fields.get("target-name");
   const targetEnvironment = fields.get("target-environment");
@@ -178,7 +147,6 @@ export async function probeEveServer(session: EveServerLink): Promise<EveServerP
     portsOccupied: !caddyPresent && listeners > 0,
     diskFreeKb: Number(fields.get("diskkb") ?? "0") || 0,
     phase: fields.get("phase") ?? "",
-    otherContainers: Number(fields.get("others") ?? "0") || 0,
     currentImage: (fields.get("currentimage") ?? "") === "" ? undefined : fields.get("currentimage"),
   };
 }
@@ -431,9 +399,6 @@ export async function runEveServerOperation(
   session: EveServerLink,
   operation: EveServerOperation,
   args: readonly string[],
-  options?: {
-    readonly onProgress?: (phase: string) => void,
-  },
 ): Promise<EveServerOpOutcome> {
   const argString = args.map((arg) => shellQuote(arg)).join(" ");
   // The nonce is the run file's name: exactly one script invocation writes
@@ -473,10 +438,7 @@ export async function runEveServerOperation(
     const read = await readEveServerRunFile(session, runId).catch(() => undefined);
     if (read !== undefined) {
       const phase = read.map.get("phase") ?? "";
-      if (phase !== lastPhase) {
-        lastPhase = phase;
-        options?.onProgress?.(phase);
-      }
+      lastPhase = phase;
       if ((read.map.get("run") ?? "") !== "") sawRun = true;
       // The CLI accepts a result only when nonce — the file itself — and
       // operation both match what it launched; a busy launch's own terminal

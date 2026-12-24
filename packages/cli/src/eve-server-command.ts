@@ -229,7 +229,7 @@ export async function runEveServerCommand(
       operation: EveServerOperation,
       opArgs: readonly string[],
     ): Promise<EveServerOpOutcome> => {
-      const outcome = await runEveServerOperation(link, operation, opArgs, {});
+      const outcome = await runEveServerOperation(link, operation, opArgs);
       if (outcome.result === "busy") {
         throw serverFailure("EVE_SERVER_BUSY",
           `Another operation is still running on the server. Wait for it to finish, then run the same command again.`);
@@ -381,9 +381,9 @@ export async function runEveServerCommand(
         }
         throw operationFailure(input.command, outcome);
       }
-      const pairs = await listEveServerPairs(link);
       const pair = outcome.record.get("pair") ?? args[0] ?? "";
       if (input.command === "backup") {
+        const pairs = await listEveServerPairs(link);
         checks.push(check("SERVER-BACKUP", "passed", `A verified paired backup is complete on the server (${pairs.length} retained).`));
         return finish(undefined, { backup: { pair, pairs } });
       }
