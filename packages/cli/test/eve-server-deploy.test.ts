@@ -194,6 +194,17 @@ test("backup returns the pair and the retained pair list", { timeout: 60_000 }, 
   expect(failed.error?.message).not.toContain("did not complete");
   expect(failed.error?.remediation).toContain("--pair /srv/eden/backups/p1");
   expect(failed.error?.remediation).toContain("restore");
+
+  // A server that refuses the login is told apart from one that does not answer: the remedy is a reboot.
+  const refused = await runEveServerCommand({
+    command: "backup",
+    connect: async () => { throw new Error("ssh exited 255: Permission denied (publickey)."); },
+    projectRoot: ws.projectRoot,
+    name: "proof-agent",
+    environment: "production",
+  });
+  expect(refused.error?.code).toBe("EVE_SERVER_UNREACHABLE");
+  expect(refused.error?.remediation).toContain("reboot it once in the Lightsail console");
 });
 
 test("a killed server script surfaces as an interrupted failure within seconds, never a hang", { timeout: 60_000 }, async () => {

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A new AWS server could refuse every SSH login with
+  `Permission denied (publickey)`. Eden now restarts ssh once at first boot. A
+  server made earlier that does this needs one reboot in the Lightsail console,
+  then the same command again.
+- A throttled AWS write is no longer reported as `EVE_LS_REFUSED`, "permanently
+  refused". It is now `EVE_LS_OWNERSHIP_UNPROVEN`; run the same command again.
 - Eve `1.27.0` is now the latest tested version. `1.25.0` and `1.26.0` are
   accepted.
 - Eden reads what Eve `1.26.0` and later build. Those releases write compiled

@@ -2409,6 +2409,15 @@ Cloudflare or Docker commands. The commands are `eden preflight`,
 | `EVE_LS_SESSION_FAILED` | The ssh session could not be established or verified. Run the same command again; it fetches fresh credentials. If it keeps failing, check the instance in the Lightsail console. |
 | `EVE_LS_STATE_INVALID` | The Lightsail target state file is not one Eden wrote. Inspect `.eden/eve-deploy/providers/lightsail/targets`; restore it, or remove it only when the live resources are gone, then retry. |
 
+#### A new server refuses every login
+
+A server made by Eden 0.19.0 can answer every login with
+`Permission denied (publickey)`, on the first deploy and on every run after it.
+Its ssh server started before Lightsail installed the login key. Running the
+command again does not help. Reboot the server once in the Lightsail console
+(instance, Reboot), then run the same command again. Newer servers restart ssh
+at first boot.
+
 ### The server engine
 
 These codes come from the update, backup and restore machinery on the server
@@ -2418,7 +2427,7 @@ reboot mid-update is not a failure you repair by hand.
 
 | Code | What to do |
 | --- | --- |
-| `EVE_SERVER_UNREACHABLE` | The server did not answer over ssh after reconnecting. Check that it is running in the Lightsail console and that your public IPv4 can reach it, then run the same command again. |
+| `EVE_SERVER_UNREACHABLE` | The server did not answer over ssh after reconnecting. Check that it is running in the Lightsail console and that your public IPv4 can reach it, then run the same command again. When the message says `Permission denied (publickey)`, see [A new server refuses every login](#a-new-server-refuses-every-login). |
 | `EVE_SERVER_BUSY` | Another operation on this server is in progress or crashed mid-way. Run the same command again; it finishes or resumes the interrupted one first. |
 | `EVE_SERVER_NOT_DEPLOYED` | This project has no server record for the name and environment — it is the record that is absent, and a server may still exist and bill in the account. Eden changes nothing without it: it names what exists under the target's fixed names, then you either run the command from the folder that holds the target's `.eden` directory or inspect the named resources in the Lightsail console. If no server was ever deployed, run `eden deploy --target aws` first. |
 | `EVE_SERVER_EXTERNAL_DATABASE` | The env file defines `WORKFLOW_POSTGRES_URL`; the AWS target owns its included Postgres. Remove the variable from the env file and run the same command again. |
