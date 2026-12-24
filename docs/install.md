@@ -83,16 +83,16 @@ install-script warning and still exits 0; Bun adds without any of this.
 
 ## Authenticate with Cloudflare (Cloudflare target)
 
-Deploying to Cloudflare uses Cloudflare's `cf` CLI, version `1.0.0-rc.9`, a
-release candidate. It is installed with Eden. The account must be on the
+Deploying to Cloudflare uses Cloudflare's `cf` CLI, version `1.4.0`,
+installed with Eden. The account must be on the
 Workers Paid plan, which Cloudflare Containers requires. Sign in to the
 Cloudflare account that owns the target Workers:
 
 ```sh
-npx cf@1.0.0-rc.9 auth login
+npx cf@1.4.0 auth login
 ```
 
-`cf` `1.0.0-rc.9` asks for its default scopes, which include billing read
+`cf` `1.4.0` asks for its default scopes, which include billing read
 and write (`billing:read`, `billing:write`). Eden never uses them. A login
 made before keeps the scopes it has. You can revoke `cf`'s access under
 [Manage OAuth authorizations](https://dash.cloudflare.com/?to=/profile/access-management/authorization) in the Cloudflare dashboard; `cf` is then signed out.
@@ -100,7 +100,7 @@ made before keeps the scopes it has. You can revoke `cf`'s access under
 Confirm the selected account:
 
 ```sh
-npx cf@1.0.0-rc.9 auth whoami
+npx cf@1.4.0 auth whoami
 ```
 
 Review the returned account before deploying. Eden needs the sign-in to show
@@ -108,7 +108,7 @@ exactly one account, and never selects a different Cloudflare account
 silently.
 
 Instead of signing in, you can set `CLOUDFLARE_API_TOKEN`. `cf` uses it as
-its login, and `npx cf@1.0.0-rc.9 auth whoami` then reports
+its login, and `npx cf@1.4.0 auth whoami` then reports
 `"authSource": "CLOUDFLARE_API_TOKEN environment variable"`. On 2026-11-20
 a token made from Cloudflare's "Edit Cloudflare Workers" template,
 unchanged, ran preflight, a first deploy, an update, and a destroy with no
@@ -117,7 +117,7 @@ saved login. A narrower set of permissions was not tested.
 ### Moving from the Wrangler login
 
 Eden 0.14 and earlier used Wrangler and its saved login. `cf` does not read
-that login. After upgrading, run `npx cf@1.0.0-rc.9 auth login` once, or set
+that login. After upgrading, run `npx cf@1.4.0 auth login` once, or set
 `CLOUDFLARE_API_TOKEN`. Until then `preflight` and `deploy` stop with
 [`VAL-CLI-007-CLOUDFLARE-ACCESS`](./troubleshooting.md#moving-from-the-wrangler-login-to-cf).
 The `.eden/` folder and your deployed targets need no change.

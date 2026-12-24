@@ -42,7 +42,7 @@
     "@aws-sdk/credential-provider-node": "3.972.100",
     "@moinulmoin/eden-runtime-cloudflare": "0.19.1",
     "@smithy/core": "3.41.1",
-    "cf": "1.0.0-rc.9"
+    "cf": "1.4.0"
   },
   "scripts": {
     "build": "tsc -b",

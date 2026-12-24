@@ -1901,7 +1901,7 @@ function workerSecretStore(
         { type: "secret_text", text: request.values[name] ?? "" },
       ]));
       const result = await cf({
-        args: ["workers", "secrets", "bulk-edit", "--worker", workerName, "--secrets", "@secrets.json"],
+        args: ["workers", "secrets", "bulk-edit", "--worker", workerName, "--secrets:file", "secrets.json"],
         accountId,
         files: { "secrets.json": JSON.stringify(secrets) },
       });
@@ -2211,16 +2211,24 @@ async function finishPublication(
 }
 
 /**
+ * What cf printed, masked. cf writes an error as one line of JSON, where a
+ * line end is written "\\n": read it as a space, so that it still separates a
+ * scheme from the value to mask.
+ */
+function safeCfText(printed: string): string {
+  return safeText(printed.replace(/\\+[nrtf]/gu, " "));
+}
+
+/**
  * What is kept on disk about a failed "cf deploy". A command that carried
  * no secrets keeps what cf printed. One that carried secrets keeps nothing
- * cf printed, since cf can print a value whole, wrapped over lines or
- * escaped: only cf's exit code and, when cf's text holds a message Eden
- * knows, that message in Eden's own words.
+ * cf printed, since cf can print a value whole or escaped: only cf's exit
+ * code and, when cf's text holds a message Eden knows, that message in Eden's own words.
  */
 function publishDiagnostic(result: CloudflareCliResult, secrets: ReadonlyMap<string, string>): string {
   const exit = `cf deploy: exit ${result.exitCode ?? "none (cf was stopped or not started)"}`;
-  if (secrets.size === 0) return `${exit}\n${safeText(result.stderr)}`;
-  const said = /application\s+settings\s+were\s+not\s+fully\s+applied/u.test(result.stderr.replaceAll("│", " "))
+  if (secrets.size === 0) return `${exit}\n${safeCfText(result.stderr)}`;
+  const said = result.stderr.includes("application settings were not fully applied")
     ? "cf said the Worker version was deployed and its Container application settings were not fully applied."
     : "What cf said is not among the messages Eden knows.";
   return `${exit}\n${said}\nThis command carried the runtime values, so nothing cf printed is kept here.`;
@@ -2265,7 +2273,7 @@ function defaultPublicationRunner(
       const log = [publishDiagnostic(deployed, secrets)];
       const finish = await finishPublication(async (step) => {
         const result = await cf(step);
-        log.push(`cf ${step.args.slice(0, 3).join(" ")}: exit ${result.exitCode}\n${safeText(result.stderr)}`);
+        log.push(`cf ${step.args.slice(0, 3).join(" ")}: exit ${result.exitCode}\n${safeCfText(result.stderr)}`);
         return result;
       }, api, request, pause).finally(() =>
         writeFile(join(request.buildOutputPath, "cf-deploy.log"), log.join("\n"), { mode: 0o600 })

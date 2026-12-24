@@ -113,11 +113,13 @@ const cloud = vi.hoisted(() => {
     runs: [] as { readonly args: readonly string[]; readonly cwd: string; readonly config: string | undefined; readonly env: NodeJS.ProcessEnv }[],
     /** The Durable Object namespace of the Container class, which is also its Container application's ID. */
     namespace: "abcdef0123456789abcdef0123456789",
-    /** cf's error box for one Cloudflare API error. */
-    apiError: (code: number, message: string, status: string, path: string): CfResult => ({
+    /** cf's JSON error line for one Cloudflare API error. */
+    apiError: (code: number, message: string, status: number): CfResult => ({
       exitCode: 1,
-      stderr: "\n┌ APIError\n│ [" + code + "] " + message + "\n│ " + status + " · HTTP " + path + "\n└\n",
+      stderr: JSON.stringify({ error: { kind: "api", message, status, errors: [{ code, message }], messages: [] } }) + "\n",
     }),
+    /** cf's JSON error line for a command that failed. */
+    commandError: (message: string): string => JSON.stringify({ error: { kind: "command", message } }) + "\n",
   };
   return state;
 });
@@ -223,14 +225,15 @@ async function cf(args: readonly string[], cwd: string, env: NodeJS.ProcessEnv):
     // cf takes the Build Output's account before CLOUDFLARE_ACCOUNT_ID.
     const published = config.settings?.accountId ?? account;
     if (command === "workers triggers deploy") {
-      // What cf 1.0.0-rc.2 printed on 2026-11-20, seconds after Cloudflare had shown the Worker's version.
+      // What Cloudflare answered on 2026-11-20, seconds after it had shown the Worker's version.
       if (cloud.triggerFailures-- > 0) {
-        return { exitCode: 1, stderr: "├  Deploy triggers\n\n┌ APIError\n│ [10007] This Worker does not exist on your account. [code: 10007]\n│ 404 Not Found\n└\n\n" };
+        const missing = cloud.apiError(10007, "This Worker does not exist on your account. [code: 10007]", 404);
+        return { ...missing, stderr: "├  Deploy triggers\n" + missing.stderr };
       }
       cloud.triggers.push(published + "/" + worker.name);
       return { exitCode: 0 };
     }
-    if (cloud.deployFailure === "before-upload") return { exitCode: 1, stderr: "\n┌ Error\n│ fetch failed\n└\n" };
+    if (cloud.deployFailure === "before-upload") return { exitCode: 1, stderr: cloud.commandError("fetch failed") };
     cloud.stamps = Object.entries(worker.env).flatMap(([name, binding]) =>
       binding.type === "text" ? [{ type: "plain_text", name, text: String(binding.value) }] : []
     );
@@ -241,10 +244,10 @@ async function cf(args: readonly string[], cwd: string, env: NodeJS.ProcessEnv):
     }
     cloud.workers.add(published + "/" + worker.name);
     if (cloud.deployFailure === "after-upload") {
-      // What cf 1.0.0-rc.2 printed on 2026-11-20 when Cloudflare did not show the uploaded version in time.
+      // What cf prints when Cloudflare does not show the uploaded version in time.
       return {
         exitCode: 1,
-        stderr: cloud.deployOutput + "\n┌ Error\n│ The Worker version was deployed, but its Durable Object-managed Container\n│ application settings were not fully applied. Re-run the same `cf deploy`\n│ command to retry and finish deployment." + cloud.deployOutput + "\n└\n" + cloud.deployOutput,
+        stderr: cloud.deployOutput + "\n" + cloud.commandError("The Worker version was deployed, but its Durable Object-managed Container application settings were not fully applied. Re-run the same `cf deploy` command to retry and finish deployment." + cloud.deployOutput),
       };
     }
     cloud.containers.add(published + "/" + worker.name + "-container#" + (cloud.createdId ?? cloud.namespace));
@@ -252,13 +255,13 @@ async function cf(args: readonly string[], cwd: string, env: NodeJS.ProcessEnv):
     return { exitCode: 0 };
   }
   if (command === "containers applications create") {
-    if (cloud.createFails) return cloud.apiError(1000, "Internal error", "500 Internal Server Error", "/accounts/" + account + "/containers/applications");
+    if (cloud.createFails) return cloud.apiError(1000, "Internal error", 500);
     const body = JSON.parse(flag("--body")) as { readonly name: string; readonly durable_objects: { readonly namespace_id: string } };
     if (!cloud.createLost) cloud.containers.add(account + "/" + body.name + "#" + (cloud.createdId ?? body.durable_objects.namespace_id));
     return ok({ id: body.durable_objects.namespace_id, name: body.name });
   }
   if (command === "workers secrets bulk-edit") {
-    for (const name of Object.keys(JSON.parse(readFileSync(join(cwd, flag("--secrets").slice(1)), "utf8")) as object)) {
+    for (const name of Object.keys(JSON.parse(readFileSync(join(cwd, flag("--secrets:file")), "utf8")) as object)) {
       cloud.secrets.push(account + "/" + flag("--worker") + "/" + name);
     }
     return { exitCode: 0 };
@@ -269,7 +272,7 @@ async function cf(args: readonly string[], cwd: string, env: NodeJS.ProcessEnv):
   }
   if (command === "workers delete") {
     if (!cloud.workers.delete(account + "/" + args[2])) {
-      return cloud.apiError(10007, "This Worker does not exist on your account.", "404 Not Found", "/accounts/" + account + "/workers/workers/" + args[2]);
+      return cloud.apiError(10007, "This Worker does not exist on your account.", 404);
     }
     cloud.deleted.push("worker:" + account + "/" + args[2]);
     return { exitCode: 0 };
@@ -277,7 +280,7 @@ async function cf(args: readonly string[], cwd: string, env: NodeJS.ProcessEnv):
   if (command === "containers applications delete") {
     const entry = [...cloud.containers].find((present) => present.startsWith(account + "/") && present.endsWith("#" + args[3]));
     if (entry === undefined) {
-      return cloud.apiError(1609, '{"error":"APPLICATION_NOT_FOUND"}', "404 Not Found", "/accounts/" + account + "/containers/applications/" + args[3]);
+      return cloud.apiError(1609, '{"error":"APPLICATION_NOT_FOUND"}', 404);
     }
     cloud.containers.delete(entry);
     cloud.deleted.push("container:" + entry);
@@ -1252,8 +1255,8 @@ describe("eden deploy sends every cf write to the account it checked (MOI-254)",
     // What cf 1.0.0-rc.2 printed for a token Cloudflare does not accept, on 2026-11-20.
     ["a token Cloudflare does not accept", { authenticated: true, tokenValid: null, accounts: [] }, { CLOUDFLARE_API_TOKEN: "not-a-token" }, /CLOUDFLARE_API_TOKEN is set.*Signing in again changes nothing/u],
     ["an account variable the login does not have", undefined, { CLOUDFLARE_ACCOUNT_ID: "2".repeat(32) }, /CLOUDFLARE_ACCOUNT_ID names an account this login does not have/u],
-    ["a signed-out cf", { authenticated: false }, {}, /auth login --profile default, or set CLOUDFLARE_API_TOKEN/u],
-    ["a signed-out cf with a named profile", { authenticated: false }, { CLOUDFLARE_AUTH_PROFILE: "work" }, /auth login --profile work, or set CLOUDFLARE_API_TOKEN.*auth whoami --profile work/u],
+    ["a signed-out cf", { authenticated: false }, {}, /auth login, or set CLOUDFLARE_API_TOKEN/u],
+    ["a signed-out cf with a named profile", { authenticated: false }, { CLOUDFLARE_AUTH_PROFILE: "work" }, /auth create work, or set CLOUDFLARE_API_TOKEN.*auth whoami --profile work/u],
   ])("%s gets its own next step", async (_name, whoamiAnswer, env, remediation) => {
     const root = await deployableProject();
     cloud.whoami = () => account;
@@ -1577,25 +1580,25 @@ describe("a failed image push says how it ended and keeps nothing cf or Docker p
     ],
     [
       "whose docker login failed",
-      { exitCode: 1, stderr: said + "┌ Error\n│ Login failed with code: 1\n└\n" },
+      { exitCode: 1, stderr: said + cloud.commandError("Login failed with code: 1") },
       "docker login to registry.cloudflare.com failed (cf exited 1). cf signs Docker in to the registry, and Docker saves that in its credential store.",
       false,
     ],
     [
       "whose docker login found a stale keychain entry",
-      { exitCode: 1, stderr: said + "out: `The specified item already exists in the keychain. (-25299)`\n\n┌ Error\n│ Login failed with code: 1\n└\n" },
+      { exitCode: 1, stderr: said + "out: `The specified item already exists in the keychain. (-25299)`\n" + cloud.commandError("Login failed with code: 1") },
       "Docker's credential store already holds an entry for registry.cloudflare.com (cf exited 1). On macOS, run security delete-internet-password -s registry.cloudflare.com, then retry.",
       false,
     ],
     [
       "whose docker push failed",
-      { exitCode: 1, stdout: "Login Succeeded\n", stderr: said + "┌ Error\n│ Docker command exited with code: 1\n└\n" },
+      { exitCode: 1, stdout: "Login Succeeded\n", stderr: said + cloud.commandError("Docker command exited with code: 1") },
       "Docker signed in to registry.cloudflare.com, and its tag or push command then failed (cf exited 1).",
       false,
     ],
     [
       "that failed another way",
-      { exitCode: 3, stderr: said + "┌ Error\n│ fetch failed\n└\n" },
+      { exitCode: 3, stderr: said + cloud.commandError("fetch failed") },
       "cf containers push exited 3.",
       false,
     ],
@@ -1815,7 +1818,7 @@ describe("Eden reads Cloudflare's API with the token of cf's login, or with CLOU
       "does not show its workers.dev subdomain is told to check the login, not to register",
       refused(403, 10000, "Authentication error"),
       /^Eden could not read the workers\.dev subdomain of Cloudflare account 1{32}/u,
-      /^Confirm the login with npx cf@1\.0\.0-rc\.9 auth whoami --profile default, then run eden deploy again/u,
+      /^Confirm the login with npx cf@1\.4\.0 auth whoami --profile default, then run eden deploy again/u,
     ],
   ] as const)("an account that %s, before any write", async (_name, answer, message, remediation) => {
     const root = await deployableProject();

@@ -42,7 +42,7 @@ building. With the Postgres World it also runs the World's schema migration
 on the database in your env file, so back that database up first:
 
 ```sh
-npx cf@1.0.0-rc.9 auth login
+npx cf@1.4.0 auth login
 npx @moinulmoin/eden preflight --env-file ~/.config/my-agent/preview.env
 npx @moinulmoin/eden deploy --env-file ~/.config/my-agent/preview.env
 ```
@@ -153,7 +153,7 @@ by its `remediation`, repeat until clean, then deploy.
   `CLOUDFLARE_API_TOKEN` set:
 
   ```sh
-  npx cf@1.0.0-rc.9 auth login
+  npx cf@1.4.0 auth login
   ```
 
   Eden 0.14 and earlier used the Wrangler login. `cf` does not read it, so
