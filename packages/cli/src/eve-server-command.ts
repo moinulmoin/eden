@@ -25,6 +25,7 @@ import {
   SERVER_ROOT,
   eveServerGenerationScript,
   eveServerSiteEnv,
+  shellQuote,
   listEveServerPairs,
   newestProvenEveServerPair,
   probeEveServer,
@@ -38,7 +39,7 @@ import {
   type EveServerOpOutcome,
 } from "./eve-server-engine.js";
 import { eveDockerHostArgs, pinnedEveDockerEnvironment } from "./eve-packaging.js";
-import { verifyEveServerPublicEndpoint } from "./eve-server-public.js";
+import { verifyEveServerPublicEndpoint, type EveServerPublicEndpointResult } from "./eve-server-public.js";
 import { EveRuntimeConfigError, type EveRuntimeConfig } from "./eve-runtime-config.js";
 import {
   acquireEveTargetLock,
@@ -254,6 +255,36 @@ export async function runEveServerCommand(
       return { host: value === "" ? undefined : value };
     };
 
+    // Caddy waits minutes between certificate attempts; a restart asks again at once. A name it already
+    // holds a certificate for is never restarted. Only Caddy restarts, so the agent keeps running.
+    const restartCaddyWithoutCertificate = async (siteHost: string): Promise<void> => {
+      try {
+        const held = await link.ssh(
+          `docker exec eden-caddy find /data/caddy/certificates -name ${shellQuote(`${siteHost.toLowerCase()}.crt`)}`,
+          { timeoutMs: 15_000 },
+        );
+        if (held.stdout.trim() === "") await link.ssh("docker restart eden-caddy", { timeoutMs: 60_000 });
+      } catch {
+        // The check that follows reports what the public address answers.
+      }
+    };
+
+    // Caddy's own last word on why it has no certificate, without URLs and short enough to read.
+    const caddyCertificateReason = async (siteHost: string): Promise<string | undefined> => {
+      try {
+        const out = await link.ssh(
+          `docker logs eden-caddy 2>&1 | grep -E '"msg":"(will retry|job failed)"' | grep -F ${shellQuote(`[${siteHost.toLowerCase()}] Obtain`)} | tail -1`,
+          { timeoutMs: 15_000 },
+        );
+        const error = String((JSON.parse(out.stdout) as { error: unknown }).error);
+        return error.slice(Math.max(0, error.search(/HTTP \d{3} /)))
+          .replace(/ \(ca=[^)]*\)|:? see https?:\/\/\S+|Fetching https?:\/\/\S+ |urn:ietf:params:acme:error:/g, "")
+          .slice(0, 240);
+      } catch {
+        return undefined;
+      }
+    };
+
     // The public proof a "deployed" or "restored" report must carry: trusted
     // HTTPS on the chosen name against the server's own address, without
     // following redirects, with the certificate's bounded issuance window —
@@ -270,9 +301,21 @@ export async function runEveServerCommand(
           `The operation is done and must not be repeated, but ${address} could not be verified (${reason}). Check that DNS resolves the name to the server, that ports 80 and 443 are open to it, and open ${address} yourself.`);
       };
       if (host === undefined) unverifiable("the server's own address could not be read");
-      const verified = await verifyEveServerPublicEndpoint(host as string, siteHost).catch((error: unknown) => ({
+      const verified: EveServerPublicEndpointResult = await verifyEveServerPublicEndpoint(host as string, siteHost, {
+        onNoCertificate: () => restartCaddyWithoutCertificate(siteHost as string),
+      }).catch((error: unknown) => ({
         ok: false, reason: error instanceof Error ? error.message.slice(0, 120) : "verification error",
       }));
+      if (!verified.ok && verified.noCertificate === true) {
+        const why = await caddyCertificateReason(siteHost as string);
+        const retry = input.command === "restore" ? "Run eden deploy again" : "Run the same command again";
+        const sharedLimit = why !== undefined && why.includes("rateLimited") && why.includes('"sslip.io"');
+        throw serverFailure("EVE_SERVER_PUBLIC_UNVERIFIED",
+          `The operation is done, but ${address} has no certificate yet.${why === undefined ? "" : ` Caddy's last reason: ${why}`}`,
+          `${retry}: it retries the certificate.${sharedLimit
+            ? " Let's Encrypt's shared limit for sslip.io is used up: deploy with --domain and a name of your own."
+            : ""}`);
+      }
       if (!verified.ok) unverifiable(verified.reason ?? "no answer");
       checks.push(check("SERVER-PUBLIC", "passed", siteHost === undefined
         ? "The public plain-HTTP endpoint answers ready."

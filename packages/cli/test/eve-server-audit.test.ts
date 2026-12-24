@@ -203,6 +203,28 @@ test("a completed operation that fails public verification reports honestly and 
   expect(result.error?.message).toContain("ECONNREFUSED");
   // The operation itself ran exactly once and is settled: the failure added no launch.
   expect(fake.state.launches.length).toBe(1);
+  expect(fake.state.commands).not.toContain("docker restart eden-caddy");
+
+  // No certificate is the one answer that restarts Caddy and names Caddy's own reason.
+  vi.mocked(verifyEveServerPublicEndpoint).mockImplementationOnce(async (_address, _siteHost, options) => {
+    await options?.onNoCertificate?.();
+    return { ok: false, reason: "EPROTO: tlsv1 alert internal error", noCertificate: true };
+  });
+  const uncertified = deployedFake(ws, {
+    caddyLog: JSON.stringify({
+      msg: "will retry",
+      error: "[203-0-113-10.sslip.io] Obtain: creating new order: HTTP 429 urn:ietf:params:acme:error:rateLimited - " +
+        'too many certificates already issued for "sslip.io": see https://letsencrypt.org/docs/rate-limits/ (ca=https://acme.example/dir)',
+    }),
+  });
+  const deployed = await deploy(ws, uncertified.connect);
+  expect(deployed.error?.code).toBe("EVE_SERVER_PUBLIC_UNVERIFIED");
+  expect(uncertified.state.commands).toContain("docker restart eden-caddy");
+  expect(deployed.error?.message).toContain('HTTP 429 rateLimited - too many certificates already issued for "sslip.io"');
+  expect(deployed.error?.message).not.toContain("letsencrypt.org");
+  expect(deployed.error?.message).not.toContain("acme.example");
+  expect(deployed.error?.remediation).toContain("Run the same command again");
+  expect(deployed.error?.remediation).toContain("--domain");
 });
 
 test("the deploy report carries the public proof check", { timeout: 60_000 }, async () => {

@@ -177,6 +177,11 @@ write_caddyfile() {
 {
 	admin off
 	auto_https disable_redirects
+	# Retries stay on Let's Encrypt production. By default Caddy retries on staging
+	# first, and stops for good if production then refuses for any reason but a rate limit.
+	cert_issuer acme {
+		test_dir https://acme-v02.api.letsencrypt.org/directory
+	}
 }
 
 # Eden small-server topology: Caddy is the only public listener. Eve's internal

@@ -141,6 +141,10 @@ the AWS selection — and builds the image before anything paid exists. Then
 it prints the price, creates one instance and one static IP, installs
 Docker, the three containers and your agent, and verifies HTTPS health.
 Without `--domain` the site is `https://<ip>.sslip.io`, for trying out only.
+Let's Encrypt limits how many certificates all `sslip.io` users get together,
+so a new server can be left without one. The command then fails with
+`EVE_SERVER_PUBLIC_UNVERIFIED` and Caddy's reason. Run it again, or use
+`--domain`.
 Certificate issuance for it was measured at about 14 seconds; see
 [Measured figures](#measured-figures).
 

@@ -706,6 +706,12 @@ database is included: no external Postgres, no `WORKFLOW_POSTGRES_URL` in
 the env file. OS security updates apply themselves, and containers restart
 on boot; neither ever updates the images — only a new deploy does.
 
+Caddy retries a failed certificate on Let's Encrypt production, not on its
+staging service. If the public check finds no certificate for about 20
+seconds, Eden restarts Caddy once, so it asks again at once, and then waits
+the usual two minutes. A name Caddy already holds a certificate for is never
+restarted.
+
 ### The update transaction
 
 An update is one server-side, resumable transaction. The image — the whole

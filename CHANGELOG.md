@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A new AWS server is no longer left without an HTTPS certificate for good
+  after one failed attempt. Caddy now keeps retrying on Let's Encrypt
+  production. When a command finds no certificate, it restarts Caddy once.
+  If there is still none, it prints Caddy's last reason, and running the
+  command again retries.
 - Eve `1.27.0` is now the latest tested version. `1.25.0` and `1.26.0` are
   accepted.
 - Eden reads what Eve `1.26.0` and later build. Those releases write compiled
