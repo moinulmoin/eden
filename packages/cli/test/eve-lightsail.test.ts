@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -740,34 +740,6 @@ test("host keys that never witness fail the connect with the stable session fail
   // The connect cycle still closed port 22 after the failure.
   const ports = aws.instance(INSTANCE)?.ports ?? [];
   expect(ports.some((port) => port.fromPort === 22)).toBe(false);
-});
-
-test("the start of a command sweeps a dead session directory while a live session stands", async () => {
-  const { input, deps } = await fixture();
-  const first = await ensureLightsailServer(input, deps);
-  // Sweep: an old directory with no live master is removed; the live session's directory is not.
-  const session = await first.handle.connect();
-  const liveDir = session.identityFile.split("/").slice(0, -1).join("/");
-  const tmp = liveDir.split("/").slice(0, -1).join("/");
-  const stale = join(tmp, "edl-stale1");
-  await mkdir(stale, { recursive: true });
-  await writeFile(join(stale, "key"), "dead material");
-  const past = new Date(Date.now() - 30 * 60 * 1000);
-  const { utimes } = await import("node:fs/promises");
-  await utimes(stale, past, past);
-  const foreign = join(tmp, "edl-notes1");
-  await mkdir(foreign, { recursive: true });
-  await writeFile(join(foreign, "notes.txt"), "not Eden's");
-  await utimes(foreign, past, past);
-  roots.push(foreign);
-  // The next connect runs the sweep.
-  const second = await first.handle.connect();
-  expect(await readdir(tmp).then((entries) => entries.includes("edl-stale1"))).toBe(false);
-  expect(await readFile(join(foreign, "notes.txt"), "utf8")).toBe("not Eden's");
-  const liveName = liveDir.split("/").pop()!;
-  expect(await readdir(tmp).then((entries) => entries.includes(liveName))).toBe(true);
-  await session.close();
-  await second.close();
 });
 
 test("destroy never deletes an unpinned foreign candidate however it carries the fixed name", async () => {

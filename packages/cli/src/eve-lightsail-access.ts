@@ -46,7 +46,7 @@ export interface EveLightsailSshRunner {
 }
 
 // The default runner: system ssh, never a shell, stderr truncated for diagnostics.
-export function systemSshRunner(): EveLightsailSshRunner {
+function systemSshRunner(): EveLightsailSshRunner {
   return {
     run: (argv) => new Promise((resolvePromise, rejectPromise) => {
       const child = spawn("ssh", [...argv], { stdio: ["ignore", "ignore", "pipe"] });
@@ -166,7 +166,7 @@ function sshArgs(session: Omit<EveLightsailSession, "close">, extra: readonly st
 }
 
 // OpenSSH first binds the control socket at its path plus 17 characters; macOS allows 103 bytes, Linux 107.
-export function lightsailSessionRoot(root: string = tmpdir()): string {
+function lightsailSessionRoot(root: string = tmpdir()): string {
   const bound = Buffer.byteLength(join(root, `${LS_SESSION_PREFIX}XXXXXX`, "ctl")) + 17;
   return bound > (process.platform === "linux" ? 107 : 103) ? "/tmp" : root;
 }

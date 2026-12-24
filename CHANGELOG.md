@@ -13,6 +13,10 @@
 - An AWS deploy no longer fails when the temp folder path is too long for
   ssh's control socket. Eden then keeps the ssh session files in a private
   folder under `/tmp`.
+- AWS commands no longer delete old `edl-*` session folders, because that
+  could delete a folder Eden did not make. A command still removes its own
+  folder when it closes. A killed command can leave one behind; a key in it
+  expires after 13 minutes.
 - The `EVE_AWS_LEGACY_TARGET` refusal no longer guesses which deployment you
   mean. It prints the 0.18.0 destroy command with placeholders and lists the
   folders in `.eden/eve-deploy/providers/aws/targets`.
