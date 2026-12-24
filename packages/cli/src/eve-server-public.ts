@@ -71,7 +71,7 @@ export async function verifyEveServerPublicEndpoint(
     readonly deadlineMs?: number,
     /** Test seam only: trust an extra certificate authority. Production never passes this. */
     readonly ca?: string,
-    /** Called once after about 20 seconds in which every answer was "no certificate"; the window then starts again. */
+    /** Called once, after about 20 seconds in a row of "no certificate" answers; the window then starts again. */
     readonly onNoCertificate?: () => Promise<void>,
   },
 ): Promise<EveServerPublicEndpointResult> {
@@ -118,7 +118,7 @@ export async function verifyEveServerPublicEndpoint(
     : `https://${siteHost}/eve/v1/health`;
   let noCertificate = false;
   let onNoCertificate = siteHost === undefined ? undefined : options?.onNoCertificate;
-  const onNoCertificateAt = Date.now() + 20_000;
+  let noCertificateSince: number | undefined;
   for (;;) {
     noCertificate = false;
     try {
@@ -141,8 +141,8 @@ export async function verifyEveServerPublicEndpoint(
         : message.slice(0, 120);
       noCertificate = /alert internal error|ALERT_INTERNAL_ERROR/.test(`${code} ${message}`);
     }
-    if (!noCertificate) onNoCertificate = undefined;
-    if (onNoCertificate !== undefined && Date.now() >= onNoCertificateAt) {
+    noCertificateSince = noCertificate ? noCertificateSince ?? Date.now() : undefined;
+    if (onNoCertificate !== undefined && noCertificateSince !== undefined && Date.now() - noCertificateSince >= 20_000) {
       await onNoCertificate();
       onNoCertificate = undefined;
       deadline = Date.now() + deadlineMs;

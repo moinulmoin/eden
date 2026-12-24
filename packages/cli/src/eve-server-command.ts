@@ -258,15 +258,12 @@ export async function runEveServerCommand(
     // Caddy waits minutes between certificate attempts; a restart asks again at once. A name it already
     // holds a certificate for is never restarted. Only Caddy restarts, so the agent keeps running.
     const restartCaddyWithoutCertificate = async (siteHost: string): Promise<void> => {
-      try {
-        const held = await link.ssh(
-          `docker exec eden-caddy find /data/caddy/certificates -name ${shellQuote(`${siteHost.toLowerCase()}.crt`)}`,
-          { timeoutMs: 15_000 },
-        );
-        if (held.stdout.trim() === "") await link.ssh("docker restart eden-caddy", { timeoutMs: 60_000 });
-      } catch {
-        // The check that follows reports what the public address answers.
-      }
+      // One command: a resent one looks again before it restarts.
+      const file = shellQuote(`${siteHost.toLowerCase()}.crt`);
+      await link.ssh(
+        `docker exec eden-caddy find /data/caddy/certificates -name ${file} | grep -q . || docker restart eden-caddy`,
+        { timeoutMs: 60_000 },
+      ).catch(() => undefined); // the check that follows reports what the public address answers
     };
 
     // Caddy's own last word on why it has no certificate, without URLs and short enough to read.
@@ -308,12 +305,11 @@ export async function runEveServerCommand(
       }));
       if (!verified.ok && verified.noCertificate === true) {
         const why = await caddyCertificateReason(siteHost as string);
-        const retry = input.command === "restore" ? "Run eden deploy again" : "Run the same command again";
         const sharedLimit = why !== undefined && why.includes("rateLimited") && why.includes('"sslip.io"');
         throw serverFailure("EVE_SERVER_PUBLIC_UNVERIFIED",
-          `The operation is done, but ${address} has no certificate yet.${why === undefined ? "" : ` Caddy's last reason: ${why}`}`,
-          `${retry}: it retries the certificate.${sharedLimit
-            ? " Let's Encrypt's shared limit for sslip.io is used up: deploy with --domain and a name of your own."
+          `The operation is done and must not be repeated, but ${address} has no certificate yet.${why === undefined ? "" : ` Caddy's last reason: ${why}`}`,
+          `Caddy on the server keeps asking for the certificate by itself. Open ${address} again in some minutes.${sharedLimit
+            ? " Let's Encrypt's shared limit for sslip.io is used up: your next deploy can use --domain with a name of your own."
             : ""}`);
       }
       if (!verified.ok) unverifiable(verified.reason ?? "no answer");
