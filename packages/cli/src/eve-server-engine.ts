@@ -129,9 +129,7 @@ export interface EveServerProbe {
   readonly docker: "ready" | "installable" | "broken";
   readonly target: { readonly project: string; readonly name: string; readonly environment: string } | undefined;
   readonly portsOccupied: boolean;
-  readonly caddyPresent: boolean;
   readonly diskFreeKb: number;
-  readonly recordExists: boolean;
   readonly phase: string;
   readonly otherContainers: number;
   readonly currentImage: string | undefined;
@@ -151,7 +149,6 @@ if [ -f ${SERVER_ROOT}/etc/target.env ]; then sed 's/^/target-/' ${SERVER_ROOT}/
 echo "caddy=$(docker inspect eden-caddy >/dev/null 2>&1 && echo present || echo absent)"
 echo "listeners=$(ss -ltnH 2>/dev/null | awk '{print $4}' | grep -cE ':(80|443)$')"
 echo "diskkb=$(df --output=avail -k /srv 2>/dev/null | tail -1 | tr -d ' ')"
-echo "record=$(test -f ${SERVER_ROOT}/state/op.env && echo present || echo absent)"
 for f in ${RUNS_NEWEST_FIRST}; do p=$(grep -h '^phase=' "$f" 2>/dev/null | tail -1 | cut -d= -f2-); [ -n "$p" ] && break; done; echo "phase=$p"
 echo "others=$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -vc '^eden-')"
 echo "currentimage=$(grep -E '^currentimage=' ${SERVER_ROOT}/state/op.env 2>/dev/null | tail -1 | cut -d= -f2-)"
@@ -179,9 +176,7 @@ export async function probeEveServer(session: EveServerLink): Promise<EveServerP
       ? { project: targetProject, name: targetName, environment: targetEnvironment }
       : undefined,
     portsOccupied: !caddyPresent && listeners > 0,
-    caddyPresent,
     diskFreeKb: Number(fields.get("diskkb") ?? "0") || 0,
-    recordExists: fields.get("record") === "present",
     phase: fields.get("phase") ?? "",
     otherContainers: Number(fields.get("others") ?? "0") || 0,
     currentImage: (fields.get("currentimage") ?? "") === "" ? undefined : fields.get("currentimage"),
@@ -407,7 +402,7 @@ export async function stageEveServerImage(
   }
 }
 
-export type EveServerOperation = "prepare" | "deploy" | "backup" | "restore" | "remove";
+export type EveServerOperation = "prepare" | "deploy" | "backup" | "restore";
 
 function parseRecord(text: string): Map<string, string> {
   const map = new Map<string, string>();
@@ -501,7 +496,7 @@ export async function runEveServerOperation(
     // signal: the script holds it from its first second to its last, so a
     // free lock twice in a row means the operation died in the phase its run
     // file last named — or before it named anything at all.
-    if (operation !== "remove" && read !== undefined) {
+    if (read !== undefined) {
       const lockState = await session.ssh(
         `(flock -n ${SERVER_ROOT}/state/lock -c true 2>/dev/null && echo free || echo busy)`,
         { timeoutMs: 15_000 },
@@ -521,12 +516,6 @@ export async function runEveServerOperation(
           result: phase === "restoring" ? "blocked-interrupted-restore" : `interrupted-${phase}`,
           record: read.map,
         };
-      }
-    }
-    if (operation === "remove") {
-      const gone = await session.ssh(`test -e ${SERVER_ROOT} && echo present || echo absent`, { timeoutMs: 15_000 }).catch(() => undefined);
-      if (gone?.stdout.trim() === "absent") {
-        return { status: "ok", result: "ok", record: read?.map ?? new Map() };
       }
     }
     if (!sawRun && Date.now() > startDeadline) {
@@ -590,24 +579,6 @@ export async function provenEveServerPairs(session: EveServerLink): Promise<read
 
 export async function newestProvenEveServerPair(session: EveServerLink): Promise<string | undefined> {
   return (await provenEveServerPairs(session)).at(-1);
-}
-
-/** Prove the removal: no eden-owned containers, volumes, network or images left.
- *  A listing that cannot answer is never absence: any docker failure makes the
- *  whole verification unverifiable. */
-export async function verifyEveServerRemoved(session: EveServerLink): Promise<string[]> {
-  const out = await session.ssh(
-    [
-      `docker ps -aq --filter name=^/eden- 2>/dev/null || echo DOCKER-FAILED`,
-      `docker volume ls -q --filter name=^eden- 2>/dev/null || echo DOCKER-FAILED`,
-      `docker network ls -q --filter name=^eden-net$ 2>/dev/null || echo DOCKER-FAILED`,
-      `docker images -a --filter label=eden.eve.generation -q 2>/dev/null || echo DOCKER-FAILED`,
-      `test -e ${SERVER_ROOT} && echo srv-present || true`,
-    ].join("; echo ---; "),
-    { timeoutMs: 20_000 },
-  );
-  if (out.code !== 0 || out.stdout.includes("DOCKER-FAILED")) return ["unverifiable"];
-  return out.stdout.split("\n").map((line) => line.trim()).filter((line) => line.length > 0 && line !== "---");
 }
 
 export function serverTargetIdentity(projectRoot: string, name: string, environment: string) {

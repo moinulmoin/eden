@@ -159,7 +159,6 @@ export function fakeServer(options: FakeServerOptions = {}): {
     "caddy=absent",
     `listeners=${options.portsOccupied === true ? "2" : "0"}`,
     "diskkb=40000000",
-    `record=${options.target === undefined ? "absent" : "present"}`,
     `phase=${options.phase ?? ""}`,
     "others=0",
   ].join("\n");
@@ -299,11 +298,8 @@ export function fakeServer(options: FakeServerOptions = {}): {
     if (command.includes("cat /srv/eden/etc/site.env")) {
       return ok(`SITE_HOST=\n__rc_0\n`);
     }
-    if (command.includes("echo srv-present")) return ok("---\n---\n---\n---\n");
     const runFileTest = /test -f \/srv\/eden\/state\/runs\/r-([0-9a-f]+)\.env/u.exec(command);
     if (runFileTest !== null) return ok(state.runFiles.has(runFileTest[1] as string) ? "present\n" : "absent\n");
-    if (command.includes("test -e /srv/eden")) return ok("absent\n");
-    if (command.includes("docker ps -aq") || command.includes("docker volume ls")) return ok("---\n---\n---\n---\n");
     if (command.includes("/srv/eden/backups/") && command.includes("pairimage=")) {
       return ok(options.provenPairs === undefined ? "" : `${options.provenPairs.map((pair) => `${pair}/`).join("\n")}\n`);
     }

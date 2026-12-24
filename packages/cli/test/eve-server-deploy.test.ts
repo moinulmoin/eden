@@ -1,8 +1,8 @@
 /**
- * The server engine's deploy, backup and remove flows against the scripted
+ * The server engine's deploy, backup and restore flows against the scripted
  * fake server. Everything the caller can observe is asserted here: the one
  * result object, the uploaded file set, secrets staying out of argv and the
- * record, reconnection after transport death, and removal verification. The
+ * record, and reconnection after transport death. The
  * built candidate a deploy takes is handed in, as the aws target does.
  */
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
@@ -194,21 +194,6 @@ test("backup returns the pair and the retained pair list", { timeout: 60_000 }, 
   expect(failed.error?.message).not.toContain("did not complete");
   expect(failed.error?.remediation).toContain("--pair /srv/eden/backups/p1");
   expect(failed.error?.remediation).toContain("restore");
-});
-
-test("remove verifies absence and reports removed; a second remove reports absent", { timeout: 60_000 }, async () => {
-  const ws = await workspace();
-  const fake = deployedFake(ws);
-  const first = await runEveServerCommand({
-    command: "remove",
-    connect: fake.connect,
-    projectRoot: ws.projectRoot,
-    name: "proof-agent",
-    environment: "production",
-  });
-  expect(first.ok).toBe(true);
-  expect(first.status).toBe("removed");
-  expect(first.checks.some((item) => item.id === "SERVER-REMOVE")).toBe(true);
 });
 
 test("a killed server script surfaces as an interrupted failure within seconds, never a hang", { timeout: 60_000 }, async () => {

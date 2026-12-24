@@ -2433,7 +2433,6 @@ reboot mid-update is not a failure you repair by hand.
 | `EVE_SERVER_HTTP_ONLY` | The server has no public IPv4 for the HTTPS site. Assign or reattach the static IP, or pass a `--domain` that resolves. |
 | `EVE_SERVER_CONNECTION_INVALID` | The ssh session the engine was handed does not satisfy the contract. Run the same command again; it reconnects with fresh credentials. |
 | `EVE_SERVER_SECRET_LEAK` | A secret value appeared where only references may appear. Treat the named file or output as compromised material, rotate the secret, and report the leak. |
-| `EVE_SERVER_REMOVE_FAILED` | Removing the target's data from the server did not complete. Run the same command again. |
 | `EVE_SERVER_SCRIPT` | The server-side script failed in a way it could not classify. Run the same command again; if it repeats, the output names the operation record on the server to inspect. |
 | `EVE_SERVER_STATE_PATH` | The server-side state path is not what the record expects. Inspect the named path on the server. |
 | `EVE_SERVER_WATCH_TIMEOUT` | The laptop lost sight of a server-side operation past its deadline without a terminal record. Run the same command again; the operation either finished and is read back, or is finished forward. |

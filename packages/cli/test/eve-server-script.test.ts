@@ -403,17 +403,21 @@ linux("restore with a corrupt pair leaves the database and sessions untouched an
   expect(record).not.toContain("phase=restoring");
 });
 
-linux("remove with Docker down exits non-zero with /srv/eden and the backups intact", { timeout: 60_000 }, async () => {
+linux("an install with Docker down fails with the backups intact and nothing removed", { timeout: 60_000 }, async () => {
   const h = await harness();
   await seedOwnedDaemon(h);
   await writeFile(join(h.srv, "backups", "keep-pair"), "pair-content");
   await writeFile(join(h.dockerState, "down"), "");
+  // The daemon never comes up: the host's service manager and the wait are stand-ins.
+  for (const name of ["systemctl", "dockerd", "sleep"]) {
+    await writeFile(join(h.bin, name), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+  }
 
-  const out = await h.run("remove");
+  const out = await h.run("prepare");
   expect(out.code).not.toBe(0);
   const record = await h.record();
-  expect(record).toContain("result=failed-remove-docker-down");
-  // /srv/eden and the backups survive; not one destructive docker call went out.
+  expect(record).toContain("result=failed-install");
+  expect(record).toContain("dockerd-not-running");
   expect(await readFile(join(h.srv, "backups", "keep-pair"), "utf8")).toBe("pair-content");
   const calls = await h.calls();
   expect(calls).not.toMatch(/^rm /mu);
@@ -454,37 +458,23 @@ linux("backup with an unwritable pair directory exits non-zero", { timeout: 60_0
   expect(recordAfter).not.toContain("phase=done\nresult=failed-pair-old-not-answering");
 });
 
-linux("remove on a server with a foreign eden-pgdata refuses", { timeout: 60_000 }, async () => {
+linux("an install on a server with a foreign eden-pgdata refuses", { timeout: 60_000 }, async () => {
   const h = await harness();
   await seedOwnedDaemon(h);
   // eden-pgdata exists but carries no eden.owned label: foreign.
   await rm(join(h.dockerState, "volumes", "eden-pgdata.labels"));
   await writeFile(join(h.srv, "backups", "keep-pair"), "pair-content");
 
-  const out = await h.run("remove");
+  const out = await h.run("prepare");
   expect(out.code).not.toBe(0);
   const record = await h.record();
-  expect(record).toContain("result=failed-remove");
-  expect(record).toContain("foreign-volume-eden-pgdata");
+  expect(record).toContain("result=failed-install");
+  expect(record).toContain("foreign-eden-eden-pgdata");
   // The foreign volume was never touched, and neither was anything else.
   const calls = await h.calls();
   expect(calls).not.toContain("volume rm");
   expect(calls).not.toMatch(/^rm /mu);
   expect(await readFile(join(h.srv, "backups", "keep-pair"), "utf8")).toBe("pair-content");
-});
-
-linux("remove with an owned daemon deletes the containers, volumes, network and the tree", { timeout: 60_000 }, async () => {
-  const h = await harness();
-  await seedOwnedDaemon(h);
-  await writeFile(join(h.srv, "backups", "keep-pair"), "pair-content");
-
-  const out = await h.run("remove");
-  expect(out.code).toBe(0);
-  // Everything Eden-owned is gone from the fake daemon.
-  expect(await readdir(join(h.dockerState, "containers"))).toHaveLength(0);
-  expect(await readdir(join(h.dockerState, "volumes"))).toHaveLength(0);
-  // The server tree itself is gone.
-  await expect(readdir(h.srv)).rejects.toThrow();
 });
 
 linux("a launch that loses the server lock records busy and runs nothing", { timeout: 60_000 }, async () => {

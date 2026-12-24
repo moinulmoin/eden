@@ -161,7 +161,7 @@ async function fixture() {
   };
   const serverCalls: { command: string; domain?: string; pair?: string; prebuiltImageId?: string }[] = [];
   const runServer = vi.fn(async (input: {
-    command: "deploy" | "backup" | "restore" | "remove";
+    command: "deploy" | "backup" | "restore";
     connect: () => Promise<unknown>;
     domain?: string;
     pair?: string;

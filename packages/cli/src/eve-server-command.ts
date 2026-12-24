@@ -1,6 +1,6 @@
 /**
- * The small-server engine's command layer: deploy (first or update), backup,
- * restore and remove. Not wired to the public CLI; slice C drives these
+ * The small-server engine's command layer: deploy (first or update), backup
+ * and restore. Not wired to the public CLI; slice C drives these
  * functions and the caller-facing CLI will be a thin wrapper later. Every
  * failure carries a stable code and remediation, every run shapes exactly one
  * result object, and secrets never enter argv, logs, or the image.
@@ -34,7 +34,6 @@ import {
   serverTargetIdentity,
   uploadEveServerFile,
   uploadEveServerScript,
-  verifyEveServerRemoved,
   type EveServerOperation,
   type EveServerOpOutcome,
 } from "./eve-server-engine.js";
@@ -73,7 +72,7 @@ export type EveServerCommandInput = {
   readonly again?: boolean;
 } & (
   | { readonly command: "deploy"; readonly prebuilt: EveServerPrebuilt }
-  | { readonly command: "backup" | "restore" | "remove"; readonly prebuilt?: undefined }
+  | { readonly command: "backup" | "restore"; readonly prebuilt?: undefined }
 );
 
 export interface EveServerResult {
@@ -92,7 +91,6 @@ export interface EveServerResult {
   };
   readonly backup?: { readonly pair: string; readonly pairs: readonly string[] };
   readonly restore?: { readonly pair: string };
-  readonly status?: "removed" | "absent";
   readonly error?: {
     readonly code: string;
     readonly message: string;
@@ -136,10 +134,6 @@ function operationFailure(
   if (command === "restore") {
     return serverFailure("EVE_SERVER_RESTORE_FAILED",
       `The restore did not complete (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}).`);
-  }
-  if (command === "remove") {
-    return serverFailure("EVE_SERVER_REMOVE_FAILED",
-      `The removal did not complete (${outcome.result}${outcome.detail === undefined ? "" : `: ${outcome.detail}`}).`);
   }
   if (command === "backup") {
     return serverFailure("EVE_SERVER_BACKUP_FAILED",
@@ -289,29 +283,11 @@ export async function runEveServerCommand(
     checks.push(check("SERVER-HOST", "passed",
       `The server is a dedicated Ubuntu x86_64 host${probe.docker === "ready" ? " with Docker ready" : "; Docker will be installed"}.`));
 
-    if (input.command !== "remove") {
-      if (probe.target === undefined) {
-        if (input.command !== "deploy") {
-          throw serverFailure("EVE_SERVER_NOT_DEPLOYED", "This server has no deployed agent.");
-        }
-      }
-      if (probe.phase === "restoring" && input.command !== "restore") {
-        throw serverFailure("EVE_SERVER_BLOCKED_RESTORE", "An interrupted restore left the database state unknown.");
-      }
+    if (probe.target === undefined && input.command !== "deploy") {
+      throw serverFailure("EVE_SERVER_NOT_DEPLOYED", "This server has no deployed agent.");
     }
-
-    if (input.command === "remove") {
-      const existed = probe.recordExists || probe.caddyPresent;
-      await uploadEveServerScript(link);
-      const outcome = await runServerOpTracked("remove", []);
-      if (outcome.status !== "ok") throw operationFailure("remove", outcome);
-      const leftovers = await verifyEveServerRemoved(link);
-      if (leftovers.length > 0) {
-        throw serverFailure("EVE_SERVER_REMOVE_FAILED",
-          `Resources remained after removal: ${leftovers.slice(0, 5).join(", ")}.`);
-      }
-      checks.push(check("SERVER-REMOVE", "passed", "Every Eden-owned container, volume, network, image and file is verified absent."));
-      return finish(undefined, { status: existed ? "removed" : "absent" });
+    if (probe.phase === "restoring" && input.command !== "restore") {
+      throw serverFailure("EVE_SERVER_BLOCKED_RESTORE", "An interrupted restore left the database state unknown.");
     }
 
     if (input.command === "backup" || input.command === "restore") {
@@ -335,7 +311,7 @@ export async function runEveServerCommand(
       if (input.command === "restore" && (args[0] ?? "") === "") {
         throw serverFailure("EVE_SERVER_RESTORE_FAILED",
           input.pair === undefined
-            ? "There is no proven backup pair on the server: no backup was taken while a version served healthily with the database. Remove the agent or deploy again to establish one."
+            ? "There is no proven backup pair on the server: no backup was taken while a version served healthily with the database. Deploy again to establish one."
             : "There is no complete backup pair on the server to restore.");
       }
       await uploadEveServerScript(link);

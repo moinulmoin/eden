@@ -54,7 +54,7 @@ afterEach(async () => {
 
 async function runCommand(
   connect: Awaited<ReturnType<typeof fakeServer>>["connect"],
-  command: "deploy" | "backup" | "restore" | "remove",
+  command: "deploy" | "backup" | "restore",
   ws: { cwd: string; projectRoot: string; envFile: string },
 ) {
   const input = {
@@ -174,7 +174,7 @@ test("a busy server lock fails with EVE_SERVER_BUSY and its remediation names th
     lockBusy: true,
   });
   const result = await runEveServerCommand({
-    command: "remove",
+    command: "backup",
     connect: fake.connect,
     projectRoot: ws.projectRoot,
     name: "proof-agent",

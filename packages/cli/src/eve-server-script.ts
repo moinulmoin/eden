@@ -632,49 +632,6 @@ op_restore() { # op_restore <pair-dir> [--again]
   phase done
   result ok
 }
-op_remove() {
-  phase removing
-  # Nothing is deleted while the daemon cannot answer: with Docker down every
-  # listing reads as empty and the remove would delete the record and backups
-  # while the containers and the database survive.
-  docker info >/dev/null 2>&1 || die remove-docker-down
-  # Anything with an Eden name but without Eden's label is foreign: refuse the
-  # whole removal rather than destroy what Eden never owned.
-  for c in $(docker ps -aq --filter name=^/eden- 2>/dev/null); do
-    labels=$(docker inspect -f '{{json .Config.Labels}}' "$c" 2>/dev/null)
-    echo "$labels" | grep -q '"eden.owned":"true"' || die remove "foreign-container-$(docker inspect -f '{{.Name}}' "$c" 2>/dev/null | tr -cd '[:alnum:]-')"
-  done
-  for v in $(docker volume ls -q --filter name=^eden- 2>/dev/null); do
-    labels=$(docker volume inspect -f '{{json .Labels}}' "$v" 2>/dev/null)
-    echo "$labels" | grep -q '"eden.owned":"true"' || die remove "foreign-volume-$v"
-  done
-  if docker network inspect $NET >/dev/null 2>&1; then
-    netlabels=$(docker network inspect -f '{{json .Labels}}' $NET 2>/dev/null)
-    echo "$netlabels" | grep -q '"eden.owned":"true"' || die remove foreign-network-$NET
-  fi
-  # Absence is fine at every step; a failed deletion of something present is not.
-  for c in "$EVE" $(docker ps -aq --filter name=^/eden-eve-old 2>/dev/null) $(docker ps -aq --filter name=^/eden-migrate 2>/dev/null) eden-caddy $PG; do
-    docker inspect "$c" >/dev/null 2>&1 || continue
-    docker rm -f "$c" >/dev/null 2>&1 || die remove "container-$c"
-  done
-  for v in $VOL_SESSIONS $VOL_PGDATA $VOL_CADDY; do
-    docker volume inspect "$v" >/dev/null 2>&1 || continue
-    docker volume rm "$v" >/dev/null 2>&1 || die remove "volume-$v"
-  done
-  docker network inspect $NET >/dev/null 2>&1 && { docker network rm $NET >/dev/null 2>&1 || die remove network; }
-  for img in $(docker images -a --filter label=eden.eve.generation --format '{{.ID}}' 2>/dev/null | sort -u); do
-    docker rmi "$img" >/dev/null 2>&1 || die remove "image-$img"
-  done
-  leftover=$(docker ps -aq --filter name=^/eden- 2>/dev/null | wc -l)
-  vols=$(docker volume ls -q --filter name=^eden- 2>/dev/null | wc -l)
-  [ "$leftover" = 0 ] && [ "$vols" = 0 ] || die remove-incomplete
-  # Nothing may write after this point: the log and record live inside $SRV,
-  # and any append would recreate the tree the removal just deleted. The
-  # laptop proves completion by the absence of /srv/eden.
-  echo remove-complete
-  rm -rf "$SRV" 2>/dev/null || true
-}
-
 reconcile() { # the failure table, applied at the top of every locked run
   ph="$(pget phase)"
   case "$ph" in
@@ -773,13 +730,11 @@ main() {
     [ "$f" = "$keepphase" ] && continue
     rm -f "$f" 2>/dev/null || true
   done
-  if [ "$OP" != remove ]; then
-    install_prereqs
-    reconcile
-    rc=$?
-    if [ "$rc" = 2 ]; then result blocked-reconcile; exit 2; fi
-    [ "$rc" = 0 ] || exit 1
-  fi
+  install_prereqs
+  reconcile
+  rc=$?
+  if [ "$rc" = 2 ]; then result blocked-reconcile; exit 2; fi
+  [ "$rc" = 0 ] || exit 1
   case "$OP" in
     prepare)
       phase done
@@ -790,8 +745,6 @@ main() {
       op_backup;;
     restore)
       op_restore "$@";;
-    remove)
-      op_remove;;
     *)
       echo "error=unknown-op"; exit 2;;
   esac
