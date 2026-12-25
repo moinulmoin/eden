@@ -278,6 +278,10 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
     let postgresVerified = false;
     const retainedImages: DockerRetainedImage[] = [];
     try {
+      if (adopted && record.networkId !== undefined) {
+        await dockerEvidence(state, "network", { id: record.networkId, name: intent.networkName });
+      }
+      if (adopted && record.volumeCreated) await dockerEvidence(state, "volume", { name: intent.volumeName, birth: intent.volumeBirth });
       const locked = await readDockerHistory(layout, request, engine.id);
       const prior = { ...locked, records: locked.records.filter((entry) => entry.root !== record.root) };
       if (!sameHistory(history, prior)) unproven("The Docker state changed before daemon-wide reservation.");
