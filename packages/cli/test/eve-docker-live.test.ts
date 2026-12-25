@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   accessSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
-  readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync,
+  readdirSync, readlinkSync, realpathSync, rmSync, statfsSync, writeFileSync,
 } from "node:fs";
 import { createServer, isIPv4 } from "node:net";
 import { tmpdir } from "node:os";
