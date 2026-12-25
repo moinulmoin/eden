@@ -248,7 +248,7 @@ count toward the 50 GB of image storage per account. See
 
 ## Compared to other setups
 
-### Why no real Linux sandbox with python and git?
+### Why no real Linux sandbox with git and npm?
 
 Eve prepares its sandbox during `eve build`. Eden's builder has no Docker
 daemon, and Eden supports only `just-bash`, a simulated shell.
