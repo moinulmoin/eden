@@ -21,6 +21,10 @@ const DOCKER_REMEDIATIONS: Readonly<Record<string, string>> = {
   EVE_DESTROY_ABSENCE_UNPROVEN: "Keep the Docker records and verify the recorded resources on the selected engine. Retry eden destroy --target docker with the same selectors only after resolving the cause.",
   EVE_DESTROY_POINTER_UNCLEARED: "Check that the Docker target's directory under .eden/eve-deploy/providers/docker/ is writable, then rerun eden destroy --target docker with the same selectors.",
   EVE_DOCKER_DAEMON_UNAVAILABLE: "Start or upgrade the selected local Docker engine to version 28 or later and retry.",
+  EVE_DOCKER_DELETE_DATA_REQUIRED: "Copy out any files you need from the sandboxes, then rerun eden destroy --target docker with --delete-data and the same selectors.",
+  EVE_DOCKER_SANDBOX_IN_USE: "Use another Docker engine for this target, or destroy the named target first with eden destroy --target docker --delete-data.",
+  EVE_DOCKER_SANDBOX_TEMPLATE: "The previous version is still serving. Fix the cause the message names (remove or rename a foreign image, or fix the Docker engine) and rerun eden deploy.",
+  EVE_DOCKER_SANDBOX_SCRATCH: "Keep anything you need outside the sandbox.",
   EVE_DOCKER_DATABASE_SHARED: "Give this target its own database, or destroy the other target first.",
   EVE_DOCKER_ENGINE_MISMATCH: "Select the engine recorded for this target and retry.",
   EVE_DOCKER_WORLD_REQUIRED: "Configure compiled @workflow/world-postgres paired with Eve and rerun preflight.",
@@ -55,11 +59,12 @@ async function command(
   socket: string | undefined,
   args: readonly string[],
   values?: Readonly<Record<string, string>>,
+  timeout = 60_000,
 ): Promise<string> {
   const result = await exec("docker", [...(socket === undefined ? [] : ["--host", socket]), ...args], {
     cwd,
     env: { ...values, ...clientEnv(socket !== undefined) },
-    timeout: 60_000,
+    timeout,
     maxBuffer: 4 * 1024 * 1024,
   });
   return result.stdout.trim();
@@ -93,6 +98,8 @@ export interface DockerEngine {
   assertPinned(): Promise<void>;
   read(args: readonly string[]): Promise<string>;
   mutate(args: readonly string[], values?: Readonly<Record<string, string>>): Promise<string>;
+  /** A long-running mutation whose failure matters to the person: returns the end of Docker's error output. */
+  script(args: readonly string[], values?: Readonly<Record<string, string>>): Promise<string | undefined>;
   inspect<T>(kind: "container" | "network" | "volume" | "image", identifier: string, fields: readonly string[]): Promise<T | undefined>;
 }
 
@@ -145,6 +152,15 @@ export async function selectDockerEngine(cwd: string): Promise<DockerEngine> {
           throw dockerFailure("EVE_DOCKER_PORT_UNAVAILABLE", "Docker could not bind the requested loopback port.");
         }
         throw dockerFailure("DEPLOY_INDETERMINATE", "Docker did not confirm the exact requested mutation.");
+      }
+    },
+    async script(args, values) {
+      await assertPinned();
+      try {
+        await command(cwd, socket, args, values, 600_000);
+        return undefined;
+      } catch (error: unknown) {
+        return commandError(error).trim().split("\n").slice(-12).join("\n") || "Docker did not finish the command.";
       }
     },
     async inspect<T>(kind: "container" | "network" | "volume" | "image", identifier: string, fields: readonly string[]): Promise<T | undefined> {

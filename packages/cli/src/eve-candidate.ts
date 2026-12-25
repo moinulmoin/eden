@@ -825,7 +825,7 @@ export async function checkEveCandidateInputs(
   }
 
   // Everything Eden can know without building is reported in this one run.
-  const sandboxProvider = await checkEveSandboxProvider(request.projectRoot);
+  const sandboxProvider = await checkEveSandboxProvider(request.projectRoot, options.allowDockerSandbox);
   for (const failure of [await checkEveVersion(request.projectRoot), sandboxProvider]) {
     if (failure !== undefined) {
       checks.push(check(
@@ -867,6 +867,7 @@ export async function buildEveCandidate(
     }
     const baseSnapshotOptions = {
       projectRoot: request.projectRoot,
+      ...(options.allowDockerSandbox === true ? { allowDockerSandbox: true } : {}),
       artifactRoot,
       builder,
       nodeImage,

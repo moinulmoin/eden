@@ -44,6 +44,7 @@ import {
   type EveProjectBuildCandidate,
   type EveProjectOutput,
 } from "./eve-packaging.js";
+import { dockerCliLines, dockerCliStage } from "./eve-docker-sandbox.js";
 import {
   bootstrapEveDockerPostgresProbe,
   createEveDockerProbeContainer,
@@ -1034,7 +1035,7 @@ WORKDIR /candidate
 COPY .output /candidate/.output
 COPY node_modules /candidate/node_modules
 ${sandboxContextCopy}${sourceEntries.map((entry) => `COPY ${JSON.stringify([entry, `/candidate/${entry}`])}`).join("\n")}
-
+${candidate.dockerSandbox ? `\n${dockerCliStage}\n` : ""}
 FROM --platform=linux/amd64 ${imageReference(nodeImage)} AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
 WORKDIR /workspace
@@ -1047,7 +1048,7 @@ ENV HOST=0.0.0.0 \\
 COPY --from=candidate /candidate/.output /workspace/.output
 COPY --from=candidate /candidate/node_modules /workspace/node_modules
 ${sandboxImageCopy}${sourceCopyLines}
-EXPOSE 8080
+${candidate.dockerSandbox ? dockerCliLines : ""}EXPOSE 8080
 ENTRYPOINT ["./node_modules/.bin/eve", "start", "--host", "0.0.0.0", "--port", "8080"]
 `;
     const dockerignore = "";

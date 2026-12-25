@@ -10,6 +10,7 @@ import {
   type DockerEngine,
 } from "./eve-docker-engine.js";
 import { EVE_DOCKER_HOST_GATEWAY } from "./eve-docker-postgres.js";
+import { DOCKER_SOCKET_MOUNT } from "./eve-docker-sandbox.js";
 import { eveDockerProxyOptOut } from "./eve-packaging.js";
 import {
   dockerApplyProbeReferences,
@@ -106,7 +107,9 @@ export async function inspectService(engine: DockerEngine, record: DockerRecord)
     return unproven("A service name does not identify its recorded Docker container ID.");
   }
   const [id, name, image, labels, running, restart, mounts, networkMode, networks, requested, actual, privileged, devices, deviceRequests, pid, entrypoint] = container;
-  const mount = mounts?.[0];
+  const mount = mounts?.find((item) => item.Type === "volume");
+  const socket = mounts?.find((item) => item.Destination === "/var/run/docker.sock");
+  const sandbox = intent.sandbox !== undefined;
   const port = servingPort(actual);
   const attached = networks?.[intent.networkName]?.NetworkID;
   const networkCount = Object.keys(networks ?? {}).length;
@@ -114,7 +117,7 @@ export async function inspectService(engine: DockerEngine, record: DockerRecord)
   if (
     id !== containerId || name !== `/${intent.containerName}` || image !== intent.imageId || !sameLabels(serviceLabels(intent), labels) ||
     !["no", "unless-stopped", ""].includes(restart) ||
-    mounts?.length !== 1 || mount?.Type !== "volume" || mount.Name !== intent.volumeName || mount.Driver !== "local" ||
+    mounts?.length !== (sandbox ? 2 : 1) || (sandbox && socket?.Type !== "bind") || mount?.Type !== "volume" || mount.Name !== intent.volumeName || mount.Driver !== "local" ||
     mount.Destination !== DOCKER_SESSIONS || mount.RW !== true ||
     networkMode !== networkId ||
     (!expectedNetwork && (running || networkCount !== 0)) ||
@@ -358,6 +361,7 @@ export async function createDockerService(
     "--network", networkId, "--add-host", EVE_DOCKER_HOST_GATEWAY,
     "--publish", `127.0.0.1:${intent.requestedPort}:8080`,
     "--mount", `type=volume,src=${intent.volumeName},dst=${DOCKER_SESSIONS}`,
+    ...(intent.sandbox === undefined ? [] : ["--mount", DOCKER_SOCKET_MOUNT, "--env", `EDEN_SANDBOX_ID=${intent.instance}`]),
     ...labelArgs(serviceLabels(intent)),
     ...eveDockerProxyOptOut,
     ...Object.keys(values).sort().flatMap((name) => ["--env", name]),

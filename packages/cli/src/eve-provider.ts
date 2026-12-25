@@ -56,7 +56,7 @@ export interface EveProviderApplyInput<Target, Result = EvePreflightResult> {
   readonly onPromotion: (result: Result) => void;
 }
 
-export type EveProviderDestroyRequest = Pick<EveCliExecutionRequest, "projectRoot" | "environment" | "name">;
+export type EveProviderDestroyRequest = Pick<EveCliExecutionRequest, "projectRoot" | "environment" | "name" | "deleteData">;
 
 export interface EveTargetProvider<Scope, Target, Result = EvePreflightResult, Destroy = EveDestroyOutcome> {
   checkAccess(

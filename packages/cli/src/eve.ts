@@ -13,6 +13,12 @@ export type EveCliCommand = (typeof EVE_CLI_COMMANDS)[number];
 export type EveCliEnvironment = "preview" | "production";
 export type EveCliTarget = "cloudflare" | "docker" | "aws";
 
+/** Said wherever Eden asks for, or documents, --allow-docker-socket. */
+export const DOCKER_SOCKET_RISK =
+  "This gives your project, its dependencies and Eve control of this Docker engine during setup and while serving. " +
+  "They can read or erase other containers, databases and host files Docker can access. Use a dedicated machine. " +
+  "The agent's shell gets no socket.";
+
 export interface EveCliInvocation {
   readonly kind: "invocation";
   readonly command: EveCliCommand;
@@ -31,7 +37,9 @@ export interface EveCliInvocation {
   readonly region?: string;
   /** AWS target only: the AWS profile; absent means environment or workload credentials. */
   readonly profile?: string;
-  /** AWS target destroy only: required consent to delete the server and its data permanently. */
+  /** Docker target deploy only: consent to give a DockerSandbox project the Docker socket. */
+  readonly allowDockerSocket?: boolean;
+  /** AWS target, and a DockerSandbox target on Docker, destroy only: required consent to delete the server and its data permanently. */
   readonly deleteData?: boolean;
   /** AWS target restore only: the backup pair path on the server; absent means the newest pair whose version served healthily. */
   readonly pair?: string;
@@ -60,6 +68,8 @@ export interface EveCliExecutionRequest {
    * layer is the only owner allowed to open or parse its contents.
    */
   readonly envFile?: string;
+  /** Docker destroy only. */
+  readonly deleteData?: boolean;
   /** When true the command prints the machine-readable result object. */
   readonly json?: boolean;
 }
@@ -272,7 +282,8 @@ Options:
   deploy: (docker) => `Usage: eden deploy [--project <path>] [--env <preview|production>] [--name <name>] [--env-file <path>] [--json]
 
 Deploy the selected Eve project to one exact target after host checks pass.${docker ? `
-Deploy again to replace the owned container and keep its loopback origin and conversation volume.`
+Deploy again to replace the owned container and keep its loopback origin and conversation volume.
+A project that selects Eve's DockerSandbox also needs --allow-docker-socket on every deploy.`
   : " When the exact target already exists and Eden's immutable record proves it owns it, deploy updates the Worker in place and keeps Durable Object data; a target Eden cannot prove it owns still fails the conflict check."}
 
 Options:
@@ -281,7 +292,8 @@ Options:
   --env <environment>  preview or production target (default: preview)
   --name <name>        Exact target name (default: derived from the project's package.json; required for production)
   --env-file <path>    ${docker ? "Required runtime environment file" : "Optional opaque runtime environment file"}
-                      Keep it outside the project. Eden refuses source hard links to it.
+                      Keep it outside the project. Eden refuses source hard links to it.${docker ? `
+  --allow-docker-socket  For DockerSandbox: ${DOCKER_SOCKET_RISK}` : ""}
   --json               Print the machine-readable result object (default: human summary)
   --help               Show this help
 ${docker ? "" : `
@@ -299,7 +311,8 @@ EVE_SUPERSEDED_IMAGE_NOT_DELETED; destroy tries to remove the image later.
   destroy: (docker) => `Usage: eden destroy --name <name> [--project <path>] [--env <preview|production>] [--json]
 
 Destroy only the exact owned Eve target after ownership verification.${docker ? `
-Docker removes the owned conversation volume and leaves the supplied Postgres database alone.` : ""}
+Docker removes the owned conversation volume and leaves the supplied Postgres database alone.
+A DockerSandbox target also needs --delete-data: its sandbox containers and templates hold the agent's files.` : ""}
 
 With --json, check ok and the exit code as well as any proved result.
 
@@ -451,6 +464,7 @@ export function parseEveArguments(
   let region: string | undefined;
   let profile: string | undefined;
   let deleteData = false;
+  let allowDockerSocket = false;
   let pair: string | undefined;
   let again = false;
   let help = false;
@@ -634,6 +648,10 @@ export function parseEveArguments(
       deleteData = true;
       continue;
     }
+    if (argument === "--allow-docker-socket") {
+      allowDockerSocket = true;
+      continue;
+    }
     if (argument === "--pair") {
       if (pair !== undefined) {
         throw eveError("EVE_OPTION_UNKNOWN", "The --pair option may be supplied only once.");
@@ -701,7 +719,7 @@ export function parseEveArguments(
       domain !== undefined ? "--domain" : undefined,
       region !== undefined ? "--region" : undefined,
       profile !== undefined ? "--profile" : undefined,
-      deleteData ? "--delete-data" : undefined,
+      deleteData && target !== "docker" ? "--delete-data" : undefined,
       pair !== undefined ? "--pair" : undefined,
       again ? "--again" : undefined,
     ].filter((option) => option !== undefined);
@@ -711,6 +729,9 @@ export function parseEveArguments(
         `The ${misused.join(" and ")} option is supported only with --target aws.`,
       );
     }
+  }
+  if (allowDockerSocket && (target !== "docker" || command !== "deploy")) {
+    throw eveError("EVE_OPTION_UNKNOWN", "The --allow-docker-socket option is supported only by eden deploy --target docker.");
   }
   if (deleteData && command !== "destroy") {
     throw eveError("EVE_OPTION_UNKNOWN", "The --delete-data option is supported only by eden destroy.");
@@ -737,6 +758,7 @@ export function parseEveArguments(
     ...(region === undefined ? {} : { region }),
     ...(profile === undefined ? {} : { profile }),
     ...(deleteData ? { deleteData: true } : {}),
+    ...(allowDockerSocket ? { allowDockerSocket: true } : {}),
     ...(pair === undefined ? {} : { pair }),
     ...(again ? { again: true } : {}),
     ...(json ? { json: true } : {}),

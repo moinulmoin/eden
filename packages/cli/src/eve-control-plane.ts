@@ -202,6 +202,8 @@ export interface EvePreflightOptions {
    */
   readonly builder?: EveProjectBuilder;
   readonly nodeImage?: EveNodeImage;
+  /** Set by the Docker target, the only one where a project may select Eve's DockerSandbox. */
+  readonly allowDockerSandbox?: boolean;
   /**
    * The name of the generation directory to create under
    * .eden/eve-deploy/generations, the only place deploy and destroy keep
