@@ -787,7 +787,7 @@ the unsupported capability:
 | Message fragment | Fix |
 | --- | --- |
 | `The selected Workflow World has an unknown or unsupported Container host requirement.` | Configure a project-owned Eve-compatible World whose runtime requirements are supported by a disposable Linux/amd64 Container. |
-| `The selected Eve sandbox has an unknown or unsupported Container host requirement.` | Select `JustBashSandbox` using the [sandbox setup](./deploy.md#sandbox-setup), or run the project outside Eden Deploy. Other sandbox providers are unsupported. |
+| `The selected Eve sandbox has an unknown or unsupported Container host requirement.` | Select `JustBashSandbox` using the [sandbox setup](./deploy.md#sandbox-setup), or run the project outside Eden Deploy. The only other supported provider is [DockerSandbox](./docker.md#a-real-linux-shell-dockersandbox), on `--target docker`. |
 | `requires privileged Container execution outside the hosting contract.` | Remove the privileged requirement. Eden does not adapt or substitute the runtime. |
 | `requires a device or unknown device capability outside the hosting contract.` | Remove the device requirement. Eden does not grant devices. |
 | `requires an unknown or unsupported host-kernel capability.` | Use only the documented process, network, and disposable-filesystem capabilities of the Linux/amd64 Container. |

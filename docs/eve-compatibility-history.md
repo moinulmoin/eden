@@ -5,9 +5,13 @@
 Each result below was run on a commit before the release commit.
 
 - **Cloudflare, `cf` `1.4.0`.** All 18 steps of the live check passed on
-  `900ec72f76a497f0e160b78a2462ce2729fca94a`, upgrading Eve `0.91.0` to
-  `1.27.0`. It does not reach `cf workers secrets bulk-edit`; that command was
-  run by itself against the real API.
+  `40c790e0e11ecc011628116d0d6467875f135b1a` in 15 minutes 6 seconds, upgrading
+  Eve `0.91.0` to `1.28.0`. The target was destroyed and proved gone. The check
+  does not reach `cf workers secrets bulk-edit`; that command was run by itself
+  against the real API.
+- **Python on Cloudflare.** On the same commit, a separate Eve `1.28.0` project
+  with `python: true` and a scripted model ran `python3` `3.13.2` in a session,
+  then was destroyed.
 - **Python and JavaScript.** Both ran on the Docker target with Eve `1.27.0`
   in [eden#174](https://github.com/moinulmoin/eden/pull/174), and their files
   were read again after a container restart.
@@ -18,9 +22,13 @@ Each result below was run on a commit before the release commit.
   [eden#178](https://github.com/moinulmoin/eden/pull/178) then narrowed lock
   takeover: after a `0.19.1` update was killed, the new CLI stopped with
   `EVE_DEPLOY_BUSY` and recovered after the printed `rm`.
-- **DockerSandbox.** The Docker live check passed on
-  `eb7b60dd4890ad15ae8361be735c1b1572c4ae2a` with its DockerSandbox steps. A
-  plain `eve start` sharing a template kept serving through destroy.
+- **Docker.** The
+  [Docker live check](https://github.com/moinulmoin/eden/actions/runs/51847079273)
+  passed on `40c790e0e11ecc011628116d0d6467875f135b1a` with the Eve `1.28.0`
+  fixture: all 18 steps, DockerSandbox included, and the 7 real-engine tests.
+- **DockerSandbox beside plain Eve.** On
+  `eb7b60dd4890ad15ae8361be735c1b1572c4ae2a`, a plain `eve start` sharing a
+  template kept serving through destroy.
 
 **AWS** was not run again for 0.20.0. Its own code did not change, apart from
 one unused argument that was removed. The image it builds is shared with the

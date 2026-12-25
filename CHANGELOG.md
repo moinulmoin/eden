@@ -17,7 +17,7 @@ rerun.
 - When the old version is stopped, the failure says the agent is offline.
 - Eden takes over a lock by itself only when it was made on this machine, in
   this container, and its process is gone.
-- For any other lock, including one that Eden `0.19.1` left, `EVE_DEPLOY_BUSY`
+- For any other project lock, including one that Eden `0.19.1` left, `EVE_DEPLOY_BUSY`
   prints the one command that removes it.
 
 See [Interrupted Docker deploys](./docs/troubleshooting.md#interrupted-docker-deploys).

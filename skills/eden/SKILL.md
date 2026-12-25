@@ -126,7 +126,7 @@ destroy the other target first with the user's permission. For
 that no `eden` is running there, run the `rm` command in the message and rerun.
 
 For `EVE_DOCKER_OWNERSHIP_UNPROVEN` or `DEPLOY_INDETERMINATE`, run the same
-deploy once more first. If it refuses again, or for `CLEANUP_UNVERIFIED`,
+command once more first, with the same selectors. If it refuses again, or for `CLEANUP_UNVERIFIED`,
 keep `.eden/eve-deploy/providers/docker/` and inspect
 only the exact recorded resources. Do not steal a reservation, restart an
 unproved service, or prune Docker. If `EVE_DOCKER_IMAGES_RETAINED` appears,
