@@ -93,6 +93,12 @@ interface DockerOutcome {
   readonly warnings?: readonly EvePreflightWarning[];
 }
 
+function requireSocketConsent({ command, allowDockerSocket }: EveCliInvocation): void {
+  if (command !== "deploy" || allowDockerSocket === true) return;
+  throw dockerFailure("EVE_SANDBOX_PROVIDER", `DockerSandbox needs --allow-docker-socket. ${DOCKER_SOCKET_RISK}`,
+    "Rerun eden deploy --target docker with --allow-docker-socket if you accept that, or use JustBash. The sandbox's network is your project's choice; use networkPolicy deny-all unless it needs the network.");
+}
+
 export async function runEveDockerCommand(
   invocation: EveCliInvocation,
   cwd: string,
@@ -142,10 +148,7 @@ export async function runEveDockerCommand(
       const { scope } = access;
       const sandbox = await selectsDockerSandbox(request.projectRoot);
       if (sandbox) {
-        if (request.command === "deploy" && invocation.allowDockerSocket !== true) {
-          throw dockerFailure("EVE_SANDBOX_PROVIDER", `DockerSandbox needs --allow-docker-socket. ${DOCKER_SOCKET_RISK}`,
-            "Rerun eden deploy --target docker with --allow-docker-socket if you accept that, or use JustBash. The sandbox's network is your project's choice; use networkPolicy deny-all unless it needs the network.");
-        }
+        requireSocketConsent(invocation);
         if (runtimeConfig.seam.variableNames.some((name) => DOCKER_SANDBOX_RESERVED.test(name))) {
           throw dockerFailure("EVE_ENV_RESERVED_VARIABLE", "The explicit env file contains a variable reserved for Eden's DockerSandbox.");
         }
@@ -176,6 +179,8 @@ export async function runEveDockerCommand(
         throw dockerFailure("EVE_BUILD_FAILED", "The immutable Docker candidate could not be built.");
       }
       candidate = candidateMetadata(built, undefined);
+      // The module can change between the source check and the snapshot; the built project is what gets the socket.
+      if (built.dockerSandbox === true) requireSocketConsent(invocation);
       await scope.assertPinned();
       let compiled;
       try {
