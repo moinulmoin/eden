@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Python in the `just-bash` sandbox (`python: true`) now works. `eve build`
+  leaves Python's files out of its output, so every `python3` call timed out
+  after 30 seconds. Eden now links them into the image it builds, for all three
+  targets. Run `eden deploy` again. See
+  [Python and JavaScript](./docs/deploy.md#python-and-javascript).
 - Cloudflare: Eden runs Cloudflare's `cf` CLI `1.4.0`, a stable release,
   instead of the release candidate `1.0.0-rc.9`. The commands that Eden's
   messages and docs tell you to run name `npx cf@1.4.0`.

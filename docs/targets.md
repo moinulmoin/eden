@@ -18,7 +18,9 @@ deploys. This page compares what differs.
 
 The sandbox limits are the same on all three: `just-bash` is a simulated
 shell, not a Linux VM; files, `grep`/`sed`/`jq`/`sqlite3` and `curl` work,
-`python`, `git` and `npm` do not.
+`git` and `npm` do not.
+[Python and JavaScript](./deploy.md#python-and-javascript) are off unless you
+turn them on.
 
 ## Picking one
 

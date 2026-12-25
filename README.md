@@ -384,8 +384,10 @@ the server — see [Deploy to AWS](./docs/aws.md).
 
 - **Sandbox:** the agent's shell is `just-bash`, a simulated shell, not a real
   Linux VM like Vercel Sandbox. Files, `grep`/`sed`/`jq`/`sqlite3`, and `curl`
-  work; `python`, `git`, `npm`, and other real programs do not. The sandbox has
-  unrestricted internet access.
+  work; `git`, `npm`, and other real programs do not.
+  [Python and JavaScript](./docs/deploy.md#python-and-javascript) are off unless
+  you turn them on. The sandbox can
+  [reach the public internet](./docs/security.md#sandbox-network).
 - **Sandbox selection:** Eden supports only `just-bash`, including the explicit
   `JustBashSandbox` module above. Docker and Vercel Sandbox are not supported
   as sandbox providers. A sandbox Dockerfile is not a way to run a Linux VM

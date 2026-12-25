@@ -341,6 +341,14 @@ sandbox, channel auth, and durable state edits below.
   ```
 
   Vercel Sandbox and Docker are not supported as sandbox providers.
+
+  `JustBashSandbox.environment({ python: true, javascript: true })` adds
+  `python3` (standard library without `sqlite3`, `ssl` or `ctypes`; use the
+  `sqlite3` shell command; no network) and `js-exec`. There is no
+  `pip` or `npm`, one command stops after 30 seconds, and files over a few MB
+  fail. The sandbox's `curl` and `fetch` reach the public internet even when
+  nobody asked for it; private addresses are refused. Eve has no setting to
+  turn this off. Tell the user.
 - **Channel auth (`EVE_AUTH_SCAFFOLD`).** The `eve init` auth in
   `agent/channels/eve.ts` (`vercelOidc()`, `localDev()`, `placeholderAuth()`)
   is not authentication for a deployed agent: it rejects every Cloudflare
@@ -517,7 +525,8 @@ the agent sleeps takes about 10–15 seconds.
 ## Limits to tell the user
 
 On every target: the sandbox is `just-bash`, a simulated shell — files, grep,
-sed, jq, sqlite3, and curl work; python, git, and npm do not.
+sed, jq, sqlite3, and curl work; git and npm do not. Python works only with
+`python: true`. `curl` reaches the public internet.
 
 On Cloudflare:
 
