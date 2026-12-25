@@ -26,8 +26,9 @@ read runtime secrets.
 A last step deploys a copy of the fixture with Eve's `DockerSandbox` and a
 model that needs no key: the refusal without `--allow-docker-socket`, a session
 that runs Python, git and `npm install`, the sandbox limits, an update that
-keeps the file, a refused second target, and a destroy that leaves a foreign
-container and image with similar names. It pulls Eve's sandbox image and needs
+keeps the file, a refused second target, and a destroy that removes only
+its own session and leaves a container started from its template (as plain Eve
+would), that template, and a foreign image with a similar name. It pulls Eve's sandbox image and needs
 the npm registry.
 
 Destroy must report verified absence, and independent Docker inventory checks

@@ -6,6 +6,11 @@ import type { DockerIntent } from "./eve-docker-state.js";
 
 /** The label every container and template image of a target's sandbox carries; its value is the target instance. */
 const OWNER = "dev.eden.sandbox";
+/**
+ * Only session containers carry this. Docker passes a template's labels on to every container started from it,
+ * plain Eve's included, so OWNER alone does not make a session container this target's.
+ */
+const SESSION = "dev.eden.sandbox.session";
 /** One volume name per engine: whoever creates it owns the engine's only DockerSandbox target. */
 const CLAIM = "eden-docker-sandbox";
 export const DOCKER_SOCKET_MOUNT = "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock";
@@ -22,16 +27,19 @@ const WRAPPER = `#!/bin/sh
 if [ "$1" = run ]; then
   shift
   caps=
+  session=
   case " $* " in *" eve.sandbox.role=template-build "*) caps="--cap-add CHOWN --cap-add DAC_OVERRIDE" ;; esac
-  exec docker run --label "${OWNER}=$EDEN_SANDBOX_ID" --memory 512m --memory-swap 512m --cpus 1 --pids-limit 256 \\
+  case " $* " in *" eve.sandbox.role=session "*) session="--label ${SESSION}=$EDEN_SANDBOX_ID" ;; esac
+  exec docker run --label "${OWNER}=$EDEN_SANDBOX_ID" $session --memory 512m --memory-swap 512m --cpus 1 --pids-limit 256 \\
     --cap-drop ALL --security-opt no-new-privileges $caps "$@"
 fi
 case "$1" in start|stop|rm|container)
   for last; do :; done
-  if owner=$(docker container inspect --format '{{index .Config.Labels "${OWNER}"}}' "$last" 2>/dev/null) &&
-    [ "$owner" != "$EDEN_SANDBOX_ID" ]; then
-    echo "Eden: container $last was not made by this target." >&2
-    exit 1
+  if owner=$(docker container inspect --format '{{index .Config.Labels "${SESSION}"}}|{{index .Config.Labels "eve.sandbox.role"}}|{{index .Config.Labels "${OWNER}"}}' "$last" 2>/dev/null); then
+    case "$owner" in
+      "$EDEN_SANDBOX_ID|session|"* | *"|template-build|$EDEN_SANDBOX_ID") ;;
+      *) echo "Eden: container $last was not made by this target." >&2; exit 1 ;;
+    esac
   fi ;;
 esac
 exec docker "$@"
@@ -95,16 +103,10 @@ export async function claimSandboxEngine(engine: DockerEngine, intent: DockerInt
 
 const templateFailure = (message: string) => dockerFailure("EVE_DOCKER_SANDBOX_TEMPLATE", message);
 
-async function templateImage(engine: DockerEngine, reference: string, instance: string): Promise<boolean> {
-  const found = await engine.inspect<[Record<string, string> | null]>("image", reference, ["Config.Labels"]);
-  if (found === undefined) return false;
-  if (found[0]?.[OWNER] !== instance) {
-    throw templateFailure(`An image named ${reference} exists that this target did not make; Eve would run its sandboxes from it.`);
-  }
-  return true;
-}
-
-/** Makes Eve's sandbox template on the target engine, before anything about the serving version changes. */
+/**
+ * Makes Eve's sandbox template on the target engine, before anything about the serving version changes. A template
+ * is named from its content, so Eve reuses one that is already there, whoever made it.
+ */
 export async function prepareSandboxTemplate(
   engine: DockerEngine,
   intent: DockerIntent,
@@ -112,7 +114,6 @@ export async function prepareSandboxTemplate(
   values: Readonly<Record<string, string>>,
 ): Promise<void> {
   const references = await templateReferences(snapshotRoot);
-  for (const reference of references) await templateImage(engine, reference, intent.instance);
   const name = `eden-docker-template-${intent.instance}`;
   await removeSandboxContainers(engine, intent.instance, name);
   let failure: string | undefined;
@@ -129,7 +130,7 @@ export async function prepareSandboxTemplate(
   }
   if (failure !== undefined) throw templateFailure(`Eve could not make the sandbox template: ${failure}`);
   for (const reference of references) {
-    if (!(await templateImage(engine, reference, intent.instance))) {
+    if ((await engine.inspect("image", reference, ["Id"])) === undefined) {
       throw templateFailure(`Eve reported success, but the sandbox template ${reference} is not on this engine.`);
     }
   }
@@ -145,10 +146,8 @@ async function removeSandboxContainers(engine: DockerEngine, instance: string, o
     if (found === undefined) continue;
     const [name, labels] = [found[0].slice(1), found[1]];
     const role = labels?.["eve.sandbox.role"];
-    // A container someone else starts from a template inherits its labels, so the name and role must match too.
-    const ours = labels?.[OWNER] === instance && (name === `eden-docker-template-${instance}` ||
-      (role === "session" && /^eve-sbx-[a-f0-9]{32}$/u.test(name)) ||
-      (role === "template-build" && /-build-[a-f0-9]{8}$/u.test(name)));
+    const ours = (role === "session" && labels?.[SESSION] === instance) || (labels?.[OWNER] === instance &&
+      (name === `eden-docker-template-${instance}` || (role === "template-build" && /-build-[a-f0-9]{8}$/u.test(name))));
     if (!ours || (only !== undefined && name !== only)) continue;
     await engine.mutate(["rm", "--force", id]);
     removed.push(name);
@@ -159,17 +158,25 @@ async function removeSandboxContainers(engine: DockerEngine, instance: string, o
 export interface DockerSandboxRemoval {
   readonly containers: readonly string[];
   readonly templates: readonly string[];
+  /** This target's templates that a container Eden did not make still uses. */
+  readonly keptTemplates: readonly string[];
 }
 
 /** Removes this target's sandbox containers, templates and engine claim, and nothing it cannot prove is its own. */
 export async function removeSandbox(engine: DockerEngine, instance: string): Promise<DockerSandboxRemoval> {
   const containers = await removeSandboxContainers(engine, instance);
   const templates: string[] = [];
+  const keptTemplates: string[] = [];
   const images = await engine.read(["image", "ls", "--quiet", "--no-trunc", "--filter", `label=${OWNER}=${instance}`]);
   for (const id of new Set(lines(images))) {
     const found = await engine.inspect<[Record<string, string> | null, string[] | null]>("image", id, ["Config.Labels", "RepoTags"]);
     const tags = (found?.[1] ?? []).filter((tag) => tag.startsWith("eve-sandbox-template:"));
     if (found?.[0]?.[OWNER] !== instance || tags.length === 0) continue;
+    // This target's own containers are gone, so whatever still uses the image belongs to someone else.
+    if (await engine.read(["ps", "--all", "--quiet", "--filter", `ancestor=${id}`]) !== "") {
+      keptTemplates.push(...tags);
+      continue;
+    }
     const failure = await engine.script(["image", "rm", "--no-prune", ...tags]);
     if (failure !== undefined) {
       throw dockerFailure("EVE_DESTROY_ABSENCE_UNPROVEN", `The sandbox template ${tags.join(", ")} could not be removed: ${failure}\nSandbox containers already removed: ${containers.join(", ") || "none"}.`);
@@ -179,5 +186,5 @@ export async function removeSandbox(engine: DockerEngine, instance: string): Pro
   if ((await engine.inspect<Claim>("volume", CLAIM, ["Labels"]))?.[0]?.[OWNER] === instance) {
     await engine.mutate(["volume", "rm", CLAIM]);
   }
-  return { containers, templates };
+  return { containers, templates, keptTemplates };
 }

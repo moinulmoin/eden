@@ -10,12 +10,17 @@
   `DEPLOY_INDETERMINATE`, and only `destroy` was left, which deletes the
   conversation volume. Targets left this way by earlier versions recover too.
   A failed deploy that could not clean up can also be rerun. When the old
-  version is stopped, the failure says the agent is offline. See
+  version is stopped, the failure says the agent is offline. Eden takes over a
+  lock by itself only when it was made on this machine, in this container, and
+  its process is gone. For any other lock, including one that Eden `0.19.1`
+  left, `EVE_DEPLOY_BUSY` prints the one command that removes it. See
   [Interrupted Docker deploys](./docs/troubleshooting.md#interrupted-docker-deploys).
 - Docker: a project can use Eve's `DockerSandbox`, which gives the agent a real
   Linux shell with python, git, node and npm. It needs `--allow-docker-socket`
   on every deploy, which gives your project control of that Docker engine, so
-  use a dedicated machine. Destroy then needs `--delete-data`. New codes:
+  use a dedicated machine. Destroy then needs `--delete-data`, removes only the
+  sandboxes Eden started, and keeps a template that another container still
+  uses. New codes:
   `EVE_DOCKER_SANDBOX_IN_USE`, `EVE_DOCKER_SANDBOX_TEMPLATE`,
   `EVE_DOCKER_DELETE_DATA_REQUIRED`, and the warning
   `EVE_DOCKER_SANDBOX_SCRATCH`. See

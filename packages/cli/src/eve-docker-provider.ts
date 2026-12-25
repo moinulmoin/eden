@@ -110,6 +110,19 @@ async function assertLoopbackPortAvailable(port: number): Promise<void> {
   });
 }
 
+/** Destroy's consent for a DockerSandbox target, checked before anything is removed. */
+export function requireDockerDeleteData(records: readonly DockerRecord[], deleteData: boolean | undefined): void {
+  const live = records.filter((entry) => !entry.destroyed);
+  const sandboxed = live.some((entry) => entry.intent.sandbox !== undefined);
+  if (sandboxed && deleteData !== true) {
+    throw dockerFailure("EVE_DOCKER_DELETE_DATA_REQUIRED", "This target's sandbox containers hold the agent's files; destroy deletes them permanently.");
+  }
+  if (!sandboxed && live.length > 0 && deleteData === true) {
+    throw dockerFailure("EVE_OPTION_UNKNOWN", "The --delete-data option is for DockerSandbox targets; this target is not one.",
+      "Rerun eden destroy --target docker without --delete-data.");
+  }
+}
+
 export function dockerRetainedWarnings(retained: readonly DockerRetainedImage[]): EvePreflightWarning[] {
   if (retained.length === 0) return [];
   const warning = dockerFailure("EVE_DOCKER_IMAGES_RETAINED", "One or more exact Docker image IDs were retained.");
@@ -458,13 +471,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
     await proveInventory(engine, request, history);
     const live = history.records.filter((entry) => !entry.destroyed);
     const sandboxed = live.find((entry) => entry.intent.sandbox !== undefined);
-    if (sandboxed !== undefined && request.deleteData !== true) {
-      return fail("EVE_DOCKER_DELETE_DATA_REQUIRED", "This target's sandbox containers hold the agent's files; destroy deletes them permanently.");
-    }
-    if (sandboxed === undefined && live.length > 0 && request.deleteData === true) {
-      return fail("EVE_OPTION_UNKNOWN", "The --delete-data option is for DockerSandbox targets; this target is not one.",
-        "Rerun eden destroy --target docker without --delete-data.");
-    }
+    requireDockerDeleteData(history.records, request.deleteData);
     let removedSandbox: DockerSandboxRemoval | undefined;
     const retainedImages: DockerRetainedImage[] = [];
     const emitResult = (status: "destroyed" | "absent" | "indeterminate") => emit({

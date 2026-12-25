@@ -147,6 +147,10 @@ What to know:
   under a new name with its own database.
 - Updates keep old sandbox templates. Sessions that already have a sandbox keep
   its old seed files.
+- A template is named from its content. If `eve dev` or `eve start` on the same
+  engine already made it, Eden uses it and never deletes it.
+- Destroy keeps a template that a container Eden did not start still uses, and
+  says so.
 - Destroy needs `--delete-data`. It removes this target's sandbox containers and
   templates and lists them. The base image `ghcr.io/vercel/eve` stays.
 

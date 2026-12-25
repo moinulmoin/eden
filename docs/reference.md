@@ -356,10 +356,16 @@ A project whose root sandbox module selects Eve's `DockerSandbox`
   is `EVE_DOCKER_SANDBOX_TEMPLATE` and switches nothing.
 - Preflight and deploy add the warning `EVE_DOCKER_SANDBOX_SCRATCH`.
 - `eden destroy` needs `--delete-data`. Its result adds
-  `removedSandbox: {containers, templates}`, the names it removed in that run.
+  `removedSandbox: {containers, templates, keptTemplates}`: the names it
+  removed in that run, and the target's templates it kept because a container
+  Eden did not start still uses them.
 - The service also mounts `/var/run/docker.sock`. A volume named
   `eden-docker-sandbox` records which target owns the engine.
-- Sandbox containers and templates carry the label `dev.eden.sandbox`.
+- Sandbox containers and templates carry the label `dev.eden.sandbox`. Docker
+  passes a template's labels on to any container started from it, so a session
+  container is Eden's only if it also carries `dev.eden.sandbox.session`.
+- A template that is already on the engine under the same name is used as it
+  is. Eden deletes only templates it made.
 
 Cloudflare and AWS refuse `DockerSandbox`. On a `just-bash` project the
 `--allow-docker-socket` flag does nothing and no socket is mounted.

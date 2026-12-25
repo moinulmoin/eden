@@ -2264,8 +2264,7 @@ volume by hand after checking that nothing uses them.
 
 Eden could not make Eve's sandbox template, and switched nothing: a version
 already serving keeps serving. The message ends with what Eve or Docker said.
-Common causes: an image with the template's name that this target did not make
-(for example from `eve dev` on the same engine; remove or rename it), a
+Common causes: a
 sandbox base image that cannot be pulled, or a `/var/run/docker.sock` that is
 not the engine Eden uses (rootless or a second daemon). Fix it and rerun
 `eden deploy`.
@@ -2275,9 +2274,9 @@ not the engine Eden uses (rootless or a second daemon). Fix it and rerun
 A `DockerSandbox` target's sandbox containers hold the agent's files. Copy out
 what you need (`docker cp`), then rerun `eden destroy` with `--delete-data`.
 
-If destroy then stops with `EVE_DESTROY_ABSENCE_UNPROVEN` naming a template, a
-container Eden did not make is using it. Remove that container and rerun
-destroy. The serving container and sandboxes are already gone at that point.
+Destroy removes only the sandbox containers Eden started. A template that
+another container still uses, for example a session of `eve dev` or `eve
+start` on the same engine, is kept and listed as `keptTemplates`.
 
 ### `EVE_DOCKER_SANDBOX_SCRATCH` (warning)
 
@@ -2327,7 +2326,10 @@ Run the same `eden deploy` again. This covers Ctrl-C, a killed process, a
 Docker restart, and targets that an earlier Eden left this way. You don't
 need `destroy`, and the conversation volume stays.
 
-The rerun takes over the lock of a run whose process is gone. It waits for a
+The rerun takes over the lock of a run whose process is gone from this machine
+and container. For any other lock, and for one that Eden `0.19.1` left, it
+stops with `EVE_DEPLOY_BUSY` and prints the command that removes it (below).
+Once that is done, the rerun recovers the rest. It waits for a
 database step that is still running. After it builds and checks the new
 version, it removes the version that was never promoted and deploys. It does
 not restart the old version. When a message says the agent is offline, it
@@ -2339,9 +2341,14 @@ sandbox. Restore the module and rerun, or run
 
 Eden does not take over what it can't prove is dead:
 
-- `EVE_DEPLOY_BUSY` about the project lock: the lock names a live process or
-  another machine. If no `eden` is running, delete the file the message
-  names and rerun.
+- `EVE_DEPLOY_BUSY` about the project lock: Eden removes a lock by itself only
+  when it was made by this machine, in this container (on Linux, this pid
+  namespace), and its process is gone. A lock from another container or
+  machine stays, and so does every lock that Eden `0.19.1` wrote. Check that
+  no `eden deploy` or `eden destroy` is running on this machine or in any
+  container or machine that can open the project folder
+  (`ps ax | grep '[e]den'`). Then run the `rm` command in the message and
+  rerun the same `eden` command.
 - `EVE_DEPLOY_BUSY` about a reservation: the container
   `eden-docker-lock-…` was made from another folder, or this project's
   `.eden/` records are gone. First make sure that no deploy of this target

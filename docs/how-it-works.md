@@ -503,8 +503,8 @@ Eden keeps its records when it cannot prove what happened, and never
 restarts the old service. Each record of a deploy is written before its first
 Docker create and holds the exact resource names and random values, so a
 rerun can prove what an interrupted run made. It takes over the project lock
-when its process is gone, and the daemon reservation when this folder's
-records hold its value. It waits for a running migration to end. After the
+when the lock names this machine and pid namespace and its process is gone,
+and the daemon reservation when this folder's records hold its value. It waits for a running migration to end. After the
 new version is built and checked, it removes the containers of versions that
 were never promoted. An interrupted first deploy keeps its network and
 volume. Destroy
@@ -573,7 +573,10 @@ CLI that only says the template exists. Deploy then makes the template on the
 engine with Eve's own preparation, in a throwaway container of the new image,
 before it stops the old version. The serving image gets a Docker CLI and a
 wrapper that adds the limits and the target's label to every container Eve
-starts. Destroy removes the containers and templates that carry that label.
+starts, and a second label to session containers. A container started from a
+template inherits the first label but not the second, so the wrapper and
+destroy leave plain Eve's sessions alone. Destroy keeps a template such a
+container still uses.
 
 ## AWS small server
 
