@@ -437,6 +437,10 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
     if (sandboxed !== undefined && request.deleteData !== true) {
       return fail("EVE_DOCKER_DELETE_DATA_REQUIRED", "This target's sandbox containers hold the agent's files; destroy deletes them permanently.");
     }
+    if (sandboxed === undefined && live.length > 0 && request.deleteData === true) {
+      return fail("EVE_OPTION_UNKNOWN", "The --delete-data option is for DockerSandbox targets; this target is not one.",
+        "Rerun eden destroy --target docker without --delete-data.");
+    }
     let removedSandbox: DockerSandboxRemoval | undefined;
     const retainedImages: DockerRetainedImage[] = [];
     const emitResult = (status: "destroyed" | "absent" | "indeterminate") => emit({

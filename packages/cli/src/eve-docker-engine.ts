@@ -23,7 +23,7 @@ const DOCKER_REMEDIATIONS: Readonly<Record<string, string>> = {
   EVE_DOCKER_DAEMON_UNAVAILABLE: "Start or upgrade the selected local Docker engine to version 28 or later and retry.",
   EVE_DOCKER_DELETE_DATA_REQUIRED: "Copy out any files you need from the sandboxes, then rerun eden destroy --target docker with --delete-data and the same selectors.",
   EVE_DOCKER_SANDBOX_IN_USE: "Use another Docker engine for this target, or destroy the named target first with eden destroy --target docker --delete-data.",
-  EVE_DOCKER_SANDBOX_TEMPLATE: "The previous version is still serving. Fix the cause the message names (remove or rename a foreign image, or fix the Docker engine) and rerun eden deploy.",
+  EVE_DOCKER_SANDBOX_TEMPLATE: "Nothing was switched: a version already serving keeps serving. Fix the cause the message names (remove or rename a foreign image, or fix the Docker engine) and rerun eden deploy.",
   EVE_DOCKER_SANDBOX_SCRATCH: "Keep anything you need outside the sandbox.",
   EVE_DOCKER_DATABASE_SHARED: "Give this target its own database, or destroy the other target first.",
   EVE_DOCKER_ENGINE_MISMATCH: "Select the engine recorded for this target and retry.",

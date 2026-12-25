@@ -550,6 +550,8 @@ describe("top-level Eden Deploy commands", () => {
     ["preflight", ["--bad-option", "--target=docker"], "EVE_OPTION_UNKNOWN", true],
     ["preflight", ["--target", "docker", "--env=production"], "EVE_NAME_REQUIRED", true],
     ["destroy", ["--env-file=unused", "--target", "docker"], "EVE_ENV_FILE_UNSUPPORTED", true],
+    ["preflight", ["--target", "docker", "--allow-docker-socket"], "EVE_OPTION_UNKNOWN", true],
+    ["deploy", ["--allow-docker-socket"], "EVE_OPTION_UNKNOWN", false],
   ] as const)("refuses %s %j with one JSON %s", async (command, flags, code, docker) => {
     const output: string[] = [];
     const errors: string[] = [];
@@ -3784,10 +3786,44 @@ export default eveChannel({
     expect(result.ok).toBe(false);
     expect(result.candidate).toBeNull();
     expect(diagnostic?.status).toBe("failed");
+    if (provider === "DockerSandbox") expect(diagnostic?.remediation).toContain("--target docker");
     expect(build).not.toHaveBeenCalled();
     expect(cloudflareRead).not.toHaveBeenCalled();
   });
 
+
+  test("refuses to deploy a DockerSandbox project on Docker without --allow-docker-socket", async () => {
+    const root = await createRoot();
+    await writeFixtureProject(root);
+    await writeFile(join(root, "agent/sandbox.ts"),
+      'import { DockerSandbox } from "eve/sandbox/docker";\nexport const environment = DockerSandbox.environment();\n');
+    const envFile = join(await createRoot(), "runtime.env");
+    await writeFile(envFile, "WORKFLOW_POSTGRES_URL=postgres://eve:secret@db.example:5432/eve\n", { mode: 0o600 });
+    const bin = await createRoot();
+    await writeFile(join(bin, "docker"),
+      '#!/bin/sh\ncase "$*" in *" info "*) echo "linux fakeengine 29.0.0" ;; esac\n', { mode: 0o755 });
+    const socket = createServer();
+    await new Promise<void>((resolve) => socket.listen(join(bin, "docker.sock"), resolve));
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH ?? ""}`);
+    vi.stubEnv("DOCKER_CONTEXT", "");
+    vi.stubEnv("DOCKER_HOST", `unix://${join(bin, "docker.sock")}`);
+    const output: string[] = [];
+
+    await expect(runEdenCli(
+      ["deploy", "--target", "docker", "--project", root, "--env-file", envFile, "--name", "eve-sandbox", "--json"],
+      { stdout: (line) => output.push(line) },
+    )).resolves.toBe(1);
+    socket.close();
+
+    expect(JSON.parse(output[0] as string)).toMatchObject({
+      ok: false, candidate: null,
+      error: {
+        code: "EVE_SANDBOX_PROVIDER",
+        message: expect.stringContaining("control of this Docker engine") as unknown,
+        remediation: expect.stringContaining("--allow-docker-socket") as unknown,
+      },
+    });
+  });
 
   test("warns when the compiled agent uses Eve's default local World", async () => {
     const root = await createRoot();

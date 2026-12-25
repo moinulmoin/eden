@@ -57,7 +57,7 @@ const manifest = () => readFileSync(".output/.eve/compile/sandbox-prepared-artif
 const built = manifest();
 symlinkSync("../.output/.eve/compile", ".eve/compile");
 const { prewarmAppSandboxes } = await import(process.cwd() + "/node_modules/eve/dist/src/sandbox/prewarm.js");
-await prewarmAppSandboxes({ appRoot: process.cwd(), log: console.log });
+await prewarmAppSandboxes({ appRoot: process.cwd(), log: console.error });
 if (manifest() !== built) throw new Error("Eve prepared a different sandbox template than its build recorded.");
 process.exit(0);
 `;

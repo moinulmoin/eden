@@ -299,6 +299,22 @@ describe("Eve project snapshot/build boundary", () => {
   });
 
 
+  test.each([
+    { file: "agent/sandbox/Dockerfile", text: "FROM ubuntu\n" },
+    { file: "agent/sandbox/sandbox.ts", text: "export const environment = DockerSandbox.environment({ image: 'ubuntu' });\n" },
+    { file: "agent/sandbox/sandbox.ts", text: "export const environment = DockerSandbox.environment({ prepare: async () => {} });\n" },
+  ])("refuses a Dockerfile, own image or preparation for DockerSandbox ($file)", async ({ file, text }) => {
+    const root = await createRoot("eden-eve-docker-sandbox-");
+    await writeProject(root);
+    await rm(join(root, "agent"), { recursive: true, force: true });
+    await mkdir(join(root, "agent/sandbox"), { recursive: true });
+    await writeFile(join(root, "agent/sandbox/sandbox.ts"),
+      "export const environment = DockerSandbox.environment({ idleTimeoutMs: 1000 });\n");
+    expect(await checkEveSandboxProvider(root, true)).toBeUndefined();
+    await writeFile(join(root, file), text);
+    expect(await checkEveSandboxProvider(root, true)).toMatchObject({ code: "EVE_SANDBOX_PROVIDER", subject: file });
+  });
+
   test("excludes .aws credential files at any depth but keeps other files under .aws directories", async () => {
     const root = await createRoot("eden-eve-package-aws-");
     const artifacts = await createRoot("eden-eve-package-artifacts-");

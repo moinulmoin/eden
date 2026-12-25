@@ -343,6 +343,26 @@ first deploys, or different engines.
   volume. It rejects `--env-file`, does not connect to Postgres, and leaves
   the database in place. A repeat after verified destroy reports `absent`.
 
+### DockerSandbox
+
+A project whose root sandbox module selects Eve's `DockerSandbox`
+([guide](./docker.md#a-real-linux-shell-dockersandbox)) changes this:
+
+- `eden deploy` needs `--allow-docker-socket`, on every deploy. Without it the
+  deploy stops with `EVE_SANDBOX_PROVIDER` before building.
+- Env files must not set `EVE_DOCKER_PATH`, `EVE_SANDBOX_IMAGE_TAG`,
+  `EDEN_SANDBOX_ID` or `EDEN_ENGINE_ID`.
+- Deploy makes the sandbox template before it stops the old version. A failure
+  is `EVE_DOCKER_SANDBOX_TEMPLATE` and switches nothing.
+- Preflight and deploy add the warning `EVE_DOCKER_SANDBOX_SCRATCH`.
+- `eden destroy` needs `--delete-data`. Its result adds
+  `removedSandbox: {containers, templates}`, the names it removed in that run.
+- The service also mounts `/var/run/docker.sock`. A volume named
+  `eden-docker-sandbox` records which target owns the engine.
+- Sandbox containers and templates carry the label `dev.eden.sandbox`.
+
+Cloudflare and AWS refuse `DockerSandbox`.
+
 Eden supplies no public endpoint or route filtering on Docker. To expose
 the app beyond the host, see the [Docker security boundary](./security.md#docker-security-boundary).
 See [Docker results](#docker-results) for the JSON shape and

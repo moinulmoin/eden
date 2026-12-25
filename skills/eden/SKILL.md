@@ -340,9 +340,11 @@ sandbox, channel auth, and durable state edits below.
   export default defineSandbox(() => environment.open());
   ```
 
-  Vercel Sandbox and Docker are not supported as sandbox providers.
+  Vercel Sandbox is not supported. Eve's `DockerSandbox` works only on
+  `--target docker` (see below).
 
-  `JustBashSandbox.environment({ python: true, javascript: true })` adds
+  `JustBashSandbox.environment({ python: true, javascript: true })` (Eve
+  `1.10.0` or later; older versions ignore it) adds
   `python3` (standard library without `sqlite3`, `ssl` or `ctypes`; use the
   `sqlite3` shell command; no network) and `js-exec`. There is no
   `pip` or `npm`, one command stops after 30 seconds, and files over a few MB
@@ -512,6 +514,23 @@ the text. Reasoning events come first. Stop reading at the `turn.settled`
 event: the stream keeps sending heartbeats after it. The first request after
 the agent sleeps takes about 10–15 seconds.
 
+## A real Linux shell (Docker target only)
+
+`DockerSandbox.environment()` from `eve/sandbox/docker` gives each session a
+Linux container with python, git, node and npm. Eve `1.27.0` or later, stock
+image and seeds only; no Dockerfile, `image`, `env` or `prepare`. Every deploy
+needs `--allow-docker-socket`. Before you add it, tell the user, in these words:
+
+> This gives your project, its dependencies and Eve control of this Docker
+> engine during setup and while serving. They can read or erase other containers,
+> databases and host files Docker can access. Use a dedicated machine. The
+> agent's shell gets no socket.
+
+Set `networkPolicy: "deny-all"` in `open()` unless the agent needs the network.
+Files in a sandbox are scratch: pruning Docker deletes them. One such target
+per engine. Switching a deployed target to or from it is refused. Destroy needs
+`--delete-data`; ask the user first.
+
 ## Upgrading Eve
 
 - Bump `eve`, then reinstall so the lockfile matches. Keep
@@ -524,7 +543,7 @@ the agent sleeps takes about 10–15 seconds.
 
 ## Limits to tell the user
 
-On every target: the sandbox is `just-bash`, a simulated shell — files, grep,
+On every target, unless you use DockerSandbox: the sandbox is `just-bash`, a simulated shell — files, grep,
 sed, jq, sqlite3, and curl work; git and npm do not. Python works only with
 `python: true`. `curl` reaches the public internet.
 

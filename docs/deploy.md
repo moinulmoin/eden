@@ -100,11 +100,13 @@ default early rather than substituting a provider. Docker, Vercel Sandbox,
 and other providers are unsupported, even when selected by a project module.
 Before Eve `0.83.0`, the default fell back to `just-bash` in Eden's isolated
 builder, which has no Docker daemon or `/dev/kvm`. Eve `0.83.0` removed
-microsandbox.
+microsandbox. The one exception is Eve's `DockerSandbox` on
+[`--target docker`](./docker.md#a-real-linux-shell-dockersandbox).
 
 #### Python and JavaScript
 
-Both are off by default. Turn them on in the sandbox module:
+Both are off by default, and need Eve `1.10.0` or later. Older versions ignore
+the options without a message. Turn them on in the sandbox module:
 
 ```ts
 export const environment = JustBashSandbox.environment({

@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, write
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkDockerSandbox } from "./dockersandbox.mjs";
 import { engine, marker, run, withRetry } from "./engine.mjs";
 import { assertCleanImage, assertCleanRecords, assertNoSecrets, readReceipts, watchDockerArgv } from "./secrets.mjs";
 import { assertForeignSurvives, conversationMount, postgresImage, providerLabels, removeScoped, scope, startSandbox } from "./sandbox.mjs";
@@ -314,6 +315,10 @@ try {
     await assertForeignSurvives(engineApi, postgres, name);
     await persisted(sessionId);
   });
+  await step("DOCKERSANDBOX", "Run Eden with --allow-docker-socket on a DockerSandbox project and inspect its containers and templates.",
+    () => checkDockerSandbox({
+      engineApi, cli, fixture: join(repo, "validation", "eve-compat", "latest"), scratch, env, postgres, authToken, name,
+    }));
   summary.ok = true;
 } catch (error) {
   summary.error ??= { code: "DOCKER_LIVE_INPUT", message: redact(error.message), remediation: "Check the harness scratch directory and rerun." };

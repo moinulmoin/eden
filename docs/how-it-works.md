@@ -559,6 +559,15 @@ The World's README says a process killed mid-delivery continues "within
 about 8 minutes". See
 [Sessions wait minutes after a restart](./troubleshooting.md#sessions-wait-minutes-after-a-restart).
 
+### DockerSandbox on the Docker target
+
+With Eve's `DockerSandbox`, `eve build` runs against a stand-in for the Docker
+CLI that only says the template exists. Deploy then makes the template on the
+engine with Eve's own preparation, in a throwaway container of the new image,
+before it stops the old version. The serving image gets a Docker CLI and a
+wrapper that adds the limits and the target's label to every container Eve
+starts. Destroy removes the containers and templates that carry that label.
+
 ## AWS small server
 
 The AWS target is one Lightsail instance in your account, created and owned
