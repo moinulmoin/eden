@@ -384,13 +384,15 @@ the server — see [Deploy to AWS](./docs/aws.md).
 
 - **Sandbox:** the agent's shell is `just-bash`, a simulated shell, not a real
   Linux VM like Vercel Sandbox. Files, `grep`/`sed`/`jq`/`sqlite3`, and `curl`
-  work; `git`, `npm`, and other real programs do not.
+  work; `git`, `npm`, and other real programs do not. On the Docker target you
+  can use [DockerSandbox](./docs/docker.md#a-real-linux-shell-dockersandbox)
+  instead.
   [Python and JavaScript](./docs/deploy.md#python-and-javascript) are off unless
   you turn them on. The sandbox can
   [reach the public internet](./docs/security.md#sandbox-network).
-- **Sandbox selection:** Eden supports only `just-bash`, including the explicit
-  `JustBashSandbox` module above. Docker and Vercel Sandbox are not supported
-  as sandbox providers. A sandbox Dockerfile is not a way to run a Linux VM
+- **Sandbox selection:** Eden supports `just-bash`, including the explicit
+  `JustBashSandbox` module above, and Eve's `DockerSandbox` on `--target docker`
+  only. Vercel Sandbox is not supported. A sandbox Dockerfile is not a way to run a Linux VM
   in Eden. Eve `0.83.0` removed microsandbox.
 - **State:** container disk survives sleep, and updates carry every
   conversation's files (up to 1 GiB compressed) through Durable Object storage.

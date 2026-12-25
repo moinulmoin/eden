@@ -682,7 +682,8 @@ backup pairs — the superset of any server-side cleanup.
   Python's files out of its output, so Eden links them into the image. Eve
   prepares its sandbox during `eve build`. Eden's builder has no Docker daemon, so projects must
   [explicitly select `JustBashSandbox`](./deploy.md#sandbox-setup); its
-  production default does not fall back. Other providers are unsupported.
+  production default does not fall back. The only other provider is Eve's
+  [DockerSandbox](#dockersandbox-on-the-docker-target), on the Docker target.
   On older Eve releases, Eden hid `/dev/kvm` to avoid selecting
   microsandbox. Historical preparation of microsandbox inside a Cloudflare
   container added about 7 minutes per deploy in testing; Eve `0.83.0` removed

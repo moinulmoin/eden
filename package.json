@@ -1,6 +1,6 @@
 {
   "name": "eden",
-  "version": "0.19.1",
+  "version": "0.20.0",
   "private": true,
   "type": "module",
   "description": "Deploy existing Eve projects to your own Cloudflare account, a local Docker engine or your AWS account.",

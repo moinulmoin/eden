@@ -1,6 +1,6 @@
 {
   "name": "@moinulmoin/eden",
-  "version": "0.19.1",
+  "version": "0.20.0",
   "description": "Deploy existing Eve projects to your own Cloudflare account, a local Docker engine or your AWS account.",
   "keywords": [
     "ai",
@@ -37,7 +37,7 @@
     "@aws-sdk/client-sts": "3.1183.0",
     "@aws-sdk/credential-provider-ini": "3.973.33",
     "@aws-sdk/credential-provider-node": "3.972.100",
-    "@moinulmoin/eden-runtime-cloudflare": "0.19.1",
+    "@moinulmoin/eden-runtime-cloudflare": "0.20.0",
     "@smithy/core": "3.41.1",
     "cf": "1.4.0"
   },
