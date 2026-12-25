@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
+import { hostname } from "node:os";
 import { basename, join, resolve } from "node:path";
 
 import {
@@ -18,6 +19,7 @@ import { DOCKER_SANDBOX_RESERVED } from "./eve-docker-sandbox.js";
 import type { EvePreflightCandidate, EvePreflightCheck, EvePreflightWarning } from "./eve-control-plane.js";
 import { DOCKER_IMAGE_ID, directPostgresUrl, dockerFailure, unproven } from "./eve-docker-engine.js";
 import { allocateEveDockerLoopbackPort, verifyEveDockerPostgres, withEveDockerPostgresProbe } from "./eve-docker-postgres.js";
+import { dockerAgentOffline, reclaimDockerLock, settleInterruptedDocker } from "./eve-docker-recover.js";
 import { dockerProvider, dockerRunFailure, type DockerCandidateResult, type DockerDestroyResult } from "./eve-docker-provider.js";
 import { dockerGenerationWriter, dockerLayout, dockerProjectId, nonce, verifyDockerLayout, writeDockerMutationIntent } from "./eve-docker-state.js";
 import { createDockerEveProjectBuilder, revalidateEveProjectCandidateInputs, selectsDockerSandbox } from "./eve-packaging.js";
@@ -26,7 +28,7 @@ import { buildEveRuntimeImage, discardEveRuntimeImage, revalidateEveRuntimeCandi
 import {
   acquireEveTargetLock, eveTargetStateWriter, releaseEveTargetLock, type EveTargetLock,
 } from "./eve-target-state.js";
-import { deriveEveTargetName, DOCKER_SOCKET_RISK, type EveCliCommand, type EveCliError, type EveCliExecutionRequest, type EveCliInvocation } from "./eve.js";
+import { deriveEveTargetName, DOCKER_SOCKET_RISK, EveCliError, type EveCliCommand, type EveCliExecutionRequest, type EveCliInvocation } from "./eve.js";
 
 const OPTIONS = { runtimeConfigLoader: (path: string, cwd: string) => readEveRuntimeConfig(path, { cwd }) };
 
@@ -122,11 +124,17 @@ export async function runEveDockerCommand(
     const layout = dockerLayout(request);
     await verifyDockerLayout(layout);
     if (request.command !== "preflight") {
-      lock = await acquireEveTargetLock(layout, layout.pointerKey,
-        () => `${JSON.stringify({ pid: process.pid, command, target: "docker", nonce: nonce() })}\n`,
+      const lockPath = join(layout.lockRoot, `${layout.pointerKey}.lock`);
+      const acquire = () => acquireEveTargetLock(layout, layout.pointerKey,
+        () => `${JSON.stringify({ pid: process.pid, host: hostname(), command, target: "docker", nonce: nonce() })}\n`,
         () => dockerFailure("EVE_DEPLOY_BUSY", "This project already has a Docker mutation lock.",
-          "Inspect the exact local lock and the daemon reservation; do not steal a running or stale reservation."));
+          `Wait for the other eden run to finish, then rerun. If none is running, delete ${lockPath} and rerun.`));
+      lock = await acquire().catch(async (failure: unknown) => {
+        if (!(await reclaimDockerLock(lockPath))) throw failure;
+        return acquire();
+      });
       await verifyDockerLayout(layout);
+      await settleInterruptedDocker(request);
     }
     if (request.command === "destroy") {
       await dockerProvider.destroy(request, {}, checks, eveTargetStateWriter(layout),
@@ -276,6 +284,15 @@ export async function runEveDockerCommand(
   } catch (failure: unknown) {
     error = dockerRunFailure(failure);
   } finally {
+    if (error !== undefined && request?.command === "deploy" && lock !== undefined &&
+      await dockerAgentOffline(request).catch(() => false)) {
+      error = new EveCliError({
+        code: error.code, source: "docker", diagnostics: error.diagnostics,
+        message: `${error.message} The agent is offline.`,
+        remediation: `${error.remediation} The agent stays offline until a deploy succeeds${
+          error.code === "EVE_DEPLOY_BUSY" ? "." : ", so rerun the same eden deploy now."}`,
+      });
+    }
     try {
       await cleanup?.();
     } catch (failure: unknown) {

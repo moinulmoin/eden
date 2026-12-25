@@ -2,7 +2,7 @@ import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   accessSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
-  readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, writeFileSync,
+  readdirSync, readlinkSync, realpathSync, rmSync, statfsSync, writeFileSync,
 } from "node:fs";
 import { createServer, isIPv4 } from "node:net";
 import { tmpdir } from "node:os";
@@ -813,7 +813,7 @@ export default defineInstrumentation({
 
   }, 2 * timeout);
 
-  test("keeps interrupted create evidence and does not replay an unreceipted container", async () => {
+  test("finishes a deploy killed after the service create, on the same volume", async () => {
     const probing = `crash-preflight-${run}`;
     try {
       expect(await invocation("preflight", probing, { fault: { kind: "interrupt-preflight" } })).toMatchObject({
@@ -849,24 +849,26 @@ export default defineInstrumentation({
       expect(existsSync(receipt(name, generation, "network"))).toBe(true);
       expect(existsSync(receipt(name, generation, "container"))).toBe(false);
       expect(current(name)).toBeUndefined();
+      const lock = readFileSync(localLock(name), "utf8");
+      writeFileSync(localLock(name), JSON.stringify({ ...JSON.parse(lock) as object, pid: process.pid }));
       refused(await eden("deploy", name), "EVE_DEPLOY_BUSY");
-      refused(await eden("destroy", name), "EVE_DEPLOY_BUSY");
-      expect(readFileSync(receipt(name, generation, "intent"), "utf8")).toBe(intent);
-      expect(serviceCreated(name)).toEqual([id]);
-      expect(await inspect("container", id!, "{{.State.Running}}")).toBe("false");
       expect(await inspect("container", reserved.ref, "{{.Id}}")).toBe(reserved.ref);
+      writeFileSync(localLock(name), lock);
 
-      await remove(reserved);
-      renameSync(localLock(name), join(root, `interrupted-${name}.lock`));
-      refused(await eden("destroy", name), "EVE_DOCKER_OWNERSHIP_UNPROVEN");
-      expect(readFileSync(receipt(name, generation, "intent"), "utf8")).toBe(intent);
-      expect(await inspect("container", id!, "{{.State.Running}}")).toBe("false");
+      const rerun = await eden("deploy", name);
+      expect(rerun.ok, JSON.stringify(rerun)).toBe(true);
+      const served = promoted(rerun, true);
+      expect(served.volume.name).toBe((JSON.parse(intent) as { volumeName: string }).volumeName);
+      expect(await inspect("container", id!, "{{.Id}}")).toBeUndefined();
+      expect(await inspect("container", reserved.ref, "{{.Id}}")).toBeUndefined();
+      await health(served.origin);
+      expect(await eden("destroy", name)).toMatchObject({ ok: true, status: "destroyed" });
     } finally {
       await dispose(name);
     }
   }, 2 * timeout);
 
-  test("keeps interrupted update evidence without restarting the predecessor", async () => {
+  test("finishes an update killed during the migration once the migration has ended", async () => {
     const name = `crash-update-${run}`;
     try {
       const first = await eden("deploy", name);
@@ -874,6 +876,7 @@ export default defineInstrumentation({
       const original = promoted(first, true);
       const generation = first.candidate!.generationId;
       await health(original.origin);
+      await docker(["exec", original.container.id, "sh", "-c", `printf kept > ${mount}/eden-test-sentinel`]);
       expect(await invocation("deploy", name, { fault: { kind: "interrupt-update" } })).toMatchObject({
         signal: "SIGKILL", stdout: "",
       });
@@ -890,25 +893,15 @@ export default defineInstrumentation({
       expect(current(name)).toBe(generation);
       expect(await inspect("container", original.container.id, "{{.State.Running}}")).toBe("false");
       expect(await inspect("container", reserved.ref, "{{.Id}}")).toBe(reserved.ref);
-      refused(await eden("deploy", name), "EVE_DEPLOY_BUSY");
-      refused(await eden("destroy", name), "EVE_DEPLOY_BUSY");
-      expect(current(name)).toBe(generation);
-      expect(readFileSync(receipt(name, pending, "intent"), "utf8")).toBe(intent);
-      expect(serviceCreated(name)).toEqual([original.container.id]);
-      expect(await inspect("container", original.container.id, "{{.State.Running}}")).toBe("false");
-      expect(await inspect("container", reserved.ref, "{{.Id}}")).toBe(reserved.ref);
-      expect(await inspect("volume", original.volume.name, "{{.Name}}")).toBe(original.volume.name);
-      await remove(reserved);
-      renameSync(localLock(name), join(root, `interrupted-${name}.lock`));
-      refused(await eden("destroy", name), "EVE_DOCKER_OWNERSHIP_UNPROVEN");
-      expect(await inspect("container", migration.id, "{{.State.Running}}")).toBe("true");
-      expect(current(name)).toBe(generation);
-      expect(readFileSync(receipt(name, pending, "intent"), "utf8")).toBe(intent);
-      expect(serviceCreated(name)).toEqual([original.container.id]);
-      expect(await inspect("container", original.container.id, "{{.State.Running}}")).toBe("false");
-      expect(await inspect("volume", original.volume.name, "{{.Name}}")).toBe(original.volume.name);
-      await remove({ kind: "container", ref: migration.id, label: "dev.eden.probe", value: migration.nonce });
-      await remove({ kind: "network", ref: migration.networkId, label: "dev.eden.probe", value: migration.nonce });
+
+      const rerun = await eden("deploy", name);
+      expect(rerun.ok, JSON.stringify(rerun)).toBe(true);
+      const served = promoted(rerun);
+      expect(served).toMatchObject({ origin: original.origin, volume: original.volume, network: original.network });
+      expect(await inspect("container", migration.id, "{{.Id}}")).toBeUndefined();
+      expect(await inspect("container", original.container.id, "{{.Id}}")).toBeUndefined();
+      expect(await docker(["exec", served.container.id, "cat", `${mount}/eden-test-sentinel`])).toBe("kept");
+      await health(served.origin);
       expect(await eden("destroy", name)).toMatchObject({ ok: true, status: "destroyed" });
       await postgresStillRunning();
     } finally {
