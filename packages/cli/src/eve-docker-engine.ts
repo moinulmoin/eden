@@ -30,7 +30,7 @@ const DOCKER_REMEDIATIONS: Readonly<Record<string, string>> = {
   EVE_DOCKER_WORLD_REQUIRED: "Configure compiled @workflow/world-postgres paired with Eve and rerun preflight.",
   EVE_DOCKER_POSTGRES_UNAVAILABLE: "Supply a direct, unpooled WORKFLOW_POSTGRES_URL reachable from the container and rerun preflight.",
   EVE_DOCKER_PORT_UNAVAILABLE: "Free the recorded loopback port and retry; Eden won't change the origin.",
-  EVE_DOCKER_OWNERSHIP_UNPROVEN: "Preserve the local evidence and inspect the exact Docker resources before retrying.",
+  EVE_DOCKER_OWNERSHIP_UNPROVEN: "Rerun the same eden command once; it finishes an interrupted run. If it refuses again, keep the local evidence and inspect the exact Docker resources.",
   EVE_DOCKER_IMAGES_RETAINED: "Inspect the listed image IDs and remove them only if they are no longer needed.",
   EVE_EXECUTION_FAILED: "Run eden preflight --target docker with the same selectors and resolve any failed checks before retrying.",
   EVE_PREFLIGHT_FAILED: "Fix each failed check using its remediation, then rerun eden preflight --target docker with the same selectors.",

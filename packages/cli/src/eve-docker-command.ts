@@ -289,7 +289,7 @@ export async function runEveDockerCommand(
       error = new EveCliError({
         code: error.code, source: "docker", diagnostics: error.diagnostics,
         message: `${error.message} The agent is offline.`,
-        remediation: `The agent stays offline until a deploy succeeds: rerun eden deploy now. ${error.remediation ?? ""}`.trim(),
+        remediation: `${error.remediation} The agent stays offline until a deploy succeeds, so rerun the same eden deploy now.`,
       });
     }
     try {

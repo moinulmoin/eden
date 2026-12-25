@@ -2299,8 +2299,9 @@ Free the recorded loopback port and retry. Eden won't change the target's origin
 
 ### `EVE_DOCKER_OWNERSHIP_UNPROVEN`
 
-Preserve the local evidence and inspect the exact Docker resources before
-retrying. Matching labels alone do not prove ownership. Never delete or steal a
+Run the same command again once; it finishes an interrupted run. If it
+refuses again, keep the local evidence and inspect the exact Docker resources.
+Matching labels alone do not prove ownership. Never delete or steal a
 reservation while a run that made it may still be alive.
 
 After an interrupted Docker probe, look for `probe-*-intent.json` and
