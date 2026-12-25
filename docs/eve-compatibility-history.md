@@ -1,5 +1,36 @@
 # Eve compatibility history
 
+## Eve 1.28.0 as the latest tested Eve (2026-12-25)
+
+Between the published `1.27.0` and `1.28.0` packages the Workflow pins
+(`@workflow/core` `5.13.2`, `@workflow/world` `5.5.3`), the Postgres World
+range, the route strings and the compiled `bundleFormatVersion` (2) are the
+same. `1.28.0` moves the `ai` peer range to `^7.1.20`, upgrades Nitro and
+Rolldown, raises the tool output cap to 100,000 bytes, and copies the whole
+`just-bash` package into the build output, including the `vendor` folder that
+Python needs.
+
+On 2026-12-25, on a Linux x86_64 cloud machine (Node `24.22.3`, Docker
+Engine `29.10.2`, `postgres:16`), each proof ran once, with a scripted local
+model where a model was needed:
+
+- Published Eden `0.19.1` passed preflight and deploy to Docker for a fresh
+  `1.28.0` project with `python: true`, with one `EVE_VERSION_UNTESTED`
+  warning, and a session ran `python3`.
+- `compat:eve:local` passed both legs for the floor and for latest on
+  `1.28.0`.
+- The fresh-project install and `eve build` passed with npm, pnpm and bun.
+  `pnpm add` exited 1 on ignored build scripts, as on `1.27.0`.
+- A Docker deploy on `1.27.0` was updated to `1.28.0` with a CLI built from
+  this change. The update succeeded. The session started on `1.27.0` then
+  answered HTTP 409 `session_stranded`, as
+  [documented for the Postgres World](./eve-compatibility.md#session-behavior-across-eve-upgrades).
+  A new session ran `python3`. An every-minute TypeScript schedule fired.
+- A `DockerSandbox` project deployed with `--allow-docker-socket`, ran
+  `python3`, `git` and `node`, and read its file back in the same session.
+
+Not run: the Cloudflare, AWS and Docker live checks.
+
 ## Validation of 0.19.1 (2026-12-24)
 
 **AWS.** One run on real Lightsail, us-east-1, in the maintainer's test

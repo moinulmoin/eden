@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Eve `1.28.0` is the latest tested version. It needs `ai` `7.1.20` or later.
+  It also raises the tool output the model sees from 48,000 to 100,000 bytes.
+  Eden `0.19.1` deploys it too, with an `EVE_VERSION_UNTESTED` warning.
 - Docker: an interrupted `eden deploy` can be finished. Run the same command
   again. Before, it stopped with `EVE_DEPLOY_BUSY` and then
   `DEPLOY_INDETERMINATE`, and only `destroy` was left, which deletes the
@@ -18,7 +21,7 @@
   `EVE_DOCKER_SANDBOX_SCRATCH`. See
   [DockerSandbox](./docs/docker.md#a-real-linux-shell-dockersandbox).
 - Python in the `just-bash` sandbox (`python: true`) now works. `eve build`
-  leaves Python's files out of its output, so every `python3` call timed out
+  before Eve `1.28.0` leaves Python's files out of its output, so every `python3` call timed out
   after 30 seconds. Eden now links them into the image it builds, for all three
   targets. Run `eden deploy` again. See
   [Python and JavaScript](./docs/deploy.md#python-and-javascript).

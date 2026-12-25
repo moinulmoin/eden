@@ -119,7 +119,7 @@ export const environment = JustBashSandbox.environment({
 library only. It has no `sqlite3`, `ssl` or `ctypes` module; `sqlite3` is a
 shell command instead. `js-exec` runs JavaScript in QuickJS. Both read and write the
 sandbox files, which are kept after a restart. This was run on the Docker
-target with Eve `1.27.0` and `just-bash` `3.6.5`. Cloudflare and AWS build the
+target with Eve `1.27.0` and `1.28.0` and `just-bash` `3.6.5`. Cloudflare and AWS build the
 same image, but Python was not run there.
 
 What does not work:
@@ -550,7 +550,7 @@ easy to miss; `eden preflight` warns when it sees a pooled URL.
 ### 1. Add the version-paired dependency
 
 Use the tested pairs below. Eden checks the installed World after the
-packaging build, before booting the runtime image. Eve `1.27.0`, the latest
+packaging build, before booting the runtime image. Eve `1.28.0`, the latest
 tested, bundles Workflow core `5.13.2` and `@workflow/world` `5.5.3`:
 
 ```sh
