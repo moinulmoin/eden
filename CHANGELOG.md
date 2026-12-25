@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Docker: a project can use Eve's `DockerSandbox`, which gives the agent a real
+  Linux shell with python, git, node and npm. It needs `--allow-docker-socket`
+  on every deploy, which gives your project control of that Docker engine, so
+  use a dedicated machine. Destroy then needs `--delete-data`. New codes:
+  `EVE_DOCKER_SANDBOX_IN_USE`, `EVE_DOCKER_SANDBOX_TEMPLATE`,
+  `EVE_DOCKER_DELETE_DATA_REQUIRED`, and the warning
+  `EVE_DOCKER_SANDBOX_SCRATCH`. See
+  [DockerSandbox](./docs/docker.md#a-real-linux-shell-dockersandbox).
 - Python in the `just-bash` sandbox (`python: true`) now works. `eve build`
   leaves Python's files out of its output, so every `python3` call timed out
   after 30 seconds. Eden now links them into the image it builds, for all three

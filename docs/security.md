@@ -171,6 +171,35 @@ query parameters are not part of the fingerprint. This is not a database
 lock. It cannot guarantee exclusivity across address aliases, simultaneous
 first deploys, or different engines.
 
+### DockerSandbox and the Docker socket
+
+A project that selects Eve's [DockerSandbox](./docker.md#a-real-linux-shell-dockersandbox)
+deploys only with `--allow-docker-socket`:
+
+> This gives your project, its dependencies and Eve control of this Docker
+> engine during setup and while serving. They can read or erase other containers,
+> databases and host files Docker can access. Use a dedicated machine. The
+> agent's shell gets no socket.
+
+Eden mounts `/var/run/docker.sock` into the serving container and into the one
+throwaway container that makes the sandbox template, after checking there that
+it is the engine Eden talks to. Preflight, the build, the health check and the
+database migration get no socket. The template step also gets the env-file
+values, and it runs your sandbox module.
+
+Eden limits each sandbox container to 512 MB of memory, 1 CPU and 256
+processes, with no capabilities and no new privileges (the template build also
+gets `CHOWN` and `DAC_OVERRIDE`). There is no disk limit. These limits hold for
+what Eve runs; code in the serving container holds the socket and can ignore
+them.
+
+The sandbox's network is your project's choice, as in Eve. Without
+`networkPolicy` a sandbox has full network access: the internet, ports the host
+publishes, other sandboxes, and on a cloud machine possibly the metadata
+address. Use `networkPolicy: "deny-all"` unless the agent needs the network.
+The template is always prepared with Eve's own settings, which allow the
+network.
+
 Eden manages the exact owned container, conversation volume, private
 network, and image on the recorded engine. It uses local records to prove
 ownership, not Docker labels alone. Keep those records under `.eden/` and

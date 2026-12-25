@@ -22,6 +22,7 @@ import {
   promisify,
 } from "node:util";
 import { dockerInspectAbsent } from "./eve-docker-inspect.js";
+import { dockerBuildStubLine } from "./eve-docker-sandbox.js";
 import {
   EVE_HOST_ENVIRONMENT as HOST_ENVIRONMENT,
   EVE_START_COMMAND as START_COMMAND,
@@ -135,6 +136,7 @@ export interface EveProjectBuilder {
 
 export interface EveProjectSnapshotOptions {
   readonly projectRoot: string;
+  readonly allowDockerSandbox?: boolean;
   /**
    * This must identify one new Eden-owned generation directory. The function
    * refuses an existing directory and never writes to a prior generation.
@@ -224,6 +226,8 @@ export interface EveProjectBuildCandidate {
   readonly sandboxCache: EveSandboxCacheOutput | null;
   readonly runtimeConfigInputIdentity?: string;
   readonly runtimeVariableNames: readonly string[];
+  /** The project selects Eve's DockerSandbox, on a target that allows it. */
+  readonly dockerSandbox?: true;
 }
 
 export interface EveProjectToolchain {
@@ -442,6 +446,7 @@ function justBashRemediation(command: string, path: string): string {
  */
 export async function checkEveSandboxProvider(
   projectRoot: string,
+  allowDockerSandbox = false,
 ): Promise<EvePackagingError | undefined> {
   const source = async (path: string): Promise<string> =>
     readFile(join(projectRoot, path), "utf8").catch(() => "");
@@ -467,7 +472,7 @@ export async function checkEveSandboxProvider(
   }
   const module = path === undefined
     ? ""
-    : (await source(path)).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/gu, "");
+    : withoutComments(await source(path));
   const shadowed = sandboxDirectory && path?.startsWith("agent/sandbox.") === true;
   const otherProvider = /@moinulmoin\/eden-sandbox-docker|\bEdenDockerSandbox\b/u.test(module) ? "EdenDockerSandbox"
     : /\b(DefaultSandbox|DockerSandbox|VercelSandbox|VmSandbox|VMSandbox)\b/u.exec(module)?.[1];
@@ -476,6 +481,7 @@ export async function checkEveSandboxProvider(
   const binding = justBash?.[1] ?? "JustBashSandbox";
   const explicit = justBash !== null &&
     new RegExp(`\\b${binding}\\s*\\.\\s*environment\\s*\\(`, "u").test(module);
+  if (allowDockerSandbox && await selectsDockerSandbox(projectRoot)) return dockerSandboxExtras(projectRoot);
   const native = otherProvider !== undefined && otherProvider !== "DefaultSandbox";
   const usesDefault = path === undefined || (otherProvider === "DefaultSandbox" && !explicit);
   if (!native && !shadowed && !usesDefault) return undefined;
@@ -491,6 +497,8 @@ export async function checkEveSandboxProvider(
     subject: target,
     reason: shadowed
       ? `${String(path)} sits beside the agent/sandbox/ directory, where Eve reads only agent/sandbox/sandbox.ts.`
+      : otherProvider === "DockerSandbox"
+      ? `${target} selects DockerSandbox, which Eden runs only on --target docker with --allow-docker-socket.`
       : native
       ? `${target} selects ${otherProvider}, which Eden does not support; use explicit JustBash instead.`
       : path === undefined
@@ -498,8 +506,42 @@ export async function checkEveSandboxProvider(
         : `${target} selects DefaultSandbox, which has no provider in Eden's isolated builder.`,
     remediation: shadowed
       ? `Move ${String(path)} to agent/sandbox/sandbox.ts (delete it instead if agent/sandbox/sandbox.ts already exists), then retry eden preflight.`
+      : otherProvider === "DockerSandbox"
+      ? `Deploy with --target docker --allow-docker-socket, or use JustBash. ${justBashRemediation(command, target)}`
       : justBashRemediation(command, target),
   });
+}
+
+/** Whether the root sandbox module selects Eve's DockerSandbox. */
+export async function selectsDockerSandbox(projectRoot: string): Promise<boolean> {
+  const nested = (await lstat(join(projectRoot, "agent/sandbox")).catch(() => undefined))?.isDirectory() === true;
+  for (const path of EVE_SANDBOX_MODULE_PATHS) {
+    if (nested !== path.startsWith("agent/sandbox/")) continue;
+    const module = await readFile(join(projectRoot, path), "utf8").catch(() => undefined);
+    if (module !== undefined) return /\bDockerSandbox\s*\.\s*(?:environment|image|dockerfile)\s*\(/u.test(withoutComments(module));
+  }
+  return false;
+}
+
+const withoutComments = (module: string) => module.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/gu, "");
+
+/** A DockerSandbox runs from Eve's stock image with seeds only: no Dockerfile, own image or preparation. */
+async function dockerSandboxExtras(projectRoot: string): Promise<EvePackagingError | undefined> {
+  const files = await readdir(join(projectRoot, "agent"), { recursive: true }).catch(() => []);
+  for (const file of files.map((entry) => `agent/${entry.split("\\").join("/")}`)) {
+    const extra = /(?:^|\/)sandbox\/Dockerfile$/u.test(file) ||
+      (/(?:^|\/)sandbox(?:\/sandbox)?\.[cm]?[jt]s$/u.test(file) &&
+        /DockerSandbox\s*\.\s*(?:image|dockerfile)\b|\b(?:image|env|prepare|pullPolicy)\b\s*[:(,}]/u
+          .test(withoutComments(await readFile(join(projectRoot, file), "utf8").catch(() => ""))));
+    if (!extra) continue;
+    return new EvePackagingError({
+      code: "EVE_SANDBOX_PROVIDER",
+      subject: file,
+      reason: `${file} gives DockerSandbox a Dockerfile, its own image, env or a prepare step, which Eden does not support yet.`,
+      remediation: "Use DockerSandbox.environment() with only idleTimeoutMs, remove the sandbox Dockerfile, and keep files the sandbox needs in the sandbox workspace seeds.",
+    });
+  }
+  return undefined;
 }
 
 /**
@@ -507,6 +549,26 @@ export async function checkEveSandboxProvider(
  * provider prepares no template and would fail to open
  * its sandbox on Cloudflare, however its sandbox module is written.
  */
+/** After `eve build`: every agent's sandbox is the stock DockerSandbox, on an Eve whose preparation Eden can run. */
+async function checkPreparedDockerTemplate(
+  snapshotRoot: string,
+  version: string,
+): Promise<EvePackagingError | undefined> {
+  const subject = ".output/.eve/compile/sandbox-prepared-artifacts.json";
+  const manifest = await readFile(join(snapshotRoot, subject), "utf8").then(
+    (text) => JSON.parse(text) as { entries: { providerName: string }[] },
+  ).catch(() => undefined);
+  const [major = 0, minor = 0] = version.split(".").map(Number);
+  if ((major > 1 || (major === 1 && minor >= 27)) && manifest !== undefined &&
+    manifest.entries.every((entry) => entry.providerName === "docker")) return undefined;
+  return new EvePackagingError({
+    code: "EVE_SANDBOX_PROVIDER",
+    subject,
+    reason: `Eden runs DockerSandbox only on Eve 1.27.0 and later with every agent on DockerSandbox; this is Eve ${version}.`,
+    remediation: "Upgrade Eve to 1.27.0 or later, give every agent and subagent the same stock DockerSandbox, or use JustBash.",
+  });
+}
+
 async function checkPreparedJustBashTemplate(
   snapshotRoot: string,
   version: string,
@@ -1753,6 +1815,7 @@ async function writeDockerBuildFiles(options: {
   readonly lockfilePath: "pnpm-lock.yaml" | "package-lock.json";
   readonly packageManagerVersion: string;
   readonly lockfileSha256: string;
+  readonly dockerSandbox: boolean;
 }): Promise<void> {
   const image = imageReference(
     options.nodeImage,
@@ -1793,8 +1856,8 @@ RUN ${managerSetup} \\
   && ${lockCheck}
 RUN ${lockCheck}
 COPY . ./
-RUN test -x ./node_modules/.bin/eve \\
-  && ./node_modules/.bin/eve build \\
+${options.dockerSandbox ? `${dockerBuildStubLine}\n` : ""}RUN test -x ./node_modules/.bin/eve \\
+  && ${options.dockerSandbox ? "EVE_DOCKER_PATH=/usr/local/bin/eden-build-docker " : ""}./node_modules/.bin/eve build \\
   && mkdir -p .eve/sandbox-cache
 # Eve's build summary names every schedule with its cron, the TypeScript ones
 # included; the compiled agent entry does not. It sits outside .output, so it
@@ -2119,6 +2182,7 @@ const EVE_SANDBOX_CACHE_MAX_BYTES = 64 * 1024 * 1024;
  */
 async function scanGeneratedSandboxCache(
   snapshotRoot: string,
+  dockerSandbox: boolean,
 ): Promise<EveSandboxCacheOutput | null> {
   const cacheRoot = join(snapshotRoot, EVE_SANDBOX_CACHE_ROOT);
   const rootDetails = await lstat(cacheRoot).catch(() => undefined);
@@ -2162,7 +2226,7 @@ async function scanGeneratedSandboxCache(
       const relativePath = relativeDirectory.length === 0
         ? entry.name
         : `${relativeDirectory}/${entry.name}`;
-      if (relativeDirectory === "" && entry.name !== "just-bash") {
+      if (relativeDirectory === "" && entry.name !== "just-bash" && !(dockerSandbox && entry.name === "docker")) {
         throw new EvePackagingError({
           code: "EVE_SANDBOX_PROVIDER",
           subject: `${EVE_SANDBOX_CACHE_ROOT}/${entry.name}`,
@@ -2633,6 +2697,7 @@ export async function buildEveProjectSnapshot(
   let initialInputs: CapturedInputs;
   let contract: ProjectContract;
   let initialRuntimeInputIdentity: string | undefined;
+  let dockerSandbox = false;
   try {
     roots = await assertCanonicalRoot(options.projectRoot);
     await assertRequiredRootInputs(roots.canonicalRoot);
@@ -2785,8 +2850,9 @@ export async function buildEveProjectSnapshot(
       roots.requestedRoot,
     );
     if (afterCopyRace !== undefined) return blockedResult(afterCopyRace, { writtenPaths });
-    const sandboxProvider = await checkEveSandboxProvider(snapshotRoot);
+    const sandboxProvider = await checkEveSandboxProvider(snapshotRoot, options.allowDockerSandbox);
     if (sandboxProvider !== undefined) throw sandboxProvider;
+    dockerSandbox = options.allowDockerSandbox === true && await selectsDockerSandbox(snapshotRoot);
 
     const nodeImage = options.nodeImage ?? options.builder.nodeImage;
     let actualDockerfilePath: string | undefined;
@@ -2795,6 +2861,7 @@ export async function buildEveProjectSnapshot(
         snapshotRoot,
         dockerfilePath,
         nodeImage,
+        dockerSandbox,
         packageManager: contract.packageManager,
         lockfilePath: contract.lockfilePath,
         packageManagerVersion: contract.packageManagerVersion,
@@ -2875,11 +2942,13 @@ export async function buildEveProjectSnapshot(
       code: versionError.code, subject: "eve", reason: versionError.message,
       remediation: versionError.remediation,
     });
-    const sandboxProviderAfterBuild = await checkEveSandboxProvider(snapshotRoot);
+    const sandboxProviderAfterBuild = await checkEveSandboxProvider(snapshotRoot, options.allowDockerSandbox);
     if (sandboxProviderAfterBuild !== undefined) throw sandboxProviderAfterBuild;
     const output = await scanGeneratedOutput(snapshotRoot);
-    const sandboxCache = await scanGeneratedSandboxCache(snapshotRoot);
-    const preparedTemplate = await checkPreparedJustBashTemplate(snapshotRoot, eve.version);
+    const sandboxCache = await scanGeneratedSandboxCache(snapshotRoot, dockerSandbox);
+    const preparedTemplate = dockerSandbox
+      ? await checkPreparedDockerTemplate(snapshotRoot, eve.version)
+      : await checkPreparedJustBashTemplate(snapshotRoot, eve.version);
     if (preparedTemplate !== undefined) throw preparedTemplate;
     await assertGeneratedTreesExcludeSecrets(snapshotRoot);
     const snapshotSourceDigest = await snapshotDigest(snapshotRoot);
@@ -2983,6 +3052,7 @@ export async function buildEveProjectSnapshot(
         ? {}
         : { runtimeConfigInputIdentity: initialRuntimeInputIdentity }),
       runtimeVariableNames,
+      ...(dockerSandbox ? { dockerSandbox: true as const } : {}),
     };
     const handoffRace = await sourceRaceErrorIfChanged(
       roots.canonicalRoot,

@@ -68,6 +68,8 @@ export interface DockerIntent extends DockerIdentity {
   readonly requestedPort: number;
   readonly priorGenerationId: string | null;
   readonly priorContainerId: string | null;
+  /** Set for the life of a target that uses Eve's DockerSandbox; absent for just-bash. */
+  readonly sandbox?: "docker";
 }
 
 export interface DockerRecord {
@@ -154,7 +156,7 @@ function readIntent(data: Record<string, unknown>, root: string, selector: Docke
     !fieldMatches(data.databaseFingerprint, HASH) ||
     !Array.isArray(data.runtimeVariableNames) || !data.runtimeVariableNames.every((name) => fieldMatches(name, /^[A-Za-z_][A-Za-z0-9_]*$/u)) ||
     !fieldMatches(data.imageId, DOCKER_IMAGE_ID) || !fieldMatches(data.volumeBirth, NONCE) ||
-    data.mount !== DOCKER_SESSIONS || data.host !== "127.0.0.1" || !ownsPort(requestedPort) ||
+    data.mount !== DOCKER_SESSIONS || (data.sandbox !== undefined && data.sandbox !== "docker") || data.host !== "127.0.0.1" || !ownsPort(requestedPort) ||
     (inherited
       ? (!fieldMatches(priorGenerationId, GENERATION) || !fieldMatches(priorContainerId, DOCKER_OBJECT_ID) || !fieldMatches(inheritedNetworkId, DOCKER_OBJECT_ID))
       : (priorContainerId !== null || inheritedNetworkId !== null))

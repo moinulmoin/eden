@@ -250,7 +250,9 @@ count toward the 50 GB of image storage per account. See
 
 ### Why no real Linux sandbox with git and npm?
 
-Eve prepares its sandbox during `eve build`. Eden's builder has no Docker
+On your own machine you can have one: Eve's `DockerSandbox` on
+[`--target docker`](./docker.md#a-real-linux-shell-dockersandbox). Everywhere
+else Eve prepares its sandbox during `eve build`, Eden's builder has no Docker
 daemon, and Eden supports only `just-bash`, a simulated shell.
 [Select it explicitly](./deploy.md#sandbox-setup); the production
 default no longer falls back to it.

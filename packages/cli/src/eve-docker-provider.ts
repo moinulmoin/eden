@@ -32,6 +32,13 @@ import {
   type DockerRetainedImage,
 } from "./eve-docker-resources.js";
 import {
+  claimSandboxEngine,
+  inspectSandboxClaim,
+  prepareSandboxTemplate,
+  removeSandbox,
+  type DockerSandboxRemoval,
+} from "./eve-docker-sandbox.js";
+import {
   dockerEvidence,
   dockerGenerationWriter,
   dockerLayout,
@@ -79,6 +86,7 @@ export interface DockerCandidateResult extends DockerResult<"eden preflight" | "
 export interface DockerDestroyResult extends DockerResult<"eden destroy"> {
   readonly status: "absent" | "destroyed" | "failed" | "indeterminate";
   readonly retainedImages: readonly DockerRetainedImage[];
+  readonly removedSandbox?: DockerSandboxRemoval;
 }
 
 interface DockerTarget {
@@ -156,6 +164,13 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
             "Keep the evidence and inspect the exact reservation, predecessor and replacement. Run destroy for this target only after exact ownership can be proved.");
         }
         const { current } = history;
+        const sandbox = candidate.dockerSandbox === true;
+        if (current !== undefined && (current.intent.sandbox !== undefined) !== sandbox) {
+          throw dockerFailure("EVE_SANDBOX_PROVIDER",
+            `This target was deployed with ${sandbox ? "another sandbox" : "DockerSandbox"}, and its sessions' files cannot move to ${sandbox ? "DockerSandbox" : "another sandbox"}.`,
+            "Deploy this project under a new --name with its own database, or restore the earlier sandbox module. Copy out files you need before destroying the old target.");
+        }
+        if (sandbox) await inspectSandboxClaim(scope, current?.intent.instance);
         const currentService = current?.containerId === undefined ? undefined : containers.get(current.containerId);
         if ([...containers.values()].some((container) => container.id !== current?.containerId &&
           (container.running || container.restart === "unless-stopped"))) {
@@ -225,6 +240,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
       requestedPort,
       priorGenerationId: previous?.intent.generationId ?? null,
       priorContainerId: previous?.containerId ?? null,
+      ...(candidate.dockerSandbox === true ? { sandbox: "docker" as const } : {}),
     };
     await runtimeConfig.revalidate();
     await revalidateEveProjectCandidateInputs(candidate, runtimeConfigExclusion(runtimeConfig));
@@ -269,6 +285,10 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
       await proveDockerDatabaseAvailable(engine, request, intent.projectId, intent.databaseFingerprint);
       postgresVerified = true;
       await engine.assertPinned();
+      if (intent.sandbox !== undefined) {
+        await claimSandboxEngine(engine, intent, request.projectRoot);
+        await runtimeConfig.withProtectedValues((values) => prepareSandboxTemplate(engine, intent, candidate.snapshotRoot, values));
+      }
       if (previous !== undefined) await stopDockerService(engine, previous);
       await bootstrapEveDockerPostgres(engine.socket, request.projectRoot, imageId, probeEvidence, postgresUrl);
       await runtimeConfig.revalidate();
@@ -361,7 +381,8 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
           if (failed === undefined || observed.current?.root === record.root) {
             unproven("Docker could not prove which generation owns CURRENT after apply failed.");
           }
-          const safeAbort = (["EVE_DOCKER_POSTGRES_UNAVAILABLE", "EVE_DOCKER_DATABASE_SHARED"].includes(failure.code) && !postgresVerified) ||
+          const safeAbort = ["EVE_DOCKER_SANDBOX_IN_USE", "EVE_DOCKER_SANDBOX_TEMPLATE"].includes(failure.code) ||
+            (["EVE_DOCKER_POSTGRES_UNAVAILABLE", "EVE_DOCKER_DATABASE_SHARED"].includes(failure.code) && !postgresVerified) ||
             (failure.code === "EVE_DOCKER_PORT_UNAVAILABLE" && failed.containerId !== undefined) ||
             (failure.code === "EVE_DEPLOY_PROMOTION_FAILED" && previous !== undefined);
           if (!safeAbort) {
@@ -372,6 +393,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
             if (failed.containerId !== undefined) allowed.delete(failed.containerId);
             await proveConsumers(engine, failed, new Set(allowed.keys()));
             if (previous === undefined) {
+              if (intent.sandbox !== undefined) await removeSandbox(engine, intent.instance);
               if (failed.networkId !== undefined && await inspectNetwork(engine, failed, new Set())) {
                 await engine.mutate(["network", "rm", failed.networkId]);
               }
@@ -411,10 +433,20 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
     }
     await proveInventory(engine, request, history);
     const live = history.records.filter((entry) => !entry.destroyed);
+    const sandboxed = live.find((entry) => entry.intent.sandbox !== undefined);
+    if (sandboxed !== undefined && request.deleteData !== true) {
+      return fail("EVE_DOCKER_DELETE_DATA_REQUIRED", "This target's sandbox containers hold the agent's files; destroy deletes them permanently.");
+    }
+    if (sandboxed === undefined && live.length > 0 && request.deleteData === true) {
+      return fail("EVE_OPTION_UNKNOWN", "The --delete-data option is for DockerSandbox targets; this target is not one.",
+        "Rerun eden destroy --target docker without --delete-data.");
+    }
+    let removedSandbox: DockerSandboxRemoval | undefined;
     const retainedImages: DockerRetainedImage[] = [];
     const emitResult = (status: "destroyed" | "absent" | "indeterminate") => emit({
       command: "eden destroy", ok: status !== "indeterminate", target: "docker", environment: request.environment,
       name: request.name, checks, warnings: dockerRetainedWarnings(retainedImages), status, retainedImages,
+      ...(removedSandbox === undefined ? {} : { removedSandbox }),
     });
     checks.push(check("DOCKER-OWNERSHIP", "passed", "The recorded Docker IDs and exact local membership were verified before destroy."));
     if (live.length === 0 && history.pointer === undefined) {
@@ -453,6 +485,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
       if (!sameHistory(history, exact)) unproven("The Docker target changed before the destroy reservation was obtained.");
       await proveInventory(engine, request, exact, reservation.id);
       for (const record of live) await removeDockerService(engine, record);
+      if (sandboxed !== undefined) removedSandbox = await removeSandbox(engine, sandboxed.intent.instance);
       await proveConsumers(engine, resource, new Set());
       if (resource.networkId !== undefined && await inspectNetwork(engine, resource, new Set())) {
         await engine.mutate(["network", "rm", resource.networkId]);

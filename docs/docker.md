@@ -100,6 +100,60 @@ printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
 
 Stop the stream after `turn.settled`.
 
+## A real Linux shell: DockerSandbox
+
+By default the agent's shell is `just-bash`, a simulation. On this target only,
+you can use Eve's `DockerSandbox` instead: each session gets its own Linux
+container with Python, git, Node.js and npm. Use a machine that runs only this
+agent.
+
+```ts
+// agent/sandbox.ts
+import { defineSandbox } from "eve/sandbox";
+import { DockerSandbox } from "eve/sandbox/docker";
+
+export const environment = DockerSandbox.environment();
+export default defineSandbox(() => environment.open({ networkPolicy: "deny-all" }));
+```
+
+```sh
+npx -- @moinulmoin/eden deploy --target docker --name my-agent \
+  --env-file ~/.config/my-agent/docker.env --allow-docker-socket --json
+```
+
+Every deploy needs the flag:
+
+> This gives your project, its dependencies and Eve control of this Docker
+> engine during setup and while serving. They can read or erase other containers,
+> databases and host files Docker can access. Use a dedicated machine. The
+> agent's shell gets no socket.
+
+With `allow-all` (Eve's default) `npm install`, `pip` and `git clone` can reach
+the network, and so can anything else the agent runs. See
+[Security](./security.md#dockersandbox-and-the-docker-socket).
+
+What to know:
+
+- It needs Eve `1.27.0` or later and Eve's own sandbox image. Workspace seed
+  files and skills work. A sandbox `Dockerfile`, your own image, `env` or a
+  `prepare` step is refused.
+- There is no `sudo`, so no `apt-get install`. Each sandbox gets 512 MB, 1 CPU
+  and 256 processes. There is no disk limit.
+- Files in a sandbox are scratch. They live in stopped containers, so
+  `docker container prune` or `docker system prune` deletes them, and Eve then
+  starts an empty sandbox. They are not in your database.
+- One DockerSandbox target per Docker engine. A second one is refused.
+- A target keeps its sandbox for life. To switch from or to `just-bash`, deploy
+  under a new name with its own database.
+- Updates keep old sandbox templates. Sessions that already have a sandbox keep
+  its old seed files.
+- Destroy needs `--delete-data`. It removes this target's sandbox containers and
+  templates and lists them. The base image `ghcr.io/vercel/eve` stays.
+
+The first turn after a Docker restart can wait several minutes while Postgres
+job locks expire; see
+[Sessions wait minutes after a restart](./troubleshooting.md#sessions-wait-minutes-after-a-restart).
+
 ## Update and destroy
 
 Deploy again with the same options and database to keep the URL, the conversation volume, and

@@ -23,6 +23,13 @@ output, Docker argv, records, labels, and all saved image layers. Container
 environment inspection is outside that guarantee: a Docker administrator can
 read runtime secrets.
 
+A last step deploys a copy of the fixture with Eve's `DockerSandbox` and a
+model that needs no key: the refusal without `--allow-docker-socket`, a session
+that runs Python, git and `npm install`, the sandbox limits, an update that
+keeps the file, a refused second target, and a destroy that leaves a foreign
+container and image with similar names. It pulls Eve's sandbox image and needs
+the npm registry.
+
 Destroy must report verified absence, and independent Docker inventory checks
 must agree. A foreign container and volume and the test database must survive
 Eden's destroy. The harness then removes its scoped test resources. It never

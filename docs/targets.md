@@ -16,7 +16,9 @@ deploys. This page compares what differs.
 | Where data lives | container disk snapshots and Durable Object storage | a Docker volume for conversation files, and your Postgres for workflow state | Postgres and conversation files on the server's disk, backup pairs on the server, manual snapshots in the account |
 | Limits | one 1/2 vCPU, 4 GiB container per kept version, at most 10 versions; `workers.dev` URL only; up to 1 GiB of conversation files carried | loopback only, one host; no public URL or route filtering without your own reverse proxy | one server, no failover; secrets readable by whoever controls the server or its disk snapshots; no external database |
 
-The sandbox limits are the same on all three: `just-bash` is a simulated
+On Docker alone you can choose a real Linux shell instead
+([DockerSandbox](./docker.md#a-real-linux-shell-dockersandbox)).
+Otherwise the sandbox limits are the same on all three: `just-bash` is a simulated
 shell, not a Linux VM; files, `grep`/`sed`/`jq`/`sqlite3` and `curl` work,
 `git` and `npm` do not.
 [Python and JavaScript](./deploy.md#python-and-javascript) are off unless you

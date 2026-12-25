@@ -707,7 +707,14 @@ another builder with `docker buildx use <name>` and retry.
 
 ### `EVE_SANDBOX_PROVIDER` — select explicit JustBash
 
-Eden supports only `just-bash`, including a project-owned module that explicitly
+On `--target docker` this code also covers [DockerSandbox](./docker.md#a-real-linux-shell-dockersandbox):
+a deploy without `--allow-docker-socket` (add it if you accept what it grants),
+a sandbox `Dockerfile`, own image, `env` or `prepare` step (remove it), Eve
+before `1.27.0` or an agent with another sandbox (upgrade, or use one stock
+`DockerSandbox` for all), and switching a deployed target between sandboxes
+(deploy under a new name). Cloudflare and AWS refuse `DockerSandbox`.
+
+Otherwise, Eden supports only `just-bash`, including a project-owned module that explicitly
 selects `JustBashSandbox`. Leaving the default selected fails before the
 snapshot and build:
 
@@ -2243,6 +2250,39 @@ Docker target needs a separate database. Eden checks the host, port, and
 database name after normalization, ignoring credentials and query parameters.
 It checks against other Eden services on the selected engine. This does not
 guarantee exclusivity across aliases, concurrent first deploys, or engines.
+
+### `EVE_DOCKER_SANDBOX_IN_USE`
+
+This Docker engine already has a `DockerSandbox` target; the message names it
+and its project folder. Use another Docker engine, or destroy that target with
+`eden destroy --target docker --delete-data`. The volume
+`eden-docker-sandbox` holds this record. If its project folder and records are
+gone, remove its containers, templates (`eve-sandbox-template:*`) and the
+volume by hand after checking that nothing uses them.
+
+### `EVE_DOCKER_SANDBOX_TEMPLATE`
+
+Eden could not make Eve's sandbox template, and switched nothing: a version
+already serving keeps serving. The message ends with what Eve or Docker said.
+Common causes: an image with the template's name that this target did not make
+(for example from `eve dev` on the same engine; remove or rename it), a
+sandbox base image that cannot be pulled, or a `/var/run/docker.sock` that is
+not the engine Eden uses (rootless or a second daemon). Fix it and rerun
+`eden deploy`.
+
+### `EVE_DOCKER_DELETE_DATA_REQUIRED`
+
+A `DockerSandbox` target's sandbox containers hold the agent's files. Copy out
+what you need (`docker cp`), then rerun `eden destroy` with `--delete-data`.
+
+If destroy then stops with `EVE_DESTROY_ABSENCE_UNPROVEN` naming a template, a
+container Eden did not make is using it. Remove that container and rerun
+destroy. The serving container and sandboxes are already gone at that point.
+
+### `EVE_DOCKER_SANDBOX_SCRATCH` (warning)
+
+Sandbox files live in Docker containers. Pruning Docker deletes them. Keep
+anything you need outside the sandbox.
 
 ### Docker `EVE_DEPLOY_PROMOTION_FAILED`
 

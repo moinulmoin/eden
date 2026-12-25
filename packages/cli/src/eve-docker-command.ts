@@ -14,18 +14,19 @@ import {
   untestedEveVersionWarning,
 } from "./eve-candidate.js";
 import { allChecksClear, check, safeText } from "./eve-checks.js";
+import { DOCKER_SANDBOX_RESERVED } from "./eve-docker-sandbox.js";
 import type { EvePreflightCandidate, EvePreflightCheck, EvePreflightWarning } from "./eve-control-plane.js";
 import { DOCKER_IMAGE_ID, directPostgresUrl, dockerFailure, unproven } from "./eve-docker-engine.js";
 import { allocateEveDockerLoopbackPort, verifyEveDockerPostgres, withEveDockerPostgresProbe } from "./eve-docker-postgres.js";
 import { dockerProvider, dockerRunFailure, type DockerCandidateResult, type DockerDestroyResult } from "./eve-docker-provider.js";
 import { dockerGenerationWriter, dockerLayout, dockerProjectId, nonce, verifyDockerLayout, writeDockerMutationIntent } from "./eve-docker-state.js";
-import { createDockerEveProjectBuilder, revalidateEveProjectCandidateInputs } from "./eve-packaging.js";
+import { createDockerEveProjectBuilder, revalidateEveProjectCandidateInputs, selectsDockerSandbox } from "./eve-packaging.js";
 import { prepareEveRuntimeInjection, readEveRuntimeConfig, type EveRuntimeConfig } from "./eve-runtime-config.js";
 import { buildEveRuntimeImage, discardEveRuntimeImage, revalidateEveRuntimeCandidate } from "./eve-runtime-image.js";
 import {
   acquireEveTargetLock, eveTargetStateWriter, releaseEveTargetLock, type EveTargetLock,
 } from "./eve-target-state.js";
-import { deriveEveTargetName, type EveCliCommand, type EveCliError, type EveCliExecutionRequest, type EveCliInvocation } from "./eve.js";
+import { deriveEveTargetName, DOCKER_SOCKET_RISK, type EveCliCommand, type EveCliError, type EveCliExecutionRequest, type EveCliInvocation } from "./eve.js";
 
 const OPTIONS = { runtimeConfigLoader: (path: string, cwd: string) => readEveRuntimeConfig(path, { cwd }) };
 
@@ -60,6 +61,7 @@ async function dockerRequest(
   }
   return {
     command: invocation.command, cwd, projectRoot, environment: invocation.environment, name,
+    ...(invocation.deleteData === true ? { deleteData: true } : {}),
     ...(invocation.envFile === undefined ? {} : { envFile: invocation.envFile }),
     ...(invocation.json === true ? { json: true } : {}),
   };
@@ -89,6 +91,12 @@ interface DockerOutcome {
   readonly error?: EveCliError | undefined;
   readonly checks?: readonly EvePreflightCheck[];
   readonly warnings?: readonly EvePreflightWarning[];
+}
+
+function requireSocketConsent({ command, allowDockerSocket }: EveCliInvocation): void {
+  if (command !== "deploy" || allowDockerSocket === true) return;
+  throw dockerFailure("EVE_SANDBOX_PROVIDER", `DockerSandbox needs --allow-docker-socket. ${DOCKER_SOCKET_RISK}`,
+    "Rerun eden deploy --target docker with --allow-docker-socket if you accept that, or use JustBash. The sandbox's network is your project's choice; use networkPolicy deny-all unless it needs the network.");
 }
 
 export async function runEveDockerCommand(
@@ -126,7 +134,8 @@ export async function runEveDockerCommand(
         (code, message, remediation) => { throw dockerFailure(code, message, remediation); });
     } else {
       const base = { command: `eden ${request.command}` as const, target: "docker" as const, environment: request.environment, name: request.name };
-      const inputs = await checkEveCandidateInputs(request, OPTIONS);
+      const options = { ...OPTIONS, allowDockerSandbox: true };
+      const inputs = await checkEveCandidateInputs(request, options);
       runtimeConfig = inputs.runtimeConfig;
       checks.push(...inputs.checks);
       warnings.push(...inputs.warnings);
@@ -137,6 +146,13 @@ export async function runEveDockerCommand(
         throw dockerFailure("EVE_PREFLIGHT_FAILED", "The Docker input checks did not pass.");
       }
       const { scope } = access;
+      const sandbox = await selectsDockerSandbox(request.projectRoot);
+      if (sandbox) {
+        requireSocketConsent(invocation);
+        if (runtimeConfig.seam.variableNames.some((name) => DOCKER_SANDBOX_RESERVED.test(name))) {
+          throw dockerFailure("EVE_ENV_RESERVED_VARIABLE", "The explicit env file contains a variable reserved for Eden's DockerSandbox.");
+        }
+      }
       const preparationNonce = nonce();
       const generationId = request.command === "deploy" ? `docker-${preparationNonce}` : `preflight-${randomUUID()}`;
       const preparationWriter = await writeDockerMutationIntent(layout, "preparations", preparationNonce, {
@@ -146,6 +162,7 @@ export async function runEveDockerCommand(
       const preparationEvidence = { engineId: scope.id, nonce: preparationNonce, writer: preparationWriter };
       await scope.assertPinned();
       const prepared = await buildEveCandidate(request, {
+        allowDockerSandbox: true,
         generationId,
         builder: createDockerEveProjectBuilder({
           nodeImage: DEFAULT_EVE_NODE_IMAGE,
@@ -162,6 +179,8 @@ export async function runEveDockerCommand(
         throw dockerFailure("EVE_BUILD_FAILED", "The immutable Docker candidate could not be built.");
       }
       candidate = candidateMetadata(built, undefined);
+      // The module can change between the source check and the snapshot; the built project is what gets the socket.
+      if (built.dockerSandbox === true) requireSocketConsent(invocation);
       await scope.assertPinned();
       let compiled;
       try {
@@ -234,6 +253,13 @@ export async function runEveDockerCommand(
       await revalidateEveRuntimeCandidate(built);
       await revalidateEveProjectCandidateInputs(built, runtimeConfigExclusion(runtimeConfig));
       await runtimeConfig.revalidate();
+      if (sandbox) {
+        warnings.push({
+          id: "EVE_DOCKER_SANDBOX_SCRATCH",
+          message: "Files in a DockerSandbox are scratch: they live in Docker containers, which pruning Docker deletes. There is no disk limit.",
+          remediation: "Keep anything you need outside the sandbox.",
+        });
+      }
       const preflight: DockerCandidateResult = { ...base, ok: true, checks, warnings, candidate };
       if (request.command === "preflight") result = preflight;
       else {
@@ -308,6 +334,10 @@ export function writeEveDockerResult(
   if (json) stdout(JSON.stringify(output));
   else if (error === undefined) {
     stdout(`${output.command}: Docker target ${output.name} completed.`);
+    const removed = result !== undefined && "removedSandbox" in result ? result.removedSandbox : undefined;
+    if (removed !== undefined) {
+      stdout(`Removed sandbox containers: ${removed.containers.join(", ") || "none"}. Removed templates: ${removed.templates.join(", ") || "none"}.`);
+    }
     for (const line of warningLines) stdout(line);
   } else {
     if (command !== "destroy") {
