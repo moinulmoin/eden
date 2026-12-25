@@ -9,12 +9,15 @@ Each result below was run on a commit before the release commit.
   `1.27.0`. It does not reach `cf workers secrets bulk-edit`; that command was
   run by itself against the real API.
 - **Python and JavaScript.** Both ran on the Docker target with Eve `1.27.0`
-  in [eden#174](https://github.com/moinulmoin/eden/pull/174), and their files were read again after a container restart.
+  in [eden#174](https://github.com/moinulmoin/eden/pull/174), and their files
+  were read again after a container restart.
 - **Interrupted Docker deploys.** On Docker Engine `29.10.2`, deploys killed
   from the build to after promotion, including ones made by the published
-  `0.19.1`, were finished by running the deploy again ([eden#176](https://github.com/moinulmoin/eden/pull/176)). [eden#178](https://github.com/moinulmoin/eden/pull/178)
-  then narrowed lock takeover: after a `0.19.1` update was killed, the new CLI
-  stopped with `EVE_DEPLOY_BUSY` and recovered after the printed `rm`.
+  `0.19.1`, were finished by running the deploy again
+  ([eden#176](https://github.com/moinulmoin/eden/pull/176)).
+  [eden#178](https://github.com/moinulmoin/eden/pull/178) then narrowed lock
+  takeover: after a `0.19.1` update was killed, the new CLI stopped with
+  `EVE_DEPLOY_BUSY` and recovered after the printed `rm`.
 - **DockerSandbox.** The Docker live check passed on
   `eb7b60dd4890ad15ae8361be735c1b1572c4ae2a` with its DockerSandbox steps. A
   plain `eve start` sharing a template kept serving through destroy.
