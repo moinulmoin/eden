@@ -325,8 +325,6 @@ sandbox, channel auth, and durable state edits below.
   newer than `1.27.0` warns `EVE_VERSION_UNTESTED`. When Eden cannot read
   what Eve built, it fails with `EVE_COMPILED_AGENT_UNREADABLE` and never
   assumes a local World or no schedules: pin Eve to `1.27.0` or update Eden.
-  The in-development Docker Linux sandbox stays on its own Eve `1.7.0` /
-  Postgres World `5.5.2` pair.
 - **One lockfile.** Either a root `package-lock.json`, or an exact
   `"packageManager": "pnpm@x.y.z"` with a root `pnpm-lock.yaml`. Not both, not
   Bun. Dependency install scripts do not run.

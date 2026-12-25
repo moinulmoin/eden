@@ -191,71 +191,6 @@ agent's commands and the rest of the container.
 - Be careful with tools and skills that let untrusted users steer the agent's
   shell or network calls.
 
-### Docker Linux sandbox provider (internal)
-
-The Docker Linux sandbox is in development and is not available in a released Eden yet.
-
-The provider's preparation step only records workspace and skill files.
-It does not run authored setup, read broker credentials, or contact Docker.
-Source selection is a support check, not a security boundary against
-authored Eve code. Treat seeds as files shipped in the image and do not put
-secrets in them. The runtime client sends its bearer only to the configured
-broker origin and does not follow redirects.
-
-### Docker Linux sandbox egress
-
-The Docker Linux sandbox is in development and is not available in a released Eden yet.
-
-Each worker has a loopback interface and no Docker network. It cannot
-connect directly to the host gateway, the app, Postgres, the broker, or
-another worker. HTTPS modes give it a loopback relay to Eden's proxy over
-a read-only socket mount. The proxy has its own outbound network, no TCP
-listener, and no app or Docker credentials. If the proxy is down, there
-is no direct fallback.
-
-Only the proxy writes to the IPC volume. A worker with UID/GID
-`1000:1000` can connect to the socket through its read-only mount but
-cannot write files or replace the socket there. The proxy never unlinks a
-socket left behind by an earlier process at startup.
-
-- `none` is the default. There is no proxy, relay, or worker egress,
-  including DNS.
-- `registries` allows CONNECT on port 443 only to `github.com`,
-  `registry.npmjs.org`, `pypi.org`, and `files.pythonhosted.org`.
-  It checks the name at CONNECT time and refuses other names before DNS.
-  This limits the addresses the proxy dials, not the sites a worker can
-  reach. The proxy does not inspect TLS, so other sites served at those
-  addresses on the same networks can still be reached.
-- `public` allows CONNECT on port 443 to DNS names with only global
-  unicast answers. It cannot see when an operator routes a globally
-  numbered address internally, for example through a VPN or to a host
-  service. Use `registries` or `none` when that matters. Do not enable
-  `public` if either engine proof or the independent network review fails.
-
-Both HTTPS modes refuse IP literals and reject the entire DNS answer if
-even one A or AAAA address is private, loopback, link-local, shared,
-multicast, a known transition or metadata address, or otherwise
-special-purpose. The proxy connects to the address it checked, without
-looking up the name again. It retries a timed-out A or AAAA lookup once
-within the connection deadline. It checks all returned addresses before
-retrying or dialing. It does not retry other DNS errors or refused answers.
-A redirect that opens a new tunnel must pass the same checks.
-
-The proxy allows 64 active connections and 384 admitted starts per minute
-for the whole target, not per worker. One worker can exhaust the shared
-budget and leave others with `EVE_DOCKER_SANDBOX_EGRESS_BUSY`. Worker
-startup retries the readiness probe within a fixed budget. It does not
-give the worker another connection path or block other sessions' calls
-while waiting. Readiness is not a continuous proxy health check. Bytes
-and tunnel lifetime are also bounded.
-
-CONNECT carries opaque bytes. The proxy does not intercept TLS, check
-SNI, or inspect paths, headers, or content inside a tunnel. It does not log
-destinations or credentials. Either HTTPS mode still allows exfiltration
-to reachable services and installing malicious packages. The worker
-shares the host kernel through Docker, so this is not isolation for
-hostile tenants.
-
 ## What Eden can change in your Cloudflare account
 
 Eden acts through your `cf` sign-in (`npx cf@1.4.0 auth whoami`), or
@@ -658,31 +593,6 @@ telemetry for that run and changes nothing.
 
 The collector cannot tell an Eden install from anyone else posting the same
 shape, so its counts are not authenticated.
-
-## Docker Linux sandbox broker security boundary (internal)
-
-The Docker Linux sandbox is in development and is not available in a released Eden yet.
-
-The broker holds the Docker socket and has daemon-admin authority. Its
-generation bearer lets Eve operate on any session on that target. Workers
-do not get the bearer, Docker socket, or Eve's environment. Docker
-administrators can inspect both the broker and its workers.
-
-Worker files use separate Docker volumes. A worker shares the engine's
-kernel, so this is not a boundary for hostile tenants. Limits stop compute,
-not disk growth between samples. A lost create reply is recovered only from
-the exact name, stored birth, complete configuration and allowed consumers.
-A disputed Docker object is neither adopted nor removed. Keep the ledger.
-
-Drain fences admission, checks receipts before stopping workers, and checks
-the inventory and workspace consumers again before it reports success.
-Reconcile does not make an incomplete workspace usable. An offline ledger
-read requires the writer to be stopped and the exact volume mounted read-only
-without a Docker socket. Use the snapshot only after its complete record and a
-successful exit. It does not authorize Docker removal on its own.
-An unresolved create remains an intent in the offline snapshot.
-The offline reader refuses staged ledger writes. A restarting broker
-preserves them and starts fenced from the validated committed records.
 
 ## AWS security boundary
 

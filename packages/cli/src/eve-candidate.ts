@@ -3,7 +3,6 @@ import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { EveCliExecutionRequest } from "./eve.js";
-import { DOCKER_SANDBOX_POLICY_CODE, type EveSandboxBuildPolicy } from "./eve-docker-sandbox-build.js";
 import {
   buildEveProjectSnapshot,
   checkEveSandboxProvider,
@@ -80,7 +79,6 @@ function mapPackagingCheck(value: EvePackagingCheck): EvePreflightCheck {
       case "EVE_ENV_FILE_SOURCE_ALIAS":
       case "EVE_AWS_CREDENTIALS_IN_PROJECT":
       case "EVE_SANDBOX_PROVIDER":
-      case DOCKER_SANDBOX_POLICY_CODE:
         return value.id;
       default:
         return `EVE-${value.id}`;
@@ -751,7 +749,6 @@ async function defaultRuntimeRunner(
 export async function checkEveCandidateInputs(
   request: EveCliExecutionRequest,
   options: EvePreflightOptions,
-  sandboxPolicy?: EveSandboxBuildPolicy,
 ) {
   let runtimeConfig: EveRuntimeConfig | undefined;
   let envFileRead = true;
@@ -828,7 +825,7 @@ export async function checkEveCandidateInputs(
   }
 
   // Everything Eden can know without building is reported in this one run.
-  const sandboxProvider = await checkEveSandboxProvider(request.projectRoot, sandboxPolicy);
+  const sandboxProvider = await checkEveSandboxProvider(request.projectRoot);
   for (const failure of [await checkEveVersion(request.projectRoot), sandboxProvider]) {
     if (failure !== undefined) {
       checks.push(check(
@@ -848,7 +845,6 @@ export async function buildEveCandidate(
   generationsRoot: string,
   runtimeConfig: EveRuntimeConfig | undefined,
   checks: EvePreflightCheck[],
-  sandboxPolicy?: EveSandboxBuildPolicy,
 ) {
   eveProgress(
     options,
@@ -874,7 +870,6 @@ export async function buildEveCandidate(
       artifactRoot,
       builder,
       nodeImage,
-      ...(sandboxPolicy === undefined ? {} : { sandboxPolicy }),
     } satisfies Parameters<typeof buildEveProjectSnapshot>[0];
     const runtimeExclusion = runtimeConfigExclusion(runtimeConfig);
     const credentialFiles = options.credentialFiles ?? [];

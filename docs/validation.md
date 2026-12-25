@@ -14,10 +14,6 @@ exists only in Eve's build summary. Renovate updates only the latest
 fixture's exact pins, in separate pull requests without automerge, once a
 release is one day old; the floor stays frozen.
 
-The separate socket-free Docker Linux sandbox build proof stages the floor's
-scaffolding with explicit Eve 1.7.0 and World 5.5.2 pins. That reviewed
-in-development sandbox pair does not track the latest public-target fixture.
-
 Start a local Postgres service, then run both fixtures from the repository root:
 
 ```sh
@@ -225,22 +221,6 @@ when you select another ref to test. If the selected code contains
 cases in that file serially and logs per-case timings. This step runs even if
 the harness fails, but not if the harness was skipped or the workflow was
 canceled. The suite uses its own disposable Postgres 16 instance.
-
-## Docker Linux sandbox proof
-
-The Docker Linux sandbox is in development and is not available in a released Eden yet.
-
-In **Docker live validation**, select `sandbox` and `sandbox-relay` in
-separate runs with the full commit SHA as `ref`. Both use disposable
-Linux amd64 and arm64 runners and build from a fresh CLI tarball.
-`sandbox` tests the broker and the lack of a relay route in `none`.
-`sandbox-relay` checks that the same worker survives a transient proxy
-refusal and reaches the npm registry through the real proxy in
-`registries`. It also checks other sessions' response times during a
-full relay startup refusal, cancellation by drain and reconcile, and
-cleanup after ending or killing a waiting worker.
-The separate `sandbox-measure` suite uses a temporary direct bridge for
-tool timings. It does not prove proxy policy.
 
 ## Live check on Cloudflare
 
