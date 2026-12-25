@@ -90,6 +90,8 @@ tool output the model sees at 48,000 bytes by default; `1.28.0` raises that to
 100,000 bytes.
 
 Eve `1.28.0` needs `ai` `7.1.20` or later. Upgrade `ai` together with Eve.
+On `1.28.0`, a plain HTTP request to a WebSocket-only channel route answers
+`404`; on `1.27.0` it answered `426`.
 
 Eve `1.26.0` to `1.28.0` keep only one of two schedules that have the same
 file name in different folders, such as `schedules/billing/sweep.ts` and
@@ -208,6 +210,10 @@ declare nothing, so Eve `1.0.2` and later log there that the World declares no
 harmless; update the World package to remove it.
 
 ## What every project needs
+
+A Docker target that uses
+[DockerSandbox](./docker.md#a-real-linux-shell-dockersandbox) does not need
+`just-bash`.
 
 - `just-bash` as a production dependency, selected explicitly in
   `agent/sandbox.ts` (or `agent/sandbox/sandbox.ts` when an `agent/sandbox/`

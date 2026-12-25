@@ -1,6 +1,6 @@
 {
   "name": "@moinulmoin/eden-world-cloudflare",
-  "version": "0.19.1",
+  "version": "0.20.0",
   "description": "Cloudflare Durable Object SQLite World for Eve workflows.",
   "eden": {
     "capabilities": {

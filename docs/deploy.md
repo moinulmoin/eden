@@ -119,8 +119,9 @@ export const environment = JustBashSandbox.environment({
 library only. It has no `sqlite3`, `ssl` or `ctypes` module; `sqlite3` is a
 shell command instead. `js-exec` runs JavaScript in QuickJS. Both read and write the
 sandbox files, which are kept after a restart. This was run on the Docker
-target with Eve `1.27.0` and `1.28.0` and `just-bash` `3.6.5`. Cloudflare and AWS build the
-same image, but Python was not run there.
+target with Eve `1.27.0` and `1.28.0` and `just-bash` `3.6.5`. `python3` also ran in a
+session on Cloudflare with Eve `1.28.0`. AWS builds the same image, but Python was not
+run there.
 
 What does not work:
 

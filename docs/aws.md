@@ -322,7 +322,7 @@ Every failure code and its fix is in
 - No registry and no layer reuse: every deploy uploads the whole image.
 - Every update and restore takes the agent offline for seconds.
 - Sessions on the Postgres World do not survive an Eve upgrade.
-- The sandbox limits are the same as on every target: `just-bash` is a
+- The sandbox limits are the same as on Cloudflare: `just-bash` is a
   simulated shell; `git` and `npm` do not run in it.
   [Python and JavaScript](./deploy.md#python-and-javascript) are off unless you
   turn them on.

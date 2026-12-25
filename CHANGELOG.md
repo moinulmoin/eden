@@ -1,41 +1,65 @@
 # Changelog
 
-## Unreleased
+## 0.20.0 — 2026-12-25
 
-- Eve `1.28.0` is the latest tested version. It needs `ai` `7.1.20` or later.
-  It also raises the tool output the model sees from 48,000 to 100,000 bytes.
-  Eden `0.19.1` deploys it too, with an `EVE_VERSION_UNTESTED` warning.
-- Docker: an interrupted `eden deploy` can be finished. Run the same command
-  again. Before, it stopped with `EVE_DEPLOY_BUSY` and then
-  `DEPLOY_INDETERMINATE`, and only `destroy` was left, which deletes the
-  conversation volume. Targets left this way by earlier versions recover too.
-  A failed deploy that could not clean up can also be rerun. When the old
-  version is stopped, the failure says the agent is offline. Eden takes over a
-  lock by itself only when it was made on this machine, in this container, and
-  its process is gone. For any other lock, including one that Eden `0.19.1`
-  left, `EVE_DEPLOY_BUSY` prints the one command that removes it. See
-  [Interrupted Docker deploys](./docs/troubleshooting.md#interrupted-docker-deploys).
-- Docker: a project can use Eve's `DockerSandbox`, which gives the agent a real
-  Linux shell with python, git, node and npm. It needs `--allow-docker-socket`
-  on every deploy, which gives your project control of that Docker engine, so
-  use a dedicated machine. Destroy then needs `--delete-data`, removes only the
-  sandboxes Eden started, and keeps a template that another container still
-  uses. New codes:
-  `EVE_DOCKER_SANDBOX_IN_USE`, `EVE_DOCKER_SANDBOX_TEMPLATE`,
+An interrupted Docker deploy can now be finished. The Docker target can run
+Eve's `DockerSandbox`. Python works in the simple shell. Eve `1.28.0` is the
+latest tested version.
+
+### Interrupted Docker deploys can be finished
+
+Run the same `eden deploy --target docker` again. Before, it stopped with
+`EVE_DEPLOY_BUSY` and then `DEPLOY_INDETERMINATE`. Only `destroy` was left,
+and that deletes the conversation volume. Targets left this way by earlier
+versions recover too. A failed deploy that could not clean up can also be
+rerun.
+
+- When the old version is stopped, the failure says the agent is offline.
+- Eden takes over a lock by itself only when it was made on this machine, in
+  this container, and its process is gone.
+- For any other project lock, including one that Eden `0.19.1` left, `EVE_DEPLOY_BUSY`
+  prints the one command that removes it.
+
+See [Interrupted Docker deploys](./docs/troubleshooting.md#interrupted-docker-deploys).
+
+### DockerSandbox on the Docker target
+
+A project can use Eve's `DockerSandbox`. It gives the agent a real Linux shell
+with python, git, node and npm. It needs Eve `1.27.0` or later.
+
+- Every deploy needs `--allow-docker-socket`. This gives your project control
+  of that Docker engine, so use a dedicated machine.
+- `destroy` needs `--delete-data`. It removes only the sandboxes Eden started.
+  It keeps a template that another container still uses.
+- New codes: `EVE_DOCKER_SANDBOX_IN_USE`, `EVE_DOCKER_SANDBOX_TEMPLATE`,
   `EVE_DOCKER_DELETE_DATA_REQUIRED`, and the warning
-  `EVE_DOCKER_SANDBOX_SCRATCH`. See
-  [DockerSandbox](./docs/docker.md#a-real-linux-shell-dockersandbox).
-- Python in the `just-bash` sandbox (`python: true`) now works. `eve build`
-  before Eve `1.28.0` leaves Python's files out of its output, so every `python3` call timed out
-  after 30 seconds. Eden now links them into the image it builds, for all three
-  targets. Run `eden deploy` again. See
-  [Python and JavaScript](./docs/deploy.md#python-and-javascript).
-- Cloudflare: Eden runs Cloudflare's `cf` CLI `1.4.0`, a stable release,
-  instead of the release candidate `1.0.0-rc.9`. The commands that Eden's
-  messages and docs tell you to run name `npx cf@1.4.0`.
-- Cloudflare: fixed the sign-in command in Eden's remediations. It printed
-  `cf auth login --profile <name>`, which `cf` refuses. It now prints `cf auth
-  login`, or `cf auth create <name>` when `CLOUDFLARE_AUTH_PROFILE` is set.
+  `EVE_DOCKER_SANDBOX_SCRATCH`.
+
+See [DockerSandbox](./docs/docker.md#a-real-linux-shell-dockersandbox).
+
+### Python in the just-bash shell
+
+Python (`python: true`) now works. Before Eve `1.28.0`, `eve build` leaves
+Python's files out, so every `python3` call timed out after 30 seconds. Eden
+now adds them to the image, on all three targets. Run `eden deploy` again. See
+[Python and JavaScript](./docs/deploy.md#python-and-javascript).
+
+### Eve 1.28.0
+
+- It needs `ai` `7.1.20` or later.
+- It raises the tool output the model sees from 48,000 to 100,000 bytes.
+- A plain HTTP request to a WebSocket-only channel route now gets `404`.
+- Eden `0.19.1` deploys it too, with an `EVE_VERSION_UNTESTED` warning.
+
+### Cloudflare: cf 1.4.0
+
+- Eden runs Cloudflare's `cf` CLI `1.4.0`, a stable release, instead of the
+  release candidate `1.0.0-rc.9`. The commands that Eden tells you to run name
+  `npx cf@1.4.0`.
+- Fixed the sign-in command in Eden's remediations. It printed
+  `cf auth login --profile <name>`, which `cf` refuses. It now prints
+  `cf auth login`, or `cf auth create <name>` when `CLOUDFLARE_AUTH_PROFILE`
+  is set.
 
 ## 0.19.1 — 2026-12-24
 

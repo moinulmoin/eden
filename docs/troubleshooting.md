@@ -787,7 +787,7 @@ the unsupported capability:
 | Message fragment | Fix |
 | --- | --- |
 | `The selected Workflow World has an unknown or unsupported Container host requirement.` | Configure a project-owned Eve-compatible World whose runtime requirements are supported by a disposable Linux/amd64 Container. |
-| `The selected Eve sandbox has an unknown or unsupported Container host requirement.` | Select `JustBashSandbox` using the [sandbox setup](./deploy.md#sandbox-setup), or run the project outside Eden Deploy. Other sandbox providers are unsupported. |
+| `The selected Eve sandbox has an unknown or unsupported Container host requirement.` | Select `JustBashSandbox` using the [sandbox setup](./deploy.md#sandbox-setup), or run the project outside Eden Deploy. The only other supported provider is [DockerSandbox](./docker.md#a-real-linux-shell-dockersandbox), on `--target docker`. |
 | `requires privileged Container execution outside the hosting contract.` | Remove the privileged requirement. Eden does not adapt or substitute the runtime. |
 | `requires a device or unknown device capability outside the hosting contract.` | Remove the device requirement. Eden does not grant devices. |
 | `requires an unknown or unsupported host-kernel capability.` | Use only the documented process, network, and disposable-filesystem capabilities of the Linux/amd64 Container. |
@@ -1442,8 +1442,10 @@ that window can be missed.
 ### The sandbox cannot run `python`, `git`, or `npm`
 
 The agent's sandbox is `just-bash`, a simulated shell, not a real Linux VM.
-Files, `grep`, `sed`, `jq`, `sqlite3`, and `curl` work. `python`, `git`, and
-`npm` do not.
+Files, `grep`, `sed`, `jq`, `sqlite3`, and `curl` work. `git` and `npm` do
+not. `python3` works only with
+[`python: true`](./deploy.md#python-and-javascript). On the Docker target you
+can use [DockerSandbox](./docker.md#a-real-linux-shell-dockersandbox) instead.
 
 If every sandbox tool fails with a provider mismatch instead, the Container
 selected a different sandbox provider than the one the builder prepared.
@@ -2326,10 +2328,8 @@ Run the same `eden deploy` again. This covers Ctrl-C, a killed process, a
 Docker restart, and targets that an earlier Eden left this way. You don't
 need `destroy`, and the conversation volume stays.
 
-The rerun takes over the lock of a run whose process is gone from this machine
-and container. For any other lock, and for one that Eden `0.19.1` left, it
-stops with `EVE_DEPLOY_BUSY` and prints the command that removes it (below).
-Once that is done, the rerun recovers the rest. It waits for a
+The rerun may stop with `EVE_DEPLOY_BUSY` for a lock that Eden can't check
+(below). Once that is removed, the rerun recovers the rest. It waits for a
 database step that is still running. After it builds and checks the new
 version, it removes the version that was never promoted and deploys. It does
 not restart the old version. When a message says the agent is offline, it

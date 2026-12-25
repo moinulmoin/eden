@@ -30,7 +30,8 @@ target accepts `--target=value` as well as `--target value`.
 ## Docker target
 
 1. Use one trusted local Docker Engine (stable 28 or later) via a Unix socket, with
-   Linux/amd64 support. Use the Node, lockfile, `JustBashSandbox`, real
+   Linux/amd64 support. Use the Node, lockfile, `JustBashSandbox` (or
+   [DockerSandbox](#a-real-linux-shell-docker-target-only)), real
    authenticator and model-key setup in [Project setup](#project-setup); its
    setup warnings print on Cloudflare only, so make those edits yourself.
    There is no Cloudflare login or `cf` version check.
@@ -120,8 +121,13 @@ conversation volume. See
 For `EVE_DOCKER_DATABASE_SHARED`, give this target its own database or
 destroy the other target first with the user's permission. For
 `EVE_DOCKER_PORT_UNAVAILABLE`, free the recorded loopback port and retry.
-For `EVE_DOCKER_OWNERSHIP_UNPROVEN`, `DEPLOY_INDETERMINATE`, or
-`CLEANUP_UNVERIFIED`, keep `.eden/eve-deploy/providers/docker/` and inspect
+`EVE_DEPLOY_BUSY` may name a lock left by a dead run that Eden cannot check
+(another container or machine, or Eden `0.19.1`). Only after you have checked
+that no `eden` is running there, run the `rm` command in the message and rerun.
+
+For `EVE_DOCKER_OWNERSHIP_UNPROVEN` or `DEPLOY_INDETERMINATE`, run the same
+command once more first, with the same selectors. If it refuses again, or for `CLEANUP_UNVERIFIED`,
+keep `.eden/eve-deploy/providers/docker/` and inspect
 only the exact recorded resources. Do not steal a reservation, restart an
 unproved service, or prune Docker. If `EVE_DOCKER_IMAGES_RETAINED` appears,
 inspect `retainedImages` and remove those IDs only if no longer needed.
@@ -536,11 +542,6 @@ Files in a sandbox are scratch: pruning Docker deletes them. One such target
 per engine. Switching a deployed target to or from it is refused. Destroy needs
 `--delete-data`; ask the user first. It keeps a template that a container Eden
 did not start still uses (`removedSandbox.keptTemplates`).
-
-`EVE_DEPLOY_BUSY` on Docker may name a lock left by a dead run that Eden cannot
-check (another container or machine, or Eden `0.19.1`). Only after you have
-checked that no `eden` is running there, run the `rm` command in the message and
-rerun.
 
 ## Upgrading Eve
 
