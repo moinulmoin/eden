@@ -2333,6 +2333,10 @@ version, it removes the version that was never promoted and deploys. It does
 not restart the old version. When a message says the agent is offline, it
 stays offline until a deploy succeeds.
 
+A first deploy that used DockerSandbox can't be finished with another
+sandbox. Restore the module and rerun, or run
+`eden destroy --target docker --delete-data` and deploy again.
+
 Eden does not take over what it can't prove is dead:
 
 - `EVE_DEPLOY_BUSY` about the project lock: the lock names a live process or
@@ -2340,8 +2344,10 @@ Eden does not take over what it can't prove is dead:
   names and rerun.
 - `EVE_DEPLOY_BUSY` about a reservation: the container
   `eden-docker-lock-…` was made from another folder, or this project's
-  `.eden/` records are gone. If no deploy of this target is running
-  anywhere, remove it with `docker rm <name>`. That removes no data.
+  `.eden/` records are gone. First make sure that no deploy of this target
+  is running anywhere, and that no database step is left running:
+  `docker ps --filter label=dev.eden.probe-job=migration` must list nothing.
+  Then remove the container with `docker rm <name>`. That removes no data.
 
 ### Docker mutation refusals
 

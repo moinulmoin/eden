@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, realpath, rename } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, realpath, rename } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import type { EveCliEnvironment, EveCliExecutionRequest } from "./eve.js";
@@ -325,6 +325,11 @@ export async function writeDockerMutationIntent(
   return writer;
 }
 
+async function sync(path: string): Promise<void> {
+  const handle = await open(path, "r");
+  await handle.sync().finally(() => handle.close());
+}
+
 export function dockerGenerationWriter(layout: EveTargetStateLayout, root: string): EveGenerationStateWriter {
   const base = eveGenerationStateWriter(layout, root);
   const verify = async () => {
@@ -339,7 +344,9 @@ export function dockerGenerationWriter(layout: EveTargetStateLayout, root: strin
       // Renamed into place so a run killed mid-write never leaves half a record.
       const staged = `${filename}.${nonce()}.tmp`;
       await base.writeEvidence(staged, data);
+      await sync(join(root, staged));
       await rename(join(root, staged), join(root, filename));
+      await sync(root);
     },
     async promote() {
       await verify();

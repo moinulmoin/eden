@@ -172,6 +172,11 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
             `This target was deployed with ${sandbox ? "another sandbox" : "DockerSandbox"}, and its sessions' files cannot move to ${sandbox ? "DockerSandbox" : "another sandbox"}.`,
             "Deploy this project under a new --name with its own database, or restore the earlier sandbox module. Copy out files you need before destroying the old target.");
         }
+        if (!sandbox && current === undefined && unpromoted.some((entry) => entry.intent.sandbox !== undefined)) {
+          throw dockerFailure("EVE_SANDBOX_PROVIDER",
+            "An interrupted first deploy of this target used DockerSandbox, and another sandbox would delete its sandbox containers.",
+            "Restore the DockerSandbox module and rerun eden deploy, or run eden destroy --target docker --delete-data and deploy again.");
+        }
         if (sandbox) await inspectSandboxClaim(scope, current?.intent.instance ?? unpromoted[0]?.intent.instance);
         const currentService = current?.containerId === undefined ? undefined : containers.get(current.containerId);
         const abandoned = new Set(unpromoted.map((entry) => entry.containerId));
@@ -305,7 +310,6 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
       }
       for (const dead of abandoned) {
         await removeDockerService(engine, dead);
-        if (dead.intent.sandbox !== undefined && intent.sandbox === undefined) await removeSandbox(engine, instance);
         await dockerEvidence(dockerGenerationWriter(layout, dead.root), "aborted", { status: "not-promoted", instance });
       }
       if (previous !== undefined) await stopDockerService(engine, previous);

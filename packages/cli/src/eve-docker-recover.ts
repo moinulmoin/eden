@@ -1,4 +1,5 @@
-import { lstat, readFile, readdir, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
@@ -30,9 +31,12 @@ export async function reclaimDockerLock(path: string): Promise<boolean> {
   } catch (error: unknown) {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false;
   }
-  if (await readFile(path, "utf8").catch(() => undefined) !== content) return false;
-  await rm(path, { force: true });
-  return true;
+  const aside = `${path}.${randomUUID()}`;
+  if (!(await rename(path, aside).then(() => true, () => false))) return false;
+  const moved = await readFile(aside, "utf8");
+  if (moved !== content) await writeFile(path, moved, { flag: "wx", mode: 0o600 });
+  await rm(aside);
+  return moved === content;
 }
 
 async function wroteNonce(layout: EveTargetStateLayout, nonce: string): Promise<boolean> {

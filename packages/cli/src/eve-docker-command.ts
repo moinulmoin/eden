@@ -284,12 +284,13 @@ export async function runEveDockerCommand(
   } catch (failure: unknown) {
     error = dockerRunFailure(failure);
   } finally {
-    if (error !== undefined && request?.command === "deploy" && error.code !== "EVE_DEPLOY_BUSY" &&
+    if (error !== undefined && request?.command === "deploy" && lock !== undefined &&
       await dockerAgentOffline(request).catch(() => false)) {
       error = new EveCliError({
         code: error.code, source: "docker", diagnostics: error.diagnostics,
         message: `${error.message} The agent is offline.`,
-        remediation: `${error.remediation} The agent stays offline until a deploy succeeds, so rerun the same eden deploy now.`,
+        remediation: `${error.remediation} The agent stays offline until a deploy succeeds${
+          error.code === "EVE_DEPLOY_BUSY" ? "." : ", so rerun the same eden deploy now."}`,
       });
     }
     try {
