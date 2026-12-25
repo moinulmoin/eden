@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, readFile, readdir, readlink, rename, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
@@ -19,13 +19,24 @@ import {
 } from "./eve-docker-state.js";
 import type { EveTargetStateLayout } from "./eve-target-state.js";
 
-/** Removes a project lock whose process is gone from this machine. Locks written by 0.19.1 name no machine. */
+/** Where a process id means something: this machine and, on Linux, this pid namespace. */
+export async function processNamespace(): Promise<string | undefined> {
+  if (process.platform !== "linux") return hostname();
+  const [machine, pids] = await Promise.all([
+    readFile("/etc/machine-id", "utf8").catch(() => ""),
+    readlink("/proc/self/ns/pid").catch(() => undefined),
+  ]);
+  return pids === undefined ? undefined : `${hostname()} ${machine.trim()} ${pids}`;
+}
+
+/** Removes a project lock whose process is gone from this namespace. Every other lock stays, 0.19.1's too. */
 export async function reclaimDockerLock(path: string): Promise<boolean> {
   const content = await readFile(path, "utf8").catch(() => undefined);
   if (content === undefined) return false;
   try {
-    const { pid, host } = JSON.parse(content) as { pid?: unknown; host?: unknown };
-    if ((host !== undefined && host !== hostname()) || typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+    const { pid, namespace } = JSON.parse(content) as { pid?: unknown; namespace?: unknown };
+    if (namespace === undefined || namespace !== await processNamespace() ||
+      typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
     process.kill(pid, 0);
     return false;
   } catch (error: unknown) {
@@ -99,7 +110,7 @@ async function peers(engine: DockerEngine, networkId: string): Promise<string[]>
  * Takes over what a dead run of this project folder left behind. The caller holds the project lock, so a
  * reservation this folder wrote has no live owner.
  */
-export async function settleInterruptedDocker(selector: DockerSelector): Promise<void> {
+export async function settleInterruptedDocker(selector: DockerSelector, refuse?: (records: readonly DockerRecord[]) => void): Promise<void> {
   const layout = dockerLayout(selector);
   const written = await Promise.all([layout.generationsRoot, join(layout.targetRoot, "destroys")]
     .map((path) => readdir(path).catch(() => [])));
@@ -108,6 +119,7 @@ export async function settleInterruptedDocker(selector: DockerSelector): Promise
   const engine = await selectDockerEngine(selector.projectRoot).catch(() => undefined);
   if (engine === undefined) return;
   const { records, current } = await readDockerHistory(layout, selector, engine.id);
+  refuse?.(records);
   for (const record of records) {
     if (!record.destroyed) await removeProbes(engine, record);
   }

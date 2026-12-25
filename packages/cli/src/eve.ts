@@ -308,11 +308,12 @@ image it replaced by its tag after promotion. When that delete cannot be
 shown, deploy still succeeds and adds the warning
 EVE_SUPERSEDED_IMAGE_NOT_DELETED; destroy tries to remove the image later.
 `}`,
-  destroy: (docker) => `Usage: eden destroy --name <name> [--project <path>] [--env <preview|production>] [--json]
+  destroy: (docker) => `Usage: eden destroy --name <name> [--project <path>] [--env <preview|production>]${docker ? " [--delete-data]" : ""} [--json]
 
 Destroy only the exact owned Eve target after ownership verification.${docker ? `
 Docker removes the owned conversation volume and leaves the supplied Postgres database alone.
-A DockerSandbox target also needs --delete-data: its sandbox containers and templates hold the agent's files.` : ""}
+A DockerSandbox target also needs --delete-data: its sandbox containers and templates hold the agent's files.
+A template that a container Eden did not make still uses is kept and named.` : ""}
 
 With --json, check ok and the exit code as well as any proved result.
 
@@ -320,7 +321,8 @@ Options:
   --target <provider>  cloudflare, docker or aws (default: cloudflare)
   --name <name>        Required exact target name
   --project <path>     Eve project root (default: current directory)
-  --env <environment>  preview or production target (default: preview)
+  --env <environment>  preview or production target (default: preview)${docker ? `
+  --delete-data        For DockerSandbox targets, required: delete the sandbox containers and their files` : ""}
   --json               Print the machine-readable result object (default: human summary)
   --help               Show this help
 ${docker ? "" : `

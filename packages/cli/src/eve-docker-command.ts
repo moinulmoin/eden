@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { lstat, readFile, realpath } from "node:fs/promises";
-import { hostname } from "node:os";
 import { basename, join, resolve } from "node:path";
 
 import {
@@ -19,8 +18,8 @@ import { DOCKER_SANDBOX_RESERVED } from "./eve-docker-sandbox.js";
 import type { EvePreflightCandidate, EvePreflightCheck, EvePreflightWarning } from "./eve-control-plane.js";
 import { DOCKER_IMAGE_ID, directPostgresUrl, dockerFailure, unproven } from "./eve-docker-engine.js";
 import { allocateEveDockerLoopbackPort, verifyEveDockerPostgres, withEveDockerPostgresProbe } from "./eve-docker-postgres.js";
-import { dockerAgentOffline, reclaimDockerLock, settleInterruptedDocker } from "./eve-docker-recover.js";
-import { dockerProvider, dockerRunFailure, type DockerCandidateResult, type DockerDestroyResult } from "./eve-docker-provider.js";
+import { dockerAgentOffline, processNamespace, reclaimDockerLock, settleInterruptedDocker } from "./eve-docker-recover.js";
+import { dockerProvider, dockerRunFailure, requireDockerDeleteData, type DockerCandidateResult, type DockerDestroyResult } from "./eve-docker-provider.js";
 import { dockerGenerationWriter, dockerLayout, dockerProjectId, nonce, verifyDockerLayout, writeDockerMutationIntent } from "./eve-docker-state.js";
 import { createDockerEveProjectBuilder, revalidateEveProjectCandidateInputs, selectsDockerSandbox } from "./eve-packaging.js";
 import { prepareEveRuntimeInjection, readEveRuntimeConfig, type EveRuntimeConfig } from "./eve-runtime-config.js";
@@ -123,20 +122,26 @@ export async function runEveDockerCommand(
     const selected = request;
     const layout = dockerLayout(request);
     await verifyDockerLayout(layout);
-    if (request.command !== "preflight") {
+    /** Takes the project lock and finishes what a dead run left. Nothing is removed before this. */
+    const takeOver = async () => {
       const lockPath = join(layout.lockRoot, `${layout.pointerKey}.lock`);
+      const namespace = await processNamespace();
       const acquire = () => acquireEveTargetLock(layout, layout.pointerKey,
-        () => `${JSON.stringify({ pid: process.pid, host: hostname(), command, target: "docker", nonce: nonce() })}\n`,
+        () => `${JSON.stringify({ pid: process.pid, namespace, command, target: "docker", nonce: nonce() })}\n`,
         () => dockerFailure("EVE_DEPLOY_BUSY", "This project already has a Docker mutation lock.",
-          `Wait for the other eden run to finish, then rerun. If none is running, delete ${lockPath} and rerun.`));
+          "Wait for the other eden run to finish, then rerun. If you think none is running, check this machine and every " +
+          "container and machine that can open this folder: ps ax | grep '[e]den' must show no eden deploy or destroy. " +
+          `Then run: rm '${lockPath.replaceAll("'", "'\\''")}' and rerun the same eden command.`));
       lock = await acquire().catch(async (failure: unknown) => {
         if (!(await reclaimDockerLock(lockPath))) throw failure;
         return acquire();
       });
       await verifyDockerLayout(layout);
-      await settleInterruptedDocker(request);
-    }
+      await settleInterruptedDocker(selected, selected.command !== "destroy" ? undefined
+        : (records) => requireDockerDeleteData(records, selected.deleteData));
+    };
     if (request.command === "destroy") {
+      await takeOver();
       await dockerProvider.destroy(request, {}, checks, eveTargetStateWriter(layout),
         (outcome) => { result = outcome; },
         (code, message, remediation) => { throw dockerFailure(code, message, remediation); });
@@ -161,6 +166,7 @@ export async function runEveDockerCommand(
           throw dockerFailure("EVE_ENV_RESERVED_VARIABLE", "The explicit env file contains a variable reserved for Eden's DockerSandbox.");
         }
       }
+      if (request.command === "deploy") await takeOver();
       const preparationNonce = nonce();
       const generationId = request.command === "deploy" ? `docker-${preparationNonce}` : `preflight-${randomUUID()}`;
       const preparationWriter = await writeDockerMutationIntent(layout, "preparations", preparationNonce, {
@@ -354,6 +360,9 @@ export function writeEveDockerResult(
     const removed = result !== undefined && "removedSandbox" in result ? result.removedSandbox : undefined;
     if (removed !== undefined) {
       stdout(`Removed sandbox containers: ${removed.containers.join(", ") || "none"}. Removed templates: ${removed.templates.join(", ") || "none"}.`);
+      if (removed.keptTemplates.length > 0) {
+        stdout(`Kept templates that a container Eden did not make still uses: ${removed.keptTemplates.join(", ")}.`);
+      }
     }
     for (const line of warningLines) stdout(line);
   } else {

@@ -89,9 +89,8 @@ export async function checkDockerSandbox({ engineApi, cli, fixture, scratch, env
   const other = await envFile("eden_sandbox_other");
   const flags = ["--env-file", serving, "--allow-docker-socket"];
   let destroyed = false;
+  let template;
   try {
-    await docker(["run", "--pull=never", "-d", "--name", foreign, "--label", marker + "=" + name,
-      "--label", "eve.sandbox=1", "--label", "eve.sandbox.role=session", "--entrypoint", "sleep", postgresImage, "infinity"]);
     await docker(["tag", postgresImage, foreignImage]);
 
     const refused = await eden("deploy", target, ["--env-file", serving]);
@@ -118,6 +117,12 @@ export async function checkDockerSandbox({ engineApi, cli, fixture, scratch, env
       [536_870_912, 1_000_000_000, 256, ["ALL"], ["no-new-privileges"]],
     );
 
+    // As plain Eve on this machine would: a session container from Eden's template, which inherits its labels.
+    [template] = await list("image", [`label=${owner}`]);
+    await docker(["run", "--pull=never", "-d", "--name", foreign, "--label", marker + "=" + name,
+      "--label", "eve.sandbox=1", "--label", "eve.sandbox.role=session", "--entrypoint", "sleep", template, "infinity"]);
+    assert.equal((await inspect("container", foreign)).Config.Labels[owner], (await inspect("container", id)).Config.Labels[owner]);
+
     succeeded(await eden("deploy", target, flags));
     assert((await docker(["cp", id + ":/workspace/out", "-"])).includes(nonce), "The update lost the sandbox file.");
 
@@ -127,17 +132,19 @@ export async function checkDockerSandbox({ engineApi, cli, fixture, scratch, env
     assert.equal((await eden("destroy", target)).error?.code, "EVE_DOCKER_DELETE_DATA_REQUIRED");
     const gone = succeeded(await eden("destroy", target, ["--delete-data"]));
     destroyed = true;
-    assert(gone.removedSandbox.containers.includes(Name.slice(1)) && gone.removedSandbox.templates.length > 0,
-      "Destroy did not say what it removed.");
-    for (const kind of ["container", "image", "volume"]) {
-      assert.equal((await list(kind, [`label=${owner}`])).size, 0, `Destroy left a sandbox ${kind}.`);
-    }
-    assert((await inspect("container", foreign)).State.Running, "The foreign container did not survive.");
+    assert.deepEqual(gone.removedSandbox.containers, [Name.slice(1)], "Destroy removed other than its own session.");
+    assert(gone.removedSandbox.keptTemplates.length > 0, "Destroy did not say which template it kept.");
+    const survivor = await inspect("container", foreign);
+    assert(survivor.State.Running, "The foreign container did not survive.");
+    assert.deepEqual([...await list("container", [`label=${owner}`])], [survivor.Id], "Destroy left a sandbox container.");
+    assert.deepEqual([...await list("image", [`label=${owner}`])], [template], "Destroy did not keep the template in use.");
+    assert.equal((await list("volume", [`label=${owner}`])).size, 0, "Destroy left a sandbox volume.");
     await inspect("image", foreignImage);
   } finally {
     if (!destroyed) await eden("destroy", target, ["--delete-data"]).catch(() => {});
     await docker(["rm", "--force", foreign]).catch(() => {});
     await docker(["image", "rm", foreignImage]).catch(() => {});
+    if (template) await docker(["image", "rm", "--force", template]).catch(() => {});
     rmSync(project, { recursive: true, force: true });
   }
 }

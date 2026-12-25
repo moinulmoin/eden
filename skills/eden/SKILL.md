@@ -534,7 +534,13 @@ needs `--allow-docker-socket`. Before you add it, tell the user, in these words:
 Set `networkPolicy: "deny-all"` in `open()` unless the agent needs the network.
 Files in a sandbox are scratch: pruning Docker deletes them. One such target
 per engine. Switching a deployed target to or from it is refused. Destroy needs
-`--delete-data`; ask the user first.
+`--delete-data`; ask the user first. It keeps a template that a container Eden
+did not start still uses (`removedSandbox.keptTemplates`).
+
+`EVE_DEPLOY_BUSY` on Docker may name a lock left by a dead run that Eden cannot
+check (another container or machine, or Eden `0.19.1`). Only after you have
+checked that no `eden` is running there, run the `rm` command in the message and
+rerun.
 
 ## Upgrading Eve
 

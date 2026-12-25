@@ -193,6 +193,11 @@ gets `CHOWN` and `DAC_OVERRIDE`). There is no disk limit. These limits hold for
 what Eve runs; code in the serving container holds the socket and can ignore
 them.
 
+A template is named from its content, and Eden uses one that is already on the
+engine under that name. Whoever can create images on this engine can already
+control it. Eden stops and removes only session containers that carry its own
+session label.
+
 The sandbox's network is your project's choice, as in Eve. Without
 `networkPolicy` a sandbox has full network access: the internet, ports the host
 publishes, other sandboxes, and on a cloud machine possibly the metadata
