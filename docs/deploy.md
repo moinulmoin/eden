@@ -102,6 +102,38 @@ Before Eve `0.83.0`, the default fell back to `just-bash` in Eden's isolated
 builder, which has no Docker daemon or `/dev/kvm`. Eve `0.83.0` removed
 microsandbox.
 
+#### Python and JavaScript
+
+Both are off by default. Turn them on in the sandbox module:
+
+```ts
+export const environment = JustBashSandbox.environment({
+  python: true,
+  javascript: true,
+});
+```
+
+`python3` (or `python`) is CPython compiled to WebAssembly, with the standard
+library only. It has no `sqlite3`, `ssl` or `ctypes` module; `sqlite3` is a
+shell command instead. `js-exec` runs JavaScript in QuickJS. Both read and write the
+sandbox files, which are kept after a restart. This was run on the Docker
+target with Eve `1.27.0` and `just-bash` `3.6.5`. Cloudflare and AWS build the
+same image, but Python was not run there.
+
+What does not work:
+
+- There is no `pip` and no `npm`. `node` is not Node.js.
+- Python cannot reach the network. `js-exec` can, through `fetch`.
+- One `python3` or `js-exec` command stops after 30 seconds.
+- Python cannot read or write a file over 8 MiB. It reports `OSError` or
+  `FileNotFoundError`.
+- `js-exec` cannot read a file over about 6 MB, and a 9 MB write timed out.
+
+A Python call used about 60 to 90 MB more memory while it ran. `js-exec` has a
+64 MB memory limit. Allow for this on the 2 GB AWS server.
+
+What the network reaches is described in
+[Security](./security.md#sandbox-network).
 
 ## First successful preview deployment
 

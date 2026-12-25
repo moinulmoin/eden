@@ -185,11 +185,48 @@ Eve's own process, not a separate Linux VM like Vercel Sandbox. Treat it as a
 convenience for file and text work, not as an isolation boundary between the
 agent's commands and the rest of the container.
 
-- The sandbox and the container have unrestricted outbound internet access.
-  Eve offers no setting to restrict just-bash networking
-  ([eve#2927](https://github.com/vercel/eve/issues/2927)).
 - Be careful with tools and skills that let untrusted users steer the agent's
   shell or network calls.
+
+### Sandbox network
+
+Eve turns the network on for every `just-bash` sandbox, with any URL and
+method allowed. It has no setting to turn it off
+([eve#2927](https://github.com/vercel/eve/issues/2927)). The container itself
+also has outbound internet access.
+
+- `curl` reaches the public internet, with or without Python and JavaScript.
+  So does `fetch` in `js-exec`.
+- `just-bash` refuses private and loopback addresses, and names that resolve to
+  them, because Eden's image sets `NODE_ENV=production`. On the Docker target,
+  `localhost`, the Postgres port, other containers, and `169.254.169.254` were
+  refused. A redirect from a public address to a private one is refused too.
+- This check covers only the sandbox's `curl` and `fetch`. It does not limit
+  your tools or the rest of the app.
+
+To turn `curl` off, replace it with your own command, and leave `javascript`
+off:
+
+```ts
+import { defineSandbox } from 'eve/sandbox';
+import type { JustBashCommand } from 'eve/experimental/sandbox/just-bash';
+import { JustBashSandbox } from 'eve/sandbox/just-bash';
+
+const curl: JustBashCommand = {
+  name: 'curl',
+  async execute() {
+    return { exitCode: 1, stderr: 'curl: network is turned off\n', stdout: '' };
+  },
+};
+
+export const environment = JustBashSandbox.environment({
+  experimental: { customCommands: [curl] },
+});
+export default defineSandbox(() => environment.open());
+```
+
+Custom commands are not used while Eve prepares the sandbox template at build
+time. With `javascript: true` there is no way to turn off `fetch`.
 
 ## What Eden can change in your Cloudflare account
 
