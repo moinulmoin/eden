@@ -675,9 +675,9 @@ backup pairs — the superset of any server-side cleanup.
 - **Sandbox:** `just-bash`, a simulated shell. Files, `grep`/`sed`/`jq`/
   `sqlite3`, and `curl` work; `git`, `npm`, and other real programs
   do not. [Python and JavaScript](./deploy.md#python-and-javascript) are off
-  unless the project turns them on. `eve build` leaves Python's files out of
-  its output, so Eden links them into the image. Eve prepares its sandbox during `eve build`. Eden's builder has no
-  Docker daemon, so projects must
+  unless the project turns them on. `eve build` before Eve `1.28.0` leaves
+  Python's files out of its output, so Eden links them into the image. Eve
+  prepares its sandbox during `eve build`. Eden's builder has no Docker daemon, so projects must
   [explicitly select `JustBashSandbox`](./deploy.md#sandbox-setup); its
   production default does not fall back. Other providers are unsupported.
   On older Eve releases, Eden hid `/dev/kvm` to avoid selecting

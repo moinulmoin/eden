@@ -21,7 +21,7 @@ for what happens to running sessions.
 
 **Tested** means a fixture in this repository builds and boots the pair in
 CI. **Accepted** means `eden preflight` and `eden deploy` take the version:
-Eden read what it compiled. Eve `1.10.0` to `1.26.0` were each also built
+Eden read what it compiled. Eve `1.10.0` to `1.27.0` were each also built
 and booted once on a local Postgres World, in every Postgres World its row
 names, with a health check and a session request; `1.8.0` and `1.9.0` were
 not. No fixture builds an accepted version.
@@ -33,8 +33,8 @@ kept-version behavior in this page is Cloudflare's.
 | Eve | Postgres World | Cloudflare World | Status |
 | --- | --- | --- | --- |
 | `0.91.0`, the oldest supported | `@workflow/world-postgres` `5.0.5` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Tested: CI and Publish build the pinned Postgres World and the workspace Cloudflare World |
-| `1.27.0`, the latest tested | `@workflow/world-postgres` `5.9.0` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Tested: same |
-| `1.22.0`, `1.23.0`, `1.24.0`, `1.25.0`, `1.26.0` | `@workflow/world-postgres` `5.9.0` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted |
+| `1.28.0`, the latest tested | `@workflow/world-postgres` `5.9.0` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Tested: same |
+| `1.22.0`, `1.23.0`, `1.24.0`, `1.25.0`, `1.26.0`, `1.27.0` | `@workflow/world-postgres` `5.9.0` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted |
 | `1.21.0` | `@workflow/world-postgres` `5.8.1` (`5.9.0` runs but needs pnpm or npm `--legacy-peer-deps` to install) | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted |
 | `1.20.0` | `@workflow/world-postgres` `5.6.3`, `5.7.0`, `5.8.0` or `5.8.1` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted |
 | `1.17.0`, `1.18.0`, `1.19.0` | `@workflow/world-postgres` `5.6.3`, `5.7.0` or `5.8.0` | `@moinulmoin/eden-world-cloudflare` `0.11.2` or later | Accepted |
@@ -49,7 +49,7 @@ Versions between the floor and latest, such as `1.5.0`, are still accepted by
 `eden preflight` and `eden deploy`, but the gate no longer tests them.
 Eve `1.8.0` to `1.11.0` bundle Workflow core `5.9.0` and `@workflow/world`
 `5.4.2`; `1.18.0` to `1.21.0` bundle `5.12.0` and `5.5.1`; `1.22.0` to
-`1.27.0` bundle `5.13.2` and `5.5.3`. Postgres World
+`1.28.0` bundle `5.13.2` and `5.5.3`. Postgres World
 `5.9.0` uses `@workflow/world` `5.5.3`, the same line. Postgres World
 `5.5.3` reports lost database connections as retryable transport errors.
 Postgres World `5.9.0` also logs a pooled connection the server drops
@@ -70,7 +70,7 @@ so npm, pnpm and bun all install `5.9.0` on it, and the
 [fresh-project steps](../README.md#starting-from-a-fresh-eve-project)
 install `5.9.0` directly.
 
-An Eve newer than `1.27.0` is accepted with one `EVE_VERSION_UNTESTED`
+An Eve newer than `1.28.0` is accepted with one `EVE_VERSION_UNTESTED`
 warning. Eve publishes several releases a week, so Eden refuses a version
 only when it cannot read what that Eve built; see
 [what Eden reads from a build](#what-eden-reads-from-a-build).
@@ -86,9 +86,12 @@ Eve to `1.17.0` or later.
 
 Eve `1.26.0` removes the default limit on model steps in a turn. An agent that
 relied on it opts back in with Eve's `createMaxStepsHarness()`. It also caps a
-tool output the model sees at 48,000 bytes by default.
+tool output the model sees at 48,000 bytes by default; `1.28.0` raises that to
+100,000 bytes.
 
-Eve `1.26.0` and `1.27.0` keep only one of two schedules that have the same
+Eve `1.28.0` needs `ai` `7.1.20` or later. Upgrade `ai` together with Eve.
+
+Eve `1.26.0` to `1.28.0` keep only one of two schedules that have the same
 file name in different folders, such as `schedules/billing/sweep.ts` and
 `schedules/other/sweep.ts`, and print no warning. Eve `1.25.0` keeps both.
 Give such schedules different file names before upgrading Eve.
@@ -146,15 +149,16 @@ For databases created before Postgres World `5.0`, upstream requires
 runs the World's `bootstrap` before starting the new version. An upgrade
 from such an old database has not been tested here.
 
-The latest fixture also pins `ai` `7.1.4`, the version Eve `1.14.0` and
-later need; with `ai` `7.0.173` those Eve releases fail `eve build`. It pins
+The latest fixture also pins `ai` `7.1.20`, the oldest Eve `1.28.0` accepts.
+Eve `1.14.0` to `1.27.0` need `7.1.4` or later; with `ai` `7.0.173` they fail
+`eve build`. It pins
 `just-bash` `3.6.5`, which makes the parser, glob and regex scanners
 linear-time and hardens the worker, filesystem, archive and `curl`
 boundaries. Its release notes name no change to the sandbox interface Eve
 selects. The `eden skill` setup and the Cloudflare live check install this
 same version. The latest fixture carries one TypeScript schedule,
 `agent/schedules/digest.ts`, so the gate proves Eden reads a schedule from
-Eve `1.27.0`'s build.
+Eve `1.28.0`'s build.
 
 Projects that use Eve's experimental MCP event subscriptions need to switch
 to the new `eve__search` and `eve__subscribe` tools. See the
@@ -185,7 +189,7 @@ From `1.0.0-rc.6`, Eve refuses to start a session unless the World creates the
 session's run and its start hook together. Older Worlds fail every new session
 with HTTP 500, so preflight stops them with `EVE_WORLD_PAIRING`.
 
-New Eve projects pin `engines.node` to `26.x` (`eve@1.27.0 init` still
+New Eve projects pin `engines.node` to `26.x` (`eve@1.28.0 init` still
 does). Eden builds and runs every project on Node.js `24.17.0`, which Eve
 still supports, so the pin needs no change.
 

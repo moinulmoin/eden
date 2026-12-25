@@ -386,7 +386,7 @@ export const EVE_MINIMUM_VERSION = "0.91.0";
  * The newest Eve the compatibility gate builds (`validation/eve-compat/latest`).
  * A newer Eve is accepted when Eden can read what it compiled, with a warning.
  */
-export const EVE_LATEST_TESTED_VERSION = "1.27.0";
+export const EVE_LATEST_TESTED_VERSION = "1.28.0";
 
 export function eveMeetsMinimumVersion(version: unknown): boolean {
   const release = parseEveRelease(version);

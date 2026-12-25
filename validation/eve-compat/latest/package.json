@@ -14,8 +14,8 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "ai": "7.1.4",
-    "eve": "1.27.0",
+    "ai": "7.1.20",
+    "eve": "1.28.0",
     "just-bash": "3.6.5",
     "zod": "4.5.4",
     "@workflow/world-postgres": "5.9.0",

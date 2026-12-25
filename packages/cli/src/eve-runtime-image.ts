@@ -1047,7 +1047,7 @@ ENV HOST=0.0.0.0 \\
     CBOR_NATIVE_ACCELERATION_DISABLED=true
 COPY --from=candidate /candidate/.output /workspace/.output
 COPY --from=candidate /candidate/node_modules /workspace/node_modules
-# eve build leaves just-bash's vendor folder (Python's wasm files) out of .output.
+# eve build before 1.28.0 leaves just-bash's vendor folder (Python's wasm files) out of .output.
 RUN if [ -d node_modules/just-bash/vendor ] && [ -d .output/server/node_modules/just-bash ] && [ ! -e .output/server/node_modules/just-bash/vendor ]; then ln -s /workspace/node_modules/just-bash/vendor .output/server/node_modules/just-bash/vendor; fi
 ${sandboxImageCopy}${sourceCopyLines}
 ${candidate.dockerSandbox ? dockerCliLines : ""}EXPOSE 8080
