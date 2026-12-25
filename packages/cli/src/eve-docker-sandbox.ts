@@ -172,7 +172,7 @@ export async function removeSandbox(engine: DockerEngine, instance: string): Pro
     if (found?.[0]?.[OWNER] !== instance || tags.length === 0) continue;
     const failure = await engine.script(["image", "rm", "--no-prune", ...tags]);
     if (failure !== undefined) {
-      throw dockerFailure("EVE_DESTROY_ABSENCE_UNPROVEN", `The sandbox template ${tags.join(", ")} could not be removed: ${failure}`);
+      throw dockerFailure("EVE_DESTROY_ABSENCE_UNPROVEN", `The sandbox template ${tags.join(", ")} could not be removed: ${failure}\nSandbox containers already removed: ${containers.join(", ") || "none"}.`);
     }
     templates.push(...tags);
   }

@@ -361,7 +361,8 @@ A project whose root sandbox module selects Eve's `DockerSandbox`
   `eden-docker-sandbox` records which target owns the engine.
 - Sandbox containers and templates carry the label `dev.eden.sandbox`.
 
-Cloudflare and AWS refuse `DockerSandbox`.
+Cloudflare and AWS refuse `DockerSandbox`. On a `just-bash` project the
+`--allow-docker-socket` flag does nothing and no socket is mounted.
 
 Eden supplies no public endpoint or route filtering on Docker. To expose
 the app beyond the host, see the [Docker security boundary](./security.md#docker-security-boundary).
