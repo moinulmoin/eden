@@ -325,23 +325,30 @@ export async function reserveDockerTarget(
   return { id, release };
 }
 
-export async function createDockerDependencies(engine: DockerEngine, record: DockerRecord, writer: EveGenerationStateWriter) {
+/** Creates the private network and volume, or records the ones an interrupted first deploy left. */
+export async function createDockerDependencies(
+  engine: DockerEngine, record: DockerRecord, writer: EveGenerationStateWriter, peers: ReadonlySet<string>,
+) {
   const { intent } = record;
-  const priorVolume = await inspectVolume(engine, record);
-  const priorNetwork = await inspectNetwork(engine, record, new Set());
-  if (priorVolume || priorNetwork) unproven("A fresh Docker generation cannot adopt an existing volume or network.");
-  const networkId = await engine.mutate([
-    "network", "create", "--driver", "bridge", "--scope", "local",
-    ...labelArgs(dockerLabels(intent, "network")), intent.networkName,
-  ]);
-  if (!fieldMatches(networkId, DOCKER_OBJECT_ID)) unproven("Docker did not return the created private network's exact ID.");
+  let { networkId } = record;
+  if (!record.volumeCreated && await inspectVolume(engine, record)) unproven("A fresh Docker generation cannot adopt an existing volume.");
+  if (networkId === undefined) {
+    if (await inspectNetwork(engine, record, new Set())) unproven("A fresh Docker generation cannot adopt an existing network.");
+    networkId = await engine.mutate([
+      "network", "create", "--driver", "bridge", "--scope", "local",
+      ...labelArgs(dockerLabels(intent, "network")), intent.networkName,
+    ]);
+    if (!fieldMatches(networkId, DOCKER_OBJECT_ID)) unproven("Docker did not return the created private network's exact ID.");
+  }
   await dockerEvidence(writer, "network", { id: networkId, name: intent.networkName });
-  if (!(await inspectNetwork(engine, { ...record, networkId }, new Set()))) unproven("The recorded private Docker network did not exist after create.");
-  const name = await engine.mutate([
-    "volume", "create", "--driver", "local", ...labelArgs(volumeLabels(intent)), intent.volumeName,
-  ]);
-  if (name !== intent.volumeName) unproven("Docker did not return the created volume's exact name.");
-  await dockerEvidence(writer, "volume", { name, birth: intent.volumeBirth });
+  if (!(await inspectNetwork(engine, { ...record, networkId }, peers))) unproven("The recorded private Docker network did not exist after create.");
+  if (!record.volumeCreated) {
+    const name = await engine.mutate([
+      "volume", "create", "--driver", "local", ...labelArgs(volumeLabels(intent)), intent.volumeName,
+    ]);
+    if (name !== intent.volumeName) unproven("Docker did not return the created volume's exact name.");
+  }
+  await dockerEvidence(writer, "volume", { name: intent.volumeName, birth: intent.volumeBirth });
   if (!(await inspectVolume(engine, { ...record, volumeCreated: true }))) unproven("The recorded Docker sessions volume did not exist after create.");
   return networkId;
 }

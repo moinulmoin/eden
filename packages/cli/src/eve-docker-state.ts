@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, realpath, rename } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import type { EveCliEnvironment, EveCliExecutionRequest } from "./eve.js";
@@ -336,7 +336,10 @@ export function dockerGenerationWriter(layout: EveTargetStateLayout, root: strin
   return {
     async writeEvidence(filename, data) {
       await verify();
-      await base.writeEvidence(filename, data);
+      // Renamed into place so a run killed mid-write never leaves half a record.
+      const staged = `${filename}.${nonce()}.tmp`;
+      await base.writeEvidence(staged, data);
+      await rename(join(root, staged), join(root, filename));
     },
     async promote() {
       await verify();

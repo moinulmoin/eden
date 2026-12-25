@@ -116,16 +116,17 @@ export function dockerRetainedWarnings(retained: readonly DockerRetainedImage[])
   return [{ id: warning.code, message: warning.message, remediation: warning.remediation }];
 }
 
-function pendingHistory(history: DockerHistory): boolean {
+/** Generations a deploy started and never promoted; undefined when the promoted chain itself is broken. */
+function unpromotedRecords(history: DockerHistory): DockerRecord[] | undefined {
   const live = history.records.filter((entry) => !entry.destroyed);
-  const chain = new Set<string>();
+  const chain = new Set<DockerRecord>();
   let cursor = history.current;
   while (cursor !== undefined) {
-    if (chain.has(cursor.intent.generationId) || cursor.destroyed || cursor.port === undefined) return true;
-    chain.add(cursor.intent.generationId);
+    if (chain.has(cursor) || cursor.destroyed || cursor.port === undefined) return undefined;
+    chain.add(cursor);
     cursor = live.find((entry) => entry.intent.generationId === cursor?.intent.priorGenerationId);
   }
-  return live.some((entry) => !chain.has(entry.intent.generationId));
+  return live.filter((entry) => !chain.has(entry));
 }
 
 export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, DockerCandidateResult, DockerDestroyResult> = {
@@ -158,10 +159,11 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
       async readExact() {
         const history = await readDockerHistory(dockerLayout(request), request, scope.id);
         const containers = await proveInventory(scope, request, history);
-        if (pendingHistory(history)) {
+        const unpromoted = unpromotedRecords(history);
+        if (unpromoted === undefined) {
           throw dockerFailure("DEPLOY_INDETERMINATE",
-            "A prior Docker mutation left unresolved contained evidence; Eden will not replay create or restart the predecessor.",
-            "Keep the evidence and inspect the exact reservation, predecessor and replacement. Run destroy for this target only after exact ownership can be proved.");
+            "The records of the promoted Docker generations disagree; Eden cannot tell which version to keep.",
+            "Keep .eden/eve-deploy/providers/docker/. Running eden destroy --target docker deletes this target's conversation volume.");
         }
         const { current } = history;
         const sandbox = candidate.dockerSandbox === true;
@@ -170,9 +172,10 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
             `This target was deployed with ${sandbox ? "another sandbox" : "DockerSandbox"}, and its sessions' files cannot move to ${sandbox ? "DockerSandbox" : "another sandbox"}.`,
             "Deploy this project under a new --name with its own database, or restore the earlier sandbox module. Copy out files you need before destroying the old target.");
         }
-        if (sandbox) await inspectSandboxClaim(scope, current?.intent.instance);
+        if (sandbox) await inspectSandboxClaim(scope, current?.intent.instance ?? unpromoted[0]?.intent.instance);
         const currentService = current?.containerId === undefined ? undefined : containers.get(current.containerId);
-        if ([...containers.values()].some((container) => container.id !== current?.containerId &&
+        const abandoned = new Set(unpromoted.map((entry) => entry.containerId));
+        if ([...containers.values()].some((container) => container.id !== current?.containerId && !abandoned.has(container.id) &&
           (container.running || container.restart === "unless-stopped"))) {
           unproven("A non-current service is running or can restart; Eden won't start another queue consumer.");
         }
@@ -181,7 +184,9 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
             currentService === undefined || current.port === undefined ||
             !(await inspectVolume(scope, current)) || !(await inspectNetwork(scope, current, new Set(containers.keys())))
           ) unproven("The current Docker target did not prove its exact container, network, volume and recorded port.");
-          if (!currentService.running) await assertLoopbackPortAvailable(current.port);
+          if (!currentService.running && ![...containers.values()].some((entry) => abandoned.has(entry.id) && entry.running)) {
+            await assertLoopbackPortAvailable(current.port);
+          }
         }
         return {
           checks: [
@@ -209,7 +214,12 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
     const previous = history.current;
     const requestedPort = previous?.port ?? target.firstPort;
     if (!ownsPort(requestedPort)) unproven("The durable service requires an exact loopback port selected by Docker.");
-    const instance = previous?.intent.instance ?? nonce();
+    const abandoned = unpromotedRecords(history) ?? [];
+    const settled = { ...history, records: history.records.filter((entry) => !abandoned.includes(entry)) };
+    // A first deploy that was interrupted keeps its instance, so its network, volume and sandbox claim are reused.
+    const kept = previous ?? abandoned.find((entry) => entry.volumeCreated) ?? abandoned.find((entry) => entry.networkId) ?? abandoned[0];
+    const adopted = previous === undefined && abandoned.length > 0;
+    const instance = kept?.intent.instance ?? nonce();
     const releaseId = nonce();
     const postgresUrl = runtimeConfig.withProtectedValues((values) => directPostgresUrl(values.WORKFLOW_POSTGRES_URL));
     const intent: DockerIntent = {
@@ -233,7 +243,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
       runtimeVariableNames: runtimeConfig.seam.variableNames,
       imageId,
       ...dockerResourceNames({ ...request, instance }, releaseId),
-      volumeBirth: previous?.intent.volumeBirth ?? nonce(),
+      volumeBirth: kept?.intent.volumeBirth ?? nonce(),
       mount: DOCKER_SESSIONS,
       inheritedNetworkId: previous?.networkId ?? null,
       host: "127.0.0.1",
@@ -256,8 +266,8 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
     let record: DockerRecord = {
       root: candidate.generationRoot,
       intent,
-      volumeCreated: previous !== undefined,
-      networkId: previous?.networkId,
+      volumeCreated: previous !== undefined || abandoned.some((entry) => entry.volumeCreated),
+      networkId: previous?.networkId ?? abandoned.find((entry) => entry.networkId)?.networkId,
       containerId: undefined,
       port: undefined,
       destroyed: false,
@@ -273,7 +283,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
       if (!sameHistory(history, prior)) unproven("The Docker state changed before daemon-wide reservation.");
       const consumers = await proveInventory(engine, request, locked, reservation.id);
       if (previous === undefined) {
-        const networkId = await createDockerDependencies(engine, record, state);
+        const networkId = await createDockerDependencies(engine, record, state, new Set(consumers.keys()));
         record = { ...record, networkId, volumeCreated: true };
       }
       if (
@@ -288,6 +298,11 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
       if (intent.sandbox !== undefined) {
         await claimSandboxEngine(engine, intent, request.projectRoot);
         await runtimeConfig.withProtectedValues((values) => prepareSandboxTemplate(engine, intent, candidate.snapshotRoot, values));
+      }
+      for (const dead of abandoned) {
+        await removeDockerService(engine, dead);
+        if (dead.intent.sandbox !== undefined && intent.sandbox === undefined) await removeSandbox(engine, instance);
+        await dockerEvidence(dockerGenerationWriter(layout, dead.root), "aborted", { status: "not-promoted", instance });
       }
       if (previous !== undefined) await stopDockerService(engine, previous);
       await bootstrapEveDockerPostgres(engine.socket, request.projectRoot, imageId, probeEvidence, postgresUrl);
@@ -319,7 +334,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
       await revalidateEveRuntimeCandidate(candidate);
       await revalidateEveProjectCandidateInputs(candidate, runtimeConfigExclusion(runtimeConfig));
       const afterStart = await readDockerHistory(layout, request, engine.id);
-      if (!sameHistory(history, { ...afterStart, records: afterStart.records.filter((entry) => entry.root !== record.root) })) {
+      if (!sameHistory(settled, { ...afterStart, records: afterStart.records.filter((entry) => entry.root !== record.root) })) {
         unproven("The prior Docker state or CURRENT changed before promotion.");
       }
       await proveInventory(engine, request, afterStart, reservation.id);
@@ -333,7 +348,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
         await state.promote();
       } catch {
         const observed = await readDockerHistory(layout, request, engine.id).catch(() => undefined);
-        if (observed !== undefined && sameHistory(history, {
+        if (observed !== undefined && sameHistory(settled, {
           ...observed, records: observed.records.filter((entry) => entry.root !== record.root),
         })) {
           throw dockerFailure("EVE_DEPLOY_PROMOTION_FAILED", "The Docker CURRENT pointer did not change; Eden did not promote the replacement.",
@@ -342,7 +357,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
               : "Fix the Docker CURRENT write under .eden/eve-deploy/providers/docker/ and rerun deploy. Do not restart the predecessor.");
         }
         if (observed?.current?.root !== record.root || observed.current.containerId !== containerId || observed.current.port !== port ||
-          !sameHistory(history, {
+          !sameHistory(settled, {
             ...observed, pointer: history.pointer, records: observed.records.filter((entry) => entry.root !== record.root),
           })) {
           promotionUncertain = true;
@@ -385,7 +400,8 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
             (["EVE_DOCKER_POSTGRES_UNAVAILABLE", "EVE_DOCKER_DATABASE_SHARED"].includes(failure.code) && !postgresVerified) ||
             (failure.code === "EVE_DOCKER_PORT_UNAVAILABLE" && failed.containerId !== undefined) ||
             (failure.code === "EVE_DEPLOY_PROMOTION_FAILED" && previous !== undefined);
-          if (!safeAbort) {
+          // Removing an adopted volume with its records would orphan it; leave the generation for the next run.
+          if (!safeAbort || adopted) {
             await stopDockerService(engine, failed);
           } else {
             const allowed = await proveInventory(engine, request, observed, reservation.id);
@@ -457,7 +473,8 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
       emitResult("absent");
       return;
     }
-    const resource = live.find((entry) => entry.intent.priorGenerationId === null) ?? live[0] ?? history.current;
+    const resource = live.find((entry) => entry.volumeCreated && entry.networkId !== undefined) ??
+      live.find((entry) => entry.volumeCreated) ?? live[0] ?? history.current;
     if (resource === undefined) return fail("EVE_DOCKER_OWNERSHIP_UNPROVEN", "No exact Docker resource intent is available for destroy.");
     let anchor: string | undefined;
     for (const { intent } of [history.current ?? resource, ...history.records].filter((entry) => entry.intent.instance === resource.intent.instance)) {

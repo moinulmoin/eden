@@ -1,0 +1,137 @@
+import { lstat, readFile, readdir, rm } from "node:fs/promises";
+import { hostname } from "node:os";
+import { join } from "node:path";
+
+import { dockerFailure, selectDockerEngine, type DockerEngine } from "./eve-docker-engine.js";
+import { inspectNetwork, inspectService, inspectVolume } from "./eve-docker-resources.js";
+import {
+  dockerApplyProbeReferences,
+  dockerEvidence,
+  dockerGenerationWriter,
+  dockerLayout,
+  dockerProjectId,
+  dockerReservationName,
+  dockerTargetKey,
+  readDockerHistory,
+  type DockerRecord,
+  type DockerSelector,
+} from "./eve-docker-state.js";
+import type { EveTargetStateLayout } from "./eve-target-state.js";
+
+/** Removes a project lock whose process is gone from this machine. Locks written by 0.19.1 name no machine. */
+export async function reclaimDockerLock(path: string): Promise<boolean> {
+  const content = await readFile(path, "utf8").catch(() => undefined);
+  if (content === undefined) return false;
+  try {
+    const { pid, host } = JSON.parse(content) as { pid?: unknown; host?: unknown };
+    if ((host !== undefined && host !== hostname()) || typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+    process.kill(pid, 0);
+    return false;
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false;
+  }
+  if (await readFile(path, "utf8").catch(() => undefined) !== content) return false;
+  await rm(path, { force: true });
+  return true;
+}
+
+async function wroteNonce(layout: EveTargetStateLayout, nonce: string): Promise<boolean> {
+  if (await lstat(join(layout.targetRoot, "destroys", nonce, "intent.json")).then(() => true, () => false)) return true;
+  for (const generation of await readdir(layout.generationsRoot).catch(() => [])) {
+    const intent = await readFile(join(layout.generationsRoot, generation, "intent.json"), "utf8").catch(() => "");
+    if (intent.includes(`"reservationNonce": "${nonce}"`)) return true;
+  }
+  return false;
+}
+
+/** A migration keeps running in its container after the CLI dies. Nothing else starts until it has ended. */
+async function removeProbes(engine: DockerEngine, record: DockerRecord): Promise<void> {
+  const references = await dockerApplyProbeReferences(record);
+  for (const kind of ["container", "network"] as const) {
+    for (const { name } of references.filter((reference) => reference.kind === kind)) {
+      const found = await engine.inspect<[string, Record<string, string> | null, boolean?]>(kind, name,
+        kind === "container" ? ["Id", "Config.Labels", "State.Running"] : ["Id", "Labels"]);
+      if (found === undefined) continue;
+      const [id, labels, running] = found;
+      if (labels?.["dev.eden.probe"] !== record.intent.reservationNonce) continue;
+      if (running === true && await engine.script(["wait", id]) !== undefined) {
+        throw dockerFailure("EVE_DEPLOY_BUSY", `A database step of an interrupted deploy is still running in container ${name}.`,
+          `Wait until docker inspect ${name} shows it exited, then rerun the same eden command.`);
+      }
+      await engine.mutate([kind, "rm", id]);
+    }
+  }
+}
+
+/** Writes the receipts an interrupted run did not get to, for resources that carry its intent's exact names and labels. */
+async function completeReceipts(engine: DockerEngine, layout: EveTargetStateLayout, record: DockerRecord): Promise<void> {
+  const { intent } = record;
+  const writer = dockerGenerationWriter(layout, record.root);
+  let { networkId } = record;
+  if (networkId === undefined) {
+    const found = await engine.inspect<[string]>("network", intent.networkName, ["Id"]);
+    if (found !== undefined && await inspectNetwork(engine, { ...record, networkId: found[0] }, new Set(await peers(engine, found[0])))) {
+      networkId = found[0];
+      await dockerEvidence(writer, "network", { id: networkId, name: intent.networkName });
+    }
+  }
+  if (!record.volumeCreated && await inspectVolume(engine, { ...record, volumeCreated: true })) {
+    await dockerEvidence(writer, "volume", { name: intent.volumeName, birth: intent.volumeBirth });
+  }
+  if (record.containerId === undefined) {
+    const found = await engine.inspect<[string]>("container", intent.containerName, ["Id"]);
+    if (found !== undefined && await inspectService(engine, { ...record, networkId, containerId: found[0] })) {
+      await dockerEvidence(writer, "container", { id: found[0], name: intent.containerName });
+    }
+  }
+}
+
+async function peers(engine: DockerEngine, networkId: string): Promise<string[]> {
+  const found = await engine.inspect<[Record<string, unknown> | null]>("network", networkId, ["Containers"]);
+  return Object.keys(found?.[0] ?? {});
+}
+
+/**
+ * Takes over what a dead run of this project folder left behind. The caller holds the project lock, so a
+ * reservation this folder wrote has no live owner.
+ */
+export async function settleInterruptedDocker(selector: DockerSelector): Promise<void> {
+  const layout = dockerLayout(selector);
+  const written = await Promise.all([layout.generationsRoot, join(layout.targetRoot, "destroys")]
+    .map((path) => readdir(path).catch(() => [])));
+  if (written.every((entries) => entries.length === 0)) return;
+  // An unreachable engine is reported by the command's own check.
+  const engine = await selectDockerEngine(selector.projectRoot).catch(() => undefined);
+  if (engine === undefined) return;
+  const { records, current } = await readDockerHistory(layout, selector, engine.id);
+  for (const record of records) {
+    if (!record.destroyed) await removeProbes(engine, record);
+  }
+  const reservation = await engine.inspect<[string, Record<string, string> | null, boolean]>(
+    "container", dockerReservationName(dockerTargetKey(selector.environment, selector.name)),
+    ["Id", "Config.Labels", "State.Running"],
+  );
+  if (reservation !== undefined) {
+    const [id, labels, running] = reservation;
+    const nonce = labels?.["dev.eden.reservation"] ?? "";
+    if (!running && labels?.["dev.eden.project"] === dockerProjectId(selector.projectRoot) &&
+      /^[a-f0-9]{32}$/u.test(nonce) && await wroteNonce(layout, nonce)) {
+      await engine.mutate(["rm", id]);
+    }
+  }
+  for (const record of records) {
+    if (!record.destroyed && record !== current && record.port === undefined) await completeReceipts(engine, layout, record);
+  }
+}
+
+/** Whether a deployed target has no Eden service running, so the person knows not to wait. */
+export async function dockerAgentOffline(selector: DockerSelector): Promise<boolean> {
+  const engine = await selectDockerEngine(selector.projectRoot);
+  const { records, current } = await readDockerHistory(dockerLayout(selector), selector, engine.id);
+  if (current === undefined || current.destroyed) return false;
+  for (const { intent } of records) {
+    const found = await engine.inspect<[boolean]>("container", intent.containerName, ["State.Running"]);
+    if (found?.[0] === true) return false;
+  }
+  return true;
+}

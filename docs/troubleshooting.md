@@ -2301,7 +2301,7 @@ Free the recorded loopback port and retry. Eden won't change the target's origin
 
 Preserve the local evidence and inspect the exact Docker resources before
 retrying. Matching labels alone do not prove ownership. Never delete or steal a
-reservation just because it looks stale.
+reservation while a run that made it may still be alive.
 
 After an interrupted Docker probe, look for `probe-*-intent.json` and
 `probe-*-created.json` under the target's `preparations/` or `generations/`
@@ -2320,6 +2320,28 @@ Inspect the listed image IDs and remove them only if they are no longer needed.
 The `retainedImages` field lists each ID and the reason it was kept. Eden
 doesn't force image deletion or prune shared images.
 
+### Interrupted Docker deploys
+
+Run the same `eden deploy` again. This covers Ctrl-C, a killed process, a
+Docker restart, and targets that an earlier Eden left this way. You don't
+need `destroy`, and the conversation volume stays.
+
+The rerun takes over the lock of a run whose process is gone. It waits for a
+database step that is still running. After it builds and checks the new
+version, it removes the version that was never promoted and deploys. It does
+not restart the old version. When a message says the agent is offline, it
+stays offline until a deploy succeeds.
+
+Eden does not take over what it can't prove is dead:
+
+- `EVE_DEPLOY_BUSY` about the project lock: the lock names a live process or
+  another machine. If no `eden` is running, delete the file the message
+  names and rerun.
+- `EVE_DEPLOY_BUSY` about a reservation: the container
+  `eden-docker-lock-…` was made from another folder, or this project's
+  `.eden/` records are gone. If no deploy of this target is running
+  anywhere, remove it with `docker rm <name>`. That removes no data.
+
 ### Docker mutation refusals
 
 - `EVE_PREFLIGHT_FAILED` or `EVE_EXECUTION_FAILED`: fix the failed checks
@@ -2327,13 +2349,14 @@ doesn't force image deletion or prune shared images.
 - `EVE_DEPLOYMENT_FAILED`: read the last check and the target's records under
   `.eden/eve-deploy/providers/docker/`. Resolve the cause before retrying
   with `--target docker` and the same selectors.
-- `EVE_DEPLOY_BUSY` or `EVE_DEPLOY_LOCK_RELEASE_UNPROVEN`: inspect the
-  exact project lock and daemon reservation. Do not steal a running or
-  stale reservation.
-- `DEPLOY_INDETERMINATE`: keep the local evidence. Inspect the exact
-  reservation, predecessor, and replacement on the recorded engine. Eden
-  does not automatically create or restart anything when it refuses to
-  reconcile an interrupted mutation.
+- `EVE_DEPLOY_BUSY`: another run holds this target. Wait for it and rerun.
+  See [Interrupted Docker deploys](#interrupted-docker-deploys).
+- `EVE_DEPLOY_LOCK_RELEASE_UNPROVEN`: inspect the exact project lock and
+  daemon reservation before the next run.
+- `DEPLOY_INDETERMINATE`: check that the Docker engine is running, then
+  rerun the same command. When the message says that the records of the
+  promoted generations disagree, keep `.eden/eve-deploy/providers/docker/`;
+  only destroy is left, and it deletes the conversation volume.
 - `CLEANUP_UNVERIFIED`: keep the receipts and inspect only the recorded
   resources. If deploy returned `deployment`, promotion was proved even
   though cleanup failed. Check health at the reported `origin` and follow

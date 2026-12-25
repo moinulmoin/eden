@@ -499,8 +499,15 @@ The update can interrupt service. The volume mounts only
 `/workspace/.eve/sandbox-cache/just-bash/sessions`; other container files
 are not carried to the replacement. Workflow state lives in Postgres.
 
-Eden keeps its records when it cannot prove what happened, rather than
-automatically replaying a create or restarting the old service. Destroy
+Eden keeps its records when it cannot prove what happened, and never
+restarts the old service. Each record of a deploy is written before its first
+Docker create and holds the exact resource names and random values, so a
+rerun can prove what an interrupted run made. It takes over the project lock
+when its process is gone, and the daemon reservation when this folder's
+records hold its value. It waits for a running migration to end. After the
+new version is built and checked, it removes the containers of versions that
+were never promoted. An interrupted first deploy keeps its network and
+volume. Destroy
 verifies the exact owned resources and their absence before clearing the
 current deployment. It deletes the conversation volume and its files but
 does not read an env file or connect to Postgres.

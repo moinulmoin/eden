@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Docker: an interrupted `eden deploy` can be finished. Run the same command
+  again. Before, it stopped with `EVE_DEPLOY_BUSY` and then
+  `DEPLOY_INDETERMINATE`, and only `destroy` was left, which deletes the
+  conversation volume. Targets left this way by earlier versions recover too.
+  A failed deploy that could not clean up can also be rerun. When the old
+  version is stopped, the failure says the agent is offline. See
+  [Interrupted Docker deploys](./docs/troubleshooting.md#interrupted-docker-deploys).
 - Docker: a project can use Eve's `DockerSandbox`, which gives the agent a real
   Linux shell with python, git, node and npm. It needs `--allow-docker-socket`
   on every deploy, which gives your project control of that Docker engine, so

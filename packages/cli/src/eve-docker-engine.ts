@@ -15,7 +15,7 @@ export const DOCKER_PORT = "8080/tcp";
 
 const DOCKER_REMEDIATIONS: Readonly<Record<string, string>> = {
   CLEANUP_UNVERIFIED: "Keep .eden/eve-deploy/providers/docker/ and verify only the recorded resources on the selected engine before retrying.",
-  DEPLOY_INDETERMINATE: "Keep .eden/eve-deploy/providers/docker/ and inspect the exact reservation, predecessor and replacement on the recorded engine before retrying. Do not restart an unproved service.",
+  DEPLOY_INDETERMINATE: "Check that the Docker engine is running, then rerun the same eden command; it picks up where this run stopped. Keep .eden/eve-deploy/providers/docker/.",
   EVE_DEPLOYMENT_FAILED: "Read the last check and the target's records under .eden/eve-deploy/providers/docker/. Resolve the cause before retrying with --target docker and the same selectors.",
   EVE_DEPLOY_LOCK_RELEASE_UNPROVEN: "Keep .eden/eve-deploy/providers/docker/ and inspect the exact project lock and daemon reservation. Do not steal a running or stale reservation.",
   EVE_DESTROY_ABSENCE_UNPROVEN: "Keep the Docker records and verify the recorded resources on the selected engine. Retry eden destroy --target docker with the same selectors only after resolving the cause.",

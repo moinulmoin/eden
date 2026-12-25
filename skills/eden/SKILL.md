@@ -112,6 +112,11 @@ evidence: deploy can report the proved promotion even when cleanup fails.
 Destroy can report `"failed"` or `"indeterminate"` on refusal. See the
 [Docker JSON contract](https://github.com/moinulmoin/eden/blob/main/docs/reference.md#docker-results).
 
+If a Docker deploy was interrupted or left the agent offline, run the same
+`eden deploy` again. Never run `destroy` to get past it: destroy deletes the
+conversation volume. See
+[Interrupted Docker deploys](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#interrupted-docker-deploys).
+
 For `EVE_DOCKER_DATABASE_SHARED`, give this target its own database or
 destroy the other target first with the user's permission. For
 `EVE_DOCKER_PORT_UNAVAILABLE`, free the recorded loopback port and retry.
