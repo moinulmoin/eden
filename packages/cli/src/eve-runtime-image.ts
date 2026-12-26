@@ -1158,7 +1158,7 @@ async function removeOwnedRuntimeContext(
   }
 }
 
-function safeDockerEnvironment(): NodeJS.ProcessEnv {
+export function safeDockerEnvironment(): NodeJS.ProcessEnv {
   return {
     PATH: process.env.PATH,
     HOME: process.env.HOME,

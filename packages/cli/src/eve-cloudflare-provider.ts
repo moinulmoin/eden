@@ -14,7 +14,7 @@ import {
   IMAGE_ID_PATTERN,
   type EveProjectBuildCandidate,
 } from "./eve-packaging.js";
-import { discardEveRuntimeImage, revalidateEveRuntimeCandidate } from "./eve-runtime-image.js";
+import { discardEveRuntimeImage, revalidateEveRuntimeCandidate, safeDockerEnvironment } from "./eve-runtime-image.js";
 import {
   EveRuntimeConfigError,
   prepareEveRuntimeInjection,
@@ -654,27 +654,6 @@ function collectEveWorldWarnings(world: string | undefined): EvePreflightWarning
     });
   }
   return warnings;
-}
-
-function safeDockerEnvironment(): NodeJS.ProcessEnv {
-  return {
-    PATH: process.env.PATH,
-    HOME: process.env.HOME,
-    TMPDIR: process.env.TMPDIR,
-    LANG: process.env.LANG,
-    LC_ALL: process.env.LC_ALL,
-    DOCKER_HOST: process.env.DOCKER_HOST,
-    DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
-    DOCKER_CONFIG: process.env.DOCKER_CONFIG,
-    DOCKER_CERT_PATH: process.env.DOCKER_CERT_PATH,
-    DOCKER_TLS_VERIFY: process.env.DOCKER_TLS_VERIFY,
-    HTTP_PROXY: process.env.HTTP_PROXY,
-    HTTPS_PROXY: process.env.HTTPS_PROXY,
-    NO_PROXY: process.env.NO_PROXY,
-    http_proxy: process.env.http_proxy,
-    https_proxy: process.env.https_proxy,
-    no_proxy: process.env.no_proxy,
-  };
 }
 
 interface CloudflareJsonResult {

@@ -685,6 +685,13 @@ export function isWithin(root: string, candidate: string): boolean {
     candidate.startsWith(`${normalizedRoot}/`);
 }
 
+async function isContainedDirectory(root: string, directory: string): Promise<boolean> {
+  const details = await lstat(directory).catch(() => undefined);
+  const canonical = await realpath(directory).catch(() => undefined);
+  return details !== undefined && details.isDirectory() && !details.isSymbolicLink() &&
+    canonical !== undefined && isWithin(root, resolve(canonical));
+}
+
 export function safeRelativePath(root: string, candidate: string): string {
   return relative(root, candidate).split("\\").join("/");
 }
@@ -978,15 +985,7 @@ async function captureInputs(
   const excludedRelativePaths: string[] = [];
 
   const visit = async (directory: string, relativeDirectory: string): Promise<void> => {
-    const directoryDetails = await lstat(directory).catch(() => undefined);
-    const canonicalDirectory = await realpath(directory).catch(() => undefined);
-    if (
-      directoryDetails === undefined ||
-      !directoryDetails.isDirectory() ||
-      directoryDetails.isSymbolicLink() ||
-      canonicalDirectory === undefined ||
-      !isWithin(root, resolve(canonicalDirectory))
-    ) {
+    if (!await isContainedDirectory(root, directory)) {
       throw new EvePackagingError({
         code: "SOURCE_RACE",
         subject: relativeDirectory || ".",
@@ -1606,15 +1605,7 @@ async function verifySnapshotInputs(
   const generatedRoots = new Set([".dockerignore", ".output", "node_modules"]);
   const observedInputPaths: string[] = [];
   const visit = async (directory: string, relativeDirectory: string): Promise<void> => {
-    const directoryDetails = await lstat(directory).catch(() => undefined);
-    const directoryCanonical = await realpath(directory).catch(() => undefined);
-    if (
-      directoryDetails === undefined ||
-      !directoryDetails.isDirectory() ||
-      directoryDetails.isSymbolicLink() ||
-      directoryCanonical === undefined ||
-      !isWithin(snapshotRoot, resolve(directoryCanonical))
-    ) {
+    if (!await isContainedDirectory(snapshotRoot, directory)) {
       throw new EvePackagingError({
         code: "SOURCE_RACE",
         subject: relativeDirectory || ".",
@@ -1731,15 +1722,7 @@ async function snapshotDigest(snapshotRoot: string): Promise<string> {
   type Entry = { readonly relativePath: string; readonly sha256: string; readonly byteLength: number };
   const reads = orderedReads<Entry>();
   const visit = async (directory: string, relativeDirectory: string): Promise<void> => {
-    const directoryDetails = await lstat(directory).catch(() => undefined);
-    const directoryCanonical = await realpath(directory).catch(() => undefined);
-    if (
-      directoryDetails === undefined ||
-      !directoryDetails.isDirectory() ||
-      directoryDetails.isSymbolicLink() ||
-      directoryCanonical === undefined ||
-      !isWithin(snapshotRoot, resolve(directoryCanonical))
-    ) {
+    if (!await isContainedDirectory(snapshotRoot, directory)) {
       throw new EvePackagingError({
         code: "SOURCE_RACE",
         subject: relativeDirectory || ".",
@@ -2105,15 +2088,7 @@ async function scanGeneratedOutput(
   }
   const files: Array<{ readonly relativePath: string; readonly sha256: string; readonly byteLength: number }> = [];
   const visit = async (directory: string, relativeDirectory: string): Promise<void> => {
-    const directoryDetails = await lstat(directory).catch(() => undefined);
-    const directoryCanonical = await realpath(directory).catch(() => undefined);
-    if (
-      directoryDetails === undefined ||
-      !directoryDetails.isDirectory() ||
-      directoryDetails.isSymbolicLink() ||
-      directoryCanonical === undefined ||
-      !isWithin(snapshotRoot, resolve(directoryCanonical))
-    ) {
+    if (!await isContainedDirectory(snapshotRoot, directory)) {
       throw new EvePackagingError({
         code: "UNSUPPORTED_EVE_OUTPUT",
         subject: `.output/${relativeDirectory}`,
@@ -2237,15 +2212,7 @@ async function scanGeneratedSandboxCache(
   const files: Array<{ readonly relativePath: string; readonly sha256: string; readonly byteLength: number }> = [];
   let totalBytes = 0;
   const visit = async (directory: string, relativeDirectory: string): Promise<void> => {
-    const directoryDetails = await lstat(directory).catch(() => undefined);
-    const directoryCanonical = await realpath(directory).catch(() => undefined);
-    if (
-      directoryDetails === undefined ||
-      !directoryDetails.isDirectory() ||
-      directoryDetails.isSymbolicLink() ||
-      directoryCanonical === undefined ||
-      !isWithin(snapshotRoot, resolve(directoryCanonical))
-    ) {
+    if (!await isContainedDirectory(snapshotRoot, directory)) {
       throw new EvePackagingError({
         code: "UNSUPPORTED_EVE_OUTPUT",
         subject: relativeDirectory,
@@ -2334,15 +2301,7 @@ async function assertGeneratedTreesExcludeSecrets(
     join(snapshotRoot, EVE_SANDBOX_CACHE_ROOT),
   ];
   const visit = async (directory: string, relativeDirectory: string): Promise<void> => {
-    const directoryDetails = await lstat(directory).catch(() => undefined);
-    const directoryCanonical = await realpath(directory).catch(() => undefined);
-    if (
-      directoryDetails === undefined ||
-      !directoryDetails.isDirectory() ||
-      directoryDetails.isSymbolicLink() ||
-      directoryCanonical === undefined ||
-      !isWithin(snapshotRoot, resolve(directoryCanonical))
-    ) {
+    if (!await isContainedDirectory(snapshotRoot, directory)) {
       throw new EvePackagingError({
         code: "SECRET_EXCLUSION_FAILED",
         subject: relativeDirectory,
