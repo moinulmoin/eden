@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Cloudflare: deploying again after an Eve upgrade
+
+This hit `@moinulmoin/eden@0.20.0` installed globally or run with `npx`, on a
+project that uses the Cloudflare World. After an Eve upgrade, once an older
+version was still kept, `eden deploy` stopped before publishing with `Cannot
+find package '@moinulmoin/eden-world-cloudflare'`. This is fixed: update Eden
+and deploy again. To deploy with 0.20.0, install
+`@moinulmoin/eden-world-cloudflare@0.20.0` beside it, for example `npm install
+-g @moinulmoin/eden@0.20.0 @moinulmoin/eden-world-cloudflare@0.20.0`.
+
 ### First deploy on Linux, costs, and what restore keeps
 
 - The Docker guide and the skill have a database example for Docker Engine on
