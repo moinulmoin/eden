@@ -1,5 +1,24 @@
 # Eve compatibility history
 
+## Validation of 0.20.1 (2026-12-26)
+
+0.20.1 is 0.20.0 with one change, the Cloudflare control client fix from
+[eden#182](https://github.com/moinulmoin/eden/pull/182).
+
+- **Cloudflare, deploying after an Eve upgrade.** Run on
+  `1f722e1e6efac6ac4baa065da582151835837c49`, not on the release commit. That
+  commit also held the changes of
+  [eden#180](https://github.com/moinulmoin/eden/pull/180) and
+  [eden#181](https://github.com/moinulmoin/eden/pull/181), which are not in
+  0.20.1. The CLI was installed alone, the model was scripted, and the project
+  used the published `0.20.0` World and went from Eve `1.27.0` to `1.28.0`.
+  With the published `0.20.0` CLI, the next deploy failed with
+  `EVE_EXECUTION_FAILED` and the open session kept answering. With the fix, the
+  same deploy passed and kept the old version. The first deploy after the
+  session ended retired it. The target was destroyed and proved gone.
+
+The full Cloudflare live check, Docker and AWS were not run again for 0.20.1.
+
 ## Validation of 0.20.0 (2026-12-25)
 
 Each result below was run on a commit before the release commit.
