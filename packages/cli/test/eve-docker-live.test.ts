@@ -1,8 +1,8 @@
 import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   accessSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
-  readdirSync, readlinkSync, realpathSync, rmSync, statfsSync, writeFileSync,
+  readdirSync, readlinkSync, realpathSync, rmSync, statfsSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { createServer, isIPv4 } from "node:net";
 import { tmpdir } from "node:os";
@@ -145,6 +145,10 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
   }
   function receipt(name: string, generation: string, file: string) {
     return join(target(name), "generations", generation, `${file}.json`);
+  }
+
+  function buildCopy(name: string, generation: string) {
+    return join(target(name), "generations", generation, "container/snapshot/node_modules");
   }
 
   function requireMacBuildSpace() {
@@ -514,6 +518,7 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
     expect(first.ok, JSON.stringify(first)).toBe(true);
     const original = promoted(first, true);
     const generation = first.candidate!.generationId;
+    expect(existsSync(buildCopy(name, generation))).toBe(false);
     await verifyRuntime(original, name, generation);
     await health(original.origin);
     await admit(original.origin, oldToken, newToken);
@@ -646,8 +651,21 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
       expect(current(name)).toBe(cleanup.candidate!.generationId);
       expect(await inspect("volume", replacement.volume.name, "{{.Name}}")).toBe(replacement.volume.name);
     }
+    // What an earlier Eden left: a tested preflight is cleaned once it is an hour old, an untested one is not.
+    const leftovers = [true, false].map((tested) => {
+      const left = `preflight-${randomUUID()}`;
+      mkdirSync(buildCopy(name, left), { recursive: true });
+      const manifest = join(target(name), "generations", left, "runtime-image-manifest.json");
+      if (tested) {
+        writeFileSync(manifest, "{}");
+        utimesSync(manifest, new Date(0), new Date(0));
+      }
+      return buildCopy(name, left);
+    });
     expect(await eden("destroy", name)).toMatchObject({ ok: true, status: "destroyed", retainedImages: expect.any(Array) });
     expect(current(name)).toBeUndefined();
+    expect(leftovers.map((path) => existsSync(path))).toEqual([false, true]);
+    expect(existsSync(buildCopy(name, cleanup.candidate!.generationId))).toBe(false);
     for (const value of [second, replacement]) {
       expect(await inspect("container", value.container.id, "{{.Id}}")).toBeUndefined();
       expect(await inspect("container", value.container.name, "{{.Id}}")).toBeUndefined();

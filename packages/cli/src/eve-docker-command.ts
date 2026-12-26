@@ -27,7 +27,7 @@ import { createDockerEveProjectBuilder, revalidateEveProjectCandidateInputs, sel
 import { prepareEveRuntimeInjection, readEveRuntimeConfig, type EveRuntimeConfig } from "./eve-runtime-config.js";
 import { buildEveRuntimeImage, discardEveRuntimeImage, revalidateEveRuntimeCandidate } from "./eve-runtime-image.js";
 import {
-  acquireEveTargetLock, eveTargetStateWriter, releaseEveTargetLock, type EveTargetLock,
+  acquireEveTargetLock, eveTargetStateWriter, releaseEveTargetLock, removeBuildCopies, sweepBuildCopies, type EveTargetLock,
 } from "./eve-target-state.js";
 import { deriveEveTargetName, DOCKER_SOCKET_RISK, EveCliError, type EveCliCommand, type EveCliExecutionRequest, type EveCliInvocation } from "./eve.js";
 
@@ -119,6 +119,7 @@ export async function runEveDockerCommand(
   const checks: EvePreflightCheck[] = [];
   const warnings: EvePreflightWarning[] = [];
   let cleanup: (() => Promise<void>) | undefined;
+  let buildRoot: string | undefined;
   try {
     request = await dockerRequest(invocation, cwd);
     const selected = request;
@@ -180,6 +181,7 @@ export async function runEveDockerCommand(
       if (request.command === "deploy") await takeOver();
       const preparationNonce = nonce();
       const generationId = request.command === "deploy" ? `docker-${preparationNonce}` : `preflight-${randomUUID()}`;
+      buildRoot = join(layout.generationsRoot, generationId);
       const preparationWriter = await writeDockerMutationIntent(layout, "preparations", preparationNonce, {
         schemaVersion: 1, target: "docker", status: "intent", operation: "prepare",
         engineId: scope.id, projectId: dockerProjectId(request.projectRoot), generationId, nonce: preparationNonce,
@@ -329,6 +331,12 @@ export async function runEveDockerCommand(
       await cleanup?.();
     } catch (failure: unknown) {
       error ??= dockerRunFailure(failure);
+    }
+    if (command === "preflight" && buildRoot !== undefined) await removeBuildCopies(buildRoot);
+    else if (error === undefined && request !== undefined) {
+      // A deploy or destroy that is proved: nothing reads the copies of a finished generation again.
+      if (buildRoot !== undefined) await removeBuildCopies(buildRoot);
+      await sweepBuildCopies(dockerLayout(request).generationsRoot);
     }
     if (lock !== undefined && request !== undefined) {
       const { path } = lock;

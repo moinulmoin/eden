@@ -38,7 +38,7 @@
     "@aws-sdk/credential-provider-ini": "3.973.33",
     "@aws-sdk/credential-provider-node": "3.972.100",
     "@moinulmoin/eden-runtime-cloudflare": "0.20.1",
-    "@smithy/core": "3.41.1",
+    "@smithy/core": "3.43.3",
     "cf": "1.4.0"
   },
   "scripts": {

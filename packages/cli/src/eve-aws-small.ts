@@ -37,6 +37,7 @@ import {
 } from "./eve-runtime-config.js";
 import { buildEveRuntimeImage, discardEveRuntimeImage, revalidateEveRuntimeCandidate } from "./eve-runtime-image.js";
 import { runEveServerCommand } from "./eve-server-command.js";
+import { removeBuildCopies, sweepBuildCopies } from "./eve-target-state.js";
 import { EveCliError, type EveCliDiagnostic, type EveCliInvocation } from "./eve.js";
 
 // The public --target aws: one Lightsail small server, wired through the Lightsail slice (create, firewall,
@@ -247,6 +248,11 @@ interface AwsServerBuild {
   readonly world?: string;
 }
 
+function awsGenerationsRoot(input: EveAwsSmallInput): string {
+  return join(input.projectRoot, ".eden", "eve-deploy", "providers", "server", "targets",
+    `${input.invocation.environment}-${input.invocation.name ?? "preflight"}`, "generations");
+}
+
 async function buildAwsServerCandidate(
   input: EveAwsSmallInput,
   checks: EvePreflightCheck[],
@@ -295,6 +301,7 @@ async function buildAwsServerCandidate(
   };
   let builtImage: { readonly imageId: string; readonly generationId: string; readonly generationRoot: string; readonly socket: string; readonly assertPinned: () => Promise<void> } | undefined;
   let buildDelivered = false;
+  let preflightRoot: string | undefined;
   try {
     const engine = await selectDockerEngine(input.projectRoot).catch((error: unknown) => {
       throw new EveCliError({
@@ -306,8 +313,8 @@ async function buildAwsServerCandidate(
     checks.push(check("AWS-BUILD-ENGINE", "passed", "The pinned local Docker engine is available for the image build."));
     const generationId = options.deploy ? `server-${randomUUID().replaceAll("-", "")}` : `preflight-${randomUUID()}`;
     const writer = { writeEvidence: () => Promise.resolve(), promote: () => Promise.resolve("") };
-    const generationsRoot = join(input.projectRoot, ".eden", "eve-deploy", "providers", "server", "targets",
-      `${input.invocation.environment}-${input.invocation.name ?? "preflight"}`, "generations");
+    const generationsRoot = awsGenerationsRoot(input);
+    if (!options.deploy) preflightRoot = join(generationsRoot, generationId);
     const exclusion = {
       ...runtimeConfigExclusion(runtimeConfig),
       credentialFiles: options.credentialFiles,
@@ -435,6 +442,7 @@ async function buildAwsServerCandidate(
     };
   } finally {
     if (!disposed) dispose();
+    if (preflightRoot !== undefined) await removeBuildCopies(preflightRoot);
     if (!buildDelivered && builtImage !== undefined) {
       // A deploy-mode build that fails after retaining its image must not leave it on the local engine.
       await discardEveRuntimeImage({
@@ -669,6 +677,8 @@ export async function runEveAwsSmallCommand(
               generationId: outcome.deployment.generationId,
             },
           };
+          await removeBuildCopies(built.generationRoot);
+          await sweepBuildCopies(awsGenerationsRoot(input));
         }
       } finally {
         // The config and the local image copy are useless after the command either way.
@@ -725,6 +735,7 @@ export async function runEveAwsSmallCommand(
       const destroyed = await destroyLightsailServer({
         ...lsInput, deleteData: invocation.deleteData === true,
       }, deps.lightsail ?? {});
+      await sweepBuildCopies(awsGenerationsRoot(input));
       result = {
         region: config.region,
         status: destroyed.status,

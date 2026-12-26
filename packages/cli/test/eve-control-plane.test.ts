@@ -2200,6 +2200,12 @@ describe("top-level Eden Deploy commands", () => {
     expect(text).toContain("... packaging project");
     expect(text).toContain("✓ VAL-CLI-004");
     expect(text).toContain("✓ eve-human-preflight (preview) — preflight passed");
+    const generations = join(root, ".eden/eve-deploy/generations");
+    const [built] = await readdir(generations);
+    await expect(lstat(join(generations, built!, "input-manifest.json"))).resolves.toBeDefined();
+    for (const copy of ["node_modules", ".output"]) {
+      await expect(lstat(join(generations, built!, "container/snapshot", copy))).rejects.toMatchObject({ code: "ENOENT" });
+    }
     expect(text).not.toContain('"command"');
     expect(() => JSON.parse(text)).toThrow();
   });
