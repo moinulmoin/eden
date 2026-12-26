@@ -10,7 +10,9 @@
   original keeps its `.eden`. Servers deployed by 0.19.1 and 0.20.0 work the
   same way. `destroy` is unchanged: it also works from a copy.
 - When AWS throttles a Lightsail call, the message says that AWS refused it
-  for now and to run the same command again.
+  for now and to run the same command again. One exception: when a static IP
+  allocation loses its first reply, Eden reads the address and says what it
+  found.
 - The AWS guide now says that a new server has port 22 open to every address
   until Eden closes it, and that a deploy does not refresh the Postgres and
   Caddy images.
