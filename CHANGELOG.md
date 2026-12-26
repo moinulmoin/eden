@@ -15,16 +15,6 @@
 - A domain change on AWS restarts Caddy directly. The reload it tried first
   could never work.
 
-### Cloudflare: deploying again after an Eve upgrade
-
-This hit `@moinulmoin/eden@0.20.0` installed globally or run with `npx`, on a
-project that uses the Cloudflare World. After an Eve upgrade, once an older
-version was still kept, `eden deploy` stopped before publishing with `Cannot
-find package '@moinulmoin/eden-world-cloudflare'`. This is fixed: update Eden
-and deploy again. To deploy with 0.20.0, install
-`@moinulmoin/eden-world-cloudflare@0.20.0` beside it, for example `npm install
--g @moinulmoin/eden@0.20.0 @moinulmoin/eden-world-cloudflare@0.20.0`.
-
 ### AWS: a moved project folder, and throttled calls
 
 - You can move or rename the project folder with its `.eden` folder. Before,
@@ -47,6 +37,16 @@ conversations from taking new messages. `eden deploy` now warns with
 `EVE_VERSION_CHANGE_ENDS_SESSIONS` before anything changes. On Docker,
 `eden preflight` warns too, and both count the open conversations. See
 [the troubleshooting entry](./docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade).
+
+## 0.20.1 — 2026-12-26
+
+### Cloudflare: deploying again after an Eve upgrade
+
+This hit `@moinulmoin/eden@0.20.0` installed globally or run with `npx`, on a
+project that uses the Cloudflare World. After an Eve upgrade, once an older
+version was still kept, `eden deploy` stopped before publishing with `Cannot
+find package '@moinulmoin/eden-world-cloudflare'`. The running agent was not
+affected. This is fixed: update Eden to 0.20.1 and deploy again.
 
 ## 0.20.0 — 2026-12-25
 

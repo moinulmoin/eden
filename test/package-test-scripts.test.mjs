@@ -358,6 +358,30 @@ async function writePnpmOverrides(root, tarballs) {
   );
 }
 
+// The root run already covers every package suite. One named case each proves a package's own test script
+// still finds and runs its tests; --passWithNoTests would otherwise let an empty run pass.
+const PACKAGE_SMOKE_CASES = {
+  "packages/cli": "parses the small opaque UTF-8",
+  "packages/runtime-cloudflare": "a container of any other release is answered as before",
+  "packages/world-cloudflare": "streams.get stops polling after cancel",
+};
+
+async function expectPackageSmokeCase(directory, args, cwd, label) {
+  const reportRoot = await mkdtemp(join(tmpdir(), "eden-package-test-"));
+  try {
+    const report = join(reportRoot, "report.json");
+    const result = await runPnpm(
+      [...args, "-t", PACKAGE_SMOKE_CASES[directory], "--reporter=default", "--reporter=json", `--outputFile.json=${report}`],
+      cwd,
+      { label },
+    );
+    expectSuccessfulPackageChild(result, label);
+    expect(JSON.parse(await readFile(report, "utf8")).numPassedTests, `${label} passed tests`).toBeGreaterThan(0);
+  } finally {
+    await rm(reportRoot, { recursive: true, force: true });
+  }
+}
+
 test.sequential(
   "workspace package test scripts run from their own directories",
   async () => {
@@ -366,12 +390,9 @@ test.sequential(
         await readFile(join(repositoryRoot, directory, "package.json"), "utf8"),
       );
       expect(packageJson.scripts.test).toContain("--maxWorkers=1");
+      expect(PACKAGE_SMOKE_CASES[directory], `${directory} needs a smoke case`).toBeDefined();
 
-      const result = await runPnpm(
-        ["run", "test"],
-        join(repositoryRoot, directory),
-      );
-      expectSuccessfulPackageChild(result, directory);
+      await expectPackageSmokeCase(directory, ["run", "test"], join(repositoryRoot, directory), directory);
     }
   },
   PACKAGE_TEST_SCRIPTS_TIMEOUT_MS,
@@ -380,12 +401,12 @@ test.sequential(
 test.sequential(
   "the runtime test script works through a workspace filter",
   async () => {
-    const result = await runPnpm(
+    await expectPackageSmokeCase(
+      "packages/runtime-cloudflare",
       ["--filter", "@moinulmoin/eden-runtime-cloudflare", "run", "test"],
       repositoryRoot,
-      { timeoutMs: PACKAGE_TEST_PROCESS_TIMEOUT_MS },
+      "@moinulmoin/eden-runtime-cloudflare filter",
     );
-    expectSuccessfulPackageChild(result, "@moinulmoin/eden-runtime-cloudflare filter");
   },
   PACKAGE_TEST_SCRIPTS_TIMEOUT_MS,
 );
