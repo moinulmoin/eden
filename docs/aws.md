@@ -127,11 +127,15 @@ There is no Eden fee and nothing billed by anyone but AWS.
   old path, and keep the same `--name` and `--env`. Without `--name`, a
   project whose `package.json` has no name takes it from the folder, so pass
   the old name.
-- **A copy is not a move.** While the original folder keeps its `.eden`,
-  `deploy`, `backup` and `restore` from a copy are refused with
-  `EVE_SERVER_OCCUPIED`. Give the copy its own `--name`. **`destroy` is not
-  refused:** from a copy that includes `.eden`, with the same `--name` and
-  `--env`, it deletes the original's server.
+- **Never update, back up or restore from a copy. Eden does not always
+  refuse one.** It checks one thing: whether the folder the server was last
+  deployed from still has its `.eden` on this machine. While it does, a copy
+  is refused with `EVE_SERVER_OCCUPIED`. A copy passes on another machine,
+  and after you move the project and have not deployed from its new folder.
+  A `deploy` from a copy replaces the running agent, and a `restore` replaces
+  its database. Give a copy its own `--name`. **`destroy` is never refused:**
+  from a copy that includes `.eden`, with the same `--name` and `--env`, it
+  deletes the original's server.
 
 ## Preflight
 

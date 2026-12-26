@@ -680,6 +680,11 @@ On AWS:
   killed script or a server reboot is resumed, never restarted. Never
   replay a step by hand on the server, and never delete the `.eden/` folder:
   it is the ownership proof.
+- On AWS, never run `deploy`, `backup` or `restore` from a copy of the project
+  folder. Eden refuses a copy only while the folder the server was last
+  deployed from still has its `.eden` on this machine, so a copy on another
+  machine, or one made after a move, can replace the running agent or its
+  database. `destroy` from a copy deletes the original's server.
 - `EVE_AWS_REGION_MISSING`: pass `--region`, set `AWS_REGION`, or set
   `region` in the AWS config file for the selected profile.
 - `EVE_LS_ACCESS_FAILED` after naming `AWS_PROFILE`: the ambient profile is
