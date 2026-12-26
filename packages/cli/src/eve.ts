@@ -255,6 +255,7 @@ ${AWS_FLAGS}
 
 Restore one backup pair over the whole database and the session files. The agent is offline during the restore.
 Default pair: the newest one whose version served healthily.
+Brings back that pair's code and data, not its settings: the agent starts with the env file values of your latest deploy.
 
 ${AWS_OPTIONS}
 ${AWS_NAME_REQUIRED}

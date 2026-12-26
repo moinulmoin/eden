@@ -19,9 +19,9 @@ const DEADLINE_MS = 1_000;
 const MAX_READ_BYTES = 4096;
 
 const NOTICE = [
-  "Eden sends anonymous usage data after each preflight, deploy, destroy, backup, and restore: the command, its outcome, a rough duration, and versions.",
+  "Eden sends anonymous usage data after each preflight, deploy, destroy, backup, and restore: a random install ID, the command, its outcome, a rough duration, and versions.",
   "It never sends project, target, or account names, paths, or secrets. What is sent: https://github.com/moinulmoin/eden#telemetry",
-  "Turn it off with EDEN_TELEMETRY=0 or DO_NOT_TRACK=1. This notice is shown once.",
+  "To turn it off, set EDEN_TELEMETRY=0 or DO_NOT_TRACK=1, also before your first command. This notice is shown once.",
 ];
 
 /** Only whether these are set is read; no value is sent. */

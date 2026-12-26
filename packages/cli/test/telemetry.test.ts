@@ -89,6 +89,7 @@ test("the first command prints the notice once on stderr, and --json stdout stay
   expect(first.stdout.trim().split("\n")).toHaveLength(1);
   expect(JSON.parse(first.stdout)).toMatchObject({ ok: false, error: { code: "EVE_DESTROY_RECORD_UNPROVEN" } });
   expect(first.stderr).toContain("Eden sends anonymous usage data");
+  expect(first.stderr).toContain("a random install ID");
   expect(first.stderr).toContain("EDEN_TELEMETRY=0 or DO_NOT_TRACK=1");
   expect(first.stderr).toContain("https://github.com/moinulmoin/eden#telemetry");
   expect(second.stderr).toBe("");

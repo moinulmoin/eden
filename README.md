@@ -22,7 +22,8 @@ downtime, and where your data lives:
 
 - **Cloudflare** (the default): a public `workers.dev` URL with no server to
   run. It sleeps after an idle hour and wakes in about 10–15 seconds.
-  $5/month plus usage.
+  [About $6 a month](./docs/faq.md#what-does-it-cost-to-run-on-cloudflare) if it
+  mostly sleeps, $32 if always awake. Even a rejected request wakes it.
 - **Docker**: one always-on machine you own. Eden adds no hosting fee, the
   URL is loopback, and nothing sleeps.
 - **AWS**: one always-on server in your own AWS account — an HTTPS endpoint
@@ -35,6 +36,9 @@ downtime, and where your data lives:
 ## Quick start
 
 ### Cloudflare
+
+Eden sends [anonymous usage events](#telemetry) with a random install ID. To
+send none, run `export DO_NOT_TRACK=1` before your first command.
 
 From inside an npm or pnpm Eve project, with Docker running. `preflight`
 publishes nothing and reports the setup problems it can detect before

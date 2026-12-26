@@ -394,6 +394,9 @@ eden backup    --target aws --name my-agent --region us-east-1
 eden restore   --target aws --name my-agent --region us-east-1
 ```
 
+Restore brings back the pair's code and data, not its settings: the agent
+starts with the env file values of your latest deploy.
+
 `--pair <pair>` on restore takes the full pair path exactly as the backup
 output prints it — the same directory spelled any other way, a trailing
 slash included, is refused. The default is the newest pair whose

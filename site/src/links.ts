@@ -15,6 +15,7 @@ export const links = {
   telemetrySecurity: `${repo}/blob/main/docs/security.md#telemetry`,
   telemetryCollector: `${repo}/tree/main/telemetry`,
   postgresWorld: `${repo}/blob/main/docs/deploy.md#durable-state-postgres-world`,
+  dockerDatabase: `${repo}/blob/main/docs/docker.md#give-the-target-its-own-database`,
   dockerSecurity: `${repo}/blob/main/docs/security.md#docker-security-boundary`,
   dockerReference: `${repo}/blob/main/docs/reference.md#docker-target`,
   faq: `${repo}/blob/main/docs/faq.md`,

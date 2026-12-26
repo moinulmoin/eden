@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### First deploy on Linux, costs, and what restore keeps
+
+- The Docker guide and the skill have a database example for Docker Engine on
+  Linux, with a reachability check. Deploy is now the normal path; preflight
+  is for checking first.
+- The guides and the site show what an always-awake Cloudflare agent costs
+  (about $32 a month, against about $6 mostly asleep), and say that any
+  request wakes it. Each guide says how to check, read logs and change a key
+  later.
+- `eden restore` help and the AWS guide say that restore brings back old code
+  and data with today's settings.
+- The first telemetry notice says that a random install ID is sent.
+- The security guide no longer says the npm package pins the AWS clients in a
+  lockfile.
+
 ### AWS: a moved project folder, and throttled calls
 
 - You can move or rename the project folder with its `.eden` folder. Before,
