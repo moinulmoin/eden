@@ -703,6 +703,14 @@ closure is read back before the command ends. If the laptop dies
 mid-command, port 22 can stay open for that IPv4 until the next command
 repairs it — or close it in the Lightsail console.
 
+A new server is the exception: AWS's default firewall leaves port 22 open to
+every address from the create until the server is running and Eden replaces
+the rules. See [the AWS guide](./aws.md#know-before-the-first-deploy).
+
+**The `.eden` folder is the proof of ownership.** The project's path is not
+part of it: whoever has the folder's `.eden` records and AWS credentials for
+the account controls the server, also from a moved or copied folder.
+
 **The deploy credentials are powerful inside Lightsail.** The deploy policy
 in [docs/aws-policy/lightsail.json](./aws-policy/lightsail.json) is STS plus
 Lightsail actions only, scoped to instance and static-IP ARNs where AWS

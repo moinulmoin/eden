@@ -109,11 +109,11 @@ test("a foreign listener on 80 or 443 without Eden's Caddy is refused with EVE_S
   expect(result.error?.message).toContain("80 or 443");
 });
 
-test("the same project, name and environment is accepted past the probe", async () => {
+test("the same name and environment is accepted past the probe, also after the project folder moved", async () => {
   const ws = await workspace();
   const fake = fakeServer({
     target: {
-      project: serverTargetProjectHash(ws.projectRoot),
+      project: serverTargetProjectHash("/where/the/project/was/before"),
       name: "proof-agent",
       environment: "production",
     },

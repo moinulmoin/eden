@@ -172,7 +172,7 @@ export function assertProbeAcceptable(probe: EveServerProbe, identity: { project
       "Something already listens on port 80 or 443 and Eden's Caddy is not there; this target needs a dedicated server.");
   }
   if (probe.target !== undefined && (
-    probe.target.project !== identity.project || probe.target.name !== identity.name || probe.target.environment !== identity.environment
+    probe.target.name !== identity.name || probe.target.environment !== identity.environment
   )) {
     throw serverFailure("EVE_SERVER_OCCUPIED",
       `This server already serves target ${probe.target.name} (${probe.target.environment}). Use a dedicated server, or remove that target first.`);

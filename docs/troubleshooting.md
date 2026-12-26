@@ -2461,7 +2461,7 @@ Cloudflare or Docker commands. The commands are `eden preflight`,
 | `EVE_LS_CONFIG_INVALID` | The named value is invalid — an AWS region that is not a region name, a profile name, or a missing `--env-file` on deploy. Correct it and run the same command again. |
 | `EVE_LS_DELETE_DATA_REQUIRED` | Destroy removes the server and everything on it permanently. Rerun the same command with `--delete-data`. |
 | `EVE_LS_FIREWALL_UNPROVEN` | The command could not prove the instance firewall matches the intended set, so port 22 may still be open. Run the same command again — it repairs the whole set — or close port 22 in the Lightsail console (instance → Networking). |
-| `EVE_LS_OWNERSHIP_UNPROVEN` | Keep the target state. Use the exact resource names and ARNs it records to inspect the account in the Lightsail console, then retry the same command. |
+| `EVE_LS_OWNERSHIP_UNPROVEN` | Keep the target state. Use the exact resource names and ARNs it records to inspect the account in the Lightsail console, then retry the same command. When the message says AWS refused the call for now (throttled), wait a little and run the same command again. |
 | `EVE_LS_REFUSED` | AWS permanently refused the action the diagnostic names; it is not a lost reply. Correct the cause it names and run the same command again. |
 | `EVE_LS_SCOPE_MISMATCH` | The recorded account or region does not match the selected one. Select the recorded account and region before retrying. |
 | `EVE_LS_SERVER_GONE` | The recorded server no longer exists in the account, so no replacement is created. Run `eden destroy --target aws` with the same selectors to remove what remains, or deploy under a new name. |
