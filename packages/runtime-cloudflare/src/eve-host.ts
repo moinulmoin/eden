@@ -1,6 +1,6 @@
 export const EDEN_AFFINITY_CONTRACT = 1;
 
-/** Keeps the root declaration and module-load surfaces provider-independent. */
+/** Loads the bundled client on first use, not with the package root. */
 export async function callDeploymentControlRpc(options: {
   readonly origin: string;
   readonly token: string;
@@ -8,10 +8,8 @@ export async function callDeploymentControlRpc(options: {
   readonly args: unknown[];
   readonly signal?: AbortSignal;
 }): Promise<unknown> {
-  // The World implementation is optional for root-module consumers. A static
-  // provider import would break that intentionally provider-free load boundary.
-  const world = await import("@moinulmoin/eden-world-cloudflare/core");
-  return world.callDeploymentControlRpc(options);
+  const client = await import("./control-rpc.js");
+  return client.callDeploymentControlRpc(options);
 }
 
 export const EVE_HOST_DEFAULTS = {
