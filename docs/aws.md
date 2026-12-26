@@ -94,9 +94,7 @@ There is no Eden fee and nothing billed by anyone but AWS.
   where they were measured.
 - **A new server starts with port 22 open to every address.** That is AWS's
   default firewall. Eden closes it as soon as the server is running, within
-  the first deploy. Until then, only the ssh settings of AWS's Ubuntu image
-  protect it: login needs an ssh key, not a password. Eden does not change
-  those settings. A deploy killed in that window leaves port 22 open to
+  the first deploy. A deploy killed in that window leaves port 22 open to
   every address until the next command: run the deploy again at once, or
   close the port in the Lightsail console.
 - **The deploying machine's port 22 opens during every command.** The
@@ -124,10 +122,16 @@ There is no Eden fee and nothing billed by anyone but AWS.
   at the folder, another `--name`, or the Lightsail console. Keep `.eden`
   out of git and never delete it; updates, backup, restore and destroy all
   need it.
-- **You can move or rename the project folder.** Move `.eden` with it and
-  keep the same `--name` and `--env`. Without `--name`, a project whose
-  `package.json` has no name takes it from the folder, so pass the old name.
-  A copy of the folder that includes `.eden` controls the same server.
+- **You can move or rename the project folder, or take it to a new
+  machine.** Move its whole `.eden` folder with it, leave no `.eden` at the
+  old path, and keep the same `--name` and `--env`. Without `--name`, a
+  project whose `package.json` has no name takes it from the folder, so pass
+  the old name.
+- **A copy is not a move.** While the original folder keeps its `.eden`,
+  `deploy`, `backup` and `restore` from a copy are refused with
+  `EVE_SERVER_OCCUPIED`. Give the copy its own `--name`. **`destroy` is not
+  refused:** from a copy that includes `.eden`, with the same `--name` and
+  `--env`, it deletes the original's server.
 
 ## Preflight
 

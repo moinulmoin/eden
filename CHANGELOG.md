@@ -6,8 +6,9 @@
 
 - You can move or rename the project folder with its `.eden` folder. Before,
   an update, backup or restore of the running server then failed with
-  `EVE_SERVER_OCCUPIED`. A copy of the folder that includes `.eden` now
-  controls the same server too.
+  `EVE_SERVER_OCCUPIED`. A copy of the folder is still refused while the
+  original keeps its `.eden`. Servers deployed by 0.19.1 and 0.20.0 work the
+  same way. `destroy` is unchanged: it also works from a copy.
 - When AWS throttles a Lightsail call, the message says that AWS refused it
   for now and to run the same command again.
 - The AWS guide now says that a new server has port 22 open to every address
