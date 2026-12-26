@@ -131,7 +131,7 @@ export interface FakeLightsailControl {
   /** Add a manual snapshot of the instance, as a user's own copy would. */
   addManualSnapshot(instanceName: string): void;
   /** Add an automatic snapshot, as the daily job would. */
-  addAutoSnapshot(instanceName: string): void;
+  copyAutoSnapshot(instanceName: string): void;
   /** Disable the auto-snapshot add-on after it was enabled. */
   disableAutoSnapshot(): void;
   /** Replace the instance with a restored copy, as EDEN-131 measured a snapshot restore behaves: new ARN, new host
@@ -208,12 +208,14 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
         fromInstanceName: instanceName, fromInstanceArn: instance.arn, sizeInGb: 60, isFromAutoSnapshot: false,
       });
     },
-    addAutoSnapshot(instanceName) {
+    // A manual snapshot copied from an automatic one. Automatic snapshots themselves never appear in
+    // GetInstanceSnapshots.
+    copyAutoSnapshot(instanceName) {
       const instance = instances.get(instanceName);
       if (instance === undefined) throw new Error("no such fake instance");
       snapshots.push({
-        name: `${instanceName}-auto-2026-12-22`,
-        arn: `arn:aws:lightsail:${FAKE_REGION}:${FAKE_ACCOUNT}:InstanceSnapshot/auto-0000`,
+        name: `${instanceName}-auto-copy`,
+        arn: `arn:aws:lightsail:${FAKE_REGION}:${FAKE_ACCOUNT}:InstanceSnapshot/copy-0000`,
         fromInstanceName: instanceName, fromInstanceArn: instance.arn, sizeInGb: 60, isFromAutoSnapshot: true,
       });
     },
@@ -430,10 +432,6 @@ export function fakeLightsail(clock: AwsClock): FakeAws {
             for (const ip of staticIps.values()) {
               // The detach is asynchronous in the service: with detachMs it completes only once the clock passes it.
               if (ip.attachedTo === instance.name) (ip as { detachAt?: number }).detachAt = detachedAt;
-            }
-            // Automatic snapshots die with the instance; manual ones survive.
-            for (let i = snapshots.length - 1; i >= 0; i--) {
-              if (snapshots[i]!.isFromAutoSnapshot && snapshots[i]!.fromInstanceArn === instance.arn) snapshots.splice(i, 1);
             }
           });
         case "ReleaseStaticIp":

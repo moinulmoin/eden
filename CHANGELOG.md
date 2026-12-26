@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### AWS destroy and preflight, and a warning about the generated login
+
+- AWS `destroy` no longer fails when you kept a manual copy of an automatic
+  snapshot, and no longer tells you to remove it. The copy is listed in
+  `retainedSnapshots` like every manual snapshot, and keeps billing.
+- AWS `preflight` can run more than once from the same project. Before, the
+  second run failed with `EVE_BUILD_FAILED`.
+- Docker and AWS `preflight` and `deploy` now warn with `EVE_AUTH_SCAFFOLD`,
+  as Cloudflare does, when the login `eve init` generated is unchanged. With
+  it every request gets 401. `deploy` prints the warning before it builds.
+- A domain change on AWS restarts Caddy directly. The reload it tried first
+  could never work.
+
 ### AWS: a moved project folder, and throttled calls
 
 - You can move or rename the project folder with its `.eden` folder. Before,

@@ -55,7 +55,7 @@ There is no Eden fee and nothing billed by anyone but AWS.
    project also needs everything the other targets need: one npm or
    exact-pinned pnpm lockfile, `just-bash` selected in the sandbox module,
    and a real Eve authenticator. `eve init`'s placeholder auth rejects every
-   caller; preflight does not catch it on this target. Make those edits
+   caller; preflight and deploy warn about it with `EVE_AUTH_SCAFFOLD`. Make those edits
    before the first deploy.
 3. **An env file** outside the project, holding the model key, the agent's
    auth token and whatever the agent reads. It must not define
@@ -275,7 +275,7 @@ eden restore --target aws --name my-agent --region us-east-1 --pair "$PAIR"
 
 If the instance is deleted or its disk dies, the database and every backup
 pair die with it. The copies that survive are manual snapshots in the
-account. A server created from a snapshot boots with ssh open to the world
+account, including manual copies of automatic snapshots. A server created from a snapshot boots with ssh open to the world
 and new host keys: close port 22 or restrict it in the Lightsail console
 (instance → Networking) before doing anything else, and do not trust the
 old server's identity. There is no automatic repair.

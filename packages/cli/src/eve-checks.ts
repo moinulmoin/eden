@@ -1,9 +1,36 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
 import { redactEveRuntimeOutput } from "./eve-runtime-config.js";
 import type {
   EvePreflightCheck,
   EvePreflightCheckStatus,
   EvePreflightOptions,
+  EvePreflightWarning,
 } from "./eve-control-plane.js";
+
+export const EVE_AUTH_SCAFFOLD_WARNING = "EVE_AUTH_SCAFFOLD";
+
+/**
+ * Recognizes the generated channel, not arbitrary user authentication policies.
+ * The calls below match the Eve 0.82 initializer's agent/channels/eve.ts.
+ */
+export async function eveAuthScaffoldWarning(
+  projectRoot: string,
+  target: "Cloudflare" | "Docker" | "AWS",
+): Promise<EvePreflightWarning | undefined> {
+  const channel = (await readFile(join(projectRoot, "agent/channels/eve.ts"), "utf8").catch(() => ""))
+    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/gu, "")
+    .replace(/\s+/gu, "");
+  if (!/exportdefaulteveChannel\(\{auth:\[vercelOidc\(\),localDev\(\),placeholderAuth\(\),?\],?\}\);?$/u.test(channel)) {
+    return undefined;
+  }
+  return {
+    id: EVE_AUTH_SCAFFOLD_WARNING,
+    message: `Eve's generated channel auth does not grant ${target} callers access.`,
+    remediation: "Replace agent/channels/eve.ts auth with your app's authenticator; put credentials in --env-file.",
+  };
+}
 
 export function safeText(value: string): string {
   // Any whitespace separates a scheme from the value it masks, including a

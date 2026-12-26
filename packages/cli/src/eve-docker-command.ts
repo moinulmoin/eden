@@ -15,7 +15,7 @@ import {
   runtimeConfigExclusion,
   untestedEveVersionWarning,
 } from "./eve-candidate.js";
-import { allChecksClear, check, safeText } from "./eve-checks.js";
+import { allChecksClear, check, EVE_AUTH_SCAFFOLD_WARNING, eveAuthScaffoldWarning, safeText } from "./eve-checks.js";
 import { DOCKER_SANDBOX_RESERVED } from "./eve-docker-sandbox.js";
 import type { EvePreflightCandidate, EvePreflightCheck, EvePreflightWarning } from "./eve-control-plane.js";
 import { DOCKER_IMAGE_ID, directPostgresUrl, dockerFailure, unproven } from "./eve-docker-engine.js";
@@ -154,6 +154,15 @@ export async function runEveDockerCommand(
       runtimeConfig = inputs.runtimeConfig;
       checks.push(...inputs.checks);
       warnings.push(...inputs.warnings);
+      // A deploy says it now, before the build; --json keeps stdout for the one object.
+      const scaffold = await eveAuthScaffoldWarning(request.projectRoot, "Docker");
+      if (scaffold !== undefined) {
+        warnings.push(scaffold);
+        if (request.command === "deploy") {
+          stderr(`! ${scaffold.id} — ${scaffold.message}`);
+          stderr(`  → ${scaffold.remediation}`);
+        }
+      }
       const access = await dockerProvider.checkAccess(request, {}, inputs);
       checks.push(...access.checks);
       warnings.push(...access.warnings);
@@ -367,8 +376,9 @@ export function writeEveDockerResult(
       },
     }),
   };
-  // A deploy already printed the Eve update warning, before it changed anything.
-  const unsaid = output.warnings.filter(({ id }) => command !== "deploy" || id !== EVE_VERSION_CHANGE_WARNING);
+  // A deploy already printed these warnings, before it changed anything.
+  const unsaid = output.warnings.filter(({ id }) =>
+    command !== "deploy" || (id !== EVE_VERSION_CHANGE_WARNING && id !== EVE_AUTH_SCAFFOLD_WARNING));
   const warningLines = unsaid.flatMap(({ id, message, remediation }) => [
     `! ${id} — ${message}`,
     ...(remediation === undefined ? [] : [`  → ${remediation}`]),
