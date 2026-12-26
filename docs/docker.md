@@ -61,8 +61,9 @@ docker port my-agent-postgres                   # expect your BIND address
 ```
 
 The Linux address (usually `172.17.0.1`) is private to the host; other
-containers there can reach it too. No response on Linux can mean a host
-firewall blocks containers from the host.
+containers there can reach it too. On `no response`, run the check again after
+a few seconds: Postgres may still be starting. If it stays on Linux, a host
+firewall may block containers from the host.
 
 `--stop-signal SIGTERM` makes Postgres wait for the agent to disconnect when
 the Docker engine stops, so the agent can release its open session first.

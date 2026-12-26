@@ -544,7 +544,7 @@ Each stream line is JSON. Events are in a line's `facts` array (seen on Eve
 `0.91.0` and `1.28.0`); other lines are heartbeats and progress. The answer is
 `data.value` of the `content.completed` fact whose `data.phase` is `"reply"`.
 The agent works only if the `turn.settled` fact has `data.outcome`
-`"completed"`; on `"failed"`, `data.error.message` says why. The stream stays
+`"completed"`; on `"failed"`, `data.error`, when present, says why. The stream stays
 open after that, so the command stops there (or after 120 seconds). The first
 request after the agent sleeps takes about 10–15 seconds.
 
