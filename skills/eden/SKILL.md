@@ -531,19 +531,22 @@ printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
   curl -s https://<url>/eve/v1/session -H @- \
     -H "Content-Type: application/json" \
     -d '{"message":"Reply with one word: ready"}'
-# {"ok":true,"sessionId":"wrun_…"}; then read the reply:
+# {"ok":true,"sessionId":"wrun_…",…}; then read the reply:
 printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
-  curl -sN https://<url>/eve/v1/session/<sessionId>/stream -H @-
+  curl -sN --max-time 120 https://<url>/eve/v1/session/<sessionId>/stream -H @- |
+  sed '/"type":"turn.settled"/q'
 ```
 
 The token goes on stdin (`-H @-`), never as a command argument: arguments
 are visible in process listings.
 
-The stream is one JSON event per line. The answer is the
-`content.completed` event whose `data` has `"phase":"reply"`; its `value` is
-the text. Reasoning events come first. Stop reading at the `turn.settled`
-event: the stream keeps sending heartbeats after it. The first request after
-the agent sleeps takes about 10–15 seconds.
+Each stream line is JSON. Events are in a line's `facts` array (seen on Eve
+`0.91.0` and `1.28.0`); other lines are heartbeats and progress. The answer is
+`data.value` of the `content.completed` fact whose `data.phase` is `"reply"`.
+The agent works only if the `turn.settled` fact has `data.outcome`
+`"completed"`; on `"failed"`, `data.error.message` says why. The stream stays
+open after that, so the command stops there (or after 120 seconds). The first
+request after the agent sleeps takes about 10–15 seconds.
 
 ## Already deployed
 

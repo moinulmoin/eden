@@ -13,6 +13,12 @@ expose it beyond the host, bring your own
 [reverse proxy](./security.md#docker-security-boundary) — TLS, access
 control, and route filtering are yours.
 
+Eve's connection sign-ins and remote-agent callbacks need a
+[public callback origin](https://eve.dev/docs/guides/deployment/self-hosting#set-the-public-callback-origin).
+This target does not support setting one yet: Eve uses
+`http://127.0.0.1:8080`, and `WORKFLOW_LOCAL_BASE_URL` in the env file is
+refused.
+
 ## Set up the project
 
 For a fresh project, scaffold Eve and install the paired Postgres World:
@@ -110,7 +116,8 @@ printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
   curl -sSN "$ORIGIN/eve/v1/session/$SESSION_ID/stream" -H @-
 ```
 
-Stop the stream after `turn.settled`.
+Stop the stream at the `turn.settled` event. The agent works if its
+`data.outcome` is `"completed"`.
 
 Later, in a new terminal, set `ORIGIN` as above and:
 
