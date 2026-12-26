@@ -534,10 +534,8 @@ the Postgres World
 full `eden destroy` + `eden deploy` container replacement. This section is
 the tested recipe; other durable Worlds are project-owned and untested here.
 
-A live Postgres World run on 2026-11-07 used Eve `1.0.0-rc.6` with
-`@workflow/world-postgres` `5.1.1` and a Neon database: a new session ran bash
-and wrote a file, an in-place update kept that session going with the file
-intact, and a new session started after the update.
+The [2026-11-07 live run](./eve-compatibility-history.md#eve-100-rc6-with-the-postgres-world-2026-11-07)
+records an in-place update on Cloudflare with a Neon database.
 
 Any Postgres reachable from Cloudflare works — for example a Neon project or
 a Supabase project. Cloudflare itself has no hosted Postgres; the database

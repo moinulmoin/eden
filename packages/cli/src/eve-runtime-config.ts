@@ -34,30 +34,7 @@ export const EVE_RESERVED_HOST_VARIABLES = Object.freeze([
   "EDEN_AFFINITY_CONTRACT",
   "EVE_SCHEDULES_DISABLED",
   "EDEN_EVE_CONTROL_TOKEN",
-]) as readonly [
-  "HOST",
-  "NITRO_HOST",
-  "PORT",
-  "NITRO_PORT",
-  "NODE_ENV",
-  "EVE_DEV",
-  "VERCEL",
-  "VERCEL_ENV",
-  "VERCEL_TARGET_ENV",
-  "NODE_EXTRA_CA_CERTS",
-  "WORKFLOW_LOCAL_BASE_URL",
-  "EDEN_WORLD_URL",
-  "EDEN_WORLD_TOKEN",
-  "EDEN_EVE_WORLD_RPC_AUTH",
-  "EDEN_EVE_DEPLOYMENT_ID",
-  "EDEN_EVE_GENERATION_ID",
-  "EDEN_EVE_RELEASE_ID",
-  "EDEN_EVE_PREVIOUS_RELEASE_ID",
-  "EDEN_EVE_DEPLOYMENTS",
-  "EDEN_AFFINITY_CONTRACT",
-  "EVE_SCHEDULES_DISABLED",
-  "EDEN_EVE_CONTROL_TOKEN",
-];
+] as const);
 
 export type EveReservedHostVariable =
   (typeof EVE_RESERVED_HOST_VARIABLES)[number];
@@ -69,14 +46,7 @@ export const EVE_START_COMMAND = Object.freeze([
   "0.0.0.0",
   "--port",
   "8080",
-]) as readonly [
-  "./node_modules/.bin/eve",
-  "start",
-  "--host",
-  "0.0.0.0",
-  "--port",
-  "8080",
-];
+] as const);
 
 export const EVE_HOST_ENVIRONMENT = Object.freeze({
   HOST: "0.0.0.0",

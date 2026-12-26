@@ -7,7 +7,6 @@ import {
 import {
   assertLightsailAmbientClean, lightsailClientConfig, loadLightsailCredentials, verifyLightsailCaller,
 } from "./eve-lightsail-sdk.js";
-import { EveCliError } from "./eve.js";
 
 // Resolve the one AWS selection for a command, without a config file: the profile comes from --profile or no
 // profile at all (the environment and workload chain; an ambient AWS_PROFILE is refused rather than honored, so
@@ -117,13 +116,4 @@ export async function resolveAwsConfig(
     ...(selection.profile === undefined ? {} : { profile: selection.profile }),
   });
   return { ...validated, regionSource: selection.regionSource };
-}
-
-// The remediation text for EVE_AWS_REGION_MISSING, kept in one place for the code table.
-export const AWS_REGION_MISSING_REMEDIATION =
-  "Pass --region <region>, set AWS_REGION, or set region in the AWS config file for the selected profile, then rerun the same command.";
-
-export function awsResolutionFailure(error: unknown): never {
-  if (error instanceof EveCliError) throw error;
-  throw awsFailure("EVE_LS_ACCESS_FAILED", "The AWS selection could not be resolved.");
 }

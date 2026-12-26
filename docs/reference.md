@@ -67,13 +67,15 @@ under `.eden/eve-deploy/generations/` and removes the Docker images it built.
 The account is resolved only when `cf auth whoami` reports a valid sign-in
 that names exactly one account, so Eden cannot pick between several.
 
+`preflight` and `deploy` take the same flags:
+
 | Flag | Value | Default | Required |
 | --- | --- | --- | --- |
 | `--target <cloudflare\|docker\|aws>` | where Eden runs the app | `cloudflare` | never; for `aws` see [AWS target](#aws-target) |
 | `--project <path>` | Eve project root | current directory | never; must be an existing canonical directory that holds `package.json` |
 | `--env <preview\|production>` | environment selector | `preview` | never; `production` also requires `--name` |
 | `--name <name>` | exact target name | derived from the project's `package.json` | for `--env production` |
-| `--env-file <path>` | runtime environment file | none | for `--target docker` |
+| `--env-file <path>` | runtime environment file | none | for `--target docker` and `--target aws` |
 | `--json` | print the machine-readable result object | human summary | never |
 | `--help`, `-h` | print the command help | — | never |
 
@@ -142,15 +144,7 @@ file transfers. Old versions start with schedules disabled. If an old version
 is still running work during an upgrade, a scheduled job can fire on both
 versions until that work finishes and Eden stops the old version's schedules.
 
-| Flag | Value | Default | Required |
-| --- | --- | --- | --- |
-| `--target <cloudflare\|docker\|aws>` | where Eden runs the app | `cloudflare` | never; for `aws` see [AWS target](#aws-target) |
-| `--project <path>` | Eve project root | current directory | never; must be an existing canonical directory that holds `package.json` |
-| `--env <preview\|production>` | environment selector | `preview` | never; `production` also requires `--name` |
-| `--name <name>` | exact target name | derived from the project's `package.json` | for `--env production` |
-| `--env-file <path>` | runtime environment file | none | for `--target docker` |
-| `--json` | print the machine-readable result object | human summary | never |
-| `--help`, `-h` | print the command help | — | never |
+Deploy takes [the same flags as `preflight`](#eden-preflight).
 
 ### `eden destroy`
 
