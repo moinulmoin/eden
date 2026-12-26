@@ -67,7 +67,9 @@ under `.eden/eve-deploy/generations/` and removes the Docker images it built.
 The account is resolved only when `cf auth whoami` reports a valid sign-in
 that names exactly one account, so Eden cannot pick between several.
 
-`preflight` and `deploy` take the same flags:
+Both `preflight` and `deploy` take these flags. Only `deploy` also takes
+`--allow-docker-socket` ([Docker target](#docker-target)) and `--domain`
+([AWS target](#aws-target)).
 
 | Flag | Value | Default | Required |
 | --- | --- | --- | --- |
@@ -144,7 +146,7 @@ file transfers. Old versions start with schedules disabled. If an old version
 is still running work during an upgrade, a scheduled job can fire on both
 versions until that work finishes and Eden stops the old version's schedules.
 
-Deploy takes [the same flags as `preflight`](#eden-preflight).
+Deploy takes [the `preflight` flags and two of its own](#eden-preflight).
 
 ### `eden destroy`
 
