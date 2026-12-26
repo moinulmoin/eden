@@ -1,5 +1,44 @@
 # Eve compatibility history
 
+## Validation of 0.21.0 (2026-12-27)
+
+The release commit changes versions, the changelog and docs on top of
+`6eff0a37615b852b72c893a6d8b0e67b8d0a1fce`. Eve `1.28.0` with Postgres World
+`5.9.0` is still the latest tested pair.
+
+**TO FILL IN before release, not run yet: the live checks on Cloudflare, Docker
+(the manual workflow with the real-engine tests) and AWS.**
+
+- **Gates.** With the release versions, on Linux x86_64 (Node `24.22.3`,
+  Docker Engine `29.10.2`, `postgres:16`), build, typecheck, lint, test (942
+  passed, 14 skipped) and the site build passed. `compat:eve:local` passed both
+  legs on the floor and latest fixtures, with no model call and no Cloudflare
+  account.
+- **Docker.** The
+  [Docker harness](https://github.com/moinulmoin/eden/actions/runs/52021554463)
+  passed all 18 steps on `6eff0a37615b852b72c893a6d8b0e67b8d0a1fce` with the
+  latest fixture, DockerSandbox included.
+
+Each result below was run while its change was in review, on Linux with a
+scripted model where a model was needed, and was not repeated for the release.
+
+- **Faster deploys** ([eden#187](https://github.com/moinulmoin/eden/pull/187)).
+  Warm Docker runs on one machine, three per command, against `463a774`. The
+  medians went from 146 to 88 seconds for a first deploy and from 182 to 129
+  seconds after a one-line edit. `.eden` after nine builds went from 3143 MB to
+  43 MB.
+- **Eve upgrade warning**
+  ([eden#180](https://github.com/moinulmoin/eden/pull/180)). On real Docker,
+  from Eve `1.27.0` to `1.28.0`, preflight and deploy warned and the old session
+  answered HTTP 409. AWS ran against fakes only.
+- **Generated login** ([eden#183](https://github.com/moinulmoin/eden/pull/183)).
+  A fresh `1.28.0` project on real Docker got the warning, and a session request
+  got 401. Two AWS preflights in a row passed against a fake AWS account.
+- **AWS destroy and moved folders**
+  ([eden#183](https://github.com/moinulmoin/eden/pull/183),
+  [eden#181](https://github.com/moinulmoin/eden/pull/181)) were tested against
+  fakes only.
+
 ## Validation of 0.20.1 (2026-12-26)
 
 0.20.1 is 0.20.0 with one change, the Cloudflare control client fix from

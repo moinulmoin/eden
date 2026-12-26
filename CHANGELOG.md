@@ -1,74 +1,83 @@
 # Changelog
 
-## Unreleased
+## 0.21.0 — 2026-12-27
 
-### AWS destroy and preflight, and a warning about the generated login
+Deploys are faster and `.eden` takes much less disk. AWS `destroy`, a repeated
+AWS `preflight` and a moved project folder now work. Eden warns about the
+generated login, and before an Eve upgrade ends Docker and AWS conversations.
 
-- AWS `destroy` no longer fails when you kept a manual copy of an automatic
-  snapshot, and no longer tells you to remove it. The copy is listed in
-  `retainedSnapshots` like every manual snapshot, and keeps billing.
-- AWS `preflight` can run more than once from the same project. Before, the
+### Faster deploys, much less disk use
+
+In our test on Docker (one machine, warm cache, median of three runs), a first
+deploy went from 146 to 88 seconds, a deploy after a one-line edit from 182 to
+129 seconds, and `.eden` after nine builds from 3143 MB to 43 MB. Cold builds,
+AWS and Cloudflare were not timed.
+
+- Eden checks the built files with a few parallel readers. The checks are the
+  same.
+- A source edit no longer reinstalls production dependencies, unless the
+  project has workspaces, `link:` or `file:` dependencies, or uses pnpm with
+  root install scripts, approved dependency builds or a pnpm older than 10.
+- The first Docker deploy no longer waits about five seconds for its port
+  probe to stop.
+- Eden no longer keeps about 260 MB of dependencies and build output in
+  `.eden` for each build. It removes them when a preflight ends, and after a
+  Docker or AWS deploy or destroy succeeds. Manifests and records stay.
+  Older copies go on the next such deploy or destroy, where Eden's records
+  show that the build is over. A Cloudflare deploy keeps its copy, as before.
+- Installing Eden with npm is smaller: 246 MiB instead of 308 MiB.
+
+### AWS fixes
+
+- `destroy` no longer fails when you kept a manual copy of an automatic
+  snapshot, and no longer tells you to remove it. The copy is kept, listed in
+  `retainedSnapshots`, and keeps billing.
+- `preflight` can run more than once from the same project. Before, the
   second run failed with `EVE_BUILD_FAILED`.
-- Docker and AWS `preflight` and `deploy` now warn with `EVE_AUTH_SCAFFOLD`,
-  as Cloudflare does, when the login `eve init` generated is unchanged. With
-  it every request gets 401. `deploy` prints the warning before it builds.
-- A domain change on AWS restarts Caddy directly. The reload it tried first
-  could never work.
-
-### AWS: a moved project folder, and throttled calls
-
 - You can move or rename the project folder with its `.eden` folder. Before,
   an update, backup or restore of the running server then failed with
   `EVE_SERVER_OCCUPIED`. A copy of the folder is still refused while the
-  original keeps its `.eden`. Servers deployed by 0.19.1 and 0.20.0 work the
-  same way. `destroy` is unchanged: it also works from a copy.
+  original keeps its `.eden`. `destroy` also works from a copy, as before.
 - When AWS throttles a Lightsail call, the message says that AWS refused it
-  for now and to run the same command again. One exception: when a static IP
-  allocation loses its first reply, Eden reads the address and says what it
-  found.
-- The AWS guide now says that a new server has port 22 open to every address
-  until Eden closes it, and that a deploy does not refresh the Postgres and
-  Caddy images.
+  for now and, in most cases, to run the same command again.
+- A domain change restarts Caddy directly. The reload it tried first could
+  never work.
 
-### First deploy on Linux, costs, and what restore keeps
+### A warning about the generated login
+
+Docker and AWS `preflight` and `deploy` now warn with `EVE_AUTH_SCAFFOLD`, as
+Cloudflare does, when the login `eve init` generated is unchanged. With it,
+callers of the deployed agent get 401. `deploy` warns before it builds.
+
+### A warning before an Eve upgrade ends conversations
+
+On Docker and AWS, an update that changes the Eve version stops open
+conversations from taking new messages. Their history and files stay.
+`eden deploy` now warns with `EVE_VERSION_CHANGE_ENDS_SESSIONS` before it
+changes anything. On Docker, `eden preflight` warns too, and the warning
+counts the open conversations when it can. On AWS only `deploy` warns, and
+only when it can read the running version. See
+[the troubleshooting entry](./docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade).
+
+### Guides
 
 - The Docker guide and the skill have a database example for Docker Engine on
   Linux, with a reachability check. Deploy is now the normal path; preflight
   is for checking first.
-- The guides and the site show what an always-awake Cloudflare agent costs
-  (about $32 a month, against about $6 mostly asleep), and say that any
-  request wakes it. Each guide says how to check, read logs and change a key
-  later.
-- `eden restore` help and the AWS guide say that restore brings back old code
+- The guides and the site show estimated Cloudflare costs, mostly asleep and
+  always awake, and say that any request wakes the agent.
+- Each guide says how to check the agent and change a key later, and what
+  logs you can read.
+- The AWS guide and `eden restore` help say that restore brings back old code
   and data with today's settings.
-- The first telemetry notice says that a random install ID is sent.
+- The AWS guide says that a new server has port 22 open to every address
+  until Eden closes it, and that a deploy does not refresh the Postgres and
+  Caddy images.
+- The Docker guide says that the target cannot set a public callback origin
+  yet, which Eve's connection sign-ins and remote-agent callbacks need.
 - The security guide no longer says the npm package pins the AWS clients in a
   lockfile.
-
-### A warning before an Eve upgrade ends Docker and AWS conversations
-
-On Docker and AWS, an update that changes the Eve version stops open
-conversations from taking new messages. `eden deploy` now warns with
-`EVE_VERSION_CHANGE_ENDS_SESSIONS` before anything changes. On Docker,
-`eden preflight` warns too, and both count the open conversations. See
-[the troubleshooting entry](./docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade).
-
-### Faster deploys, and less left in `.eden`
-
-- Eden reads the built files with a few parallel readers instead of one at a
-  time. The checks are the same.
-- A source edit no longer reinstalls production dependencies, unless the
-  project has workspaces, `link:` or `file:` dependencies, or uses pnpm with
-  root install scripts or approved dependency builds.
-- The first Docker deploy no longer waits about five seconds for its port
-  probe to stop.
-- Eden no longer leaves about 260 MB of dependencies and build output in
-  `.eden` after each build. It removes them when a preflight ends, and after a
-  Docker or AWS deploy or destroy succeeds. Manifests and records stay. A
-  Cloudflare deploy keeps its copy, as before. Leftovers from earlier versions
-  are removed on the next Docker or AWS deploy or destroy, where Eden's records
-  show that the build is over.
-- Installing Eden with npm brings one copy of `@smithy/core` instead of twelve.
+- The first telemetry notice says that a random install ID is sent.
 
 ## 0.20.1 — 2026-12-26
 
