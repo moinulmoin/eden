@@ -43,6 +43,7 @@ import {
   type EvePackagingCode,
   type EveProjectBuildCandidate,
   type EveProjectOutput,
+  orderedReads,
 } from "./eve-packaging.js";
 import { dockerCliLines, dockerCliStage } from "./eve-docker-sandbox.js";
 import {
@@ -472,8 +473,8 @@ async function captureRuntimeTree(
       "Regenerate the immutable Eve candidate with regular runtime roots inside the snapshot.",
     );
   }
-  const files: EveRuntimeClosureFile[] = [];
   const nativeModules: EveRuntimeNativeModule[] = [];
+  const reads = orderedReads<EveRuntimeClosureFile>();
   const visit = async (directory: string): Promise<void> => {
     const directoryDetails = await lstat(directory).catch(() => undefined);
     const directoryCanonical = await realpath(directory).catch(() => undefined);
@@ -542,12 +543,8 @@ async function captureRuntimeTree(
           canonicalRoot,
           new Set<string>(),
         );
-        files.push({
-          path: relativePath,
-          sha256: `link:${await readlink(candidate)}`,
-          byteLength: 0,
-          symbolicLink: true,
-        });
+        const link = { path: relativePath, sha256: `link:${await readlink(candidate)}`, byteLength: 0, symbolicLink: true };
+        await reads.add(async () => link);
         continue;
       }
       if (entry.isDirectory()) {
@@ -562,49 +559,46 @@ async function captureRuntimeTree(
           "Regenerate the Eve candidate with regular runtime files only.",
         );
       }
-      const { bytes, sha256: digest } = await readRegularFile(
-        candidate,
-        canonicalRoot,
-      );
-      files.push({
-        path: relativePath,
-        sha256: digest,
-        byteLength: bytes.byteLength,
-        symbolicLink: false,
+      await reads.add(async () => {
+        const { bytes, sha256: digest } = await readRegularFile(
+          candidate,
+          canonicalRoot,
+        );
+        if (entry.name.endsWith(".node")) {
+          const fileResult = await execFileAsync("file", [candidate], {
+            env: safeDockerEnvironment(),
+            maxBuffer: 1024 * 1024,
+          }).catch(() => undefined);
+          if (
+            fileResult === undefined ||
+            !/ELF 64-bit/u.test(fileResult.stdout)
+          ) {
+            throw packagingError(
+              "RUNTIME_CLOSURE_INCOMPLETE",
+              relativePath,
+              "A native Eve dependency could not be verified as a loadable module.",
+              "Rebuild native dependencies for Linux/amd64 inside the immutable builder.",
+            );
+          }
+          if (!/(?:x86-64|x86_64|AMD64)/u.test(fileResult.stdout)) {
+            throw packagingError(
+              "RUNTIME_CLOSURE_INCOMPLETE",
+              relativePath,
+              "A native Eve dependency was built for an unsupported architecture.",
+              "Rebuild native dependencies for Linux/amd64 inside the immutable builder.",
+            );
+          }
+          nativeModules.push({
+            path: relativePath,
+            sha256: digest,
+            platform: "linux/amd64",
+          });
+        }
+        return { path: relativePath, sha256: digest, byteLength: bytes.byteLength, symbolicLink: false };
       });
-      if (entry.name.endsWith(".node")) {
-        const fileResult = await execFileAsync("file", [candidate], {
-          env: safeDockerEnvironment(),
-          maxBuffer: 1024 * 1024,
-        }).catch(() => undefined);
-        if (
-          fileResult === undefined ||
-          !/ELF 64-bit/u.test(fileResult.stdout)
-        ) {
-          throw packagingError(
-            "RUNTIME_CLOSURE_INCOMPLETE",
-            relativePath,
-            "A native Eve dependency could not be verified as a loadable module.",
-            "Rebuild native dependencies for Linux/amd64 inside the immutable builder.",
-          );
-        }
-        if (!/(?:x86-64|x86_64|AMD64)/u.test(fileResult.stdout)) {
-          throw packagingError(
-            "RUNTIME_CLOSURE_INCOMPLETE",
-            relativePath,
-            "A native Eve dependency was built for an unsupported architecture.",
-            "Rebuild native dependencies for Linux/amd64 inside the immutable builder.",
-          );
-        }
-        nativeModules.push({
-          path: relativePath,
-          sha256: digest,
-          platform: "linux/amd64",
-        });
-      }
     }
   };
-  await visit(canonicalRoot);
+  const files = await reads.collect(visit(canonicalRoot));
   nativeModules.sort((left, right) => left.path.localeCompare(right.path));
   return {
     files,

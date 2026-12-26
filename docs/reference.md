@@ -782,7 +782,16 @@ when the run ends, and local residue is kept if its removal cannot be
 proven.
 
 The generation directories are never deleted by Eden. Destroy keeps them and
-says so in its summary.
+says so in its summary. Eden does remove the large copies inside them:
+`container/snapshot/node_modules`, `.output` and `.eve`, and
+`container/runtime-context`. The manifests and records stay.
+
+- A `preflight` removes the copies of its own build when it ends.
+- A successful Docker or AWS `deploy` or `destroy` removes them for every
+  generation whose Docker record says it was deployed, abandoned or destroyed.
+  A generation with a deploy intent and no outcome keeps them. A generation
+  with no intent loses them only an hour after its image passed the boot test.
+- A Cloudflare deploy keeps them: a later update reads the earlier one.
 
 Docker records are separate, under
 `.eden/eve-deploy/providers/docker/targets/<environment>-<name>/`. Keep them

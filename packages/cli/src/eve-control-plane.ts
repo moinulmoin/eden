@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import {
@@ -53,6 +54,7 @@ import {
   eveTargetFoldersLocal,
   eveTargetStateWriter,
   releaseEveTargetLock,
+  removeBuildCopies,
   type EveTargetLock,
   type EveTargetStateLayout,
 } from "./eve-target-state.js";
@@ -702,6 +704,7 @@ export async function runEveControlPlane(
   }
   let lock: EveTargetLock | undefined;
   let collected: EvePreflightCollection | undefined;
+  let preflightRoot: string | undefined;
   let result: EvePreflightResult = {
     command: request.command === "deploy" ? "eden deploy" : "eden preflight",
     ok: false,
@@ -738,7 +741,9 @@ export async function runEveControlPlane(
         request.name,
       )
       : undefined;
-    collected = await collectEvePreflight(request, options, layout);
+    const generationId = options.generationId ?? `preflight-${randomUUID()}`;
+    if (request.command === "preflight") preflightRoot = join(layout.generationsRoot, generationId);
+    collected = await collectEvePreflight(request, { ...options, generationId }, layout);
     result = collected.result;
     if (!result.ok) {
       throw new EveCliError({
@@ -781,6 +786,7 @@ export async function runEveControlPlane(
     failed = true;
     primaryError = error;
   } finally {
+    if (preflightRoot !== undefined) await removeBuildCopies(preflightRoot);
     try {
       collected?.runtimeConfig?.dispose();
     } catch (error: unknown) {

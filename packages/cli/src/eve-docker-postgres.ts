@@ -488,7 +488,7 @@ export async function allocateEveDockerLoopbackPort(
   try {
     return await withProbeNetwork(docker, evidence, "port-allocation-network", async (network) => {
       const container = await createEveDockerProbeContainer(docker, network, imageId, evidence, "port-allocation",
-        ["--publish", "127.0.0.1::8080", "--entrypoint", "/bin/sleep"], ["30"]);
+        ["--init", "--publish", "127.0.0.1::8080", "--entrypoint", "/bin/sleep"], ["30"]);
       try {
         await docker(["start", container.id]);
         const details = await inspect(docker, "container", container.id,

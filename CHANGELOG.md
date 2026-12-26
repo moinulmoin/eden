@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Faster deploys, and less left in `.eden`
+
+- Eden reads the built files with a few parallel readers instead of one at a
+  time. The checks are the same.
+- A source edit no longer reinstalls production dependencies, unless the
+  project has workspaces, `link:` or `file:` dependencies, or a root install
+  script that pnpm runs.
+- The first Docker deploy no longer waits about five seconds for its port
+  probe to stop.
+- Eden no longer leaves about 260 MB of dependencies and build output in
+  `.eden` after each build. It removes them when a preflight ends, and after a
+  Docker or AWS deploy or destroy succeeds. Manifests and records stay. A
+  Cloudflare deploy keeps its copy, as before. Leftovers from earlier versions
+  are removed on the next Docker or AWS deploy or destroy, where Eden's records
+  show that the build is over.
+- Installing Eden with npm brings one copy of `@smithy/core` instead of twelve.
+
 ### AWS: a moved project folder, and throttled calls
 
 - You can move or rename the project folder with its `.eden` folder. Before,

@@ -480,7 +480,9 @@ reports `EVE_DESTROY_RECORD_UNPROVEN`. If the folder is lost, see
 `eden preflight`, `eden deploy`, and `eden destroy` select Docker with
 `--target docker`. Eden uses one trusted local Docker Engine 28 or later
 via a Unix socket. Docker has its own deployment records under
-`.eden/eve-deploy/providers/docker/`; keep them with the project. No
+`.eden/eve-deploy/providers/docker/`; keep them with the project. A successful
+deploy or destroy removes the dependency and build output copies of finished
+builds from there, never the records. No
 Worker, Cloudflare account, or `cf` check is involved.
 
 Preflight and deploy preparation boot Eve against disposable Postgres on

@@ -1701,8 +1701,35 @@ async function verifySnapshotInputs(
   }
 }
 
+/**
+ * A few parallel file readers for a tree walk. Results keep the walk's order, and
+ * the failure reported is the one a serial walk would meet first.
+ */
+export function orderedReads<T>() {
+  const results: Promise<T>[] = [];
+  const running = new Set<Promise<unknown>>();
+  return {
+    async add(file: () => Promise<T>): Promise<void> {
+      const result = file();
+      results.push(result);
+      const settled: Promise<unknown> = result.catch(() => undefined).then(() => running.delete(settled));
+      running.add(settled);
+      if (running.size >= 8) await Promise.race(running);
+    },
+    async collect(walk: Promise<void>): Promise<T[]> {
+      await walk.catch(() => undefined);
+      await Promise.all(running);
+      const values: T[] = [];
+      for (const result of results) values.push(await result);
+      await walk;
+      return values;
+    },
+  };
+}
+
 async function snapshotDigest(snapshotRoot: string): Promise<string> {
-  const files: Array<{ readonly relativePath: string; readonly sha256: string; readonly byteLength: number }> = [];
+  type Entry = { readonly relativePath: string; readonly sha256: string; readonly byteLength: number };
+  const reads = orderedReads<Entry>();
   const visit = async (directory: string, relativeDirectory: string): Promise<void> => {
     const directoryDetails = await lstat(directory).catch(() => undefined);
     const directoryCanonical = await realpath(directory).catch(() => undefined);
@@ -1740,11 +1767,8 @@ async function snapshotDigest(snapshotRoot: string): Promise<string> {
             remediation: "Discard the candidate and retry from a clean project snapshot.",
           });
         }
-        files.push({
-          relativePath,
-          sha256: `link:${await readlink(candidate)}`,
-          byteLength: 0,
-        });
+        const link = { relativePath, sha256: `link:${await readlink(candidate)}`, byteLength: 0 };
+        await reads.add(async () => link);
         continue;
       }
       if (entry.isDirectory()) {
@@ -1759,16 +1783,13 @@ async function snapshotDigest(snapshotRoot: string): Promise<string> {
           remediation: "Discard the candidate and retry from a regular-file project tree.",
         });
       }
-      const stable = await readStableFile(candidate, snapshotRoot);
-      files.push({
-        relativePath,
-        sha256: stable.sha256,
-        byteLength: stable.bytes.byteLength,
+      await reads.add(async () => {
+        const stable = await readStableFile(candidate, snapshotRoot);
+        return { relativePath, sha256: stable.sha256, byteLength: stable.bytes.byteLength };
       });
     }
   };
-  await visit(snapshotRoot, "");
-  return sha256(jsonBytes(files));
+  return sha256(jsonBytes(await reads.collect(visit(snapshotRoot, ""))));
 }
 
 async function writeJson(path: string, value: unknown): Promise<void> {
@@ -1846,15 +1867,22 @@ async function writeDockerBuildFiles(options: {
     ? `${install} --omit=dev`
     : "corepack pnpm install --frozen-lockfile --prod --config.node-linker=hoisted --config.strict-dep-builds=false";
   const policy = npm ? "" : ` && ${IGNORED_BUILDS_GUARD}`;
+  // Production dependencies come from the frozen install, before any source is copied, so a source edit keeps
+  // them cached. A workspace, or a root script pnpm would run at install, can read the source: those wait for it.
+  const manifest = await readFile(join(options.snapshotRoot, "package.json"), "utf8");
+  const workspace = await readFile(join(options.snapshotRoot, "pnpm-workspace.yaml"), "utf8").catch(() => "");
+  const needsSource = /"workspaces"\s*:|(?:link|file):/u.test(manifest) || /^packages\s*:/mu.test(workspace) ||
+    (!npm && /"(?:preinstall|install|postinstall|prepublish|preprepare|prepare|postprepare|pnpm:devPreinstall)"\s*:/u.test(manifest));
   const dockerfile = `# syntax=docker/dockerfile:1
-FROM --platform=linux/amd64 ${image} AS builder
+FROM --platform=linux/amd64 ${image} AS installed
 WORKDIR /workspace
 COPY ${JSON.stringify([...installSources, "./"])}
 RUN ${managerSetup} \\
   && ${lockCheck} \\
   && ${install}${policy} \\
   && ${lockCheck}
-RUN ${lockCheck}
+
+FROM installed AS builder
 COPY . ./
 ${options.dockerSandbox ? `${dockerBuildStubLine}\n` : ""}RUN test -x ./node_modules/.bin/eve \\
   && ${options.dockerSandbox ? "EVE_DOCKER_PATH=/usr/local/bin/eden-build-docker " : ""}./node_modules/.bin/eve build \\
@@ -1865,8 +1893,9 @@ ${options.dockerSandbox ? `${dockerBuildStubLine}\n` : ""}RUN test -x ./node_mod
 # writes none, which the reader then reports.
 RUN test ! -f .eve/agent-summary.json \\
   || { mkdir -p .output/.eve && cp .eve/agent-summary.json .output/.eve/agent-summary.json; }
+RUN ${lockCheck}
 
-FROM builder AS runtime-deps
+FROM ${needsSource ? "builder" : "installed"} AS runtime-deps
 RUN rm -rf node_modules \\
   && ${productionInstall}${policy} \\
   && ${lockCheck} \\

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { dirname, join, relative } from "node:path";
-import { lstat, mkdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, readlink, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 
 import { EveCliError } from "./eve.js";
 
@@ -25,6 +25,38 @@ export interface EveGenerationStateWriter {
 
 export interface EveTargetStateWriter {
   clear(pointer: string | undefined, namedByPointer: boolean): Promise<"changed" | "uncleared" | "ok">;
+}
+
+const BUILD_COPIES = ["container/snapshot/node_modules", "container/snapshot/.output", "container/snapshot/.eve", "container/runtime-context"];
+
+/** Removes the large copies a finished build left. Its manifests and receipts stay. Best effort. */
+export async function removeBuildCopies(generationRoot: string): Promise<void> {
+  const root = await realpath(generationRoot).catch(() => undefined);
+  if (root === undefined || (await lstat(generationRoot).catch(() => undefined))?.isDirectory() !== true) return;
+  for (const copy of BUILD_COPIES) {
+    // A link on the way would lead the removal out of the generation.
+    if (await realpath(join(root, dirname(copy))).catch(() => undefined) !== join(root, dirname(copy))) continue;
+    await rm(join(root, copy), { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Cleans each generation whose records prove its build is over: a Docker outcome
+ * receipt, or else no deploy intent and a tested image recorded over an hour ago.
+ */
+export async function sweepBuildCopies(generationsRoot: string): Promise<void> {
+  if (await realpath(generationsRoot).catch(() => undefined) !== generationsRoot) return;
+  for (const name of await readdir(generationsRoot).catch(() => [])) {
+    const root = join(generationsRoot, name);
+    const written = (file: string) => lstat(join(root, file)).then((details) => details.mtimeMs, () => undefined);
+    const outcomes = await Promise.all(["deployed.json", "aborted.json", "destroyed.json"].map(written));
+    if (outcomes.every((outcome) => outcome === undefined)) {
+      if (await written("intent.json") !== undefined) continue;
+      const tested = await written("runtime-image-manifest.json");
+      if (tested === undefined || Date.now() - tested < 3_600_000) continue;
+    }
+    await removeBuildCopies(root);
+  }
 }
 
 export function eveGenerationStateWriter(
