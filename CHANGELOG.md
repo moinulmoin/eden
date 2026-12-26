@@ -19,6 +19,16 @@
   show that the build is over.
 - Installing Eden with npm brings one copy of `@smithy/core` instead of twelve.
 
+### Cloudflare: deploying again after an Eve upgrade
+
+This hit `@moinulmoin/eden@0.20.0` installed globally or run with `npx`, on a
+project that uses the Cloudflare World. After an Eve upgrade, once an older
+version was still kept, `eden deploy` stopped before publishing with `Cannot
+find package '@moinulmoin/eden-world-cloudflare'`. This is fixed: update Eden
+and deploy again. To deploy with 0.20.0, install
+`@moinulmoin/eden-world-cloudflare@0.20.0` beside it, for example `npm install
+-g @moinulmoin/eden@0.20.0 @moinulmoin/eden-world-cloudflare@0.20.0`.
+
 ### AWS: a moved project folder, and throttled calls
 
 - You can move or rename the project folder with its `.eden` folder. Before,

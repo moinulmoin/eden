@@ -16,6 +16,8 @@
     "dist/**/*.js",
     "dist/**/*.mjs",
     "dist/**/*.d.ts",
+    "!dist/eve-host-runtime.js",
+    "!dist/eve-host-runtime.d.ts",
     "LICENSE",
     "NOTICE"
   ],
