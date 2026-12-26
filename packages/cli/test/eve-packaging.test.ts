@@ -270,6 +270,27 @@ else if (args[0] === "build") {
   return { command, log };
 }
 
+async function buildWithFakeDocker(
+  projectRoot: string,
+  artifacts: string,
+  options?: Parameters<typeof writeFakeDockerCommand>[1],
+) {
+  const fakeDocker = await writeFakeDockerCommand(artifacts, options);
+  const builder = createDockerEveProjectBuilder({
+    nodeImage: {
+      reference: "node:24.17.0-bookworm-slim",
+      digest: `sha256:${"0".repeat(64)}`,
+    },
+    dockerCommand: fakeDocker.command,
+  });
+  const result = await buildEveProjectSnapshot({
+    projectRoot,
+    artifactRoot: join(artifacts, "generation-one"),
+    builder,
+  });
+  return { result, log: fakeDocker.log };
+}
+
 afterEach(async () => {
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
@@ -638,15 +659,8 @@ describe("Eve project snapshot/build boundary", () => {
     await writeProject(root, { packageJson: JSON.stringify({ name: "eve-fixture" }) });
     await rm(join(root, "pnpm-lock.yaml"));
     await writeFile(join(root, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "": {} } }));
-    const fakeDocker = await writeFakeDockerCommand(artifacts, {
+    const { result } = await buildWithFakeDocker(root, artifacts, {
       buildStderr: 'ERROR: process "/bin/sh -c npm ci --ignore-scripts" did not complete: npm error code EUSAGE\n',
-    });
-    const builder = createDockerEveProjectBuilder({
-      dockerCommand: fakeDocker.command,
-      nodeImage: { reference: "node:24.17.0-bookworm-slim", digest: `sha256:${"0".repeat(64)}` },
-    });
-    const result = await buildEveProjectSnapshot({
-      projectRoot: root, artifactRoot: join(artifacts, "generation-one"), builder,
     });
     expect(result.error).toMatchObject({ code: "DEPENDENCY_AMBIGUITY", subject: "npm EUSAGE" });
     expect(result.error?.remediation).toContain("package-lock.json");
@@ -1349,20 +1363,7 @@ describe("Eve project snapshot/build boundary", () => {
     const root = await createRoot("eden-eve-package-docker-builder-");
     const artifacts = await createRoot("eden-eve-package-artifacts-");
     await writeProject(root);
-    const fakeDocker = await writeFakeDockerCommand(artifacts);
-    const builder = createDockerEveProjectBuilder({
-      nodeImage: {
-        reference: "node:24.17.0-bookworm-slim",
-        digest: `sha256:${"0".repeat(64)}`,
-      },
-      dockerCommand: fakeDocker.command,
-    });
-
-    const result = await buildEveProjectSnapshot({
-      projectRoot: root,
-      artifactRoot: join(artifacts, "generation-one"),
-      builder,
-    });
+    const { result, log: dockerLog } = await buildWithFakeDocker(root, artifacts);
 
     expect(result).toMatchObject({
       status: "ready",
@@ -1373,7 +1374,7 @@ describe("Eve project snapshot/build boundary", () => {
         imageDigest: `sha256:${"2".repeat(64)}`,
       },
     });
-    const commands = (await readFile(fakeDocker.log, "utf8"))
+    const commands = (await readFile(dockerLog, "utf8"))
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as string[]);
@@ -1647,20 +1648,7 @@ import { JustBashSandbox } from 'eve/sandbox/just-bash';
 export const environment = JustBashSandbox.environment();
 export default defineSandbox(() => environment.open());
 `);
-    const fakeDocker = await writeFakeDockerCommand(artifacts, { eveVersion });
-    const builder = createDockerEveProjectBuilder({
-      nodeImage: {
-        reference: "node:24.17.0-bookworm-slim",
-        digest: `sha256:${"0".repeat(64)}`,
-      },
-      dockerCommand: fakeDocker.command,
-    });
-
-    const result = await buildEveProjectSnapshot({
-      projectRoot: root,
-      artifactRoot: join(artifacts, "generation-one"),
-      builder,
-    });
+    const { result, log: dockerLog } = await buildWithFakeDocker(root, artifacts, { eveVersion });
 
     expect(result.status).toBe("ready");
     const snapshotPath = result.snapshot?.path as string;
@@ -1669,7 +1657,7 @@ export default defineSandbox(() => environment.open());
       `.eve/sandbox-cache/just-bash/templates/${templateKey}/metadata.json`;
     const metadataBytes = await readFile(join(snapshotPath, metadataRelativePath));
     expect(await readdir(join(snapshotPath, ".eve"))).toEqual(["sandbox-cache"]);
-    const commands = (await readFile(fakeDocker.log, "utf8"))
+    const commands = (await readFile(dockerLog, "utf8"))
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as string[]);
@@ -1715,20 +1703,7 @@ export default defineSandbox(() => environment.open());
     await writeFile(join(root, "agent/sandbox-env.ts"), `import { DefaultSandbox } from 'eve/sandbox';
 export const environment = DefaultSandbox.environment();
 `);
-    const fakeDocker = await writeFakeDockerCommand(artifacts, { eveVersion: "0.91.0", sandboxCache: "absent" });
-    const builder = createDockerEveProjectBuilder({
-      nodeImage: {
-        reference: "node:24.17.0-bookworm-slim",
-        digest: `sha256:${"0".repeat(64)}`,
-      },
-      dockerCommand: fakeDocker.command,
-    });
-
-    const result = await buildEveProjectSnapshot({
-      projectRoot: root,
-      artifactRoot: join(artifacts, "generation-one"),
-      builder,
-    });
+    const { result } = await buildWithFakeDocker(root, artifacts, { eveVersion: "0.91.0", sandboxCache: "absent" });
 
     expect(result).toMatchObject({
       status: "blocked",
@@ -1741,20 +1716,8 @@ export const environment = DefaultSandbox.environment();
     const root = await createRoot("eden-eve-package-sandbox-provider-");
     const artifacts = await createRoot("eden-eve-package-sandbox-provider-artifacts-");
     await writeProject(root);
-    const fakeDocker = await writeFakeDockerCommand(artifacts, {
+    const { result } = await buildWithFakeDocker(root, artifacts, {
       sandboxCache: "unsupported-provider",
-    });
-    const builder = createDockerEveProjectBuilder({
-      nodeImage: {
-        reference: "node:24.17.0-bookworm-slim",
-        digest: `sha256:${"0".repeat(64)}`,
-      },
-      dockerCommand: fakeDocker.command,
-    });
-    const result = await buildEveProjectSnapshot({
-      projectRoot: root,
-      artifactRoot: join(artifacts, "generation-one"),
-      builder,
     });
     expect(result).toMatchObject({
       status: "blocked",
@@ -1771,21 +1734,8 @@ export const environment = DefaultSandbox.environment();
     const root = await createRoot("eden-eve-package-sandbox-link-");
     const artifacts = await createRoot("eden-eve-package-sandbox-link-artifacts-");
     await writeProject(root);
-    const fakeDocker = await writeFakeDockerCommand(artifacts, {
+    const { result } = await buildWithFakeDocker(root, artifacts, {
       sandboxCache: "escaping-symlink",
-    });
-    const builder = createDockerEveProjectBuilder({
-      nodeImage: {
-        reference: "node:24.17.0-bookworm-slim",
-        digest: `sha256:${"0".repeat(64)}`,
-      },
-      dockerCommand: fakeDocker.command,
-    });
-
-    const result = await buildEveProjectSnapshot({
-      projectRoot: root,
-      artifactRoot: join(artifacts, "generation-one"),
-      builder,
     });
 
     expect(result).toMatchObject({
@@ -1803,21 +1753,8 @@ export const environment = DefaultSandbox.environment();
     const root = await createRoot("eden-eve-package-sandbox-fifo-");
     const artifacts = await createRoot("eden-eve-package-sandbox-fifo-artifacts-");
     await writeProject(root);
-    const fakeDocker = await writeFakeDockerCommand(artifacts, {
+    const { result } = await buildWithFakeDocker(root, artifacts, {
       sandboxCache: "special-file",
-    });
-    const builder = createDockerEveProjectBuilder({
-      nodeImage: {
-        reference: "node:24.17.0-bookworm-slim",
-        digest: `sha256:${"0".repeat(64)}`,
-      },
-      dockerCommand: fakeDocker.command,
-    });
-
-    const result = await buildEveProjectSnapshot({
-      projectRoot: root,
-      artifactRoot: join(artifacts, "generation-one"),
-      builder,
     });
 
     expect(result).toMatchObject({
@@ -1835,24 +1772,11 @@ export const environment = DefaultSandbox.environment();
     const root = await createRoot("eden-eve-package-release-age-");
     const artifacts = await createRoot("eden-eve-package-artifacts-");
     await writeProject(root);
-    const fakeDocker = await writeFakeDockerCommand(artifacts, {
+    const { result } = await buildWithFakeDocker(root, artifacts, {
       buildStderr:
         "ERROR: process \"/bin/sh -c corepack pnpm install --frozen-lockfile\" did not complete: " +
         "ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION  eve@0.66.3 was published at " +
         "2026-09-24T20:43:44.000Z, within the minimumReleaseAge cutoff\n",
-    });
-    const builder = createDockerEveProjectBuilder({
-      nodeImage: {
-        reference: "node:24.17.0-bookworm-slim",
-        digest: `sha256:${"0".repeat(64)}`,
-      },
-      dockerCommand: fakeDocker.command,
-    });
-
-    const result = await buildEveProjectSnapshot({
-      projectRoot: root,
-      artifactRoot: join(artifacts, "generation-one"),
-      builder,
     });
 
     expect(result).toMatchObject({
@@ -1870,23 +1794,10 @@ export const environment = DefaultSandbox.environment();
     const root = await createRoot("eden-eve-package-pnpm-error-");
     const artifacts = await createRoot("eden-eve-package-artifacts-");
     await writeProject(root);
-    const fakeDocker = await writeFakeDockerCommand(artifacts, {
+    const { result } = await buildWithFakeDocker(root, artifacts, {
       buildStderr:
         "ERROR: process \"/bin/sh -c corepack pnpm install --frozen-lockfile\" did not complete: " +
         "ERR_PNPM_UNEXPECTED_STORE  Unexpected store location\n",
-    });
-    const builder = createDockerEveProjectBuilder({
-      nodeImage: {
-        reference: "node:24.17.0-bookworm-slim",
-        digest: `sha256:${"0".repeat(64)}`,
-      },
-      dockerCommand: fakeDocker.command,
-    });
-
-    const result = await buildEveProjectSnapshot({
-      projectRoot: root,
-      artifactRoot: join(artifacts, "generation-one"),
-      builder,
     });
 
     expect(result).toMatchObject({
@@ -1903,7 +1814,7 @@ export const environment = DefaultSandbox.environment();
     const root = await createRoot("eden-eve-package-eve-build-step-");
     const artifacts = await createRoot("eden-eve-package-artifacts-");
     await writeProject(root);
-    const fakeDocker = await writeFakeDockerCommand(artifacts, {
+    const { result } = await buildWithFakeDocker(root, artifacts, {
       buildStderr:
         '#14 [builder 4/7] RUN corepack enable   && corepack prepare pnpm@11.21.0 --activate   && test "$(corepack pnpm --version)" = "11.21.0"   && corepack pnpm install --frozen-lockfile --config.node-linker=hoisted\n' +
         "#14 CACHED\n" +
@@ -1912,19 +1823,6 @@ export const environment = DefaultSandbox.environment();
         '#16 ERROR: process "/bin/sh -c test -x ./node_modules/.bin/eve   && ./node_modules/.bin/eve build" did not complete successfully: exit code: 1\n' +
         '------\n > [builder 7/7] RUN test -x ./node_modules/.bin/eve   && ./node_modules/.bin/eve build:\n------\n' +
         'ERROR: process "/bin/sh -c test -x ./node_modules/.bin/eve   && ./node_modules/.bin/eve build" did not complete successfully: exit code: 1\n',
-    });
-    const builder = createDockerEveProjectBuilder({
-      nodeImage: {
-        reference: "node:24.17.0-bookworm-slim",
-        digest: `sha256:${"0".repeat(64)}`,
-      },
-      dockerCommand: fakeDocker.command,
-    });
-
-    const result = await buildEveProjectSnapshot({
-      projectRoot: root,
-      artifactRoot: join(artifacts, "generation-one"),
-      builder,
     });
 
     expect(result).toMatchObject({
@@ -1942,25 +1840,12 @@ export const environment = DefaultSandbox.environment();
     const root = await createRoot("eden-eve-package-lockfile-mismatch-");
     const artifacts = await createRoot("eden-eve-package-artifacts-");
     await writeProject(root);
-    const fakeDocker = await writeFakeDockerCommand(artifacts, {
+    const { result } = await buildWithFakeDocker(root, artifacts, {
       buildStderr:
         '#14 [builder 4/7] RUN corepack enable   && corepack prepare pnpm@11.21.0 --activate   && test "$(corepack pnpm --version)" = "11.21.0"   && corepack pnpm install --frozen-lockfile --config.node-linker=hoisted\n' +
         '#14 1.102 ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with "frozen-lockfile" because pnpm-lock.yaml is not up to date with package.json\n' +
         '#14 ERROR: process "/bin/sh -c corepack enable   && corepack prepare pnpm@11.21.0 --activate   && test \\"$(corepack pnpm --version)\\" = \\"11.21.0\\"   && corepack pnpm install --frozen-lockfile --config.node-linker=hoisted" did not complete successfully: exit code: 1\n' +
         'ERROR: process "/bin/sh -c corepack enable   && corepack prepare pnpm@11.21.0 --activate   && test \\"$(corepack pnpm --version)\\" = \\"11.21.0\\"   && corepack pnpm install --frozen-lockfile --config.node-linker=hoisted" did not complete successfully: exit code: 1\n',
-    });
-    const builder = createDockerEveProjectBuilder({
-      nodeImage: {
-        reference: "node:24.17.0-bookworm-slim",
-        digest: `sha256:${"0".repeat(64)}`,
-      },
-      dockerCommand: fakeDocker.command,
-    });
-
-    const result = await buildEveProjectSnapshot({
-      projectRoot: root,
-      artifactRoot: join(artifacts, "generation-one"),
-      builder,
     });
 
     expect(result).toMatchObject({
@@ -1976,24 +1861,11 @@ export const environment = DefaultSandbox.environment();
     const root = await createRoot("eden-eve-package-ignored-builds-");
     const artifacts = await createRoot("eden-eve-package-artifacts-");
     await writeProject(root);
-    const fakeDocker = await writeFakeDockerCommand(artifacts, {
+    const { result } = await buildWithFakeDocker(root, artifacts, {
       buildStderr:
         '#21 [runtime-deps 2/2] RUN rm -rf node_modules   && corepack pnpm install --frozen-lockfile --prod --config.node-linker=hoisted\n' +
         "#21 2.040 ERR_PNPM_IGNORED_BUILDS  Ignored build scripts: @mongodb-js/zstd, node-liblzma.\n" +
         '#21 ERROR: process "/bin/sh -c rm -rf node_modules   && corepack pnpm install --frozen-lockfile --prod --config.node-linker=hoisted" did not complete successfully: exit code: 1\n',
-    });
-    const builder = createDockerEveProjectBuilder({
-      nodeImage: {
-        reference: "node:24.17.0-bookworm-slim",
-        digest: `sha256:${"0".repeat(64)}`,
-      },
-      dockerCommand: fakeDocker.command,
-    });
-
-    const result = await buildEveProjectSnapshot({
-      projectRoot: root,
-      artifactRoot: join(artifacts, "generation-one"),
-      builder,
     });
 
     expect(result).toMatchObject({
