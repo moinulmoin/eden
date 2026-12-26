@@ -646,6 +646,24 @@ message is `<file> is larger than the 8 MiB Eden reads.` Oversized builds
 now fail instead of deploying. Reduce generated metadata such as tool
 descriptions, rebuild with the same Eve version, and rerun the same command.
 
+### `EVE_VERSION_CHANGE_ENDS_SESSIONS` (warning)
+
+The project's Eve version differs from the one the Docker or AWS target
+serves. Open conversations will not take new messages after the update. Deploy
+when it suits your users, or keep the project on the deployed Eve version.
+See
+[Old sessions return `session_stranded`](#old-sessions-return-session_stranded-after-an-eve-upgrade).
+
+On Docker the warning counts open conversations. It counts root sessions of
+the deployed Eve version, not subagent, task or schedule runs. A session opened
+with no message counts too. The count is missing if the database query fails.
+The AWS warning has no count.
+
+On AWS only `eden deploy` warns, and only when it can read the version the
+server is running. `eden preflight --target aws` does not connect to the
+server, so it says nothing. No warning on AWS does not prove that
+conversations will keep working.
+
 ### `EVE_VERSION_UNTESTED`
 
 > Eve <version> is newer than Eve `1.28.0`, the newest version Eden has
@@ -1263,7 +1281,38 @@ update in place.
 
 ### Old sessions return `session_stranded` after an Eve upgrade
 
-Update both the Eden CLI and the project's World package. The installed
+**Docker and AWS.** A conversation belongs to the Eve version that started
+it. After a deploy that changes the Eve version, it takes no new messages.
+Its history and files stay. An update on the same Eve version keeps it
+working. Before the change, `eden deploy` warns with
+[`EVE_VERSION_CHANGE_ENDS_SESSIONS`](#eve_version_change_ends_sessions-warning).
+On Docker, `eden preflight` warns too.
+
+What your users see depends on how they reach the agent:
+
+- **Through a channel address** (Slack and the like): the next message starts
+  a new session by itself. The new session does not remember the old one.
+  `ctx.session.predecessor` names the old session, and your instructions can
+  read its transcript.
+- **With a session ID** (your own app, the Eve client): the message gets
+  HTTP 409 `session_stranded`. Start a new session. You can still read the old
+  one with `follow=false`.
+
+The old transcript is readable only if Eve kept the run data. Outside
+development, private sessions keep none by default. Set
+`experimental.workflow.retention: "default"` in `agent.ts` before those
+sessions start. See Eve's
+[stranded sessions](https://github.com/vercel/eve/blob/main/docs/concepts/_parts/execution-model-and-durability/stranded-sessions.mdx)
+for the instruction that reads the transcript.
+
+With your own `WORKFLOW_POSTGRES_DEPLOYMENT_ID`, a message to an old session
+waits without an answer instead of a 409. Eden removes the old container, so
+nothing is left to run it.
+
+**Going back** to the old Eve version makes its old conversations work again,
+unless they have ended or a new session replaced them.
+
+**Cloudflare.** Update both the Eden CLI and the project's World package. The installed
 World must declare `deploymentAffinity`; updating the CLI alone is not
 enough. Older Worlds still warn that an Eve upgrade can end existing
 sessions, even when sandbox files are carried. Start new sessions on that
@@ -2412,7 +2461,7 @@ Cloudflare or Docker commands. The commands are `eden preflight`,
 | `EVE_LS_CONFIG_INVALID` | The named value is invalid — an AWS region that is not a region name, a profile name, or a missing `--env-file` on deploy. Correct it and run the same command again. |
 | `EVE_LS_DELETE_DATA_REQUIRED` | Destroy removes the server and everything on it permanently. Rerun the same command with `--delete-data`. |
 | `EVE_LS_FIREWALL_UNPROVEN` | The command could not prove the instance firewall matches the intended set, so port 22 may still be open. Run the same command again — it repairs the whole set — or close port 22 in the Lightsail console (instance → Networking). |
-| `EVE_LS_OWNERSHIP_UNPROVEN` | Keep the target state. Use the exact resource names and ARNs it records to inspect the account in the Lightsail console, then retry the same command. |
+| `EVE_LS_OWNERSHIP_UNPROVEN` | Keep the target state. Use the exact resource names and ARNs it records to inspect the account in the Lightsail console, then retry the same command. When the message says AWS refused the call for now (throttled), wait a little and run the same command again. |
 | `EVE_LS_REFUSED` | AWS permanently refused the action the diagnostic names; it is not a lost reply. Correct the cause it names and run the same command again. |
 | `EVE_LS_SCOPE_MISMATCH` | The recorded account or region does not match the selected one. Select the recorded account and region before retrying. |
 | `EVE_LS_SERVER_GONE` | The recorded server no longer exists in the account, so no replacement is created. Run `eden destroy --target aws` with the same selectors to remove what remains, or deploy under a new name. |
@@ -2453,7 +2502,7 @@ reboot mid-update is not a failure you repair by hand.
 | `EVE_SERVER_LAUNCH_UNPROVEN` | The launch reply was lost and the server's record shows no trace of the operation: whether it started is unknown. Run the same command again when it is clear nothing is running — the server's lock serializes every operation, and a restore of the same pair refuses itself unless it is genuinely wanted again, so the retry does not double up. |
 | `EVE_SERVER_PROBE_FAILED` / `EVE_SERVER_PROBE_DB_FAILED` | The disposable boot proof or its probe database failed before anything reached the server. Correct the named cause and rerun. |
 | `EVE_SERVER_STAGE_FAILED` | The image transfer or load did not complete. Run the same command again; an interrupted transfer restarts from zero. |
-| `EVE_SERVER_OCCUPIED` | The server already carries a target this project does not own. Choose another `--name`, or remove the other target first. |
+| `EVE_SERVER_OCCUPIED` | The server already carries a target this project does not own. Choose another `--name`, or remove the other target first. When the message says it was deployed from another project folder: if this folder is a copy, use another `--name`; if you moved the project, move its whole `.eden` folder with it and leave no `.eden` at the old path. |
 | `EVE_SERVER_HTTP_ONLY` | The server has no public IPv4 for the HTTPS site. Assign or reattach the static IP, or pass a `--domain` that resolves. |
 | `EVE_SERVER_CONNECTION_INVALID` | The ssh session the engine was handed does not satisfy the contract. Run the same command again; it reconnects with fresh credentials. |
 | `EVE_SERVER_SECRET_LEAK` | A secret value appeared where only references may appear. Treat the named file or output as compromised material, rotate the secret, and report the leak. |

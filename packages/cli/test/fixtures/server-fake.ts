@@ -75,6 +75,8 @@ export interface FakeServerOptions {
   readonly provenPairs?: readonly string[];
   /** Plant an operation still running on the server: its run file has no result, the lock is held. */
   readonly runningOperation?: "deploy" | "backup" | "restore";
+  /** A deployed server: its record names an image that runs this Eve version. */
+  readonly servingEve?: string;
   /** The line the fake answers a read of Caddy's log with. */
   readonly caddyLog?: string;
 }
@@ -98,6 +100,7 @@ export async function fakePrebuilt(envFile: string, mutations: string[][] = []) 
   return {
     generationId: "server-prebuilt-proof",
     imageId: FAKE_IMAGE_ID,
+    eveVersion: "1.28.0",
     runtimeConfig: await readEveRuntimeConfig(envFile, { cwd: "/" }),
     engine: {
       id: "fake-engine",
@@ -162,6 +165,7 @@ export function fakeServer(options: FakeServerOptions = {}): {
     `listeners=${options.portsOccupied === true ? "2" : "0"}`,
     "diskkb=40000000",
     `phase=${options.phase ?? ""}`,
+    ...(options.servingEve === undefined ? [] : ["currentimage=eden-runtime:served"]),
   ].join("\n");
 
   const launchArgs = new Map<string, string[]>();
@@ -192,6 +196,7 @@ export function fakeServer(options: FakeServerOptions = {}): {
       ? { code: null, stdout: "", stderr: "Connection closed after the command ran", transport: true }
       : { code, stdout, stderr: "", transport: false };
     if (command.includes("/etc/os-release")) return ok(`${probeOutput}\n`);
+    if (command.includes("eve/package.json")) return ok(`${options.servingEve}\n`);
     if (command.startsWith("umask 077; mkdir -p") && input !== undefined) {
       const match = /cat > (\S+)/u.exec(command);
       if (match?.[1] !== undefined) {

@@ -131,6 +131,28 @@ test("the same project, name and environment is accepted past the probe", async 
   expect(result.error?.code).not.toBe("EVE_SERVER_OCCUPIED");
 });
 
+test("a moved project folder keeps its server; a copy is refused", async () => {
+  const ws = await workspace();
+  const original = join(ws.projectRoot, "..", "original");
+  // What every deploy, 0.19.1 and 0.20.0 included, leaves behind: the folder it ran from.
+  const generation = join(ws.projectRoot, ".eden", "eve-deploy", "providers", "server", "targets",
+    "production-proof-agent", "generations", "server-1");
+  await mkdir(generation, { recursive: true });
+  await writeFile(join(generation, "input-manifest.json"), JSON.stringify({ canonicalRoot: original }));
+  const target = { project: serverTargetProjectHash(original), name: "proof-agent", environment: "production" };
+
+  // Moved, or brought to a new machine: nothing is at the recorded path.
+  expect((await runCommand(fakeServer({ target, lockBusy: true }).connect, "backup", ws)).error?.code).toBe("EVE_SERVER_BUSY");
+
+  // Copied: the original still has its records.
+  await mkdir(join(original, ".eden"), { recursive: true });
+  const fake = fakeServer({ target });
+  const copy = await runCommand(fake.connect, "deploy", ws);
+  expect(copy.error?.code).toBe("EVE_SERVER_OCCUPIED");
+  expect(copy.error?.message).toContain("use another --name");
+  expect(fake.state.uploads.size).toBe(0);
+});
+
 test("backup on a server with nothing deployed fails with EVE_SERVER_NOT_DEPLOYED", async () => {
   const fake = fakeServer();
   const ws = await workspace();

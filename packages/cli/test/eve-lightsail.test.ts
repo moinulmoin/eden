@@ -289,6 +289,7 @@ test("a throttled attach is never called a permanent refusal, and the same comma
   };
   const failure = await errorOf(ensureLightsailServer(input, { ...deps, api: api as never }));
   expect(failure.code).toBe("EVE_LS_OWNERSHIP_UNPROVEN");
+  expect(failure.message).toBe("AWS refused the lightsail:AttachStaticIp call for now (throttled). Run the same command again.");
   expect(failure.diagnostics.some((diagnostic) => diagnostic.message.includes("Throttling"))).toBe(true);
   await expect(ensureLightsailServer(input, deps)).resolves.toMatchObject({ created: false });
 });

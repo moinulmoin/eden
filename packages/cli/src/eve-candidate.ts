@@ -389,6 +389,22 @@ export function untestedEveVersionWarning(version: string): EvePreflightWarning 
   };
 }
 
+export const EVE_VERSION_CHANGE_WARNING = "EVE_VERSION_CHANGE_ENDS_SESSIONS";
+
+/** Nothing to say on a first deploy or the same Eve. */
+export function eveVersionChangeWarning(
+  from: string | undefined, to: string, openConversations?: number,
+): EvePreflightWarning | undefined {
+  if (from === undefined || from === to) return undefined;
+  const who = openConversations === undefined ? "Open conversations"
+    : openConversations === 1 ? "1 open conversation" : `${openConversations} open conversations`;
+  return {
+    id: EVE_VERSION_CHANGE_WARNING,
+    message: `This update changes Eve from ${from} to ${to}. ${who} will not take new messages after it; history and files stay.`,
+    remediation: `Deploy when it suits your users, or keep the project on Eve ${from}.`,
+  };
+}
+
 /**
  * Mirrors Eve's own `assertWorkflowWorldCompatibility`
  * (dist/src/internal/workflow/world-compatibility.js): Eve derives the

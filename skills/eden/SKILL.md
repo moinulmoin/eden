@@ -83,7 +83,8 @@ target accepts `--target=value` as well as `--target value`.
    and conversation volume stay; the container is replaced.
    Updates can interrupt service. Docker has no kept-version routing.
    An Eve upgrade can strand existing Postgres World sessions, which then
-   return HTTP 409 `session_stranded`. Read the
+   return HTTP 409 `session_stranded`. Preflight and deploy warn with
+   `EVE_VERSION_CHANGE_ENDS_SESSIONS`; tell the user before deploying. Read the
    [troubleshooting section](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade)
    before upgrading.
 5. Get the user's go-ahead before destroy. Use the same project,
@@ -203,7 +204,9 @@ install beyond AWS credentials, Docker and the system ssh.
    version serves, so an update over a slow link takes minutes overall.
    An Eve version upgrade strands existing Postgres-World sessions: they
    return HTTP 409 `session_stranded` and users start new ones. Tell the
-   user before upgrading.
+   user before upgrading. `deploy` warns with
+   `EVE_VERSION_CHANGE_ENDS_SESSIONS` when it can read the running version;
+   AWS `preflight` does not warn.
 7. Backup and restore are theirs to ask for:
 
    ```sh
@@ -574,7 +577,8 @@ On Docker:
 - An update replaces the container and can interrupt service; its downtime
   was not measured.
 - After an Eve upgrade, existing sessions return HTTP 409 `session_stranded`;
-  users start new ones.
+  users start new ones. A message to a channel address starts a new session by
+  itself. Preflight and deploy warn with `EVE_VERSION_CHANGE_ENDS_SESSIONS`.
 
 On AWS:
 
