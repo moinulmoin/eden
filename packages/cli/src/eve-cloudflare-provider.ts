@@ -2991,6 +2991,19 @@ async function runEveDeployment(
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
   };
+  /** Writes the outcome's disk record, strictly, and returns the matching result. */
+  const recordFailure = async (
+    status: "failed" | "indeterminate",
+    evidence: string,
+    reason: string,
+  ): Promise<EvePreflightResult> => {
+    await writeEveDeploymentRecord(state, identity, hostConfig, status, { evidence });
+    return {
+      ...preflight,
+      ok: false,
+      deployment: deploymentMetadata(identity, targetKey, status, operation, superseded, { reason, evidenceLocation: candidate.generationRoot }),
+    };
+  };
   await writeEveDeploymentRecord(state, identity, hostConfig, "indeterminate",
     { evidence: "publication-intent" }, "deployment-intent.json");
   try {
@@ -3033,18 +3046,11 @@ async function runEveDeployment(
       publication.createdByAttempt === true &&
       publication.ownershipProven !== true
     ) {
-      await writeEveDeploymentRecord(
-        state,
-        identity,
-        hostConfig,
+      return recordFailure(
         "indeterminate",
-        { evidence: "publication-created-resource-ownership-unproven" },
+        "publication-created-resource-ownership-unproven",
+        safeText(publication.reason) + " Resource ownership is unproven.",
       );
-      return {
-        ...preflight,
-        ok: false,
-        deployment: deploymentMetadata(identity, targetKey, "indeterminate", operation, superseded, { reason: safeText(publication.reason) + " Resource ownership is unproven.", evidenceLocation: candidate.generationRoot }),
-      };
     }
     if (
       publication.status === "failed" &&
@@ -3052,18 +3058,11 @@ async function runEveDeployment(
       publication.ownershipProven === true &&
       options.compensate === undefined
     ) {
-      await writeEveDeploymentRecord(
-        state,
-        identity,
-        hostConfig,
+      return recordFailure(
         "indeterminate",
-        { evidence: "exact-compensation-runner-unavailable" },
+        "exact-compensation-runner-unavailable",
+        safeText(publication.reason) + " Exact compensation is unavailable.",
       );
-      return {
-        ...preflight,
-        ok: false,
-        deployment: deploymentMetadata(identity, targetKey, "indeterminate", operation, superseded, { reason: safeText(publication.reason) + " Exact compensation is unavailable.", evidenceLocation: candidate.generationRoot }),
-      };
     }
     if (
       publication.status === "failed" &&
@@ -3077,37 +3076,20 @@ async function runEveDeployment(
           publication,
         });
       } catch {
-        await writeEveDeploymentRecord(
-          state,
-          identity,
-          hostConfig,
+        return recordFailure(
           "indeterminate",
-          { evidence: "exact-compensation-not-proven" },
+          "exact-compensation-not-proven",
+          safeText(publication.reason) + " Exact compensation was not proven.",
         );
-        return {
-          ...preflight,
-          ok: false,
-          deployment: deploymentMetadata(identity, targetKey, "indeterminate", operation, superseded, { reason: safeText(publication.reason) + " Exact compensation was not proven.", evidenceLocation: candidate.generationRoot }),
-        };
       }
     }
-    await writeEveDeploymentRecord(
-      state,
-      identity,
-      hostConfig,
+    return recordFailure(
       "failed",
-      {
-        evidence:
-          publication.status === "failed"
-            ? safeText(publication.reason)
-            : "publication identity did not match the immutable candidate",
-      },
+      publication.status === "failed"
+        ? safeText(publication.reason)
+        : "publication identity did not match the immutable candidate",
+      publication.status === "failed" ? safeText(publication.reason) : "Publication identity did not match the immutable candidate.",
     );
-    return {
-      ...preflight,
-      ok: false,
-      deployment: deploymentMetadata(identity, targetKey, "failed", operation, superseded, { reason: publication.status === "failed" ? safeText(publication.reason) : "Publication identity did not match the immutable candidate.", evidenceLocation: candidate.generationRoot }),
-    };
   }
 
   // Every record written from here on names the Container application the
@@ -3124,32 +3106,11 @@ async function runEveDeployment(
     });
   } catch (error: unknown) {
     const reason = error instanceof Error ? safeText(error.message) : "Health verification threw before a terminal result.";
-    await writeEveDeploymentRecord(
-      state,
-      identity,
-      hostConfig,
-      "indeterminate",
-      { evidence: reason },
-    );
-    return {
-      ...preflight,
-      ok: false,
-      deployment: deploymentMetadata(identity, targetKey, "indeterminate", operation, superseded, { reason, evidenceLocation: candidate.generationRoot }),
-    };
+    return recordFailure("indeterminate", reason, reason);
   }
   if (health.status === "indeterminate") {
-    await writeEveDeploymentRecord(
-      state,
-      identity,
-      hostConfig,
-      "indeterminate",
-      { evidence: safeText(health.reason) },
-    );
-    return {
-      ...preflight,
-      ok: false,
-      deployment: deploymentMetadata(identity, targetKey, "indeterminate", operation, superseded, { reason: safeText(health.reason), evidenceLocation: candidate.generationRoot }),
-    };
+    const reason = safeText(health.reason);
+    return recordFailure("indeterminate", reason, reason);
   }
   const observedHealthIdentity = health.status === "ready"
     ? {
@@ -3161,40 +3122,27 @@ async function runEveDeployment(
     health.status === "failed" ||
     !transportIdentityMatches(identity, observedHealthIdentity)
   ) {
+    const healthReason = health.status === "failed" ? safeText(health.reason) : "Health identity did not match the immutable candidate.";
     if (
       publication.createdByAttempt === true &&
       publication.ownershipProven !== true
     ) {
-      await writeEveDeploymentRecord(
-        state,
-        identity,
-        hostConfig,
+      return recordFailure(
         "indeterminate",
-        { evidence: "health-failure-ownership-unproven" },
+        "health-failure-ownership-unproven",
+        healthReason + " Resource ownership is unproven.",
       );
-      return {
-        ...preflight,
-        ok: false,
-        deployment: deploymentMetadata(identity, targetKey, "indeterminate", operation, superseded, { reason: (health.status === "failed" ? safeText(health.reason) : "Health identity did not match the immutable candidate.") + " Resource ownership is unproven.", evidenceLocation: candidate.generationRoot }),
-      };
     }
     if (
       publication.createdByAttempt === true &&
       publication.ownershipProven === true &&
       options.compensate === undefined
     ) {
-      await writeEveDeploymentRecord(
-        state,
-        identity,
-        hostConfig,
+      return recordFailure(
         "indeterminate",
-        { evidence: "exact-compensation-runner-unavailable-after-health" },
+        "exact-compensation-runner-unavailable-after-health",
+        healthReason + " Exact compensation is unavailable.",
       );
-      return {
-        ...preflight,
-        ok: false,
-        deployment: deploymentMetadata(identity, targetKey, "indeterminate", operation, superseded, { reason: (health.status === "failed" ? safeText(health.reason) : "Health identity did not match the immutable candidate.") + " Exact compensation is unavailable.", evidenceLocation: candidate.generationRoot }),
-      };
     }
     if (
       publication.createdByAttempt === true &&
@@ -3204,37 +3152,20 @@ async function runEveDeployment(
       try {
         await options.compensate({ identity, publication });
       } catch {
-        await writeEveDeploymentRecord(
-          state,
-          identity,
-          hostConfig,
+        return recordFailure(
           "indeterminate",
-          { evidence: "exact-compensation-not-proven-after-health" },
+          "exact-compensation-not-proven-after-health",
+          healthReason + " Exact compensation was not proven.",
         );
-        return {
-          ...preflight,
-          ok: false,
-          deployment: deploymentMetadata(identity, targetKey, "indeterminate", operation, superseded, { reason: (health.status === "failed" ? safeText(health.reason) : "Health identity did not match the immutable candidate.") + " Exact compensation was not proven.", evidenceLocation: candidate.generationRoot }),
-        };
       }
     }
-    await writeEveDeploymentRecord(
-      state,
-      identity,
-      hostConfig,
+    return recordFailure(
       "failed",
-      {
-        evidence:
-          health.status === "failed"
-            ? safeText(health.reason)
-            : "health identity did not match the immutable candidate",
-      },
+      health.status === "failed"
+        ? safeText(health.reason)
+        : "health identity did not match the immutable candidate",
+      healthReason,
     );
-    return {
-      ...preflight,
-      ok: false,
-      deployment: deploymentMetadata(identity, targetKey, "failed", operation, superseded, { reason: health.status === "failed" ? safeText(health.reason) : "Health identity did not match the immutable candidate.", evidenceLocation: candidate.generationRoot }),
-    };
   }
 
   try {
@@ -3252,52 +3183,27 @@ async function runEveDeployment(
       try {
         await options.compensate({ identity, publication });
       } catch {
-        await writeEveDeploymentRecord(
-          state,
-          identity,
-          hostConfig,
+        return recordFailure(
           "indeterminate",
-          { evidence: "post-health-input-race-compensation-unproven" },
+          "post-health-input-race-compensation-unproven",
+          (error instanceof Error ? safeText(error.message) : "Candidate inputs changed after health.") + " Exact compensation was not proven.",
         );
-        return {
-          ...preflight,
-          ok: false,
-          deployment: deploymentMetadata(identity, targetKey, "indeterminate", operation, superseded, { reason: (error instanceof Error ? safeText(error.message) : "Candidate inputs changed after health.") + " Exact compensation was not proven.", evidenceLocation: candidate.generationRoot }),
-        };
       }
-      await writeEveDeploymentRecord(
-        state,
-        identity,
-        hostConfig,
+      return recordFailure(
         "failed",
-        {
-          evidence: error instanceof Error
-            ? safeText(error.message)
-            : "candidate inputs changed after health",
-        },
-      );
-      return {
-        ...preflight,
-        ok: false,
-        deployment: deploymentMetadata(identity, targetKey, "failed", operation, superseded, { reason: error instanceof Error ? safeText(error.message) : "Candidate inputs changed after health.", evidenceLocation: candidate.generationRoot }),
-      };
-    }
-    await writeEveDeploymentRecord(
-      state,
-      identity,
-      hostConfig,
-      "indeterminate",
-      {
-        evidence: error instanceof Error
+        error instanceof Error
           ? safeText(error.message)
-          : "candidate inputs changed after health without exact compensation",
-      },
+          : "candidate inputs changed after health",
+        error instanceof Error ? safeText(error.message) : "Candidate inputs changed after health.",
+      );
+    }
+    return recordFailure(
+      "indeterminate",
+      error instanceof Error
+        ? safeText(error.message)
+        : "candidate inputs changed after health without exact compensation",
+      error instanceof Error ? safeText(error.message) : "Candidate inputs changed after health without exact compensation.",
     );
-    return {
-      ...preflight,
-      ok: false,
-      deployment: deploymentMetadata(identity, targetKey, "indeterminate", operation, superseded, { reason: error instanceof Error ? safeText(error.message) : "Candidate inputs changed after health without exact compensation.", evidenceLocation: candidate.generationRoot }),
-    };
   }
   await writeEveDeploymentRecord(
     state,
