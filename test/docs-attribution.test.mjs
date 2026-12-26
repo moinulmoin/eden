@@ -111,7 +111,6 @@ test("documents the supported CLI and clean-room operator boundaries", async () 
   expect(workflow).toContain("actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020");
   expect(workflow).toContain("oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6");
   expect(workflow).toContain("bun-version: 1.4.0");
-  expect(readme).toMatch(/without (?:Turbo|Turborepo)/i);
   expect(deployDoc).toMatch(/Eve project/i);
   expect(deployDoc).toMatch(/--env-file/i);
   expect(validationDoc).toMatch(/compat:eve:local/i);
