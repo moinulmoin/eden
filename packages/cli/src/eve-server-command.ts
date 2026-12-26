@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
+import { eveVersionChangeWarning } from "./eve-candidate.js";
 import { check, safeText } from "./eve-checks.js";
 import type { EvePreflightCheck, EvePreflightWarning } from "./eve-control-plane.js";
 import {
@@ -57,6 +58,7 @@ export interface EveServerPrebuilt {
   readonly imageId: string;
   readonly runtimeConfig: EveRuntimeConfig;
   readonly engine: DockerEngine;
+  readonly eveVersion: string;
 }
 
 export type EveServerCommandInput = {
@@ -72,7 +74,12 @@ export type EveServerCommandInput = {
   /** Restore only: run the restore even when this exact pair was the last operation completed — everything since is discarded. */
   readonly again?: boolean;
 } & (
-  | { readonly command: "deploy"; readonly prebuilt: EveServerPrebuilt }
+  | {
+    readonly command: "deploy";
+    readonly prebuilt: EveServerPrebuilt;
+    /** Called before anything on the server changes. */
+    readonly onWarning?: (warning: EvePreflightWarning) => void;
+  }
   | { readonly command: "backup" | "restore"; readonly prebuilt?: undefined }
 );
 
@@ -436,8 +443,22 @@ export async function runEveServerCommand(
       return finish(undefined, { restore: { pair } });
     }
 
-    const { generationId, imageId: builtImageId, runtimeConfig, engine } = input.prebuilt as EveServerPrebuilt;
+    const { generationId, imageId: builtImageId, runtimeConfig, engine, eveVersion } = input.prebuilt as EveServerPrebuilt;
     await runtimeConfig.revalidate();
+    if (probe.currentImage !== undefined) {
+      // Read from the agent container's own image: it is what serves, also after a restore. Best effort.
+      const served = await link.ssh(
+        `docker run --rm --network none --entrypoint node "$(docker inspect --format '{{.Image}}' eden-eve)" -p "require('/workspace/node_modules/eve/package.json').version"`,
+        { timeoutMs: 60_000 },
+      ).catch(() => undefined);
+      const warning = eveVersionChangeWarning(
+        served?.code === 0 ? /^\d+\.\d+\.\S+$/u.exec(served.stdout.trim())?.[0] : undefined,
+        eveVersion);
+      if (warning !== undefined) {
+        warnings.push(warning);
+        if (input.command === "deploy") input.onWarning?.(warning);
+      }
+    }
     checks.push(check("SERVER-BUILD-ENGINE", "passed", "The pinned local Docker engine is available for the image transfer."));
     // The tag is the one reference that resolves in both Docker image stores:
     // the classic store keys images by the config digest, the containerd store

@@ -164,7 +164,8 @@ Deploy again with the same options and database to keep the URL, the conversatio
 replayable session history. After an Eve version upgrade, new messages to
 existing sessions on Docker's Postgres World return
 [HTTP 409 `session_stranded`](./troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade),
-so start new sessions.
+so start new sessions. Preflight and deploy warn first with
+[`EVE_VERSION_CHANGE_ENDS_SESSIONS`](./troubleshooting.md#eve_version_change_ends_sessions-warning).
 
 On Docker, a one-line change to `agent/instructions.md` and redeploy with
 Eden `0.17.1`, Eve `1.7.0`, and Postgres World `5.5.2` replaced the image

@@ -52,6 +52,17 @@ b.on("error", () => process.exit(1));
   await Promise.all([a.query("LISTEN " + first), b.query("LISTEN " + second)]);
   await exchange(a, b, first);
   await exchange(b, a, second);
+  // Open conversations of the Eve version being replaced: no subagent, tool or timer runs, no schedule sessions.
+  // Every check has passed here, so the optional count gets 2 seconds of its own and never fails the job.
+  if (process.env.EDEN_EVE_FROM) {
+    clearTimeout(timer);
+    setTimeout(() => process.exit(0), 2000).unref();
+    await a.query(
+      "SELECT count(*) AS n FROM workflow.workflow_runs WHERE status IN ('pending', 'running') " +
+      "AND attributes->>'$eve.type' = 'session' AND attributes->>'$eve.version' = $1 " +
+      "AND attributes->>'$eve.trigger' IS DISTINCT FROM 'schedule'", [process.env.EDEN_EVE_FROM],
+    ).then(({ rows }) => console.log(rows[0].n), () => {});
+  }
   await Promise.all([a.end(), b.end()]);
   clearTimeout(timer);
 })().catch(() => process.exit(1));
@@ -409,7 +420,8 @@ async function runPostgresJob(
   connectionString: string,
   evidence: EveDockerProbeEvidence,
   role: "connectivity" | "migration" | "boot-bootstrap",
-): Promise<void> {
+  countFrom?: string,
+): Promise<string> {
   const bootstrap = role !== "connectivity";
   let container: Awaited<ReturnType<typeof createEveDockerProbeContainer>> | undefined;
   try {
@@ -422,12 +434,13 @@ async function runPostgresJob(
       ...(role === "boot-bootstrap" ? [] : ["--add-host", EVE_DOCKER_HOST_GATEWAY]),
     ],
       bootstrap ? ["-ceu", BOOTSTRAP] : ["-e", POSTGRES_PROOF],
-      { WORKFLOW_POSTGRES_URL: connectionString });
-    await docker(["start", "--attach", container.id], { timeout: bootstrap ? 120_000 : 20_000 });
+      { WORKFLOW_POSTGRES_URL: connectionString, ...(countFrom === undefined ? {} : { EDEN_EVE_FROM: countFrom }) });
+    const { stdout } = await docker(["start", "--attach", container.id], { timeout: bootstrap ? 120_000 : 20_000 });
     const status = (await docker([
       "container", "inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.ExitCode}}", container.id,
     ])).stdout.trim();
     if (status !== `${container.id} exited 0`) throw new Error("The Postgres job did not exit successfully.");
+    return stdout;
   } catch (error: unknown) {
     if (error instanceof EveDockerPostgresError) throw error;
     throw new EveDockerPostgresError(
@@ -443,10 +456,12 @@ async function runPostgresJob(
 
 export async function verifyEveDockerPostgres(
   socket: string, cwd: string, imageId: string, evidence: EveDockerProbeEvidence, connectionString: string,
-): Promise<void> {
+  countFrom?: string,
+): Promise<number | undefined> {
   const docker = pinnedDocker(socket, cwd);
-  await withProbeNetwork(docker, evidence, "connectivity-network", (network) =>
-    runPostgresJob(docker, imageId, network, connectionString, evidence, "connectivity"));
+  const counted = await withProbeNetwork(docker, evidence, "connectivity-network", (network) =>
+    runPostgresJob(docker, imageId, network, connectionString, evidence, "connectivity", countFrom));
+  return /^\d+$/u.test(counted.trim()) ? Number(counted) : undefined;
 }
 
 export async function bootstrapEveDockerPostgres(

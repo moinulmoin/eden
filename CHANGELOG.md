@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### A warning before an Eve upgrade ends Docker and AWS conversations
+
+On Docker and AWS, an update that changes the Eve version stops open
+conversations from taking new messages. `eden deploy` now warns with
+`EVE_VERSION_CHANGE_ENDS_SESSIONS` before anything changes. On Docker,
+`eden preflight` warns too, and both count the open conversations. See
+[the troubleshooting entry](./docs/troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade).
+
 ## 0.20.0 — 2026-12-25
 
 An interrupted Docker deploy can now be finished. The Docker target can run

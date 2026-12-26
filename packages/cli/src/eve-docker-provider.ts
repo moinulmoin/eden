@@ -94,6 +94,8 @@ interface DockerTarget {
   readonly history: DockerHistory;
   readonly workflowWorldVersion: string;
   readonly firstPort?: number;
+  /** Set by a deploy: reports a change of Eve version once the database check has run, before anything changes. */
+  readonly eveUpdate?: { readonly from: string; readonly report: (openConversations: number | undefined) => void };
 }
 
 function sameHistory(before: DockerHistory, after: DockerHistory) {
@@ -313,7 +315,9 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
         !(await inspectNetwork(engine, record, new Set(consumers.keys())))
       ) unproven("The exact Docker volume and private network were unavailable for apply.");
       const networkId = record.networkId;
-      await verifyEveDockerPostgres(engine.socket, request.projectRoot, imageId, probeEvidence, postgresUrl);
+      const open = await verifyEveDockerPostgres(
+        engine.socket, request.projectRoot, imageId, probeEvidence, postgresUrl, target.eveUpdate?.from);
+      target.eveUpdate?.report(open);
       await proveDockerDatabaseAvailable(engine, request, intent.projectId, intent.databaseFingerprint);
       postgresVerified = true;
       await engine.assertPinned();

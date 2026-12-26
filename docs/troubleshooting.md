@@ -646,6 +646,24 @@ message is `<file> is larger than the 8 MiB Eden reads.` Oversized builds
 now fail instead of deploying. Reduce generated metadata such as tool
 descriptions, rebuild with the same Eve version, and rerun the same command.
 
+### `EVE_VERSION_CHANGE_ENDS_SESSIONS` (warning)
+
+The project's Eve version differs from the one the Docker or AWS target
+serves. Open conversations will not take new messages after the update. Deploy
+when it suits your users, or keep the project on the deployed Eve version.
+See
+[Old sessions return `session_stranded`](#old-sessions-return-session_stranded-after-an-eve-upgrade).
+
+On Docker the warning counts open conversations. It counts root sessions of
+the deployed Eve version, not subagent, task or schedule runs. A session opened
+with no message counts too. The count is missing if the database query fails.
+The AWS warning has no count.
+
+On AWS only `eden deploy` warns, and only when it can read the version the
+server is running. `eden preflight --target aws` does not connect to the
+server, so it says nothing. No warning on AWS does not prove that
+conversations will keep working.
+
 ### `EVE_VERSION_UNTESTED`
 
 > Eve <version> is newer than Eve `1.28.0`, the newest version Eden has
@@ -1263,7 +1281,38 @@ update in place.
 
 ### Old sessions return `session_stranded` after an Eve upgrade
 
-Update both the Eden CLI and the project's World package. The installed
+**Docker and AWS.** A conversation belongs to the Eve version that started
+it. After a deploy that changes the Eve version, it takes no new messages.
+Its history and files stay. An update on the same Eve version keeps it
+working. Before the change, `eden deploy` warns with
+[`EVE_VERSION_CHANGE_ENDS_SESSIONS`](#eve_version_change_ends_sessions-warning).
+On Docker, `eden preflight` warns too.
+
+What your users see depends on how they reach the agent:
+
+- **Through a channel address** (Slack and the like): the next message starts
+  a new session by itself. The new session does not remember the old one.
+  `ctx.session.predecessor` names the old session, and your instructions can
+  read its transcript.
+- **With a session ID** (your own app, the Eve client): the message gets
+  HTTP 409 `session_stranded`. Start a new session. You can still read the old
+  one with `follow=false`.
+
+The old transcript is readable only if Eve kept the run data. Outside
+development, private sessions keep none by default. Set
+`experimental.workflow.retention: "default"` in `agent.ts` before those
+sessions start. See Eve's
+[stranded sessions](https://github.com/vercel/eve/blob/main/docs/concepts/_parts/execution-model-and-durability/stranded-sessions.mdx)
+for the instruction that reads the transcript.
+
+With your own `WORKFLOW_POSTGRES_DEPLOYMENT_ID`, a message to an old session
+waits without an answer instead of a 409. Eden removes the old container, so
+nothing is left to run it.
+
+**Going back** to the old Eve version makes its old conversations work again,
+unless they have ended or a new session replaced them.
+
+**Cloudflare.** Update both the Eden CLI and the project's World package. The installed
 World must declare `deploymentAffinity`; updating the CLI alone is not
 enough. Older Worlds still warn that an Eve upgrade can end existing
 sessions, even when sandbox files are carried. Start new sessions on that

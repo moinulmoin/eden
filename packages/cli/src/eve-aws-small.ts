@@ -18,6 +18,7 @@ import {
   readInstalledManifest,
   runtimeConfigExclusion,
   untestedEveVersionWarning,
+  EVE_VERSION_CHANGE_WARNING,
 } from "./eve-candidate.js";
 import { DOCKER_IMAGE_ID, selectDockerEngine } from "./eve-docker-engine.js";
 import { EveDockerPostgresError, withEveDockerPostgresProbe } from "./eve-docker-postgres.js";
@@ -242,7 +243,7 @@ interface AwsServerBuild {
   readonly runtimeConfig: EveRuntimeConfig;
   readonly generationRoot: string;
   readonly engine: Awaited<ReturnType<typeof selectDockerEngine>>;
-  readonly eveVersion?: string;
+  readonly eveVersion: string;
   readonly world?: string;
 }
 
@@ -628,6 +629,11 @@ export async function runEveAwsSmallCommand(
               imageId: built.imageId as string,
               runtimeConfig: built.runtimeConfig,
               engine: built.engine,
+              eveVersion: built.eveVersion,
+            },
+            onWarning: (warning) => {
+              stderr(`! ${warning.id} — ${warning.message}`);
+              stderr(`  → ${warning.remediation}`);
             },
             ...(effectiveDomain === undefined ? {} : { domain: effectiveDomain }),
           });
@@ -790,7 +796,9 @@ function writeAwsHuman(
   stderr: (line: string) => void,
 ): void {
   const price = output.checks.find((entry) => entry.id === "AWS-PRICE");
-  const warningLines = output.warnings.flatMap(({ id, message, remediation }) => [
+  // A deploy already printed the Eve update warning, before it changed anything.
+  const unsaid = output.warnings.filter(({ id }) => output.command !== "eden deploy" || id !== EVE_VERSION_CHANGE_WARNING);
+  const warningLines = unsaid.flatMap(({ id, message, remediation }) => [
     `! ${id} — ${message}`,
     ...(remediation === undefined ? [] : [`  → ${remediation}`]),
   ]);

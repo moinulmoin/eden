@@ -116,6 +116,24 @@ test("a deploy ships its exact generation and image and leaves the local image t
   ]);
 });
 
+test("an update to another Eve version warns before anything is uploaded; the same version says nothing", { timeout: 60_000 }, async () => {
+  const ws = await workspace();
+  const older = fakeServer({ servingEve: "1.27.0" });
+  let uploadsWhenWarned = -1;
+  const changed = await runEveServerCommand({
+    command: "deploy", connect: older.connect, projectRoot: ws.projectRoot, name: "proof-agent", environment: "production",
+    prebuilt: await fakePrebuilt(ws.envFile),
+    onWarning: () => { uploadsWhenWarned = older.state.uploads.size; },
+  });
+  expect(changed.ok).toBe(true);
+  expect(uploadsWhenWarned).toBe(0);
+  expect(changed.warnings.map(({ id }) => id)).toEqual(["EVE_VERSION_CHANGE_ENDS_SESSIONS"]);
+  expect(changed.warnings[0]?.message).toContain("from 1.27.0 to 1.28.0");
+  const same = await deploy(fakeServer({ servingEve: "1.28.0" }).connect, ws);
+  expect(same.ok).toBe(true);
+  expect(same.warnings).toEqual([]);
+});
+
 test("deploy uploads exactly the script, site, target and generation files, and secrets stay inside the generation file only", { timeout: 60_000 }, async () => {
   const ws = await workspace();
   const fake = fakeServer();
