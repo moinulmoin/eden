@@ -489,19 +489,13 @@ async function collectEvePreflight(
   hints.push(...access.warnings);
   checks.push(...access.checks);
   let warnings = hints;
+  const command = request.command === "deploy" ? "eden deploy" : "eden preflight";
+  const failed = (candidate: EvePreflightCandidate | null): EvePreflightCollection => ({
+    result: { command, ok: false, environment: request.environment, name: request.name, checks, warnings, candidate },
+    runtimeConfig,
+  });
   if (!allChecksClear(checks)) {
-    return {
-      result: {
-        command: request.command === "deploy" ? "eden deploy" : "eden preflight",
-        ok: false,
-        environment: request.environment,
-        name: request.name,
-        checks,
-        warnings,
-        candidate: null,
-      },
-      runtimeConfig,
-    };
+    return failed(null);
   }
 
   const { packaging, discardPackagingImage, nodeImage } = await buildEveCandidate(
@@ -515,18 +509,7 @@ async function collectEvePreflight(
       ),
       ...cloudflareBlockedInspection("packaging"),
     );
-    return {
-      result: {
-        command: request.command === "deploy" ? "eden deploy" : "eden preflight",
-        ok: false,
-        environment: request.environment,
-        name: request.name,
-        checks,
-        warnings,
-        candidate: null,
-      },
-      runtimeConfig,
-    };
+    return failed(null);
   }
 
   const candidate = packaging.candidate;
@@ -537,18 +520,7 @@ async function collectEvePreflight(
     if (!(error instanceof EveCompiledAgentError)) throw error;
     await discardPackagingImage();
     checks.push(check(error.code, "failed", error.message, error.remediation));
-    return {
-      result: {
-        command: request.command === "deploy" ? "eden deploy" : "eden preflight",
-        ok: false,
-        environment: request.environment,
-        name: request.name,
-        checks,
-        warnings,
-        candidate: candidateMetadata(candidate, undefined),
-      },
-      runtimeConfig,
-    };
+    return failed(candidateMetadata(candidate, undefined));
   }
   const workflowWorld = compiled.world;
   const untested = untestedEveVersionWarning(candidate.eveVersion);
@@ -569,18 +541,7 @@ async function collectEvePreflight(
   if (worldPairing !== undefined) checks.push(worldPairing);
   if (!allChecksClear(checks)) {
     await discardPackagingImage();
-    return {
-      result: {
-        command: request.command === "deploy" ? "eden deploy" : "eden preflight",
-        ok: false,
-        environment: request.environment,
-        name: request.name,
-        checks,
-        warnings,
-        candidate: candidateMetadata(candidate, undefined),
-      },
-      runtimeConfig,
-    };
+    return failed(candidateMetadata(candidate, undefined));
   }
   let target: CloudflareCheckedTarget | undefined;
   let publicOrigin: string | undefined;
@@ -589,36 +550,14 @@ async function collectEvePreflight(
     if (exact.target === undefined) {
       await discardPackagingImage();
       checks.push(...exact.failureChecks());
-      return {
-        result: {
-          command: "eden deploy",
-          ok: false,
-          environment: request.environment,
-          name: request.name,
-          checks,
-          warnings,
-          candidate: candidateMetadata(candidate, undefined),
-        },
-        runtimeConfig,
-      };
+      return failed(candidateMetadata(candidate, undefined));
     }
     checks.push(...exact.checks);
     target = exact.target;
     publicOrigin = exact.publicOrigin;
     if (!allChecksClear(checks)) {
       await discardPackagingImage();
-      return {
-        result: {
-          command: "eden deploy",
-          ok: false,
-          environment: request.environment,
-          name: request.name,
-          checks,
-          warnings,
-          candidate: candidateMetadata(candidate, undefined),
-        },
-        runtimeConfig,
-      };
+      return failed(candidateMetadata(candidate, undefined));
     }
   }
   const runtimeEvidence = await verifyEveCandidateRuntime(request, options, {
@@ -632,18 +571,7 @@ async function collectEvePreflight(
   if (!allChecksClear(checks)) {
     await discardPackagingImage();
     checks.push(...cloudflareBlockedInspection("runtime"));
-    return {
-      result: {
-        command: request.command === "deploy" ? "eden deploy" : "eden preflight",
-        ok: false,
-        environment: request.environment,
-        name: request.name,
-        checks,
-        warnings,
-        candidate: candidateResult,
-      },
-      runtimeConfig,
-    };
+    return failed(candidateResult);
   }
 
   if (target === undefined) {
@@ -651,18 +579,7 @@ async function collectEvePreflight(
     if (exact.target === undefined) {
       await discardPackagingImage();
       checks.push(...exact.failureChecks());
-      return {
-        result: {
-          command: "eden preflight",
-          ok: false,
-          environment: request.environment,
-          name: request.name,
-          checks,
-          warnings,
-          candidate: candidateResult,
-        },
-        runtimeConfig,
-      };
+      return failed(candidateResult);
     }
     checks.push(...exact.checks);
     target = exact.target;
@@ -670,7 +587,7 @@ async function collectEvePreflight(
   await discardPackagingImage();
   return {
     result: {
-      command: request.command === "deploy" ? "eden deploy" : "eden preflight",
+      command,
       ok: allChecksClear(checks),
       environment: request.environment,
       name: request.name,
