@@ -7,6 +7,9 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { accessSync, constants, existsSync } from "node:fs";
+import { Buffer } from "node:buffer";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -289,39 +292,59 @@ function localTarballSpecs(root, tarballs) {
     ]),
   );
 }
-async function writeTarballConsumerManifest(
-  root,
-  name,
-  tarballs,
-  {
-    npmOverrides = false,
-    localOverrides = false,
-  } = {},
-) {
-  const dependencies = localTarballSpecs(root, tarballs);
+async function writeTarballConsumerManifest(root, name, tarballs) {
+  // A user installs the CLI alone; the overrides only say where its own dependencies come from.
+  const { "@moinulmoin/eden": cli, ...overrides } = localTarballSpecs(root, tarballs);
   const manifest = {
     name,
     private: true,
     type: "module",
-    dependencies,
-    ...(npmOverrides || localOverrides
-      ? {
-          overrides: localOverrides
-            ? dependencies
-            : Object.fromEntries(
-                Object.keys(dependencies).map((packageName) => [
-                  packageName,
-                  `$${packageName}`,
-                ]),
-              ),
-        }
-      : {}),
+    dependencies: { "@moinulmoin/eden": cli },
+    overrides,
   };
   await writeFile(
     join(root, "package.json"),
     `${JSON.stringify(manifest, null, 2)}\n`,
     "utf8",
   );
+}
+
+// Calls the installed runtime the way the CLI does when a deploy asks old versions for their state and retires them.
+async function expectInstalledControlCalls(consumerRoot) {
+  const { decode, encode } = createRequire(join(repositoryRoot, "packages/world-cloudflare/package.json"))("cbor-x");
+  const received = [];
+  const server = createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = decode(Buffer.concat(chunks));
+    received.push({ url: request.url, authorization: request.headers.authorization, body });
+    response.end(encode({ ok: true, result: { answered: body.op } }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const script = [
+      'import { callDeploymentControlRpc } from "@moinulmoin/eden-runtime-cloudflare";',
+      "const answers = [];",
+      'for (const operation of ["deployments.drainState", "deployments.retire"]) {',
+      `  answers.push(await callDeploymentControlRpc({ origin: "http://127.0.0.1:${server.address().port}", token: "t", operation, args: [{ deploymentIds: ["a"] }] }));`,
+      "}",
+      "process.stdout.write(JSON.stringify(answers));",
+    ].join("\n");
+    const result = await runPnpm(
+      ["--input-type=module", "-e", script],
+      consumerRoot,
+      { file: process.execPath, label: "installed control calls" },
+    );
+    expectSuccessfulPackageChild(result, "installed control calls");
+    expect(JSON.parse(result.stdout)).toEqual([{ answered: "deployments.drainState" }, { answered: "deployments.retire" }]);
+    expect(received).toEqual(["deployments.drainState", "deployments.retire"].map((op) => ({
+      url: "/__eden/world/rpc",
+      authorization: "Bearer t",
+      body: { op, args: [{ deploymentIds: ["a"] }] },
+    })));
+  } finally {
+    server.close();
+  }
 }
 
 async function writePnpmOverrides(root, tarballs) {
@@ -587,7 +610,6 @@ test.sequential(
         npmConsumer,
         "eden-distribution-npm-consumer",
         tarballs,
-        { npmOverrides: true },
       );
       const npmInstall = await runNpm(
         ["install", "--ignore-scripts", "--no-audit", "--no-fund"],
@@ -601,6 +623,8 @@ test.sequential(
         "npm installed eden help",
       );
       expect(npmHelp.stdout).toContain("Usage: eden <command>");
+      expect(existsSync(join(npmConsumer, "node_modules", "@moinulmoin", "eden-world-cloudflare"))).toBe(false);
+      await expectInstalledControlCalls(npmConsumer);
       const awsHome = await mkdtemp(join(cleanRoom, "aws-home-"));
       // The small-server AWS target ships its STS and Lightsail clients as normal runtime dependencies: the
       // install carries them, nothing else has to be installed, and no AWS SDK directory may be missing.
@@ -690,7 +714,6 @@ test.sequential(
         bunConsumer,
         "eden-distribution-bun-consumer",
         tarballs,
-        { localOverrides: true },
       );
       const bunInstall = await runPnpm(
         ["install", "--no-progress", "--ignore-scripts"],

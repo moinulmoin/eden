@@ -21,6 +21,10 @@
     "./core": {
       "types": "./dist/core/index.d.ts",
       "import": "./dist/core/index.js"
+    },
+    "./core/control-rpc": {
+      "types": "./dist/core/control-rpc.d.ts",
+      "import": "./dist/core/control-rpc.js"
     }
   },
   "files": [

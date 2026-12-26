@@ -45,4 +45,16 @@ const banner = `// @moinulmoin/eden-runtime-cloudflare Eve host worker runtime b
 `;
 const body = await readFile(outfile, "utf8");
 await writeFile(outfile, `${banner}\n${body}`);
+// The CLI installs this package without the World package, so the control client carries its own code.
+await build({
+  entryPoints: [join(packageRoot, "src", "control-rpc.ts")],
+  bundle: true,
+  format: "esm",
+  platform: "neutral",
+  target: "es2022",
+  outfile: join(packageRoot, "dist", "control-rpc.js"),
+  banner: { js: "// Bundles cbor-x (MIT License, Copyright (c) 2020 Kris Zyp)." },
+  logLevel: "silent",
+  legalComments: "inline",
+});
 process.stdout.write(`bundled ${outfile} (${bundleOutput[1].bytes} bytes)\n`);
