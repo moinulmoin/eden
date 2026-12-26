@@ -7,7 +7,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { eveVersionChangeWarning } from "./eve-candidate.js";
@@ -117,6 +117,18 @@ function serverLayout(projectRoot: string, environment: EveCliEnvironment, name:
     lockRoot: join(deploymentRoot, "locks"),
     generationsRoot: join(targetRoot, "generations"),
   };
+}
+
+// Every deploy records its project folder in a generation's input manifest. The server's project is this one, moved,
+// only when such a folder matches the server's hash and no .eden is left there; a copy leaves the original in place.
+async function projectMovedHere(generationsRoot: string, serverProject: string): Promise<boolean> {
+  for (const generation of await readdir(generationsRoot).catch(() => [])) {
+    const root = await readFile(join(generationsRoot, generation, "input-manifest.json"), "utf8")
+      .then((text) => (JSON.parse(text) as { canonicalRoot?: unknown }).canonicalRoot).catch(() => undefined);
+    if (typeof root !== "string" || serverTargetIdentity(root, "", "").project !== serverProject) continue;
+    return lstat(join(root, ".eden")).then(() => false, (error: NodeJS.ErrnoException) => error.code === "ENOENT");
+  }
+  return false;
 }
 
 const RESULT_BY_STEP: Readonly<Record<string, EveServerFailureCode>> = {
@@ -325,7 +337,9 @@ export async function runEveServerCommand(
         : `Trusted HTTPS on ${siteHost} answers ready against the server's own address.`));
     };
 
-    assertProbeAcceptable(probe, identity);
+    const moved = probe.target !== undefined && probe.target.project !== identity.project &&
+      await projectMovedHere(layout.generationsRoot, probe.target.project);
+    assertProbeAcceptable(probe, moved ? { ...identity, project: probe.target!.project } : identity);
     checks.push(check("SERVER-HOST", "passed",
       `The server is a dedicated Ubuntu x86_64 host${probe.docker === "ready" ? " with Docker ready" : "; Docker will be installed"}.`));
 

@@ -84,12 +84,19 @@ There is no Eden fee and nothing billed by anyone but AWS.
   availability zone is down, the agent is down. The database lives and dies
   with the server. OS security updates apply themselves and the containers
   restart on boot, but neither ever updates the Eve, Postgres or Caddy
-  images — only a new `eden deploy` does.
+  images. A new `eden deploy` updates the Eve image only. Postgres
+  (`postgres:16`) and Caddy (`caddy:2`) stay at the images pulled by the
+  first deploy, and Eden has no command that refreshes them.
 - **Every deploy ships the whole image.** There is no registry, so every
   deploy uploads the compressed image again, changed or not. The old version
   keeps serving throughout the upload; the agent is offline only for the few
   seconds of the swap. See [Measured figures](#measured-figures) for the numbers and
   where they were measured.
+- **A new server starts with port 22 open to every address.** That is AWS's
+  default firewall. Eden closes it as soon as the server is running, within
+  the first deploy. A deploy killed in that window leaves port 22 open to
+  every address until the next command: run the deploy again at once, or
+  close the port in the Lightsail console.
 - **The deploying machine's port 22 opens during every command.** The
   server's firewall opens ssh for your current public IPv4 only, for the
   duration of the command, and the closure is read back before the command
@@ -115,6 +122,16 @@ There is no Eden fee and nothing billed by anyone but AWS.
   at the folder, another `--name`, or the Lightsail console. Keep `.eden`
   out of git and never delete it; updates, backup, restore and destroy all
   need it.
+- **You can move or rename the project folder, or take it to a new
+  machine.** Move its whole `.eden` folder with it, leave no `.eden` at the
+  old path, and keep the same `--name` and `--env`. Without `--name`, a
+  project whose `package.json` has no name takes it from the folder, so pass
+  the old name.
+- **A copy is not a move.** While the original folder keeps its `.eden`,
+  `deploy`, `backup` and `restore` from a copy are refused with
+  `EVE_SERVER_OCCUPIED`. Give the copy its own `--name`. **`destroy` is not
+  refused:** from a copy that includes `.eden`, with the same `--name` and
+  `--env`, it deletes the original's server.
 
 ## Preflight
 
@@ -225,8 +242,8 @@ session files, and it takes the agent offline for seconds while the pair is
 written. Verification means `pg_restore --list` and a full tar listing pass
 before the pair is marked complete. The server keeps the newest three
 complete pairs; writing a new pair can prune the oldest one. Every update and
-secrets change also writes a pair, so three of them can prune a backup you made
-by hand.
+secrets change also writes a pair, so after three of them a backup you made by
+hand is gone.
 
 Lightsail's automatic daily snapshots complement the pairs. They die with
 the instance. They are a rollback of the whole server, never a backup of the

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### AWS: a moved project folder, and throttled calls
+
+- You can move or rename the project folder with its `.eden` folder. Before,
+  an update, backup or restore of the running server then failed with
+  `EVE_SERVER_OCCUPIED`. A copy of the folder is still refused while the
+  original keeps its `.eden`. Servers deployed by 0.19.1 and 0.20.0 work the
+  same way. `destroy` is unchanged: it also works from a copy.
+- When AWS throttles a Lightsail call, the message says that AWS refused it
+  for now and to run the same command again. One exception: when a static IP
+  allocation loses its first reply, Eden reads the address and says what it
+  found.
+- The AWS guide now says that a new server has port 22 open to every address
+  until Eden closes it, and that a deploy does not refresh the Postgres and
+  Caddy images.
+
 ### A warning before an Eve upgrade ends Docker and AWS conversations
 
 On Docker and AWS, an update that changes the Eve version stops open

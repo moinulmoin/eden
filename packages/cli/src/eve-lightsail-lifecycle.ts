@@ -1,5 +1,6 @@
 
 import {
+  AWS_THROTTLE_KINDS,
   type AwsApi, type AwsClock, type AwsData, AwsRequestFailure, awsClock, awsFailureShown, beforeDeadline, object, pages,
 } from "./eve-aws-api.js";
 import { isAwsAccessDenied } from "./eve-aws-api.js";
@@ -117,7 +118,10 @@ function lsClassify(error: unknown, action: string): never {
       throw awsFailure("EVE_LS_REFUSED", `AWS permanently refused the lightsail:${action} action (${error.response.code}).`,
         [...diagnostics, { code: "AWS-REFUSAL", source: "aws", message: `${error.response.code} HTTP ${error.response.httpStatus}` }]);
     }
-    throw awsFailure("EVE_LS_OWNERSHIP_UNPROVEN", `The lightsail:${action} call did not reach a confirmed answer.`, diagnostics);
+    const throttled = error.response.kind === "service-error" && (AWS_THROTTLE_KINDS.has(error.kind.name) || error.response.httpStatus === 429);
+    throw awsFailure("EVE_LS_OWNERSHIP_UNPROVEN", throttled
+      ? `AWS refused the lightsail:${action} call for now (throttled). Run the same command again.`
+      : `The lightsail:${action} call did not reach a confirmed answer.`, diagnostics);
   }
   throw error;
 }
@@ -749,7 +753,9 @@ async function ensureLightsailServerLocked(input: EveLightsailInput, deps: EveLi
         // holding it to this command. A lost first reply gets one retry: its success proves the first write
         // never landed, because a landed first write would hold the fixed name and refuse the retry.
         confirmed = await allocate().catch((error: unknown) => withBillingNotice(error, allocateBilling));
-        if (!confirmed) confirmed = await allocate().catch((error: unknown) => withBillingNotice(error, allocateBilling));
+        // A retry that fails unconfirmed or throttled says nothing about the lost first write: the read below decides.
+        if (!confirmed) confirmed = await allocate().catch((error: unknown) =>
+          error instanceof EveCliError && error.code === "EVE_LS_OWNERSHIP_UNPROVEN" ? false : withBillingNotice(error, allocateBilling));
         if (!confirmed) {
           // Neither attempt confirmed anything. When live state shows an address under the fixed name it may
           // be the lost write's or someone else's — unprovable either way, so it is refused, never adopted.
