@@ -311,7 +311,7 @@ async function buildAwsServerCandidate(
       });
     });
     checks.push(check("AWS-BUILD-ENGINE", "passed", "The pinned local Docker engine is available for the image build."));
-    const generationId = options.deploy ? `server-${randomUUID().replaceAll("-", "")}` : `aws-preflight`;
+    const generationId = options.deploy ? `server-${randomUUID().replaceAll("-", "")}` : `preflight-${randomUUID()}`;
     const writer = { writeEvidence: () => Promise.resolve(), promote: () => Promise.resolve("") };
     const generationsRoot = awsGenerationsRoot(input);
     if (!options.deploy) preflightRoot = join(generationsRoot, generationId);

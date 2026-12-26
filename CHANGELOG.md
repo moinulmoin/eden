@@ -7,8 +7,8 @@
 - Eden reads the built files with a few parallel readers instead of one at a
   time. The checks are the same.
 - A source edit no longer reinstalls production dependencies, unless the
-  project has workspaces, `link:` or `file:` dependencies, or a root install
-  script that pnpm runs.
+  project has workspaces, `link:` or `file:` dependencies, or uses pnpm with
+  root install scripts or approved dependency builds.
 - The first Docker deploy no longer waits about five seconds for its port
   probe to stop.
 - Eden no longer leaves about 260 MB of dependencies and build output in

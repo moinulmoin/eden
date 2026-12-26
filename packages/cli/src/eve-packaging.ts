@@ -1868,11 +1868,15 @@ async function writeDockerBuildFiles(options: {
     : "corepack pnpm install --frozen-lockfile --prod --config.node-linker=hoisted --config.strict-dep-builds=false";
   const policy = npm ? "" : ` && ${IGNORED_BUILDS_GUARD}`;
   // Production dependencies come from the frozen install, before any source is copied, so a source edit keeps
-  // them cached. A workspace, or a root script pnpm would run at install, can read the source: those wait for it.
+  // them cached. A workspace, or an install script pnpm may run (the project's or a dependency's), can read the
+  // source: those wait for it.
   const manifest = await readFile(join(options.snapshotRoot, "package.json"), "utf8");
   const workspace = await readFile(join(options.snapshotRoot, "pnpm-workspace.yaml"), "utf8").catch(() => "");
   const needsSource = /"workspaces"\s*:|(?:link|file):/u.test(manifest) || /^packages\s*:/mu.test(workspace) ||
-    (!npm && /"(?:preinstall|install|postinstall|prepublish|preprepare|prepare|postprepare|pnpm:devPreinstall)"\s*:/u.test(manifest));
+    (!npm && (Number.parseInt(options.packageManagerVersion, 10) < 10 ||
+      /"(?:preinstall|install|postinstall|prepublish|preprepare|prepare|postprepare|pnpm:devPreinstall)"\s*:/u.test(manifest) ||
+      /:\s*true\b|onlyBuiltDependencies|neverBuiltDependencies|dangerouslyAllowAllBuilds/u.test(workspace) ||
+      /onlyBuiltDependencies|neverBuiltDependencies|dangerouslyAllowAllBuilds/u.test(manifest)));
   const dockerfile = `# syntax=docker/dockerfile:1
 FROM --platform=linux/amd64 ${image} AS installed
 WORKDIR /workspace

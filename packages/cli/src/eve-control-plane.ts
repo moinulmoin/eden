@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -742,7 +743,11 @@ export async function runEveControlPlane(
       )
       : undefined;
     const generationId = options.generationId ?? `preflight-${randomUUID()}`;
-    if (request.command === "preflight") preflightRoot = join(layout.generationsRoot, generationId);
+    if (request.command === "preflight") {
+      // A folder that is already there belongs to another run, and packaging refuses it.
+      const root = join(layout.generationsRoot, generationId);
+      preflightRoot = await lstat(root).then(() => undefined, () => root);
+    }
     collected = await collectEvePreflight(request, { ...options, generationId }, layout);
     result = collected.result;
     if (!result.ok) {
