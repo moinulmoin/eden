@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { refuseAwsCredentialsInProject } from "./eve-aws-config.js";
 import { awsFailure } from "./eve-aws-contract.js";
 import { resolveAwsConfig, type AwsResolveDeps, type AwsAccountDeps, type AwsResolvedConfig } from "./eve-aws-resolve.js";
-import { check, safeText } from "./eve-checks.js";
+import { check, EVE_AUTH_SCAFFOLD_WARNING, eveAuthScaffoldWarning, safeText } from "./eve-checks.js";
 import type { EvePreflightCheck, EvePreflightWarning } from "./eve-control-plane.js";
 import {
   buildEveCandidate,
@@ -304,7 +304,7 @@ async function buildAwsServerCandidate(
       });
     });
     checks.push(check("AWS-BUILD-ENGINE", "passed", "The pinned local Docker engine is available for the image build."));
-    const generationId = options.deploy ? `server-${randomUUID().replaceAll("-", "")}` : `aws-preflight`;
+    const generationId = options.deploy ? `server-${randomUUID().replaceAll("-", "")}` : `preflight-${randomUUID()}`;
     const writer = { writeEvidence: () => Promise.resolve(), promote: () => Promise.resolve("") };
     const generationsRoot = join(input.projectRoot, ".eden", "eve-deploy", "providers", "server", "targets",
       `${input.invocation.environment}-${input.invocation.name ?? "preflight"}`, "generations");
@@ -352,7 +352,7 @@ async function buildAwsServerCandidate(
     let imageId: string | undefined;
     let retained = false;
     // The probe evidence is validated as 32 hex characters, which no
-    // generation id shape can guarantee — "aws-preflight" is eight letters.
+    // generation id shape can guarantee.
     // It is its own random nonce, never derived from the generation.
     const probeEvidence = { engineId: engine.id, nonce: randomBytes(16).toString("hex"), writer };
     try {
@@ -523,6 +523,18 @@ export async function runEveAwsSmallCommand(
     // one, the remembered domain keeps the public URL stable across updates — never a silent move to sslip.io.
     const rememberedDomain = deployState === undefined || deployState.destroyed === true ? undefined : deployState.domain;
     const effectiveDomain = invocation.domain ?? rememberedDomain;
+
+    if (invocation.command === "preflight" || invocation.command === "deploy") {
+      // A deploy says it now, before the build and anything paid; --json keeps stdout for the one object.
+      const scaffold = await eveAuthScaffoldWarning(input.projectRoot, "AWS");
+      if (scaffold !== undefined) {
+        warnings.push(scaffold);
+        if (invocation.command === "deploy") {
+          stderr(`! ${scaffold.id} — ${scaffold.message}`);
+          stderr(`  → ${scaffold.remediation}`);
+        }
+      }
+    }
 
     if (invocation.command === "preflight") {
       // Preflight is read-only toward AWS: build proof, credential verification, the target-state read just
@@ -723,7 +735,7 @@ export async function runEveAwsSmallCommand(
           id: "EVE_LS_SNAPSHOTS_RETAINED",
           message: `${destroyed.retainedSnapshots.length} manual ${destroyed.retainedSnapshots.length === 1 ? "snapshot" : "snapshots"} ` +
             "survive the server and keep billing at $0.05 per GB-month; they are never deleted.",
-          remediation: "Delete them in the Lightsail console when they are no longer needed.",
+          remediation: "No action is needed. A snapshot here may be your only backup; it stays until you remove it in the Lightsail console.",
         });
       }
     }
@@ -796,8 +808,9 @@ function writeAwsHuman(
   stderr: (line: string) => void,
 ): void {
   const price = output.checks.find((entry) => entry.id === "AWS-PRICE");
-  // A deploy already printed the Eve update warning, before it changed anything.
-  const unsaid = output.warnings.filter(({ id }) => output.command !== "eden deploy" || id !== EVE_VERSION_CHANGE_WARNING);
+  // A deploy already printed these warnings, before it changed anything.
+  const unsaid = output.warnings.filter(({ id }) =>
+    output.command !== "eden deploy" || (id !== EVE_VERSION_CHANGE_WARNING && id !== EVE_AUTH_SCAFFOLD_WARNING));
   const warningLines = unsaid.flatMap(({ id, message, remediation }) => [
     `! ${id} — ${message}`,
     ...(remediation === undefined ? [] : [`  → ${remediation}`]),

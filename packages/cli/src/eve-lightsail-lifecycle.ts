@@ -1004,7 +1004,9 @@ async function destroyLightsailServerLocked(input: EveLightsailDestroyInput, dep
       throw error;
     }
 
-    // Snapshots: automatic ones must prove absent; manual ones stay and bill and are listed, never deleted.
+    // Snapshots: automatic ones die with the instance and never appear in this list, which holds manual
+    // snapshots only. Those stay, bill and are listed, never deleted. isFromAutoSnapshot says where a manual
+    // snapshot was copied from, not that it is automatic.
     const snapshots = await lsRead("GetInstanceSnapshots", () => pages(api.read, "GetInstanceSnapshots", {}, "instanceSnapshots", "pageToken", "nextPageToken"));
     const mine = snapshots.filter((snapshot) =>
       (state.instanceArn !== null && snapshot.fromInstanceArn === state.instanceArn) ||
@@ -1015,9 +1017,6 @@ async function destroyLightsailServerLocked(input: EveLightsailDestroyInput, dep
       const sizeInGb = snapshot.sizeInGb;
       if (typeof name !== "string" || typeof sizeInGb !== "number") {
         lsOwnership("AWS returned an instance snapshot without a name and size.");
-      }
-      if (snapshot.isFromAutoSnapshot === true) {
-        lsOwnership(`The automatic snapshot ${name} survived the server deletion; remove it in the Lightsail console and run destroy again.`);
       }
       const entry: { name: string; sizeInGb: number; fromInstanceArn?: string } = { name, sizeInGb };
       if (typeof snapshot.fromInstanceArn === "string") entry.fromInstanceArn = snapshot.fromInstanceArn;

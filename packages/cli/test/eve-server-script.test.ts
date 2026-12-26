@@ -228,9 +228,6 @@ case "$cmd" in
         cat >/dev/null 2>&1 || true
         exit 0;;
       psql*) exit 0;;
-      "caddy reload"*)
-        [ -f "$D/fail-caddy-reload" ] && exit 1
-        exit 0;;
       wget*)
         # fail-health: the agent answers but never reports ready, exactly like
         # one still booting or wedged.
@@ -788,9 +785,8 @@ linux("an app POSTGRES_PASSWORD never reaches the database URL the generation bu
 linux("a Caddy configuration that does not load is never marked live", { timeout: 60_000 }, async () => {
   const h = await harness();
   await seedOwnedDaemon(h);
-  // A live config exists; the new one fails both the reload and the restart.
+  // A live config exists; the restart that would load the new one fails.
   await writeFile(join(h.srv, "state", "Caddyfile.live"), "old-config");
-  await writeFile(join(h.dockerState, "fail-caddy-reload"), "");
   await writeFile(join(h.dockerState, "fail-caddy-restart"), "");
 
   const out = await h.run("backup");

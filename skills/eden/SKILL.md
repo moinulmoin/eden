@@ -152,10 +152,10 @@ install beyond AWS credentials, Docker and the system ssh.
    For the project itself, follow the shared setup in
    [Project setup](#project-setup): the Node and lockfile rules, the
    `JustBashSandbox` module, a real Eve authenticator, the model key, and
-   the Postgres World the guide pairs with the project's Eve version. The
-   `EVE_AUTH_SCAFFOLD` warning is Cloudflare-specific: AWS preflight does
-   not catch generated auth, so make the real-authenticator edit and keep
-   the auth token in the env file. The env file must NOT define
+   the Postgres World the guide pairs with the project's Eve version.
+   Preflight and deploy warn with `EVE_AUTH_SCAFFOLD` when the generated
+   auth is unchanged: make the real-authenticator edit and keep the auth
+   token in the env file. The env file must NOT define
    `WORKFLOW_POSTGRES_URL` — the database is included; a file that does is
    refused with `EVE_SERVER_EXTERNAL_DATABASE`.
 2. AWS selection is explicit. The region comes from `--region`, or
@@ -309,11 +309,11 @@ install beyond AWS credentials, Docker and the system ssh.
 
 ## Project setup
 
-These are what preflight checks most often. The warnings named below
-(`EVE_AUTH_SCAFFOLD`, `EVE_AI_GATEWAY_KEY_MISSING`, `EVE_VERCEL_CONNECT`,
-`EVE_WORLD_LOCAL`) are printed by Cloudflare preflight only, so on Docker and
-AWS make those edits yourself. Fix them before the first run to
-save a build. For a fresh `eve init` project, run
+These are what preflight checks most often. `EVE_AUTH_SCAFFOLD` is printed
+on every target. The other warnings named below
+(`EVE_AI_GATEWAY_KEY_MISSING`, `EVE_VERCEL_CONNECT`, `EVE_WORLD_LOCAL`) are
+printed by Cloudflare preflight only, so on Docker and AWS make those edits
+yourself. Fix them before the first run to save a build. For a fresh `eve init` project, run
 `npm install just-bash@3.6.5 @moinulmoin/eden-world-cloudflare` (on Docker or
 AWS install `@workflow/world-postgres` at the version paired with the Eve
 version instead), then make the
@@ -367,8 +367,8 @@ sandbox, channel auth, and durable state edits below.
   turn this off. Tell the user.
 - **Channel auth (`EVE_AUTH_SCAFFOLD`).** The `eve init` auth in
   `agent/channels/eve.ts` (`vercelOidc()`, `localDev()`, `placeholderAuth()`)
-  is not authentication for a deployed agent: it rejects every Cloudflare
-  caller with 401. Replace it with a real
+  is not authentication for a deployed agent: it rejects every caller with
+  401. Replace it with a real
   authenticator, for example a bearer token read from the env file. Keep
   `localDev()` so `eve dev` still works locally. Never set `EVE_DEV`,
   `VERCEL`, `VERCEL_ENV`, or `VERCEL_TARGET_ENV` in the deployment env file:

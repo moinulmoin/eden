@@ -97,7 +97,9 @@ what protects the agent.** The authenticators that `eve init` generates for
 Vercel and localhost do not grant access on Cloudflare; replace the placeholder in
 `agent/channels/eve.ts` with a real
 [Eve authenticator](https://eve.dev/docs/guides/auth-and-route-protection)
-before you deploy.
+before you deploy. The same placeholder rejects callers on Docker and AWS. On
+all three targets, preflight and deploy warn with `EVE_AUTH_SCAFFOLD` when the
+generated channel file is unchanged.
 
 Eve `1.10.0` also restricts new channel sessions to their members. An
 authenticated caller outside the session normally gets the same response as

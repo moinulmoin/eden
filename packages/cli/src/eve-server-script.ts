@@ -162,12 +162,11 @@ install_prereqs() {
     [ "$(docker inspect -f '{{.State.Running}}' eden-caddy 2>/dev/null)" = true ] || die install caddy-config
   elif ! cmp -s "$SRV/state/Caddyfile" "$SRV/state/Caddyfile.live" 2>/dev/null; then
     # Never mark live a configuration Caddy did not load: the live copy lands
-    # only after the reload applied it or a restart left the container running.
-    if ! docker exec eden-caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
-      docker restart eden-caddy >/dev/null 2>&1 || die install caddy-config
-      sleep 2
-      [ "$(docker inspect -f '{{.State.Running}}' eden-caddy 2>/dev/null)" = true ] || die install caddy-config
-    fi
+    # only after a restart left the container running. The admin endpoint is
+    # off, so Caddy cannot reload in place.
+    docker restart eden-caddy >/dev/null 2>&1 || die install caddy-config
+    sleep 2
+    [ "$(docker inspect -f '{{.State.Running}}' eden-caddy 2>/dev/null)" = true ] || die install caddy-config
   fi
   cp "$SRV/state/Caddyfile" "$SRV/state/Caddyfile.live" 2>/dev/null || true
 }

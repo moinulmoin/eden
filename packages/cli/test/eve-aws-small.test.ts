@@ -540,9 +540,9 @@ test("preflight proves the build and credentials and writes nothing to AWS", asy
   }));
   expect(result.error).toBeUndefined();
   expect(result.json).toMatchObject({ ok: true, command: "eden preflight", target: "aws" });
-  // The probe evidence accepts exactly 32 hex characters: the generation id
-  // "aws-preflight" can never be one, so the nonce is proof it was minted
-  // randomly rather than derived from the id.
+  // The probe evidence accepts exactly 32 hex characters: a generation id
+  // is not one, so the nonce is proof it was minted randomly rather than
+  // derived from the id.
   expect(probeEvidenceSeen.nonces.length).toBeGreaterThan(0);
   for (const nonce of probeEvidenceSeen.nonces) {
     expect(nonce).toMatch(/^[a-f0-9]{32}$/u);
@@ -556,6 +556,19 @@ test("preflight proves the build and credentials and writes nothing to AWS", asy
   const checks = result.json?.checks as { id: string }[];
   expect(checks.some((entry) => entry.id === "AWS-PRICE")).toBe(true);
   expect(checks.some((entry) => entry.id === "AWS-BUILD")).toBe(true);
+
+  // A second run from the same folder builds its own generation: a used directory is never reused.
+  await mkdir(join(setup.projectRoot, "agent", "channels"), { recursive: true });
+  await writeFile(join(setup.projectRoot, "agent", "channels", "eve.ts"),
+    "export default eveChannel({ auth: [vercelOidc(), localDev(), placeholderAuth()] });\n");
+  const again = await run(setup, invocation({ command: "preflight", envFile: setup.envFile, region: "us-east-1" }));
+  expect(again.json).toMatchObject({ ok: true });
+  const ids = injected.buildCalls.map(({ options }) => (options as { generationId: string }).generationId);
+  expect(new Set(ids).size).toBe(2);
+  // Eve's unchanged generated login rejects every caller, so preflight says so.
+  expect(again.json?.warnings).toContainEqual(expect.objectContaining({
+    id: "EVE_AUTH_SCAFFOLD", message: expect.stringContaining("AWS"),
+  }));
 });
 
 test("preflight refuses an env file that carries its own database", async () => {

@@ -339,16 +339,19 @@ test("destroy removes the server and address, lists manual snapshots that keep b
   const { aws, input, deps, state } = await fixture();
   await ensureLightsailServer(input, deps);
   aws.control.addManualSnapshot(INSTANCE);
-  aws.control.addAutoSnapshot(INSTANCE);
+  aws.control.copyAutoSnapshot(INSTANCE);
   expect(aws.snapshots()).toHaveLength(2);
 
   const result = await destroyLightsailServer({ ...input, deleteData: true }, deps);
   expect(result.status).toBe("destroyed");
   expect(aws.instanceNames()).toHaveLength(0);
   expect(aws.staticIpNames()).toHaveLength(0);
-  // The automatic snapshot died with the instance; the manual one stays and is listed with its size.
-  expect(aws.snapshots()).toHaveLength(1);
-  expect(result.retainedSnapshots).toEqual([expect.objectContaining({ sizeInGb: 60, name: expect.stringContaining("manual-copy") })]);
+  // Both are manual snapshots, the copy of an automatic one included: each stays and is listed with its size.
+  expect(aws.snapshots()).toHaveLength(2);
+  expect(result.retainedSnapshots).toEqual([
+    expect.objectContaining({ sizeInGb: 60, name: expect.stringContaining("manual-copy") }),
+    expect.objectContaining({ sizeInGb: 60, name: expect.stringContaining("auto-copy") }),
+  ]);
   expect((await state()).destroyed).toBe(true);
 
   // Safe to repeat: the rerun deletes nothing more and reports absent.

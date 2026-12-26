@@ -27,7 +27,7 @@ import {
   runtimeConfigExclusion,
   type EveCompiledAgent,
 } from "./eve-candidate.js";
-import { blockedAfterFailure, check, eveProgress, safeText } from "./eve-checks.js";
+import { blockedAfterFailure, check, eveAuthScaffoldWarning, eveProgress, safeText } from "./eve-checks.js";
 import type {
   EveDestroyOutcome,
   EvePreflightCheck,
@@ -544,10 +544,6 @@ function collectEveGatewayWarnings(
   return [eveGatewayKeyWarning(compiled.gatewaySource)];
 }
 
-/**
- * Recognizes the generated channel, not arbitrary user authentication policies.
- * The calls below match the Eve 0.82 initializer's agent/channels/eve.ts.
- */
 async function collectEveSetupWarnings(
   projectRoot: string,
   gatewayKeyMissing: boolean,
@@ -568,19 +564,8 @@ async function collectEveSetupWarnings(
       remediation: "Put each service's own API key or bot token in --env-file and replace connect(...) in the connection with auth: { getToken: async () => ({ token: process.env.SERVICE_TOKEN! }) }. For per-user sign-in, use defineInteractiveAuthorization from eve/connections with your own OAuth app.",
     });
   }
-  const channel = (await source("agent/channels/eve.ts"))
-    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/gu, "")
-    .replace(/\s+/gu, "");
-  if (
-    /exportdefaulteveChannel\(\{auth:\[vercelOidc\(\),localDev\(\),placeholderAuth\(\),?\],?\}\);?$/u
-      .test(channel)
-  ) {
-    warnings.push({
-      id: "EVE_AUTH_SCAFFOLD",
-      message: "Eve's generated channel auth does not grant Cloudflare callers access.",
-      remediation: "Replace agent/channels/eve.ts auth with your app's authenticator; put credentials in --env-file.",
-    });
-  }
+  const scaffold = await eveAuthScaffoldWarning(projectRoot, "Cloudflare");
+  if (scaffold !== undefined) warnings.push(scaffold);
   try {
     const manifest = JSON.parse(await source("package.json")) as {
       dependencies?: Record<string, unknown>;

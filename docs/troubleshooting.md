@@ -1516,7 +1516,7 @@ isolated builder extracts a regular .eve/sandbox-cache directory.`
 | Warning | Meaning | Action |
 | --- | --- | --- |
 | `EVE_JUST_BASH_MISSING` | Eve's default sandbox needs a missing production dependency inside the isolated builder. | Run `npm add just-bash` for npm, or `pnpm add just-bash` for pnpm, and retain the updated matching lockfile. |
-| `EVE_AUTH_SCAFFOLD` | The project still uses generated authentication that does not grant production access on Cloudflare. | Replace the generated Vercel/localhost placeholder with your real [Eve authenticator](https://eve.dev/docs/guides/auth-and-route-protection), and supply its secrets through your external env file. |
+| `EVE_AUTH_SCAFFOLD` | On Cloudflare, Docker or AWS: the project still uses generated authentication, so callers of the deployed agent get 401. | Replace the generated Vercel/localhost placeholder with your real [Eve authenticator](https://eve.dev/docs/guides/auth-and-route-protection), and supply its secrets through your external env file. |
 | `EVE_VERCEL_CONNECT` | Project source imports or requires `@vercel/connect` or a subpath, but Vercel OIDC is unavailable on Cloudflare. | Supply your own API keys or bot tokens through `--env-file` and read them directly instead of calling `connect()`; see below. |
 | `EVE_AI_GATEWAY_KEY_MISSING` | The project routes models through Vercel AI Gateway without a nonblank `AI_GATEWAY_API_KEY`. | Supply a gateway key through `--env-file`, or switch to a direct provider with its own API key; see below. |
 | `EVE_WORLD_LOCAL` | Default local Workflow World state lives on container disk and resets on image updates. | Configure a durable Workflow World before relying on workflow state across updates; see below. |
@@ -2519,7 +2519,7 @@ These do not stop the command. Each prints with a `!` and appears in
 
 | Warning | What to do |
 | --- | --- |
-| `EVE_LS_SNAPSHOTS_RETAINED` | One or more manual snapshots survived the destroyed server and keep billing at $0.05 per GB-month. Eden never deletes them. Delete them in the Lightsail console when they are no longer needed. |
+| `EVE_LS_SNAPSHOTS_RETAINED` | One or more manual snapshots survived the destroyed server and keep billing at $0.05 per GB-month. Eden never deletes them. A manual copy of an automatic snapshot is one of them. No action is needed: a snapshot may be your only backup, and it stays until you remove it in the Lightsail console. |
 
 ### The DNS waiting state is not a failure
 
