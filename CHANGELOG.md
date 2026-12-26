@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.20.1 — 2026-12-26
+
+### Cloudflare: deploying again after an Eve upgrade
+
+This hit `@moinulmoin/eden@0.20.0` installed globally or run with `npx`, on a
+project that uses the Cloudflare World. After an Eve upgrade, once an older
+version was still kept, `eden deploy` stopped before publishing with `Cannot
+find package '@moinulmoin/eden-world-cloudflare'`. The running agent was not
+affected. This is fixed: update Eden to 0.20.1 and deploy again.
+
 ## 0.20.0 — 2026-12-25
 
 An interrupted Docker deploy can now be finished. The Docker target can run
