@@ -30,18 +30,14 @@ Docker runs on your machine, and AWS bills its own services (see
 
 ### What does it cost to run on Cloudflare?
 
-The Workers Paid plan, plus Cloudflare's usage pricing for the container while
-it is awake. The plan includes usage allowances; beyond them the Workers,
-Durable Objects and network traffic an agent uses can also be billed. Eden
-runs a `standard-1` container (1/2 vCPU, 4 GiB) per
-deployment and puts each instance to sleep independently after 1 hour without
-requests, never during an in-flight delivery or transfer. A sleeping container
-is not billed. Affinity can retain several images and instances until old
-sessions end. An agent with schedules also gets one Cron Trigger invocation
-per minute (about 43,000 a month), which is well inside the Workers Paid
-allocation. See Cloudflare's
+Estimates, not measured bills, from Cloudflare's
 [Containers pricing](https://developers.cloudflare.com/containers/platform/pricing/)
-for current rates.
+on 2026-12-26: **about $6 a month** if the agent is awake 30 hours, $12 at 8
+days, **about $32** if it is always awake. AWS starts at $12 plus snapshots.
+This covers the $5 Workers Paid plan and one `standard-1` container's memory
+and disk; CPU time, traffic, other Cloudflare services and your model are
+extra. Any request that reaches the agent wakes it for another hour, also a
+rejected one, so **an uptime monitor keeps it awake and paid.**
 
 ## Your project
 

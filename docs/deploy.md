@@ -240,6 +240,12 @@ public interface to execute one representative request. Health proves startup;
 a normal application request proves that the project-owned providers and
 services work from the deployed environment.
 
+Later, in a new terminal, the same URL and health check work. Send a real
+message as the [skill's Verify steps](../skills/eden/SKILL.md#verify) show;
+each request wakes the agent. Eden turns on neither Workers Logs nor container
+logs, so there is no log to read afterwards. To change a key, edit the env file
+and run the same deploy command again.
+
 ## Updating an agent
 
 Run `eden deploy` again with the same project, environment, name, and

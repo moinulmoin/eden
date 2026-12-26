@@ -46,19 +46,34 @@ target accepts `--target=value` as well as `--target value`.
    container; its `127.0.0.1` is not the Docker host. Use a fixed Postgres
    address and port: a randomly published port changed after an OrbStack
    restart and the agent kept trying the old port. Do not rely on shell
-   variables or `DATABASE_URL`. Get the user's confirmation before a
-   production deploy, then pass the file on both commands:
+   variables or `DATABASE_URL`.
+
+   For a local Postgres on Docker Engine on Linux, publish it on the bridge
+   gateway, never on `0.0.0.0` (on OrbStack use `127.0.0.1`), and check it
+   from a container:
 
    ```sh
-   npx -- @moinulmoin/eden preflight --target docker --name my-agent \
-     --env-file ~/.config/my-agent/docker.env --json
+   BIND="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+   docker run -d --name my-agent-postgres --env-file ~/.config/my-agent/postgres.env \
+     --restart unless-stopped --stop-signal SIGTERM --stop-timeout 60 \
+     --volume my-agent-pgdata:/var/lib/postgresql/data \
+     --publish "$BIND:32797:5432" postgres:16
+   docker run --rm --add-host host.docker.internal:host-gateway postgres:16 \
+     pg_isready -h host.docker.internal -p 32797   # expect "accepting connections"
+   ```
+
+   `postgres.env` holds `POSTGRES_PASSWORD`; the URL's host is then
+   `host.docker.internal:32797`. Get the user's confirmation before a
+   production deploy, then deploy (a few minutes; allow a long shell timeout):
+
+   ```sh
    npx -- @moinulmoin/eden deploy --target docker --name my-agent \
      --env-file ~/.config/my-agent/docker.env --json
    ```
 
-   Fix failed checks using their `remediation`. Preflight boots against
-   disposable Postgres and checks the supplied database separately. It
-   does not deploy or migrate the supplied database.
+   Fix failed checks using their `remediation`. To check without deploying,
+   run `preflight` with the same options: it does the same build, so do not
+   run both by habit. It does not migrate the supplied database.
 4. Set `ORIGIN` to the exact `deployment.origin` from a successful deploy
    (`http://127.0.0.1:<port>`). Load the channel's bearer token into
    `AGENT_AUTH_TOKEN` without printing it. Check health and send a message:
@@ -214,7 +229,9 @@ install beyond AWS credentials, Docker and the system ssh.
    npx -- @moinulmoin/eden restore --target aws --project . --env preview --name my-agent --region us-east-1 --json
    ```
 
-   A backup writes one verified pair on the server, which keeps the newest
+   Restore brings back the old code and data, not the old settings: the agent
+   starts with the env values of the latest deploy. A backup writes one
+   verified pair on the server, which keeps the newest
    three — writing a new pair can prune the oldest one, possibly the only
    pre-corruption pair, so never run `eden backup` just to list pairs. The
    `pairs` list in the backup output is the only listing; keep it. A backup
@@ -514,19 +531,32 @@ printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
   curl -s https://<url>/eve/v1/session -H @- \
     -H "Content-Type: application/json" \
     -d '{"message":"Reply with one word: ready"}'
-# {"ok":true,"sessionId":"wrun_…"}; then read the reply:
+# {"ok":true,"sessionId":"wrun_…",…}; then read the reply:
 printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
-  curl -sN https://<url>/eve/v1/session/<sessionId>/stream -H @-
+  curl -sN --max-time 120 https://<url>/eve/v1/session/<sessionId>/stream -H @- |
+  sed '/"type":"turn.settled"/q'
 ```
 
 The token goes on stdin (`-H @-`), never as a command argument: arguments
 are visible in process listings.
 
-The stream is one JSON event per line. The answer is the
-`content.completed` event whose `data` has `"phase":"reply"`; its `value` is
-the text. Reasoning events come first. Stop reading at the `turn.settled`
-event: the stream keeps sending heartbeats after it. The first request after
-the agent sleeps takes about 10–15 seconds.
+Each stream line is JSON. Events are in a line's `facts` array (seen on Eve
+`0.91.0` and `1.28.0`); other lines are heartbeats and progress. The answer is
+`data.value` of the `content.completed` fact whose `data.phase` is `"reply"`.
+The agent works only if the `turn.settled` fact has `data.outcome`
+`"completed"`; on `"failed"`, `data.error`, when present, says why. The stream stays
+open after that, so the command stops there (or after 120 seconds). The first
+request after the agent sleeps takes about 10–15 seconds.
+
+## Already deployed
+
+Health and the test message work at any later time. Change a key by editing the
+env file and deploying again. Logs: Docker,
+`docker logs --tail 30 <deployment.container.id>`; AWS, the user runs
+`sudo docker logs --tail 30 eden-eve` over Lightsail browser SSH (allow it in
+Networking, then remove the rule); Cloudflare keeps none. Any request wakes a
+Cloudflare agent, a rejected one too, so never poll it: about $6 a month mostly
+asleep, $32 always awake (AWS is $12 plus snapshots).
 
 ## A real Linux shell (Docker target only)
 

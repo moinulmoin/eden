@@ -231,6 +231,16 @@ before it changes the server, and only when it can read the running version.
 See
 [the troubleshooting entry](./troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade).
 
+## Later, in a new terminal
+
+The agent stays at your domain, or `https://<ip>.sslip.io` (the static IP is
+in the Lightsail console). Check `curl -sS https://<address>/eve/v1/health`,
+then send the [test message](./docker.md#deploy) with your AWS env file's
+token. To change a key, edit the env file and deploy again. For logs, add an
+SSH rule for Lightsail browser SSH under the instance's Networking tab (port 22
+is closed between commands), connect, run `sudo docker logs --tail 30 eden-eve`
+and remove the rule. These console steps were not run for this guide.
+
 ## Backup and restore
 
 ```sh
@@ -253,6 +263,11 @@ data alone.
 after the pair was taken is gone.** Restore recreates the whole database
 from the dump and replaces the session files. Keep the pair paths `eden
 backup` prints: they are the only listing.
+
+**Restore brings back the old code and data, not the old settings:** the
+agent starts with the env values of your latest deploy, even a failed one. If
+the old code needs a variable you since removed, add it and deploy first, then
+pass `--pair`: that deploy writes a new pair and can prune the oldest.
 
 ```sh
 eden restore --target aws --name my-agent --region us-east-1

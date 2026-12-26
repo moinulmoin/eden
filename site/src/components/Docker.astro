@@ -2,8 +2,6 @@
 import CopyCommand from "./CopyCommand.astro";
 import { links } from "../links";
 
-const preflight = String.raw`npx -- @moinulmoin/eden preflight --target docker --name my-agent \
-  --env-file ~/agent.env --json`;
 const deploy = String.raw`npx -- @moinulmoin/eden deploy --target docker --name my-agent \
   --env-file ~/agent.env --json`;
 ---
@@ -28,10 +26,12 @@ const deploy = String.raw`npx -- @moinulmoin/eden deploy --target docker --name 
       <p>
         <a href={links.postgresWorld}>Set up Postgres World</a> with a dedicated database for workflow
         state. Put its direct, unpooled <code>WORKFLOW_POSTGRES_URL</code> and any required app secrets
-        in a private env file. The URL must be reachable from the container. Run these from your Eve project:
+        in a private env file. The URL must be reachable from the container;
+        <a href={links.dockerDatabase}>the Docker guide</a> has a tested database for Linux and OrbStack.
+        Run this from your Eve project:
       </p>
-      <CopyCommand command={preflight} label="Copy Docker preflight command" />
       <CopyCommand command={deploy} label="Copy Docker deploy command" />
+      <p>To check first without deploying, use <code>preflight</code> instead of <code>deploy</code>. It does the same build.</p>
       <p>
         Read <code>deployment.origin</code> for the localhost URL. To expose it beyond
         the host, <a href={links.dockerSecurity}>set up your own reverse proxy</a>.

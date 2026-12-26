@@ -13,6 +13,12 @@ expose it beyond the host, bring your own
 [reverse proxy](./security.md#docker-security-boundary) — TLS, access
 control, and route filtering are yours.
 
+Eve's connection sign-ins and remote-agent callbacks need a
+[public callback origin](https://eve.dev/docs/guides/deployment/self-hosting#set-the-public-callback-origin).
+This target does not support setting one yet: Eve uses
+`http://127.0.0.1:8080`, and `WORKFLOW_LOCAL_BASE_URL` in the env file is
+refused.
+
 ## Set up the project
 
 For a fresh project, scaffold Eve and install the paired Postgres World:
@@ -34,26 +40,36 @@ If you already have a project, use the
 
 ## Give the target its own database
 
-Use a fixed address and port: on OrbStack, a randomly published Postgres port
-changed after an engine restart, leaving the agent trying the old port. For
-local Postgres on OrbStack, put `POSTGRES_PASSWORD=<your database password>`
-in a private `~/.config/my-agent/postgres.env` file and start Postgres 16 on
-a fixed loopback port:
+Use a fixed address and port: a randomly published port changed after an
+OrbStack restart. Put `POSTGRES_PASSWORD=<your database password>` in a
+private `~/.config/my-agent/postgres.env` file (`openssl rand -hex 24` needs
+no URL encoding), then start Postgres 16. Containers on Linux cannot reach the
+host's `127.0.0.1`, so publish on the bridge gateway there. Never publish on
+`0.0.0.0`: that offers the database to the network.
 
 ```sh
+BIND="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"  # Linux; on OrbStack: BIND=127.0.0.1
 docker run -d --name my-agent-postgres \
   --env-file ~/.config/my-agent/postgres.env \
   --restart unless-stopped \
   --stop-signal SIGTERM --stop-timeout 60 \
   --volume my-agent-pgdata:/var/lib/postgresql/data \
-  --publish 127.0.0.1:32797:5432 postgres:16
+  --publish "$BIND:32797:5432" postgres:16
+docker run --rm --add-host host.docker.internal:host-gateway postgres:16 \
+  pg_isready -h host.docker.internal -p 32797   # expect "accepting connections"
+docker port my-agent-postgres                   # expect your BIND address
 ```
+
+The Linux address (usually `172.17.0.1`) is private to the host; other
+containers there can reach it too. On `no response`, run the check again after
+a few seconds: Postgres may still be starting. If it stays on Linux, a host
+firewall may block containers from the host.
 
 `--stop-signal SIGTERM` makes Postgres wait for the agent to disconnect when
 the Docker engine stops, so the agent can release its open session first.
 
 In a private `~/.config/my-agent/docker.env` file outside the project, set
-these values for the OrbStack example with a Vercel AI Gateway model:
+these values for this database and a Vercel AI Gateway model:
 
 ```text
 WORKFLOW_POSTGRES_URL=postgres://postgres:<url-encoded-password>@host.docker.internal:32797/postgres
@@ -70,20 +86,23 @@ only once the Docker engine is running and Postgres is reachable.
 
 ## Deploy
 
-From the Eve project root, run preflight and deploy with Eden from npm:
+From the Eve project root, deploy with Eden from npm. It builds and boot-checks
+before it replaces anything, and takes a few minutes:
 
 ```sh
-npx -- @moinulmoin/eden preflight --target docker --name my-agent \
-  --env-file ~/.config/my-agent/docker.env --json
 npx -- @moinulmoin/eden deploy --target docker --name my-agent \
-  --env-file ~/.config/my-agent/docker.env --json
+  --env-file ~/.config/my-agent/docker.env --json | tee ~/.config/my-agent/deploy.json
 ```
 
-Set `ORIGIN` to the loopback URL in `deployment.origin` and load the env
-file's bearer token into `AGENT_AUTH_TOKEN` without printing it. Send a first
-message:
+To check first without deploying, run `preflight` with the same options. It
+does the same build, so running both means building twice.
+
+Load the address and the bearer token without printing the token, then send a
+first message:
 
 ```sh
+ORIGIN="$(node -p 'require(process.argv[1]).deployment.origin' ~/.config/my-agent/deploy.json)"
+AGENT_AUTH_TOKEN="$(sed -n 's/^AGENT_AUTH_TOKEN=//p' ~/.config/my-agent/docker.env)"
 printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
   curl -sS -i "$ORIGIN/eve/v1/session" -H @- \
     -H 'Content-Type: application/json' \
@@ -98,7 +117,17 @@ printf 'Authorization: Bearer %s\n' "$AGENT_AUTH_TOKEN" |
   curl -sSN "$ORIGIN/eve/v1/session/$SESSION_ID/stream" -H @-
 ```
 
-Stop the stream after `turn.settled`.
+Stop the stream at the `turn.settled` event. The agent works if its
+`data.outcome` is `"completed"`.
+
+Later, in a new terminal, set `ORIGIN` as above and:
+
+```sh
+curl -sS "$ORIGIN/eve/v1/health"   # expect "status":"ready"
+docker logs --tail 30 "$(node -p 'require(process.argv[1]).deployment.container.id' ~/.config/my-agent/deploy.json)"
+```
+
+To change a key, edit the env file and run the same deploy command again.
 
 ## A real Linux shell: DockerSandbox
 

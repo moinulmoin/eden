@@ -771,8 +771,11 @@ npm view @moinulmoin/eden dist.attestations
 ```
 
 The AWS target's STS and Lightsail clients are normal dependencies of the
-CLI package: they install with it, pinned in the published lockfile, and
-nothing else has to be installed for AWS.
+CLI package, so nothing else has to be installed for AWS. Their versions are
+exact in the CLI's `package.json`. The npm package ships no lockfile, so npm
+resolves what they depend on at install time. To repeat one install exactly,
+add `@moinulmoin/eden` to a folder of your own, keep its lockfile, and
+install with `npm ci`.
 
 ## Reporting a problem
 
