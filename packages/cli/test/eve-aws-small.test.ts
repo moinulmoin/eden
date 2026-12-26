@@ -27,6 +27,7 @@ import { FAKE_IMAGE_ID } from "./fixtures/server-fake.js";
 const injected = vi.hoisted(() => ({
   inputChecks: [] as { id: string; status: string; message: string }[],
   buildCalls: [] as { options: unknown }[],
+  eveVersion: "1.3.0",
 }));
 
 vi.mock("../src/eve-candidate.js", async (original) => {
@@ -49,7 +50,7 @@ vi.mock("../src/eve-candidate.js", async (original) => {
           candidate: {
             generationRoot: "/fake/generation",
             snapshotRoot: "/fake/snapshot",
-            eveVersion: "1.3.0",
+            eveVersion: injected.eveVersion,
           },
           deployable: true,
         },
@@ -127,6 +128,7 @@ const roots: string[] = [];
 afterEach(async () => {
   injected.inputChecks.length = 0;
   injected.buildCalls.length = 0;
+  injected.eveVersion = "1.3.0";
   await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 
@@ -395,6 +397,17 @@ test("first deploy shows the price, creates exactly one server and one address, 
   expect(setup.serverCalls).toHaveLength(1);
   // The engine receives exactly the bytes the local proof built and ran — never a rebuild.
   expect(setup.serverCalls[0]).toMatchObject({ command: "deploy", prebuiltImageId: FAKE_IMAGE_ID });
+});
+
+test("preflight warns when Eve differs from the version the last deploy recorded", async () => {
+  const setup = await fixture();
+  const inputs = { envFile: setup.envFile, region: "us-east-1" };
+  await run(setup, invocation(inputs));
+  const ids = async () => ((await run(setup, invocation({ ...inputs, command: "preflight" }))).json?.warnings as { id: string }[])
+    .map(({ id }) => id);
+  expect(await ids()).toEqual([]);
+  injected.eveVersion = "1.4.0";
+  expect(await ids()).toEqual(["EVE_VERSION_CHANGE_ENDS_SESSIONS"]);
 });
 
 test("the price reaches stderr before the first AWS write, for --json too", async () => {

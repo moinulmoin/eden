@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { readdir, stat } from "node:fs/promises";
+import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 import { refuseAwsCredentialsInProject } from "./eve-aws-config.js";
@@ -18,6 +18,8 @@ import {
   readInstalledManifest,
   runtimeConfigExclusion,
   untestedEveVersionWarning,
+  EVE_VERSION_CHANGE_WARNING,
+  eveVersionChangeWarning,
 } from "./eve-candidate.js";
 import { DOCKER_IMAGE_ID, selectDockerEngine } from "./eve-docker-engine.js";
 import { EveDockerPostgresError, withEveDockerPostgresProbe } from "./eve-docker-postgres.js";
@@ -29,6 +31,7 @@ import {
   type EveLightsailDeps,
   type EveLightsailHandle,
 } from "./eve-lightsail-lifecycle.js";
+import { lightsailLayout } from "./eve-lightsail-state.js";
 import { lightsailNames, LS_PRICE_TEXT, validateLightsailConfig } from "./eve-lightsail-contract.js";
 import { createDockerEveProjectBuilder, revalidateEveProjectCandidateInputs, type EveCredentialCaptureFile } from "./eve-packaging.js";
 import {
@@ -36,7 +39,7 @@ import {
 } from "./eve-runtime-config.js";
 import { buildEveRuntimeImage, discardEveRuntimeImage, revalidateEveRuntimeCandidate } from "./eve-runtime-image.js";
 import { runEveServerCommand } from "./eve-server-command.js";
-import { EveCliError, type EveCliDiagnostic, type EveCliInvocation } from "./eve.js";
+import { EveCliError, type EveCliDiagnostic, type EveCliEnvironment, type EveCliInvocation } from "./eve.js";
 
 // The public --target aws: one Lightsail small server, wired through the Lightsail slice (create, firewall,
 // credentials; eve-lightsail-*) and the server engine (images, containers, the update transaction, backup,
@@ -242,7 +245,8 @@ interface AwsServerBuild {
   readonly runtimeConfig: EveRuntimeConfig;
   readonly generationRoot: string;
   readonly engine: Awaited<ReturnType<typeof selectDockerEngine>>;
-  readonly eveVersion?: string;
+  readonly eveVersion: string;
+  readonly variableNames: readonly string[];
   readonly world?: string;
 }
 
@@ -430,6 +434,7 @@ async function buildAwsServerCandidate(
       generationRoot: built.generationRoot,
       engine,
       eveVersion: built.eveVersion,
+      variableNames: runtimeConfig.seam.variableNames,
       world: compiled.world,
     };
   } finally {
@@ -555,6 +560,12 @@ export async function runEveAwsSmallCommand(
         : `Deploy will serve the agent at https://${effectiveDomain}.`));
       const built = await buildAwsServerCandidate(input, checks, warnings, { deploy: false, credentialFiles });
       built.runtimeConfig.dispose();
+      // Preflight never opens ssh, so it compares with what the last deploy from this folder recorded.
+      if (state !== undefined && !tombstone && inspection.instancePresent) {
+        const served = await readFile(servedEveFile(selector), "utf8").catch(() => undefined);
+        const changed = eveVersionChangeWarning(served?.trim(), built.eveVersion, built.variableNames);
+        if (changed !== undefined) warnings.push(changed);
+      }
       resolved = {
         ...(built.eveVersion === undefined ? {} : { eveVersion: built.eveVersion }),
         ...(built.world === undefined ? {} : { world: built.world }),
@@ -584,6 +595,7 @@ export async function runEveAwsSmallCommand(
           throwWithBilling(failure, evidence, createRisk);
         });
         createRisk = createRisk || ensured.created;
+        if (ensured.created) await rm(servedEveFile(selector), { force: true });
         checks.push(check("AWS-SERVER", "passed",
           ensured.created
             ? "The Lightsail server, its static IP and its firewall are created and verified; ssh is open only to Lightsail itself, never to any address."
@@ -628,6 +640,11 @@ export async function runEveAwsSmallCommand(
               imageId: built.imageId as string,
               runtimeConfig: built.runtimeConfig,
               engine: built.engine,
+              eveVersion: built.eveVersion,
+            },
+            onWarning: (warning) => {
+              stderr(`! ${warning.id} — ${warning.message}`);
+              stderr(`  → ${warning.remediation}`);
             },
             ...(effectiveDomain === undefined ? {} : { domain: effectiveDomain }),
           });
@@ -642,6 +659,7 @@ export async function runEveAwsSmallCommand(
               source: failure?.source ?? "server",
             }), evidence, createRisk);
           }
+          await writeFile(servedEveFile(selector), `${built.eveVersion}\n`).catch(() => undefined);
           result = {
             region: config.region,
             deployment: {
@@ -689,6 +707,8 @@ export async function runEveAwsSmallCommand(
         ...(invocation.again === true ? { again: true } : {}),
       });
       warnings.push(...outcome.warnings);
+      // A restore may bring back another Eve version than the last deploy recorded.
+      if (invocation.command === "restore") await rm(servedEveFile(selector), { force: true });
       if (!outcome.ok) {
         const failure = outcome.error;
         throw new EveCliError({
@@ -776,6 +796,11 @@ function throwWithBilling(
   });
 }
 
+/** The Eve version this project last deployed to the server: what preflight compares with. */
+function servedEveFile(selector: { readonly projectRoot: string; readonly environment: EveCliEnvironment; readonly name: string }) {
+  return join(lightsailLayout(selector).targetRoot, "eve-version");
+}
+
 // The price stands before the first create: whenever this project has no server record yet, a deploy is about
 // to write the most expensive resource it will ever write, so the user reads the cost first. It is a line of
 // stderr output the moment the build passes and a check row in the result object — never a silent footnote
@@ -790,7 +815,9 @@ function writeAwsHuman(
   stderr: (line: string) => void,
 ): void {
   const price = output.checks.find((entry) => entry.id === "AWS-PRICE");
-  const warningLines = output.warnings.flatMap(({ id, message, remediation }) => [
+  // A deploy already printed the Eve update warning, before it changed anything.
+  const unsaid = output.warnings.filter(({ id }) => output.command !== "eden deploy" || id !== EVE_VERSION_CHANGE_WARNING);
+  const warningLines = unsaid.flatMap(({ id, message, remediation }) => [
     `! ${id} — ${message}`,
     ...(remediation === undefined ? [] : [`  → ${remediation}`]),
   ]);

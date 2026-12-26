@@ -333,7 +333,9 @@ first deploys, or different engines.
   session history. After an Eve version upgrade, new messages to old sessions
   on Docker's Postgres World return
   [HTTP 409 `session_stranded`](./troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade),
-  so start new sessions. A same-version Docker redeploy tested with Eden
+  so start new sessions. Preflight and deploy warn first with
+  [`EVE_VERSION_CHANGE_ENDS_SESSIONS`](./troubleshooting.md#eve_version_change_ends_sessions-warning),
+  with a count of open conversations. A same-version Docker redeploy tested with Eden
   `0.17.1`, Eve `1.7.0`, and Postgres World `5.5.2` kept the session usable
   after an instructions change: history replayed, a new turn returned
   HTTP 202, and the agent recalled the first turn and read its old file.

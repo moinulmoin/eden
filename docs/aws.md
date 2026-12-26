@@ -208,7 +208,10 @@ never repair steps on the server by hand.
 Before an Eve version upgrade, know this: sessions on the Postgres World do
 not survive it. After the upgrade, messages to old sessions return HTTP 409
 `session_stranded` and users start new sessions. Tell the users before you
-upgrade Eve. See
+upgrade Eve. Deploy warns with
+[`EVE_VERSION_CHANGE_ENDS_SESSIONS`](./troubleshooting.md#eve_version_change_ends_sessions-warning)
+before it changes the server; preflight warns once a deploy has recorded the
+served version. See
 [the troubleshooting entry](./troubleshooting.md#old-sessions-return-session_stranded-after-an-eve-upgrade).
 
 ## Backup and restore

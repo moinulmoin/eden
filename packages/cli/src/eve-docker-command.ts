@@ -8,7 +8,9 @@ import {
   checkEveCandidateInputs,
   DEFAULT_EVE_HOST_REQUIREMENTS,
   DEFAULT_EVE_NODE_IMAGE,
+  EVE_VERSION_CHANGE_WARNING,
   EveCompiledAgentError,
+  eveVersionChangeWarning,
   readCompiledAgent,
   runtimeConfigExclusion,
   untestedEveVersionWarning,
@@ -218,6 +220,18 @@ export async function runEveDockerCommand(
         unproven("The exact Docker target could not be inspected.");
       }
       checks.push(...exact.checks);
+      const deployedEve = exact.target.history.current?.intent.eveVersion;
+      const { variableNames } = runtimeConfig.seam;
+      const reportEveUpdate = (openConversations?: number) => {
+        const warning = eveVersionChangeWarning(deployedEve, built.eveVersion, variableNames, openConversations);
+        if (warning === undefined) return;
+        warnings.push(warning);
+        // A deploy says it now, before it changes anything; --json keeps stdout for the one object.
+        if (selected.command === "deploy") {
+          stderr(`! ${warning.id} — ${warning.message}`);
+          stderr(`  → ${warning.remediation}`);
+        }
+      };
       const injection = await prepareEveRuntimeInjection(runtimeConfig, { mode: "preflight" });
       const postgres = runtimeConfig.withProtectedValues((values) => directPostgresUrl(values.WORKFLOW_POSTGRES_URL));
       const runtime = await withEveDockerPostgresProbe(scope.socket, request.projectRoot, preparationEvidence, async (probe) => {
@@ -256,7 +270,8 @@ export async function runEveDockerCommand(
             "The disposable Docker runtime did not prove boot, exact image identity, health and cleanup.");
         }
         if (selected.command === "preflight") {
-          await verifyEveDockerPostgres(scope.socket, selected.projectRoot, imageId, preparationEvidence, postgres);
+          reportEveUpdate(await verifyEveDockerPostgres(
+            scope.socket, selected.projectRoot, imageId, preparationEvidence, postgres, deployedEve));
         }
         const firstPort = selected.command === "deploy" && exact.target?.history.current === undefined
           ? await allocateEveDockerLoopbackPort(scope.socket, selected.projectRoot, imageId, preparationEvidence)
@@ -279,7 +294,10 @@ export async function runEveDockerCommand(
       else {
         const applied = await dockerProvider.apply(request, {}, {
           verified: { candidate: built, projectId: prepared.packaging.project?.projectId ?? "", runtimeEvidence: runtime, runtimeConfig, workflowWorld },
-          target: { ...exact.target, ...(runtime.firstPort === undefined ? {} : { firstPort: runtime.firstPort }) },
+          target: {
+            ...exact.target, ...(runtime.firstPort === undefined ? {} : { firstPort: runtime.firstPort }),
+            ...(deployedEve === undefined ? {} : { eveUpdate: { from: deployedEve, report: reportEveUpdate } }),
+          },
           result: preflight, state: dockerGenerationWriter(layout, built.generationRoot),
           onPromotion: (outcome) => { result = outcome; },
         });
@@ -350,7 +368,9 @@ export function writeEveDockerResult(
       },
     }),
   };
-  const warningLines = output.warnings.flatMap(({ id, message, remediation }) => [
+  // A deploy already printed the Eve update warning, before it changed anything.
+  const unsaid = output.warnings.filter(({ id }) => command !== "deploy" || id !== EVE_VERSION_CHANGE_WARNING);
+  const warningLines = unsaid.flatMap(({ id, message, remediation }) => [
     `! ${id} — ${message}`,
     ...(remediation === undefined ? [] : [`  → ${remediation}`]),
   ]);
