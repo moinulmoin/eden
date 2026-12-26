@@ -446,14 +446,14 @@ export async function runEveServerCommand(
     const { generationId, imageId: builtImageId, runtimeConfig, engine, eveVersion } = input.prebuilt as EveServerPrebuilt;
     await runtimeConfig.revalidate();
     if (probe.currentImage !== undefined) {
-      // Read from the serving image itself, so servers deployed by an older Eden are covered. Best effort.
+      // Read from the agent container's own image: it is what serves, also after a restore. Best effort.
       const served = await link.ssh(
-        `docker run --rm --network none --entrypoint node ${shellQuote(probe.currentImage)} -p "require('/workspace/node_modules/eve/package.json').version"`,
+        `docker run --rm --network none --entrypoint node "$(docker inspect --format '{{.Image}}' eden-eve)" -p "require('/workspace/node_modules/eve/package.json').version"`,
         { timeoutMs: 60_000 },
       ).catch(() => undefined);
       const warning = eveVersionChangeWarning(
         served?.code === 0 ? /^\d+\.\d+\.\S+$/u.exec(served.stdout.trim())?.[0] : undefined,
-        eveVersion, runtimeConfig.seam.variableNames);
+        eveVersion);
       if (warning !== undefined) {
         warnings.push(warning);
         if (input.command === "deploy") input.onWarning?.(warning);

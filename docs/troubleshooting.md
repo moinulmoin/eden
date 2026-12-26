@@ -659,11 +659,10 @@ the deployed Eve version, not subagent, task or schedule runs. A session opened
 with no message counts too. The count is missing if the database query fails.
 The AWS warning has no count.
 
-On AWS, `eden deploy` reads the Eve version from the running server.
-`eden preflight` does not connect to the server. It compares with the version
-the last deploy from this folder recorded, so it says nothing until one deploy
-with this Eden version. There is no warning on either target if the env file
-sets `WORKFLOW_POSTGRES_DEPLOYMENT_ID`.
+On AWS only `eden deploy` warns, and only when it can read the version the
+server is running. `eden preflight --target aws` does not connect to the
+server, so it says nothing. No warning on AWS does not prove that
+conversations will keep working.
 
 ### `EVE_VERSION_UNTESTED`
 
@@ -1285,9 +1284,9 @@ update in place.
 **Docker and AWS.** A conversation belongs to the Eve version that started
 it. After a deploy that changes the Eve version, it takes no new messages.
 Its history and files stay. An update on the same Eve version keeps it
-working. `eden preflight` and `eden deploy` warn with
-[`EVE_VERSION_CHANGE_ENDS_SESSIONS`](#eve_version_change_ends_sessions-warning)
-before the change.
+working. Before the change, `eden deploy` warns with
+[`EVE_VERSION_CHANGE_ENDS_SESSIONS`](#eve_version_change_ends_sessions-warning).
+On Docker, `eden preflight` warns too.
 
 What your users see depends on how they reach the agent:
 
@@ -1305,6 +1304,13 @@ development, private sessions keep none by default. Set
 sessions start. See Eve's
 [stranded sessions](https://github.com/vercel/eve/blob/main/docs/concepts/_parts/execution-model-and-durability/stranded-sessions.mdx)
 for the instruction that reads the transcript.
+
+With your own `WORKFLOW_POSTGRES_DEPLOYMENT_ID`, a message to an old session
+waits without an answer instead of a 409. Eden removes the old container, so
+nothing is left to run it.
+
+**Going back** to the old Eve version makes its old conversations work again,
+unless they have ended or a new session replaced them.
 
 **Cloudflare.** Update both the Eden CLI and the project's World package. The installed
 World must declare `deploymentAffinity`; updating the CLI alone is not

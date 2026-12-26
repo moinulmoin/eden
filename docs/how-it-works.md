@@ -372,11 +372,10 @@ The historical `0.82.0` → `0.83.0` upgrade returned HTTP 409
 [Eve compatibility history](./eve-compatibility-history.md#eve-0820-to-0830-live-upgrade-2026-10-23).
 
 Docker and AWS keep one version of the agent. There, a change of Eve version
-ends open conversations, and preflight and deploy warn with
-`EVE_VERSION_CHANGE_ENDS_SESSIONS` before anything changes. Docker reads the
-deployed version from `.eden` and counts open conversations during its database
-check. AWS deploy reads it from the running image; AWS preflight reads it from
-`.eden`.
+ends open conversations, and `EVE_VERSION_CHANGE_ENDS_SESSIONS` warns before
+anything changes. Docker preflight and deploy read the deployed version from
+`.eden` and count open conversations during the database check. AWS deploy
+reads the version from the running image; AWS preflight does not warn.
 
 Same-version updates still resume sessions, pending approvals, and sleeping
 steps on new code (`EVE_UPDATE_IN_FLIGHT`). Keep step names and state shapes

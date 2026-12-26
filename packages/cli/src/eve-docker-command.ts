@@ -221,9 +221,8 @@ export async function runEveDockerCommand(
       }
       checks.push(...exact.checks);
       const deployedEve = exact.target.history.current?.intent.eveVersion;
-      const { variableNames } = runtimeConfig.seam;
       const reportEveUpdate = (openConversations?: number) => {
-        const warning = eveVersionChangeWarning(deployedEve, built.eveVersion, variableNames, openConversations);
+        const warning = eveVersionChangeWarning(deployedEve, built.eveVersion, openConversations);
         if (warning === undefined) return;
         warnings.push(warning);
         // A deploy says it now, before it changes anything; --json keeps stdout for the one object.

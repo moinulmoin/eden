@@ -391,11 +391,11 @@ export function untestedEveVersionWarning(version: string): EvePreflightWarning 
 
 export const EVE_VERSION_CHANGE_WARNING = "EVE_VERSION_CHANGE_ENDS_SESSIONS";
 
-/** Nothing to say on a first deploy, the same Eve, or deployment routing, where Eve compares no versions. */
+/** Nothing to say on a first deploy or the same Eve. */
 export function eveVersionChangeWarning(
-  from: string | undefined, to: string, variableNames: readonly string[], openConversations?: number,
+  from: string | undefined, to: string, openConversations?: number,
 ): EvePreflightWarning | undefined {
-  if (from === undefined || from === to || variableNames.includes("WORKFLOW_POSTGRES_DEPLOYMENT_ID")) return undefined;
+  if (from === undefined || from === to) return undefined;
   const who = openConversations === undefined ? "Open conversations"
     : openConversations === 1 ? "1 open conversation" : `${openConversations} open conversations`;
   return {

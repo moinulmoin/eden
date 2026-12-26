@@ -53,11 +53,16 @@ b.on("error", () => process.exit(1));
   await exchange(a, b, first);
   await exchange(b, a, second);
   // Open conversations of the Eve version being replaced: no subagent, tool or timer runs, no schedule sessions.
-  if (process.env.EDEN_EVE_FROM) await a.query(
-    "SELECT count(*) AS n FROM workflow.workflow_runs WHERE status IN ('pending', 'running') " +
-    "AND attributes->>'$eve.type' = 'session' AND attributes->>'$eve.version' = $1 " +
-    "AND attributes->>'$eve.trigger' IS DISTINCT FROM 'schedule'", [process.env.EDEN_EVE_FROM],
-  ).then(({ rows }) => console.log(rows[0].n), () => {});
+  // Every check has passed here, so the optional count gets 2 seconds of its own and never fails the job.
+  if (process.env.EDEN_EVE_FROM) {
+    clearTimeout(timer);
+    setTimeout(() => process.exit(0), 2000).unref();
+    await a.query(
+      "SELECT count(*) AS n FROM workflow.workflow_runs WHERE status IN ('pending', 'running') " +
+      "AND attributes->>'$eve.type' = 'session' AND attributes->>'$eve.version' = $1 " +
+      "AND attributes->>'$eve.trigger' IS DISTINCT FROM 'schedule'", [process.env.EDEN_EVE_FROM],
+    ).then(({ rows }) => console.log(rows[0].n), () => {});
+  }
   await Promise.all([a.end(), b.end()]);
   clearTimeout(timer);
 })().catch(() => process.exit(1));

@@ -204,8 +204,9 @@ install beyond AWS credentials, Docker and the system ssh.
    version serves, so an update over a slow link takes minutes overall.
    An Eve version upgrade strands existing Postgres-World sessions: they
    return HTTP 409 `session_stranded` and users start new ones. Tell the
-   user before upgrading; `preflight` and `deploy` warn with
-   `EVE_VERSION_CHANGE_ENDS_SESSIONS`.
+   user before upgrading. `deploy` warns with
+   `EVE_VERSION_CHANGE_ENDS_SESSIONS` when it can read the running version;
+   AWS `preflight` does not warn.
 7. Backup and restore are theirs to ask for:
 
    ```sh
