@@ -258,8 +258,9 @@ export async function proveInventory(
   }
   const containers = new Map<string, NonNullable<Awaited<ReturnType<typeof inspectService>>>>();
   for (const record of history.records) {
-    for (const { kind, id } of await dockerApplyProbeReferences(record)) {
-      if (id !== undefined && await engine.inspect(kind, id, ["Id"]) !== undefined) {
+    for (const { kind, name, id } of await dockerApplyProbeReferences(record)) {
+      if (await engine.inspect(kind, name, ["Id"]) !== undefined ||
+          (id !== undefined && await engine.inspect(kind, id, ["Id"]) !== undefined)) {
         unproven("A journaled Docker Postgres probe still exists. Confirm its exact receipts and absence before retrying.");
       }
     }

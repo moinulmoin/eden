@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   accessSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
   readdirSync, readlinkSync, realpathSync, rmSync, statfsSync, utimesSync, writeFileSync,
@@ -907,6 +907,18 @@ export default defineInstrumentation({
       "--label", "dev.eden.probe-job=postgres-sidecar",
     ], undefined, ["300"]);
     await docker(["start", foreignContainer]);
+    // Records a moved folder, another engine and a stray file leave behind. They must not block anything.
+    const stale = join(target(other), "preparations");
+    for (const [nonce, change] of [["c".repeat(32), { projectId: "0".repeat(64) }], ["d".repeat(32), { engineId: "another-engine" }],
+      ["e".repeat(32), {}]] as const) {
+      mkdirSync(join(stale, nonce), { recursive: true });
+      writeFileSync(join(stale, nonce, "intent.json"), JSON.stringify({
+        schemaVersion: 1, target: "docker", status: "intent", operation: "prepare", engineId: engine,
+        projectId: createHash("sha256").update(project).digest("hex"), generationId: `docker-${nonce}`, nonce, ...change,
+      }));
+    }
+    writeFileSync(join(stale, "e".repeat(32), "probe-postgres-sidecar-intent.json"), "disputed");
+    writeFileSync(join(stale, ".DS_Store"), "stray");
     try {
       const otherResult = await eden("deploy", other, { envFile: secondEnv });
       expect(otherResult.ok, JSON.stringify(otherResult)).toBe(true);
@@ -992,6 +1004,7 @@ export default defineInstrumentation({
       } finally {
         await dispose(unproved);
       }
+      expect(await eden("destroy", other)).toMatchObject({ ok: true, status: "destroyed", warnings: [] });
     } finally {
       await dispose(other);
     }

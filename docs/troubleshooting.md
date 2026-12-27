@@ -2375,11 +2375,13 @@ doesn't force image deletion or prune shared images.
 ### `EVE_DOCKER_PROBES_RETAINED` (warning)
 
 The next Docker deploy or destroy removes probe containers and networks a
-killed deploy left behind when their recorded ID and receipt match. This
-warning lists the probe resources it could not prove or remove. Inspect the
-exact recorded resource and its receipts under
-`.eden/eve-deploy/providers/docker/targets/` before removing it manually.
-Never remove a probe by name or prefix alone.
+killed deploy left behind when their recorded ID and receipt match. The
+deploy or destroy succeeds either way. This warning lists what stayed, often
+because the run was killed before the ID was written down. Run
+`docker inspect` on the named resource. Check that its `dev.eden.probe` label
+matches a `probe-*-intent.json` under
+`.eden/eve-deploy/providers/docker/targets/`, then remove it by the ID that
+`docker inspect` shows. Never remove a probe by name or prefix alone.
 
 ### Interrupted Docker deploys
 

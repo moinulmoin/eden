@@ -97,10 +97,8 @@ const ISOLATED_BRIDGE_OPTIONS = {
 type ContainerRole = keyof typeof PROBE_NETWORK;
 type NetworkRole = (typeof PROBE_NETWORK)[ContainerRole];
 type ProbeRole = NetworkRole | ContainerRole;
-export const PROBE_ROLES: readonly { readonly kind: "container" | "network"; readonly role: ProbeRole }[] = [
-  ...(Object.keys(PROBE_NETWORK) as ContainerRole[]).map((role) => ({ kind: "container" as const, role })),
-  ...[...new Set(Object.values(PROBE_NETWORK))].map((role) => ({ kind: "network" as const, role })),
-];
+/** Containers first: a network goes only after them. */
+export const PROBE_ROLES = new Set([...Object.keys(PROBE_NETWORK), ...Object.values(PROBE_NETWORK)]);
 type ProbeResource = {
   readonly name: string;
   readonly labels: Readonly<Record<string, string> & { "dev.eden.probe": string }>;
