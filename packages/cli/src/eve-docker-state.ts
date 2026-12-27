@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 
 import type { EveCliEnvironment, EveCliExecutionRequest } from "./eve.js";
 import { DOCKER_IMAGE_ID, DOCKER_OBJECT_ID, DOCKER_SESSIONS, dockerFailure, unproven } from "./eve-docker-engine.js";
-import { dockerProbeResourceName } from "./eve-docker-postgres.js";
+import { dockerProbeResourceName, PROBE_ROLES } from "./eve-docker-postgres.js";
 import {
   eveGenerationStateWriter,
   eveTargetFoldersLocal,
@@ -276,35 +276,66 @@ export async function readDockerHistory(
   return { records, current, pointer };
 }
 
-export async function dockerApplyProbeReferences(record: DockerRecord): Promise<readonly {
+export interface DockerProbeReference {
   readonly kind: "container" | "network";
+  readonly role: string;
   readonly name: string;
+  readonly labels: Readonly<Record<string, string>>;
   readonly id?: string;
-}[]> {
-  const { root, intent } = record;
-  const references = [];
-  for (const role of ["connectivity-network", "migration-network", "connectivity", "migration"]) {
-    const kind = role.endsWith("-network") ? "network" as const : "container" as const;
-    const name = dockerProbeResourceName(intent.reservationNonce, role);
+}
+
+async function dockerProbeReferences(root: string, nonce: string, engineId: string): Promise<DockerProbeReference[]> {
+  const references: DockerProbeReference[] = [];
+  for (const { kind, role } of PROBE_ROLES) {
+    const name = dockerProbeResourceName(nonce, role);
     const planned = await optionalFile(join(root, `probe-${role}-intent.json`));
     const created = await optionalFile(join(root, `probe-${role}-created.json`));
     const removed = await optionalFile(join(root, `probe-${role}-removed.json`));
-    if (planned === undefined && created === undefined && removed === undefined) {
-      references.push({ kind, name });
-      continue;
-    }
-    if (planned?.name !== name ||
-      planned.nonce !== intent.reservationNonce || planned.kind !== kind || planned.role !== role ||
-      planned.status !== "intent" || planned.engineId !== intent.engineId ||
-      (created !== undefined && (created.name !== planned.name || created.engineId !== intent.engineId ||
+    if (planned === undefined && created === undefined && removed === undefined) continue;
+    const labels = planned?.labels;
+    if (planned?.name !== name || planned.nonce !== nonce || planned.kind !== kind || planned.role !== role ||
+      planned.status !== "intent" || planned.engineId !== engineId ||
+      typeof labels !== "object" || labels === null || Array.isArray(labels) ||
+      (created !== undefined && (created.name !== planned.name || created.engineId !== engineId ||
         created.nonce !== planned.nonce || created.kind !== kind || created.role !== role ||
         created.status !== "created" || !fieldMatches(created.id, DOCKER_OBJECT_ID))) ||
       (removed !== undefined && (created === undefined || removed.id !== created.id || removed.name !== planned.name ||
-        removed.engineId !== intent.engineId || removed.nonce !== planned.nonce || removed.kind !== kind ||
+        removed.engineId !== engineId || removed.nonce !== planned.nonce || removed.kind !== kind ||
         removed.role !== role || removed.status !== "removed"))) {
-      unproven("A journaled Docker Postgres probe has disputed receipts.");
+      unproven("A journaled Docker probe has disputed receipts.");
     }
-    references.push({ kind, name, ...(typeof created?.id === "string" ? { id: created.id } : {}) });
+    if (removed !== undefined) continue;
+    references.push({
+      kind, role, name, labels: labels as Readonly<Record<string, string>>,
+      ...(typeof created?.id === "string" ? { id: created.id } : {}),
+    });
+  }
+  return references;
+}
+
+export async function dockerApplyProbeReferences(record: DockerRecord): Promise<readonly DockerProbeReference[]> {
+  return dockerProbeReferences(record.root, record.intent.reservationNonce, record.intent.engineId);
+}
+
+export async function dockerPreparationProbeReferences(
+  layout: EveTargetStateLayout, selector: DockerSelector, engineId: string,
+): Promise<readonly DockerProbeReference[]> {
+  const references: DockerProbeReference[] = [];
+  const directory = join(layout.targetRoot, "preparations");
+  for (const nonce of (await readdir(directory).catch(() => [])).sort()) {
+    const root = join(directory, nonce);
+    if (!NONCE.test(nonce) || !(await fileInfo(root))?.isDirectory() || await realpath(root).catch(() => "") !== root) {
+      unproven("The Docker preparation inventory is uncontained or unexpected.");
+    }
+    const intent = await optionalFile(join(root, "intent.json"));
+    if (intent === undefined) continue;
+    if (intent.schemaVersion !== 1 || intent.target !== "docker" || intent.status !== "intent" ||
+      intent.operation !== "prepare" || intent.engineId !== engineId ||
+      intent.projectId !== dockerProjectId(selector.projectRoot) || intent.nonce !== nonce) {
+      unproven("A Docker preparation intent does not match this target.");
+    }
+    if (!fieldMatches(intent.generationId, GENERATION)) continue;
+    references.push(...await dockerProbeReferences(root, nonce, engineId));
   }
   return references;
 }

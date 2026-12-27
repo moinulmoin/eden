@@ -26,7 +26,7 @@ type Resource = { kind: "container" | "network" | "volume" | "image"; ref: strin
 type Fault = { kind: "wrong-id" | "wrong-absence-kind" | "wrong-absence-ref" | "cleanup"; ref: string }
   | { kind: "packaging-receipt"; ref?: string; unproved?: true }
   | { kind: "volume-birth" }
-  | { kind: "interrupt-create" | "interrupt-preflight" | "interrupt-update" | "env-race" | "health" | "before-promotion" | "after-promotion" | "old-engine" | "changed-engine" | "final-bind" | "isolated-boot" };
+  | { kind: "interrupt-create" | "interrupt-preflight" | "interrupt-update" | "interrupt-port-before-container" | "interrupt-port-after-create" | "interrupt-port-after-start" | "env-race" | "health" | "before-promotion" | "after-promotion" | "old-engine" | "changed-engine" | "final-bind" | "isolated-boot" };
 type Event = { event: "created"; resource: Resource; role?: string; name: string }
   | { event: "fault"; kind: Fault["kind"] }
   | { event: "packaging-intent-before-create"; name: string }
@@ -87,6 +87,7 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
   let unavailableEnv: string;
   let sharedEnv: string;
   let isolationEnv: string;
+  let secondEnv: string;
   let planPath: string;
   let journal: string;
   let env: NodeJS.ProcessEnv;
@@ -354,6 +355,11 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
       ? [event.resource.ref] : []);
   }
 
+  function probeResources(name: string) {
+    return events().flatMap((event) => event.event === "created" && event.role === "probe" && event.name === name
+      ? [event.resource] : []);
+  }
+
   function reservation(name: string): Resource {
     const created = events().reverse().find((event) => event.event === "created" && event.role === "reservation" && event.name === name);
     if (created?.event !== "created") throw new Error("The interrupted operation did not create a Docker reservation.");
@@ -484,6 +490,9 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
     sameDatabase.searchParams.set("application_name", "alternate");
     writeFileSync(sharedEnv, `WORKFLOW_POSTGRES_URL=${sameDatabase.href}\nEVE_COMPAT_AUTH_TOKEN=${newToken}\n`, { mode: 0o600 });
     writeFileSync(isolationEnv, `WORKFLOW_POSTGRES_URL=${postgresURL}\nDATABASE_URL=${postgresURL}\nEVE_COMPAT_AUTH_TOKEN=${oldToken}\n`, { mode: 0o600 });
+    await docker(["exec", dbId, "createdb", "-U", "eden", "eden_second"]);
+    secondEnv = join(root, "second.env");
+    writeFileSync(secondEnv, `WORKFLOW_POSTGRES_URL=${postgresURL.replace(/\/eden$/u, "/eden_second")}\nEVE_COMPAT_AUTH_TOKEN=${oldToken}\nAPP_CHECK_VALUE=deployed\n`, { mode: 0o600 });
   }, 4 * 60_000);
 
   afterAll(async () => {
@@ -499,7 +508,7 @@ describe.skipIf(process.env.EDEN_TEST_DOCKER !== "1")("Docker deploy transaction
       for (const path of readdirSync(root, { recursive: true, withFileTypes: true })) {
         if (!path.isFile()) continue;
         const file = join(path.parentPath, path.name);
-        if (![envBefore, envAfter, racedEnv, unavailableEnv, sharedEnv, isolationEnv].includes(file)) noSecrets(readFileSync(file), "private test files");
+        if (![envBefore, envAfter, racedEnv, unavailableEnv, sharedEnv, isolationEnv, secondEnv].includes(file)) noSecrets(readFileSync(file), "private test files");
       }
     } catch (error) {
       failures.push(error);
@@ -884,7 +893,109 @@ export default defineInstrumentation({
     } finally {
       await dispose(name);
     }
-  }, 2 * timeout);
+
+    const other = `probe-other-${run}`;
+    const foreignNonce = "b".repeat(32);
+    const foreignNetworkName = `eden-eve-probe-${foreignNonce}-disposable-network`;
+    const foreignNetworkId = await docker(["network", "create", "--label", `${label}=${run}`,
+      "--label", "dev.eden.role=probe", "--label", `dev.eden.probe=${foreignNonce}`, foreignNetworkName]);
+    resources.push({ kind: "network", ref: foreignNetworkId, label, value: run });
+    const foreignContainer = await container(`eden-eve-probe-${foreignNonce}-postgres-sidecar`, [
+      "--network", foreignNetworkId, "--entrypoint", "/bin/sleep",
+      "--label", "dev.eden.manager=eden", "--label", "dev.eden.schema=1", "--label", "dev.eden.provider=docker",
+      "--label", "dev.eden.role=probe", "--label", `dev.eden.probe=${foreignNonce}`,
+      "--label", "dev.eden.probe-job=postgres-sidecar",
+    ], undefined, ["300"]);
+    await docker(["start", foreignContainer]);
+    try {
+      const otherResult = await eden("deploy", other, { envFile: secondEnv });
+      expect(otherResult.ok, JSON.stringify(otherResult)).toBe(true);
+      const otherServed = promoted(otherResult, true);
+      await health(otherServed.origin);
+      const survives = async () => {
+        expect(await inspect("container", foreignContainer, "{{.Id}}")).toBe(foreignContainer);
+        expect(await inspect("network", foreignNetworkId, "{{.Id}}")).toBe(foreignNetworkId);
+        expect(await inspect("container", otherServed.container.id, "{{.State.Running}}")).toBe("true");
+      };
+      for (const kind of ["interrupt-port-before-container", "interrupt-port-after-create", "interrupt-port-after-start"] as const) {
+        const killed = `${kind.slice("interrupt-port-".length)}-${run}`;
+        try {
+          expect(await invocation("deploy", killed, { fault: { kind } })).toMatchObject({ signal: "SIGKILL", stdout: "" });
+          const probes = probeResources(killed);
+          const portJobs = [];
+          for (const resource of probes.filter((item) => item.kind === "container")) {
+            if (await inspect("container", resource.ref, '{{index .Config.Labels "dev.eden.probe-job"}}') === "port-allocation") {
+              portJobs.push(resource);
+            }
+          }
+          if (kind === "interrupt-port-before-container") {
+            expect(portJobs).toEqual([]);
+          } else {
+            expect(portJobs).toHaveLength(1);
+            expect(await inspect("container", portJobs[0]!.ref, "{{.State.Running}}"))
+              .toBe(kind === "interrupt-port-after-start" ? "true" : "false");
+          }
+          expect(probes.some((resource) => resource.kind === "network")).toBe(true);
+          const rerun = await eden("deploy", killed);
+          expect(rerun.ok, JSON.stringify(rerun)).toBe(true);
+          expect(rerun.warnings).not.toContainEqual(expect.objectContaining({ id: "EVE_DOCKER_PROBES_RETAINED" }));
+          for (const resource of probes) {
+            expect(await inspect(resource.kind, resource.ref, "{{.Id}}")).toBeUndefined();
+          }
+          const served = promoted(rerun, true);
+          await health(served.origin);
+          expect(await eden("destroy", killed)).toMatchObject({ ok: true, status: "destroyed" });
+          await survives();
+        } finally {
+          await dispose(killed);
+        }
+      }
+      const direct = `probe-direct-${run}`;
+      try {
+        expect(await invocation("deploy", direct, { fault: { kind: "interrupt-port-after-start" } })).toMatchObject({
+          signal: "SIGKILL", stdout: "",
+        });
+        const probes = probeResources(direct);
+        expect(probes.length).toBeGreaterThan(0);
+        expect(await eden("destroy", direct)).toMatchObject({ ok: true, status: "absent", warnings: [] });
+        for (const resource of probes) {
+          expect(await inspect(resource.kind, resource.ref, "{{.Id}}")).toBeUndefined();
+        }
+        await survives();
+      } finally {
+        await dispose(direct);
+      }
+      const unproved = `probe-unproved-${run}`;
+      try {
+        expect(await invocation("deploy", unproved, { fault: { kind: "interrupt-preflight" } })).toMatchObject({
+          signal: "SIGKILL", stdout: "",
+        });
+        const probes = probeResources(unproved);
+        const sidecar = probes.find((resource) => resource.kind === "container");
+        expect(sidecar).toBeDefined();
+        const rerun = await eden("deploy", unproved);
+        expect(rerun.ok, JSON.stringify(rerun)).toBe(true);
+        expect(rerun.warnings).toContainEqual(expect.objectContaining({
+          id: "EVE_DOCKER_PROBES_RETAINED", message: expect.stringContaining("-postgres-sidecar"),
+        }));
+        for (const resource of probes.filter((item) => item.kind === "network")) {
+          expect(await inspect(resource.kind, resource.ref, "{{.Id}}")).toBeUndefined();
+        }
+        expect(await inspect("container", sidecar!.ref, "{{.Id}}")).toBe(sidecar!.ref);
+        const served = promoted(rerun, true);
+        await health(served.origin);
+        const destroyed = await eden("destroy", unproved);
+        expect(destroyed).toMatchObject({ ok: true, status: "destroyed" });
+        expect(destroyed.warnings).toContainEqual(expect.objectContaining({ id: "EVE_DOCKER_PROBES_RETAINED" }));
+        expect(await inspect("container", sidecar!.ref, "{{.Id}}")).toBe(sidecar!.ref);
+        await survives();
+      } finally {
+        await dispose(unproved);
+      }
+    } finally {
+      await dispose(other);
+    }
+  }, 3 * timeout);
 
   test("finishes an update killed during the migration once the migration has ended", async () => {
     const name = `crash-update-${run}`;

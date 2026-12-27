@@ -39,6 +39,7 @@ import {
   type DockerSandboxRemoval,
 } from "./eve-docker-sandbox.js";
 import {
+  dockerPreparationProbeReferences,
   dockerEvidence,
   dockerGenerationWriter,
   dockerLayout,
@@ -470,7 +471,11 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
     checks.push(check("DOCKER-DAEMON", "passed", "The selected Docker engine is a pinned local Linux daemon."));
     const history = await readDockerHistory(layout, request, engine.id);
     if (history.records.length === 0) {
-      return fail("EVE_DOCKER_OWNERSHIP_UNPROVEN", "No contained Docker target record proves ownership or prior destruction.");
+      if ((await dockerPreparationProbeReferences(layout, request, engine.id)).length === 0) {
+        return fail("EVE_DOCKER_OWNERSHIP_UNPROVEN", "No contained Docker target record proves ownership or prior destruction.");
+      }
+      emit({ command: "eden destroy", ok: true, target: "docker", environment: request.environment, name: request.name, checks, warnings: [], status: "absent", retainedImages: [] });
+      return;
     }
     await proveInventory(engine, request, history);
     const live = history.records.filter((entry) => !entry.destroyed);

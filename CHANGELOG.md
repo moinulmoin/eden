@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A Docker `deploy` or `destroy` now removes the probe containers and networks a killed deploy left behind, using their recorded IDs and receipts. Anything it cannot prove is left in place and listed in a warning.
+
 ### A Cloudflare deploy no longer stops on a short 404
 
 - Right after Eden changes its control token, its first question about old

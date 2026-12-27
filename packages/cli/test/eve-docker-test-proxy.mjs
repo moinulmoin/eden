@@ -52,6 +52,10 @@ const testService = () => {
 };
 const migrationStart = () => command === "start" && verb === "--attach" && /^[a-f0-9]{64}$/u.test(subject) &&
   run(["container", "inspect", "--format", '{{index .Config.Labels "dev.eden.probe-job"}}', subject]).stdout?.trim() === "migration";
+const probeJob = (ref) => /^[a-f0-9]{64}$/u.test(ref)
+  ? run(["container", "inspect", "--format", '{{index .Config.Labels "dev.eden.probe-job"}}', ref]).stdout?.trim()
+  : undefined;
+const portProbe = (ref) => /^eden-eve-probe-[a-f0-9]{32}-port-allocation$/u.test(ref) || probeJob(ref) === "port-allocation";
 
 if (fault?.kind === "packaging-receipt") {
   if (packagingCreate) {
@@ -115,6 +119,16 @@ if (blocker !== undefined) {
       run(["container", "rm", blocker]).status !== 0) process.exit(1);
 }
 if (build) record({ event: "build", phase: "finished", timestamp: Date.now(), exitCode: result.status });
+const inspectFormat = command === "container" && verb === "inspect" ? argument("--format") : "";
+if ((fault?.kind === "interrupt-port-before-container" && inspectFormat === "{{.Id}}" &&
+      /^eden-eve-probe-[a-f0-9]{32}-port-allocation$/u.test(subject)) ||
+    (fault?.kind === "interrupt-port-after-create" && inspectFormat?.startsWith("[{{json .Id}},{{json .Name}}") && portProbe(subject)) ||
+    (fault?.kind === "interrupt-port-after-start" &&
+      inspectFormat === '[{{json .Id}},{{json .State.Running}},{{json .NetworkSettings.Ports}}]' && portProbe(subject))) {
+  record({ event: "fault", kind: fault.kind });
+  await delay(15_000);
+  process.exit(1);
+}
 if (result.status === 1 && command === "container" && verb === "inspect" &&
     (matches("wrong-absence-kind") || matches("wrong-absence-ref"))) {
   record({ event: "fault", kind: fault.kind });

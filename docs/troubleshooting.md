@@ -2372,6 +2372,15 @@ Inspect the listed image IDs and remove them only if they are no longer needed.
 The `retainedImages` field lists each ID and the reason it was kept. Eden
 doesn't force image deletion or prune shared images.
 
+### `EVE_DOCKER_PROBES_RETAINED` (warning)
+
+The next Docker deploy or destroy removes probe containers and networks a
+killed deploy left behind when their recorded ID and receipt match. This
+warning lists the probe resources it could not prove or remove. Inspect the
+exact recorded resource and its receipts under
+`.eden/eve-deploy/providers/docker/targets/` before removing it manually.
+Never remove a probe by name or prefix alone.
+
 ### Interrupted Docker deploys
 
 Run the same `eden deploy` again. This covers Ctrl-C, a killed process, a
