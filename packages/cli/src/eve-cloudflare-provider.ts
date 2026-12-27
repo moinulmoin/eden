@@ -4809,14 +4809,6 @@ async function collectEveDestroyArtifacts(
   return { repositories: [...repositories], localImages };
 }
 
-/**
- * Removes the local runtime images the target's own generation records name
- * by their image id, untagging only the exact tags those records name first,
- * then the scoped ownership check, never by force and never a prune. An
- * image that is already gone, shared, or in use, and a Docker engine that
- * does not answer, are all left as they are: local cleanup never fails a
- * destroy, and nothing reports what it removed.
- */
 /** A silent or unreachable engine, or no Docker at all: the whole cleanup stops at the first one. */
 function dockerEngineGone(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
@@ -4826,14 +4818,11 @@ function dockerEngineGone(error: unknown): boolean {
 }
 
 /**
- * Removes the local runtime images the target's own generation records name
- * by their image id. The id is inspected first: only an image that exists
- * with the recorded generation label is touched, only the recorded tags that
- * inspect lists for it are untagged, and only when no container uses it —
- * Docker deletes an image whose last tag goes, so a tag is never removed on
- * its own. Never a force, never a prune. At the first timeout or unreachable
- * engine the whole cleanup stops; nothing it does or fails to do fails the
- * destroy, and nothing reports what it removed.
+ * Removes the local images the records name by id: the image is inspected
+ * first, only tags that still name it are untagged (Docker deletes an image
+ * whose last tag goes), and an in-use or shared image stays. Never a force,
+ * never a prune; the first dead engine stops the cleanup, which never fails
+ * a destroy.
  */
 async function removeEveDestroyLocalImages(localImages: readonly EveDestroyLocalImage[]): Promise<void> {
   if (localImages.length === 0) return;
