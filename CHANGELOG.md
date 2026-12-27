@@ -3,9 +3,9 @@
 ## Unreleased
 
 - Cloudflare `destroy` now removes the local Docker images of the target's
-  retired versions, only when Eden's own record names the image id. An image
-  that is in use, shared, or already gone stays behind, and a Docker engine
-  that does not answer no longer matters to destroy.
+  versions, only the image ids the records name. An image in use, shared, or
+  already gone stays behind. A Docker engine that does not answer costs a
+  few seconds once, not per version.
 
 ### A Cloudflare deploy no longer stops on a short 404
 

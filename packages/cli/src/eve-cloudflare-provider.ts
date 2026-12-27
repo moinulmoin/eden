@@ -4778,7 +4778,8 @@ async function collectEveDestroyArtifacts(
     if (parsed !== undefined) {
       addRetained(parsed.identity);
       const manifestRaw = await readEvidenceFile(join(generationRoot, "runtime-image-manifest.json"));
-      if (manifestRaw !== undefined && parsed.identity.generationId !== undefined) {
+      if (manifestRaw !== undefined && parsed.identity.generationId !== undefined &&
+          parsed.identity.accountId === record.accountId) {
         try {
           const manifest = JSON.parse(manifestRaw) as { readonly imageId?: unknown; readonly generationId?: unknown };
           if (typeof manifest.imageId === "string" && IMAGE_ID_PATTERN.test(manifest.imageId) &&
@@ -4816,12 +4817,57 @@ async function collectEveDestroyArtifacts(
  * does not answer, are all left as they are: local cleanup never fails a
  * destroy, and nothing reports what it removed.
  */
+/** A silent or unreachable engine, or no Docker at all: the whole cleanup stops at the first one. */
+function dockerEngineGone(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const failure = error as { readonly killed?: unknown; readonly code?: unknown; readonly stderr?: unknown };
+  return failure.killed === true || failure.code === "ENOENT" ||
+    (typeof failure.stderr === "string" && /cannot connect to the docker daemon/iu.test(failure.stderr));
+}
+
+/**
+ * Removes the local runtime images the target's own generation records name
+ * by their image id. The id is inspected first: only an image that exists
+ * with the recorded generation label is touched, only the recorded tags that
+ * inspect lists for it are untagged, and only when no container uses it —
+ * Docker deletes an image whose last tag goes, so a tag is never removed on
+ * its own. Never a force, never a prune. At the first timeout or unreachable
+ * engine the whole cleanup stops; nothing it does or fails to do fails the
+ * destroy, and nothing reports what it removed.
+ */
 async function removeEveDestroyLocalImages(localImages: readonly EveDestroyLocalImage[]): Promise<void> {
+  if (localImages.length === 0) return;
   const run = async (args: readonly string[]) =>
-    execFileAsync("docker", [...args], { env: safeDockerEnvironment(), timeout: 10_000 });
+    execFileAsync("docker", [...args], { env: safeDockerEnvironment(), timeout: 5_000 });
+  const inspect = async (imageId: string) => {
+    try {
+      const { stdout } = await run([
+        "image", "inspect", imageId, "--format",
+        "[{{json .Id}},{{json .Config.Labels}},{{json .RepoTags}}]",
+      ]);
+      return JSON.parse(stdout) as readonly unknown[];
+    } catch (error: unknown) {
+      if (dockerEngineGone(error)) throw error;
+      return undefined;
+    }
+  };
   for (const image of localImages) {
-    for (const tag of image.tags) await run(["image", "rm", "--no-prune", tag]).catch(() => undefined);
-    await removeScopedEveDockerImage(run, image.imageId, "eden.eve.generation", image.generationId).catch(() => undefined);
+    try {
+      const inspected = await inspect(image.imageId);
+      if (inspected === undefined || !Array.isArray(inspected) || inspected.length !== 3) continue;
+      const [id, labels, tags] = inspected;
+      if (id !== image.imageId || typeof labels !== "object" || labels === null ||
+          (labels as Record<string, unknown>)["eden.eve.generation"] !== image.generationId) continue;
+      const consumers = await run(["container", "ls", "--all", "--no-trunc", "--filter", `ancestor=${image.imageId}`, "--format", "{{.ID}}"]);
+      if (consumers.stdout.trim().length > 0) continue;
+      const present = Array.isArray(tags) ? tags : [];
+      for (const tag of image.tags.filter((tag) => present.includes(tag))) {
+        await run(["image", "rm", "--no-prune", tag]).catch(() => undefined);
+      }
+      await removeScopedEveDockerImage(run, image.imageId, "eden.eve.generation", image.generationId).catch(() => undefined);
+    } catch {
+      return;
+    }
   }
 }
 
@@ -4911,6 +4957,7 @@ async function runEveDestroyLocked(
         (before.registryTagsPresent !== undefined &&
           before.registryTagsPresent.length === 0))
     ) {
+      eveProgress(options, "removing the local images of this target's versions");
       await removeEveDestroyLocalImages(localImages);
       emit({
         ok: true,
@@ -5164,6 +5211,7 @@ async function runEveDestroyLocked(
         "The target CURRENT pointer could not be cleared after verified absence.",
       );
     }
+    eveProgress(options, "removing the local images of this target's versions");
     await removeEveDestroyLocalImages(localImages);
     emit({
       ok: true,

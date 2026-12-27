@@ -403,6 +403,8 @@ const dockerState = vi.hoisted(() => ({
   }>(),
   containers: new Map<string, { readonly imageId: string }>(),
   down: false,
+  /** When set, no command ever answers, as a hung engine's socket. */
+  hang: false,
   tag: (reference: string, tag: string): void => {
     for (const image of dockerState.images.values()) {
       image.tags.delete(tag);
@@ -446,6 +448,12 @@ vi.mock("node:child_process", async (importOriginal) => {
       const entry = resolveImage(reference);
       if (entry === undefined) dockerFailure(`Error response from daemon: No such image: ${reference}`);
       const [id, image] = entry as NonNullable<typeof entry>;
+      if (argv.includes("[{{json .Id}},{{json .Config.Labels}},{{json .RepoTags}}]")) {
+        return {
+          stdout: JSON.stringify([id, image.labels, image.tags.size === 0 ? null : [...image.tags]]),
+          stderr: "",
+        };
+      }
       if (argv.includes("[{{json .Id}},{{json .Config.Labels}},{{json .RepoTags}},{{json .RepoDigests}}]")) {
         // Docker derives RepoDigests from the tags: a repository's digest
         // answers only while a tag of that exact repository remains.
@@ -502,7 +510,19 @@ vi.mock("node:child_process", async (importOriginal) => {
     actual.execFile(...execArgs)) as typeof actual.execFile;
   Object.defineProperty(execFile, promisify.custom, {
     value: async (file: string, argv: readonly string[], options: object) => {
-      if (cloud.active && file === "docker") return docker(argv);
+      if (cloud.active && file === "docker") {
+        if (dockerState.hang) {
+          // A hung engine never answers; execFile's own timeout is what
+          // ends the call, with the killed error a real one gets.
+          const timeout = typeof (options as { readonly timeout?: unknown }).timeout === "number"
+            ? (options as { readonly timeout: number }).timeout
+            : 60_000;
+          await new Promise((resolve) => setTimeout(resolve, timeout + 50));
+          const error = Object.assign(new Error("Command timed out"), { killed: true, signal: "SIGTERM", stdout: "", stderr: "", code: null });
+          throw error;
+        }
+        return docker(argv);
+      }
       return promisify(actual.execFile)(file, argv, options);
     },
   });
@@ -663,6 +683,7 @@ beforeEach(() => {
   dockerState.images.clear();
   dockerState.containers.clear();
   dockerState.down = false;
+  dockerState.hang = false;
   vi.stubEnv("CLOUDFLARE_API_TOKEN", "");
   vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "");
 });
@@ -1001,6 +1022,50 @@ describe("eden destroy clears CURRENT only on strong evidence (MOI-242)", () => 
     expect({ exitCode, status: result.status }).toEqual({ exitCode: 0, status: "destroyed" });
     expect(cloud.deleted).toEqual(["container:" + container, "image:" + repository + ":candidate"]);
   });
+
+  test("a recorded tag that now names another image keeps that image and its tag", async () => {
+    const { root } = await deployedProject();
+    const retiredRelease = "eve-deploy-01234567-89ab-4def-8abc-0123456789ab";
+    const retiredRepository = `eden-eve-${targetKey}-gen-old`;
+    const retiredGeneration = await addGeneration(root, "gen-old");
+    const retiredRecord = join(retiredGeneration, "deployment.json");
+    await writeFile(
+      retiredRecord,
+      (await readFile(retiredRecord, "utf8")).replace('"generationId":"gen-old"', `"generationId":"gen-old","releaseId":"${retiredRelease}"`),
+      "utf8",
+    );
+    // The retired generation's own image is gone; its exact recorded tags
+    // now name an image that is not Eden's. Untagging its last tag would
+    // delete it, so nothing may touch it.
+    const foreignId = "sha256:" + createHash("sha256").update("image:foreign", "utf8").digest("hex");
+    const foreignTags = [
+      `${retiredRepository}:${retiredRelease}`,
+      `registry.cloudflare.com/account-test/${retiredRepository}:${retiredRelease}`,
+    ];
+    dockerState.images.set(foreignId, {
+      labels: {},
+      tags: new Set(foreignTags),
+      digests: new Set(),
+    });
+    cloud.containers.add(container);
+    cloud.tags = ["candidate"];
+    const { exitCode, result } = await destroy(root);
+    expect({ exitCode, status: result.status }).toEqual({ exitCode: 0, status: "destroyed" });
+    expect(dockerState.images.get(foreignId)).toMatchObject({ tags: new Set(foreignTags) });
+  });
+
+  test("a Docker engine that never answers stops the cleanup quickly and destroy still passes", async () => {
+    const { root } = await deployedProject();
+    await addGeneration(root, "gen-old");
+    cloud.containers.add(container);
+    cloud.tags = ["candidate"];
+    dockerState.hang = true;
+    const started = performance.now();
+    const { exitCode, result } = await destroy(root);
+    const seconds = (performance.now() - started) / 1000;
+    expect({ exitCode, status: result.status }).toEqual({ exitCode: 0, status: "destroyed" });
+    expect(seconds).toBeLessThan(12);
+  }, 20_000);
 
   test("a login for another account reads nothing and deletes nothing", async () => {
     const { root, current } = await deployedProject();
