@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Cloudflare `destroy` now removes the local Docker images of the target's
+  versions, only the image ids the records name. An image in use, shared, or
+  already gone stays behind. A Docker engine that does not answer costs a
+  few seconds once, not per version.
+
 ## 0.21.0 — 2026-12-27
 
 Deploys are faster and `.eden` takes much less disk. AWS `destroy`, a repeated

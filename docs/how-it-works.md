@@ -409,6 +409,11 @@ It never matches by name
 prefix or searches your account, so similarly named resources are never
 touched. Data in the Durable Object (including the experimental Cloudflare
 World) is deleted with the Worker; your Postgres database is not touched.
+On this computer it also removes the local Docker images of the target's
+versions: only an image id the records name, whose generation label matches,
+untouched when a container uses it or anything else references it. Its
+recorded tags go only while they still name that image. A Docker engine that
+does not answer stops the cleanup once and never fails the destroy.
 
 Destroy acts only on evidence it read itself. It asks `cf` which account
 is signed in, and reads the Worker and the Container application from
