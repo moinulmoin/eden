@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### A Cloudflare deploy no longer stops on a short 404
+
+- Right after Eden changes its control token, its first question about old
+  versions can get HTTP 404. Eden now asks again for up to 60 seconds, as it
+  already did for HTTP 401. If time runs out, the error names the last status.
+
 ### AWS destroy and preflight, and a warning about the generated login
 
 - AWS `destroy` no longer fails when you kept a manual copy of an automatic
