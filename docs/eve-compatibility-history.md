@@ -1,5 +1,76 @@
 # Eve compatibility history
 
+## Validation of 0.21.0 (2026-12-27)
+
+The release commit changes versions, the changelog and docs on top of
+`65c50494f31147fa33a9b6cac45484a2fe01d086`. Eve `1.28.0` with Postgres World
+`5.9.0` is still the latest tested pair.
+
+The live checks below ran on 2026-12-27. The last Cloudflare run used
+`5940d63d00b04939c5289e9ff1c7328889243f09`; the release commit differs from it
+only in this file. The other live runs used
+`2289669a316648cae8e8c12111b1e876818daddd`, before
+[eden#193](https://github.com/moinulmoin/eden/pull/193), which changes only the
+Cloudflare provider in the CLI's code.
+
+- **Cloudflare, with eden#193.** All 18 steps of the live check passed. With the
+  packed CLI installed on its own, on two fresh targets, an update from Eve
+  `1.27.0` to `1.28.0` was followed by a deploy that retired the old version at
+  the first try.
+- **Docker, live.** The
+  [manual workflow](https://github.com/moinulmoin/eden/actions/runs/52031818425)
+  passed: all 18 steps with the latest fixture, and the 7 real-engine tests.
+- **AWS, live.** All 13 steps of the live check passed. On a second server, an
+  update from Eve `1.27.0` to `1.28.0` warned with
+  `EVE_VERSION_CHANGE_ENDS_SESSIONS`, the old session answered HTTP 409
+  `session_stranded` and a new one completed. There the agent ran Python, the
+  update ran from a moved project folder, a backup from a copy was refused
+  with `EVE_SERVER_OCCUPIED`, and a manual copy of an automatic snapshot was
+  kept at destroy.
+- **Cloudflare, live check.** The first run stopped on HTTP 404, where 401 was
+  expected, right after a fresh deploy. The cause was not found. The second run
+  passed all 18 steps, upgrading Eve `0.91.0` to `1.28.0`.
+- **Cloudflare, installed CLI.** With the packed CLI installed on its own and a
+  scripted model, a target deployed by the published `0.20.1` was updated and
+  moved from Eve `1.27.0` to `1.28.0`. One deploy failed on an HTTP 404 from
+  the deployment-control route and passed when run again. That led to
+  [eden#193](https://github.com/moinulmoin/eden/pull/193).
+- **Audit and recheck.** An audit of `6eff0a37615b852b72c893a6d8b0e67b8d0a1fce`
+  found that the earlier dependency build stage could skip an approved build
+  script on pnpm (reproduced with Prisma client generation) and flagged overly
+  broad AWS copy wording. [eden#192](https://github.com/moinulmoin/eden/pull/192)
+  fixed both and merged as `c40557c6c4d84bdf0e45db893d8c09899aad4652`. The
+  recheck passed on real Docker with the same Prisma case (including a
+  schema-only edit), npm `11.13.0` preflights with a root postinstall, and
+  pnpm `10.30.0` / `11.21.0` stage checks.
+- **Gates.** With the release versions, on Linux x86_64 (Node `24.22.3`,
+  Docker Engine `29.10.2`, `postgres:16`), build, typecheck, lint, test (950
+  passed, 14 skipped) and the site build passed. `compat:eve:local` passed both
+  legs on the floor and latest fixtures, with no model call and no Cloudflare
+  account.
+
+Each result below was run while its change was in review, on Linux with a
+scripted model where a model was needed.
+
+- **Faster deploys** ([eden#187](https://github.com/moinulmoin/eden/pull/187)).
+  Warm Docker runs on one machine, three per command, against `463a774`, using
+  the commands of EDEN-211 (latest pnpm fixture, whose `pnpm-workspace.yaml`
+  only sets `allowBuilds: { cbor-extract: false }`), before
+  [eden#192](https://github.com/moinulmoin/eden/pull/192). The medians went
+  from 146 to 88 seconds for a first deploy and from 182 to 129 seconds after
+  a one-line edit. `.eden` after nine builds went from 3143 MB to 43 MB.
+- **Eve upgrade warning**
+  ([eden#180](https://github.com/moinulmoin/eden/pull/180)). On real Docker,
+  from Eve `1.27.0` to `1.28.0`, preflight and deploy warned and the old session
+  answered HTTP 409. AWS ran against fakes only.
+- **Generated login** ([eden#183](https://github.com/moinulmoin/eden/pull/183)).
+  A fresh `1.28.0` project on real Docker got the warning, and a session request
+  got 401. Two AWS preflights in a row passed against a fake AWS account.
+- **AWS destroy and moved folders**
+  ([eden#183](https://github.com/moinulmoin/eden/pull/183),
+  [eden#181](https://github.com/moinulmoin/eden/pull/181)) were tested against
+  fakes only.
+
 ## Validation of 0.20.1 (2026-12-26)
 
 0.20.1 is 0.20.0 with one change, the Cloudflare control client fix from
