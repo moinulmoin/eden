@@ -6,13 +6,17 @@ The release commit changes versions, the changelog and docs on top of
 `65c50494f31147fa33a9b6cac45484a2fe01d086`. Eve `1.28.0` with Postgres World
 `5.9.0` is still the latest tested pair.
 
-The live checks below ran on 2026-12-27 on
+The live checks below ran on 2026-12-27. The last Cloudflare run used
+`5940d63d00b04939c5289e9ff1c7328889243f09`; the release commit differs from it
+only in this file. The other live runs used
 `2289669a316648cae8e8c12111b1e876818daddd`, before
 [eden#193](https://github.com/moinulmoin/eden/pull/193), which changes only the
 Cloudflare provider in the CLI's code.
 
-**TO FILL IN before release: the Cloudflare live check on the release head.**
-
+- **Cloudflare, with eden#193.** All 18 steps of the live check passed. With the
+  packed CLI installed on its own, on two fresh targets, an update from Eve
+  `1.27.0` to `1.28.0` was followed by a deploy that retired the old version at
+  the first try.
 - **Docker, live.** The
   [manual workflow](https://github.com/moinulmoin/eden/actions/runs/52031818425)
   passed: all 18 steps with the latest fixture, and the 7 real-engine tests.
