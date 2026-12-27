@@ -270,8 +270,9 @@ const defaultDeploymentRpc: EveDeploymentRpcRunner = async (request) => {
   // existing stateless Worker isolates may briefly serve the preceding secret
   // (HTTP 401). On real Cloudflare, a drain read 0.4 s after rotating the token
   // also returned HTTP 404 once and succeeded on rerun; its cause at Cloudflare
-  // is not proven (the host answers 404 while it sees no control token). Only the first read-only drain call following our own
-  // rotation may wait on 401 or 404. All other failures remain terminal.
+  // is not proven (the host answers 404 while it sees no control token). Only
+  // the first read-only drain call following our own rotation may wait on 401
+  // or 404. All other failures remain terminal.
   const activationRead = request.operation === "deployments.drainState";
   const deadline = Date.now() + 60_000;
   let lastStatus = 0;
@@ -281,15 +282,17 @@ const defaultDeploymentRpc: EveDeploymentRpcRunner = async (request) => {
       throw deploymentFailure("EVE_AFFINITY_CONTROL_ACTIVATION_TIMEOUT",
         `The deployment-control route did not become ready with the freshly rotated credential within 60 seconds (last status: HTTP ${lastStatus}); publication was refused.`);
     }
+    const signal = AbortSignal.timeout(remaining);
     try {
       return await callDeploymentControlRpc({
         origin: request.origin,
         token: request.controlToken,
         operation: request.operation,
         args: [{ deploymentIds: request.deploymentIds }],
-        signal: AbortSignal.timeout(remaining),
+        signal,
       });
     } catch (error: unknown) {
+      if (lastStatus !== 0 && signal.aborted) continue;
       if (!activationRead || typeof error !== "object" || error === null ||
           !("status" in error) || (error.status !== 401 && error.status !== 404)) throw error;
       lastStatus = error.status;

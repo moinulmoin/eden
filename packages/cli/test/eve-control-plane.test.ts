@@ -5198,6 +5198,15 @@ describe("eden deploy in-place update", () => {
       expectedRetireCalls: 0,
     },
     {
+      name: "keeps the last status when the request after a 404 hangs until the deadline",
+      drainStatuses: [404, "hang" as const],
+      retireStatuses: [],
+      expectedExit: 1,
+      expectedError: { code: "EVE_AFFINITY_CONTROL_ACTIVATION_TIMEOUT", message: "HTTP 404" },
+      expectedDrainCalls: 2,
+      expectedRetireCalls: 0,
+    },
+    {
       name: "fails at once on a 404 from deployments.retire",
       drainStatuses: [],
       retireStatuses: [404],
@@ -5239,6 +5248,16 @@ describe("eden deploy in-place update", () => {
     fakeControlRpc.active = true;
     fakeControlRpc.clock = 0;
     const dateNow = vi.spyOn(Date, "now").mockImplementation(() => baseNow + fakeControlRpc.clock);
+    // A request's deadline passes only when the test says so.
+    const deadlines = new Map<AbortSignal, () => void>();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      deadlines.set(controller.signal, () => {
+        fakeControlRpc.clock += ms;
+        controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      });
+      return controller.signal;
+    });
     vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
       if (!String(input).endsWith("/__eden/world/rpc")) throw new TypeError(`unexpected fetch: ${String(input)}`);
       const body = decodeCbor(new Uint8Array(init?.body as Uint8Array)) as {
@@ -5252,6 +5271,11 @@ describe("eden deploy in-place update", () => {
         if (scenario.drainStatuses === "always-404") return new Response(null, { status: 404 });
         if (scenario.drainStatuses === "always-401") return new Response(null, { status: 401 });
         const status = scenario.drainStatuses[attempt - 1];
+        if (status === "hang") {
+          const signal = init?.signal as AbortSignal;
+          deadlines.get(signal)?.();
+          throw signal.reason;
+        }
         if (status !== undefined) return new Response(null, { status });
         return new Response(new Uint8Array(encodeCbor({
           ok: true,
@@ -5292,6 +5316,7 @@ describe("eden deploy in-place update", () => {
     } finally {
       fakeControlRpc.active = false;
       dateNow.mockRestore();
+      timeout.mockRestore();
     }
     expect(calls.filter((op) => op === "deployments.drainState")).toHaveLength(scenario.expectedDrainCalls);
     expect(calls.filter((op) => op === "deployments.retire")).toHaveLength(scenario.expectedRetireCalls);
