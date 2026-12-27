@@ -607,8 +607,8 @@ export async function runEveAwsSmallCommand(
         createRisk = createRisk || ensured.created;
         checks.push(check("AWS-SERVER", "passed",
           ensured.created
-            ? "The Lightsail server, its static IP and its firewall are created and verified; ssh is open only to Lightsail itself, never to any address."
-            : "The Lightsail server, its static IP and its firewall are verified; ssh is open only to Lightsail itself, never to any address."));
+            ? "The Lightsail server, its static IP and its firewall are created and verified. AWS's default firewall left ssh open to every address until Eden replaced it; it is now open only to Lightsail itself, and to your own IPv4 while a command runs."
+            : "The Lightsail server, its static IP and its firewall are verified; ssh is open only to Lightsail itself, and to your own IPv4 while a command runs."));
         const handle: EveLightsailHandle = ensured.handle;
 
         // DNS waiting is not a failure: the server exists either way, and the same command resumes. Nothing is

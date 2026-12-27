@@ -3,30 +3,40 @@
 ## Validation of 0.21.0 (2026-12-27)
 
 The release commit changes versions, the changelog and docs on top of
-`6eff0a37615b852b72c893a6d8b0e67b8d0a1fce`. Eve `1.28.0` with Postgres World
+`c40557c6c4d84bdf0e45db893d8c09899aad4652`. Eve `1.28.0` with Postgres World
 `5.9.0` is still the latest tested pair.
 
 **TO FILL IN before release, not run yet: the live checks on Cloudflare, Docker
 (the manual workflow with the real-engine tests) and AWS.**
 
+- **Audit and recheck.** An audit of `6eff0a37615b852b72c893a6d8b0e67b8d0a1fce`
+  found that the earlier dependency build stage could skip an approved build
+  script on pnpm (reproduced with Prisma client generation) and flagged overly
+  broad AWS copy wording. [eden#192](https://github.com/moinulmoin/eden/pull/192)
+  fixed both and merged as `c40557c6c4d84bdf0e45db893d8c09899aad4652`. The
+  recheck passed on real Docker with the same Prisma case (including a
+  schema-only edit), npm `11.13.0` preflights with a root postinstall, and
+  pnpm `10.30.0` / `11.21.0` stage checks.
 - **Gates.** With the release versions, on Linux x86_64 (Node `24.22.3`,
-  Docker Engine `29.10.2`, `postgres:16`), build, typecheck, lint, test (942
+  Docker Engine `29.10.2`, `postgres:16`), build, typecheck, lint, test (943
   passed, 14 skipped) and the site build passed. `compat:eve:local` passed both
   legs on the floor and latest fixtures, with no model call and no Cloudflare
   account.
-- **Docker.** The
+- **Docker.** On `6eff0a37615b852b72c893a6d8b0e67b8d0a1fce`, before
+  [eden#192](https://github.com/moinulmoin/eden/pull/192), the
   [Docker harness](https://github.com/moinulmoin/eden/actions/runs/52021554463)
-  passed all 18 steps on `6eff0a37615b852b72c893a6d8b0e67b8d0a1fce` with the
-  latest fixture, DockerSandbox included.
+  passed all 18 steps with the latest fixture, DockerSandbox included.
 
 Each result below was run while its change was in review, on Linux with a
 scripted model where a model was needed, and was not repeated for the release.
 
 - **Faster deploys** ([eden#187](https://github.com/moinulmoin/eden/pull/187)).
-  Warm Docker runs on one machine, three per command, against `463a774`. The
-  medians went from 146 to 88 seconds for a first deploy and from 182 to 129
-  seconds after a one-line edit. `.eden` after nine builds went from 3143 MB to
-  43 MB.
+  Warm Docker runs on one machine, three per command, against `463a774`, using
+  the commands of EDEN-211 (latest pnpm fixture, whose `pnpm-workspace.yaml`
+  only sets `allowBuilds: { cbor-extract: false }`), before
+  [eden#192](https://github.com/moinulmoin/eden/pull/192). The medians went
+  from 146 to 88 seconds for a first deploy and from 182 to 129 seconds after
+  a one-line edit. `.eden` after nine builds went from 3143 MB to 43 MB.
 - **Eve upgrade warning**
   ([eden#180](https://github.com/moinulmoin/eden/pull/180)). On real Docker,
   from Eve `1.27.0` to `1.28.0`, preflight and deploy warned and the old session

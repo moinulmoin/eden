@@ -1549,6 +1549,66 @@ describe("Eve project snapshot/build boundary", () => {
     expect(secondInstall).toBeGreaterThan(firstInstall);
   });
 
+  test("installs production dependencies without the source only when no install script can run", async () => {
+    const manifest = (extra: object = {}) =>
+      JSON.stringify({ name: "eve-fixture", private: true, packageManager: "pnpm@11.21.0", ...extra });
+    const lock = "lockfileVersion: '9.0'\n";
+    const workspace = (text: string) => ({ "pnpm-workspace.yaml": text });
+    const stageFor = async (files: Record<string, string>) => {
+      const root = await createRoot("eden-eve-package-stage-");
+      const artifacts = await createRoot("eden-eve-package-artifacts-");
+      await writeProject(root);
+      for (const [name, text] of Object.entries(files)) await writeFile(join(root, name), text, "utf8");
+      const result = await buildEveProjectSnapshot({
+        projectRoot: root,
+        artifactRoot: join(artifacts, "generation-one"),
+        nodeImage: { reference: "node:24.17.0-bookworm-slim", digest: `sha256:${"0".repeat(64)}` },
+        builder: fakeBuilder(writeSuccessfulBuild).builder,
+      });
+      expect(result.status).toBe("ready");
+      const dockerfile = await readFile(join(artifacts, "generation-one/container/Dockerfile"), "utf8");
+      return /^FROM (\w+) AS runtime-deps$/mu.exec(dockerfile)?.[1];
+    };
+
+    const withoutSource: Record<string, string>[] = [
+      {},
+      // Names pnpm writes into an ordinary lockfile.
+      { "pnpm-lock.yaml": `${lock}settings:\n  excludeLinksFromLockfile: false\npackages:\n  a@1.0.0:\n    resolution: {integrity: sha512-a+/b=}\n    proper-lockfile: 4.1.2\n` },
+      workspace("# refusals\nallowBuilds:\n  cbor-extract: false\n  '@prisma/client': false # no\n"),
+      workspace('ignoredOptionalDependencies:\n  - "@mongodb-js/zstd"\n  - node-liblzma\nminimumReleaseAge: 0\n'),
+      workspace("ignoredBuiltDependencies:\r\n- esbuild\r\nminimumReleaseAgeExclude:\r\n  - eve@1.28.0\r\n"),
+      { "package.json": manifest({ pnpm: { allowBuilds: { prisma: false } } }) },
+    ];
+    for (const files of withoutSource) {
+      expect(await stageFor(files), JSON.stringify(files)).toBe("installed");
+    }
+
+    const withSource: Record<string, string>[] = [
+      ...["true", "True", "TRUE", '"true"', "yes", "on", "False", "*approved", "!!bool true", "set this to true or false"]
+        .map((value) => workspace(`allowBuilds:\n  prisma: ${value}\n`)),
+      workspace("allowBuilds: { prisma: True }\n"),
+      workspace('"allowBuilds":\n  prisma: True\n'),
+      workspace("allowBuilds:\n  prisma: false\n  <<: *approved\n"),
+      workspace("# note\rdangerouslyAllowAllBuilds: true\n"),
+      workspace("onlyBuiltDependencies:\n  - prisma\n"),
+      workspace("pnpmfile: hooks.cjs\n"),
+      workspace("configDependencies:\n  pnpm-plugin-x: 1.0.0\n"),
+      workspace("catalog:\n  prisma: 6.19.0\n"),
+      { "package.json": manifest({ pnpm: { allowBuilds: { prisma: true } } }) },
+      { "package.json": manifest({ pnpm: { onlyBuiltDependencies: ["prisma"] } }) },
+      { "package.json": manifest({ pnpm: { configDependencies: {} } }) },
+      { "package.json": manifest({ scripts: { postinstall: "prisma generate" } }) },
+      { "package.json": manifest({ packageManager: "pnpm@12.0.0" }) },
+      { ".pnpmfile.cjs": "module.exports = {};\n" },
+      { "binding.gyp": "{}\n" },
+      { "pnpm-lock.yaml": `${lock}importers:\n  .:\n    dependencies:\n      a:\n        version: link:../a\n` },
+      { "pnpm-lock.yaml": `${lock}packages:\n  a@1.0.0:\n    resolution: {tarball: https://example.com/a.tgz}\n` },
+    ];
+    for (const files of withSource) {
+      expect(await stageFor(files), JSON.stringify(files)).toBe("builder");
+    }
+  });
+
   test("omits the workspace policy source when the project has no pnpm-workspace.yaml", async () => {
     const root = await createRoot("eden-eve-package-no-workspace-");
     const artifacts = await createRoot("eden-eve-package-artifacts-");

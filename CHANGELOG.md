@@ -8,16 +8,24 @@ generated login, and before an Eve upgrade ends Docker and AWS conversations.
 
 ### Faster deploys, much less disk use
 
-In our test on Docker (one machine, warm cache, median of three runs), a first
-deploy went from 146 to 88 seconds, a deploy after a one-line edit from 182 to
-129 seconds, and `.eden` after nine builds from 3143 MB to 43 MB. Cold builds,
-AWS and Cloudflare were not timed.
+In our test on Docker (one machine, warm cache, median of three runs, a pnpm
+project where no install script could run, measured before the stricter check
+below), a first deploy went from 146 to 88 seconds, a deploy after a one-line
+edit from 182 to 129 seconds, and `.eden` after nine builds from 3143 MB to
+43 MB. Projects that keep the slower dependency step still get the parallel
+file checks, the faster port probe and the cleanup, but not the cached
+dependency install; they were not timed separately. Cold builds, AWS and
+Cloudflare were not timed.
 
 - Eden checks the built files with a few parallel readers. The checks are the
   same.
-- A source edit no longer reinstalls production dependencies, unless the
-  project has workspaces, `link:` or `file:` dependencies, or uses pnpm with
-  root install scripts, approved dependency builds or a pnpm older than 10.
+- A source edit no longer reinstalls production dependencies on npm projects
+  without workspaces, `link:` or `file:` dependencies. On pnpm 10 and 11 it
+  also needs a project where Eden is sure no install script can run. A project
+  with an approved build (a fresh `eve init` pnpm project approves `esbuild`),
+  a root install script, a pnpm hooks file, a git or local dependency, a
+  tarball resolution, or a pnpm setting Eden does not recognize reinstalls
+  them, as before.
 - The first Docker deploy no longer waits about five seconds for its port
   probe to stop.
 - Eden no longer keeps about 260 MB of dependencies and build output in
@@ -36,8 +44,12 @@ AWS and Cloudflare were not timed.
   second run failed with `EVE_BUILD_FAILED`.
 - You can move or rename the project folder with its `.eden` folder. Before,
   an update, backup or restore of the running server then failed with
-  `EVE_SERVER_OCCUPIED`. A copy of the folder is still refused while the
-  original keeps its `.eden`. `destroy` also works from a copy, as before.
+  `EVE_SERVER_OCCUPIED`. Servers deployed by 0.19.1 and 0.20.0 work the same
+  way. A copy is refused only while the folder the server was last deployed
+  from still has its `.eden` on this machine. A copy on another machine, or
+  one made after a move and before the next deploy, is not refused: never
+  update, back up or restore from a copy. `destroy` is unchanged: it also
+  works from a copy.
 - When AWS throttles a Lightsail call, the message says that AWS refused it
   for now and, in most cases, to run the same command again.
 - A domain change restarts Caddy directly. The reload it tried first could

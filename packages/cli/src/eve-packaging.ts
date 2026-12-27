@@ -590,6 +590,10 @@ const INSTALL_COMMAND = [
   "install",
   "--frozen-lockfile",
 ] as const;
+const PNPM_INSTALL_SCRIPTS = new Set([
+  "preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare",
+  "pnpm:devPreinstall",
+]);
 const NPM_INSTALL_COMMAND = ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"] as const;
 // Install this exact isolated manager without consulting project npm configuration.
 const NPM_VERSION = "11.13.0";
@@ -1811,6 +1815,59 @@ export async function eveSnapshotSourceEntries(
   return names;
 }
 
+/**
+ * False only when it is certain that pnpm runs no install script. Whatever is not recognised here, in any
+ * place pnpm reads settings from, counts as "may run". .npmrc never reaches the snapshot.
+ */
+async function pnpmMayRunInstallScripts(snapshotRoot: string, version: string): Promise<boolean> {
+  // Only these majors are known to run no dependency script that was not approved.
+  if (!/^1[01]\./u.test(version)) return true;
+  const entries = await readdir(snapshotRoot);
+  // A hooks file can change any setting; a root binding.gyp is an implicit install script.
+  if (entries.some((name) => /pnpmfile/iu.test(name) || name === "binding.gyp")) return true;
+  const manifest = packageJsonObject(await readFile(join(snapshotRoot, "package.json")));
+  const scripts = Object.keys((manifest.scripts ?? {}) as object);
+  if (scripts.some((name) => PNPM_INSTALL_SCRIPTS.has(name))) return true;
+  const settings = Object.entries((manifest.pnpm ?? {}) as Record<string, unknown>);
+  if (!settings.every(([key, value]) => key === "ignoredBuiltDependencies" || key === "ignoredOptionalDependencies" ||
+      (key === "allowBuilds" && typeof value === "object" && value !== null &&
+        Object.values(value).every((allowed) => allowed === false)))) return true;
+  // Git, tarball and local dependencies can run scripts no approval list covers.
+  const lockfile = await readFile(join(snapshotRoot, "pnpm-lock.yaml"), "utf8");
+  if (/(?:^|[\s'"@(])(?:link|file|workspace):/mu.test(lockfile) || lockfile.split(/\r?\n/u).some((line) =>
+    line.includes("resolution:") && !/^ +resolution: \{integrity: sha\d+-[A-Za-z0-9+/=]+\}$/u.test(line))) return true;
+  return entries.includes("pnpm-workspace.yaml") &&
+    !pnpmWorkspaceOnlyRefuses(await readFile(join(snapshotRoot, "pnpm-workspace.yaml"), "utf8"));
+}
+
+/**
+ * True only when every line of pnpm-workspace.yaml is one of a few settings that cannot make a script run,
+ * in its plainest spelling. Anything else is not read as YAML; it is simply not recognised.
+ */
+function pnpmWorkspaceOnlyRefuses(text: string): boolean {
+  const lines = text.replace(/\r\n/gu, "\n");
+  // YAML also breaks lines on characters that split("\n") does not.
+  if (/[^\n\x20-\x7e]/u.test(lines)) return false;
+  const name = String.raw`(?:"[^"\\]*"|'[^']*'|[\w@][\w@./*~+-]*)`;
+  const end = String.raw`(?: +#.*| *)$`;
+  const scalar = new RegExp(`^(?:minimumReleaseAge|minimumReleaseAgeStrict|strictDepBuilds): +(?:\\d+|true|false)${end}`, "u");
+  const map = new RegExp(`^allowBuilds:${end}`, "u");
+  const list = new RegExp(`^(?:ignoredBuiltDependencies|ignoredOptionalDependencies|minimumReleaseAgeExclude):${end}`, "u");
+  const refusal = new RegExp(`^( +)${name}: +false${end}`, "u");
+  const item = new RegExp(`^( *)- +${name}${end}`, "u");
+  let entry: RegExp | undefined;
+  let indent: string | undefined;
+  for (const line of lines.split("\n")) {
+    if (/^ *(?:#.*)?$/u.test(line)) continue;
+    const found = entry?.exec(line);
+    if (found && (indent ??= found[1]) === found[1]) continue;
+    indent = undefined;
+    entry = map.test(line) ? refusal : list.test(line) ? item : undefined;
+    if (entry === undefined && !scalar.test(line)) return false;
+  }
+  return true;
+}
+
 async function writeDockerBuildFiles(options: {
   readonly snapshotRoot: string;
   readonly dockerfilePath: string;
@@ -1851,15 +1908,10 @@ async function writeDockerBuildFiles(options: {
     : "corepack pnpm install --frozen-lockfile --prod --config.node-linker=hoisted --config.strict-dep-builds=false";
   const policy = npm ? "" : ` && ${IGNORED_BUILDS_GUARD}`;
   // Production dependencies come from the frozen install, before any source is copied, so a source edit keeps
-  // them cached. A workspace, or an install script pnpm may run (the project's or a dependency's), can read the
-  // source: those wait for it.
+  // them cached. An install that needs the source, or could run a script that reads it, waits for it.
   const manifest = await readFile(join(options.snapshotRoot, "package.json"), "utf8");
-  const workspace = await readFile(join(options.snapshotRoot, "pnpm-workspace.yaml"), "utf8").catch(() => "");
-  const needsSource = /"workspaces"\s*:|(?:link|file):/u.test(manifest) || /^packages\s*:/mu.test(workspace) ||
-    (!npm && (Number.parseInt(options.packageManagerVersion, 10) < 10 ||
-      /"(?:preinstall|install|postinstall|prepublish|preprepare|prepare|postprepare|pnpm:devPreinstall)"\s*:/u.test(manifest) ||
-      /:\s*true\b|onlyBuiltDependencies|neverBuiltDependencies|dangerouslyAllowAllBuilds/u.test(workspace) ||
-      /onlyBuiltDependencies|neverBuiltDependencies|dangerouslyAllowAllBuilds/u.test(manifest)));
+  const needsSource = /"workspaces"\s*:|(?:link|file):/u.test(manifest) ||
+    (!npm && await pnpmMayRunInstallScripts(options.snapshotRoot, options.packageManagerVersion));
   const dockerfile = `# syntax=docker/dockerfile:1
 FROM --platform=linux/amd64 ${image} AS installed
 WORKDIR /workspace
