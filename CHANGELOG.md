@@ -19,9 +19,12 @@
 
 - You can move or rename the project folder with its `.eden` folder. Before,
   an update, backup or restore of the running server then failed with
-  `EVE_SERVER_OCCUPIED`. A copy of the folder is still refused while the
-  original keeps its `.eden`. Servers deployed by 0.19.1 and 0.20.0 work the
-  same way. `destroy` is unchanged: it also works from a copy.
+  `EVE_SERVER_OCCUPIED`. Servers deployed by 0.19.1 and 0.20.0 work the same
+  way. A copy is refused only while the folder the server was last deployed
+  from still has its `.eden` on this machine. A copy on another machine, or
+  one made after a move and before the next deploy, is not refused: never
+  update or restore from a copy. `destroy` is unchanged: it also works from a
+  copy.
 - When AWS throttles a Lightsail call, the message says that AWS refused it
   for now and to run the same command again. One exception: when a static IP
   allocation loses its first reply, Eden reads the address and says what it
@@ -57,9 +60,13 @@ conversations from taking new messages. `eden deploy` now warns with
 
 - Eden reads the built files with a few parallel readers instead of one at a
   time. The checks are the same.
-- A source edit no longer reinstalls production dependencies, unless the
-  project has workspaces, `link:` or `file:` dependencies, or uses pnpm with
-  root install scripts or approved dependency builds.
+- A source edit no longer reinstalls production dependencies on npm projects
+  without workspaces, `link:` or `file:` dependencies. On pnpm 10 and 11 it
+  also needs a project where Eden is sure no install script can run. A project
+  with an approved build (a fresh `eve init` pnpm project approves `esbuild`),
+  a root install script, a pnpm hooks file, a git, tarball or local
+  dependency, or a pnpm setting Eden does not recognize reinstalls them, as
+  before.
 - The first Docker deploy no longer waits about five seconds for its port
   probe to stop.
 - Eden no longer leaves about 260 MB of dependencies and build output in
