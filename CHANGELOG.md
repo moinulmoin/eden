@@ -55,6 +55,12 @@ Cloudflare were not timed.
 - A domain change restarts Caddy directly. The reload it tried first could
   never work.
 
+### Cloudflare
+
+- A deploy that checks old versions no longer stops on a short HTTP 404 right
+  after Eden changes its control token. Eden asks again for up to 60 seconds,
+  as it already did for HTTP 401.
+
 ### A warning about the generated login
 
 Docker and AWS `preflight` and `deploy` now warn with `EVE_AUTH_SCAFFOLD`, as

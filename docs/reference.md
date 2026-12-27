@@ -135,9 +135,9 @@ records contain old versions to query or pending retirement cleanup to retry.
 Fresh targets and targets with only the current version and no pending cleanup
 do not rotate it. Rotation creates an additional Worker version with unchanged
 code, even if the 10-version limit later refuses image/code publication, and
-can take seconds to activate. A read-only cleanup query retries HTTP 401 once
-per second for up to 60 seconds. Other errors, including a cleanup-operation
-401, stop deploy.
+can take seconds to activate. A read-only cleanup query retries HTTP 401 or 404
+once per second for up to 60 seconds. Other errors, including a
+cleanup-operation 401 or 404, stop deploy.
 The token is not saved locally or included in records, arguments, or logs.
 
 Interrupted sandbox transfers can be retried without overwriting active

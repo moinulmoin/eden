@@ -2,6 +2,7 @@ import type * as ChildProcess from "node:child_process";
 import type * as Https from "node:https";
 import type * as TimersPromises from "node:timers/promises";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
 import {
   link,
@@ -126,6 +127,8 @@ const fakeRegistry = vi.hoisted(() => {
   return state;
 });
 
+const fakeControlRpc = vi.hoisted(() => ({ active: false, clock: 0 }));
+
 vi.mock("node:timers/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof TimersPromises>();
   return {
@@ -133,6 +136,10 @@ vi.mock("node:timers/promises", async (importOriginal) => {
     // While the fake registry runs, a wait only moves its clock.
     setTimeout: ((...waitArgs: Parameters<typeof actual.setTimeout>) => {
       if (fakeCf.intercept) return Promise.resolve();
+      if (fakeControlRpc.active) {
+        fakeControlRpc.clock += waitArgs[0] ?? 0;
+        return Promise.resolve();
+      }
       if (!fakeRegistry.active) return actual.setTimeout(...waitArgs);
       fakeRegistry.clock += waitArgs[0] ?? 0;
       return Promise.resolve();
@@ -5153,6 +5160,177 @@ describe("eden deploy in-place update", () => {
     expect(JSON.parse(output[0] as string)).toMatchObject({ ok: false, error: { code: "EVE_IMAGE_IDENTITY_MISMATCH" } });
     // No control secret, no drain read, no retirement, no publication.
     expect(operations).toEqual([]);
+  });
+
+  test.each([
+    {
+      name: "waits through a 401 and then succeeds",
+      drainStatuses: [401],
+      retireStatuses: [],
+      expectedExit: 0,
+      expectedDrainCalls: 2,
+      expectedRetireCalls: 2,
+    },
+    {
+      name: "waits through a 404 and then succeeds",
+      drainStatuses: [404],
+      retireStatuses: [],
+      expectedExit: 0,
+      expectedDrainCalls: 2,
+      expectedRetireCalls: 2,
+    },
+    {
+      name: "times out after 60 seconds of 404 and names the last status",
+      drainStatuses: "always-404" as const,
+      retireStatuses: [],
+      expectedExit: 1,
+      expectedError: { code: "EVE_AFFINITY_CONTROL_ACTIVATION_TIMEOUT", message: "HTTP 404" },
+      expectedDrainCalls: 60,
+      expectedRetireCalls: 0,
+    },
+    {
+      name: "times out after 60 seconds of 401 and names the last status",
+      drainStatuses: "always-401" as const,
+      retireStatuses: [],
+      expectedExit: 1,
+      expectedError: { code: "EVE_AFFINITY_CONTROL_ACTIVATION_TIMEOUT", message: "HTTP 401" },
+      expectedDrainCalls: 60,
+      expectedRetireCalls: 0,
+    },
+    {
+      name: "keeps the last status when the request after a 404 hangs until the deadline",
+      drainStatuses: [404, "hang" as const],
+      retireStatuses: [],
+      expectedExit: 1,
+      expectedError: { code: "EVE_AFFINITY_CONTROL_ACTIVATION_TIMEOUT", message: "HTTP 404" },
+      expectedDrainCalls: 2,
+      expectedRetireCalls: 0,
+    },
+    {
+      name: "fails at once on a 404 from deployments.retire",
+      drainStatuses: [],
+      retireStatuses: [404],
+      expectedExit: 1,
+      expectedError: { code: "EVE_EXECUTION_FAILED", message: "deployments.retire failed: HTTP 404" },
+      expectedDrainCalls: 1,
+      expectedRetireCalls: 1,
+    },
+    {
+      name: "fails at once on a 500 from deployments.drainState",
+      drainStatuses: [500],
+      retireStatuses: [],
+      expectedExit: 1,
+      expectedError: { code: "EVE_EXECUTION_FAILED", message: "deployments.drainState failed: HTTP 500" },
+      expectedDrainCalls: 1,
+      expectedRetireCalls: 0,
+    },
+  ])("with deployment affinity, control RPC $name", async (scenario) => {
+    const root = await createRoot();
+    await writeProject(root);
+    const { generationRoot } = await createOwnedTargetFixture(root, { worldCloudflare: true });
+    const kept = `eden-affinity-${"2".repeat(24)}`;
+    const recordPath = join(generationRoot, "deployment.json");
+    const record = JSON.parse(await readFile(recordPath, "utf8")) as { identity: Record<string, unknown> };
+    record.identity.retainedDeployments = {
+      [kept]: {
+        image: `registry.cloudflare.com/account-test/eden-eve-${updateTargetKey}-${kept}@${manifest("e")}`,
+        generationId: "gen-kept",
+        eveVersion: "0.90.0",
+        worldRpcAuth: true,
+      },
+    };
+    await writeFile(recordPath, JSON.stringify(record), "utf8");
+    const { encode: encodeCbor, decode: decodeCbor } = createRequire(
+      join(import.meta.dirname, "../../world-cloudflare/package.json"),
+    )("cbor-x") as { encode(value: unknown): Uint8Array; decode(value: Uint8Array): unknown };
+    const calls: string[] = [];
+    const baseNow = Date.now();
+    fakeControlRpc.active = true;
+    fakeControlRpc.clock = 0;
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => baseNow + fakeControlRpc.clock);
+    // A request's deadline passes only when the test says so.
+    const deadlines = new Map<AbortSignal, () => void>();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      deadlines.set(controller.signal, () => {
+        fakeControlRpc.clock += ms;
+        controller.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      });
+      return controller.signal;
+    });
+    vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+      if (!String(input).endsWith("/__eden/world/rpc")) throw new TypeError(`unexpected fetch: ${String(input)}`);
+      const body = decodeCbor(new Uint8Array(init?.body as Uint8Array)) as {
+        readonly op: "deployments.drainState" | "deployments.retire";
+        readonly args: readonly [{ readonly deploymentIds: readonly string[] }];
+      };
+      calls.push(body.op);
+      const ids = body.args[0].deploymentIds;
+      const attempt = calls.filter((op) => op === body.op).length;
+      if (body.op === "deployments.drainState") {
+        if (scenario.drainStatuses === "always-404") return new Response(null, { status: 404 });
+        if (scenario.drainStatuses === "always-401") return new Response(null, { status: 401 });
+        const status = scenario.drainStatuses[attempt - 1];
+        if (status === "hang") {
+          const signal = init?.signal as AbortSignal;
+          deadlines.get(signal)?.();
+          throw signal.reason;
+        }
+        if (status !== undefined) return new Response(null, { status });
+        return new Response(new Uint8Array(encodeCbor({
+          ok: true,
+          result: Object.fromEntries(ids.map((id) => [id, {
+            liveRuns: 0, liveSessions: 0, pendingMessages: 0, unfinishedTransfers: 0, drained: true,
+          }])),
+        })), { status: 200, headers: { "content-type": "application/cbor" } });
+      }
+      const status = scenario.retireStatuses[attempt - 1];
+      if (status !== undefined) return new Response(null, { status });
+      return new Response(new Uint8Array(encodeCbor({
+        ok: true,
+        result: { retired: ids },
+      })), { status: 200, headers: { "content-type": "application/cbor" } });
+    });
+    const output: string[] = [];
+    const baseControlPlane = updateControlPlane(root, [], { builder: affinityWorldBuilder() });
+    try {
+      const exitCode = await runEdenCli(
+        ["deploy", "--project", root, "--env", "preview", "--name", updateName, "--json"],
+        {
+          cwd: root,
+          stdout: (line) => output.push(line),
+          eveControlPlane: {
+            ...baseControlPlane,
+            protectedStore: { put: async () => ({ revision: "revision-test", handle: "handle-test" }) },
+            health: async (request: EveDeploymentHealthRequest) => ({
+              status: "ready" as const,
+              identity: {
+                ...request.identity,
+                stableContainerInstanceName: `${request.identity.stableContainerInstanceName}:${request.identity.deploymentId}`,
+              },
+            }),
+          },
+        },
+      );
+      expect(exitCode).toBe(scenario.expectedExit);
+    } finally {
+      fakeControlRpc.active = false;
+      dateNow.mockRestore();
+      timeout.mockRestore();
+    }
+    expect(calls.filter((op) => op === "deployments.drainState")).toHaveLength(scenario.expectedDrainCalls);
+    expect(calls.filter((op) => op === "deployments.retire")).toHaveLength(scenario.expectedRetireCalls);
+    const parsed = JSON.parse(output[0] as string) as {
+      readonly ok: boolean;
+      readonly error?: { readonly code: string; readonly message: string };
+    };
+    if (scenario.expectedError !== undefined) {
+      expect(parsed.ok).toBe(false);
+      expect(parsed.error?.code).toBe(scenario.expectedError.code);
+      expect(parsed.error?.message).toContain(scenario.expectedError.message);
+    } else {
+      expect(parsed.ok).toBe(true);
+    }
   });
 
   test.each([

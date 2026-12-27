@@ -3,12 +3,34 @@
 ## Validation of 0.21.0 (2026-12-27)
 
 The release commit changes versions, the changelog and docs on top of
-`c40557c6c4d84bdf0e45db893d8c09899aad4652`. Eve `1.28.0` with Postgres World
+`65c50494f31147fa33a9b6cac45484a2fe01d086`. Eve `1.28.0` with Postgres World
 `5.9.0` is still the latest tested pair.
 
-**TO FILL IN before release, not run yet: the live checks on Cloudflare, Docker
-(the manual workflow with the real-engine tests) and AWS.**
+The live checks below ran on 2026-12-27 on
+`2289669a316648cae8e8c12111b1e876818daddd`, before
+[eden#193](https://github.com/moinulmoin/eden/pull/193), which changes only the
+Cloudflare provider in the CLI's code.
 
+**TO FILL IN before release: the Cloudflare live check on the release head.**
+
+- **Docker, live.** The
+  [manual workflow](https://github.com/moinulmoin/eden/actions/runs/52031818425)
+  passed: all 18 steps with the latest fixture, and the 7 real-engine tests.
+- **AWS, live.** All 13 steps of the live check passed. On a second server, an
+  update from Eve `1.27.0` to `1.28.0` warned with
+  `EVE_VERSION_CHANGE_ENDS_SESSIONS`, the old session answered HTTP 409
+  `session_stranded` and a new one completed. There the agent ran Python, the
+  update ran from a moved project folder, a backup from a copy was refused
+  with `EVE_SERVER_OCCUPIED`, and a manual copy of an automatic snapshot was
+  kept at destroy.
+- **Cloudflare, live check.** The first run stopped on HTTP 404, where 401 was
+  expected, right after a fresh deploy. The cause was not found. The second run
+  passed all 18 steps, upgrading Eve `0.91.0` to `1.28.0`.
+- **Cloudflare, installed CLI.** With the packed CLI installed on its own and a
+  scripted model, a target deployed by the published `0.20.1` was updated and
+  moved from Eve `1.27.0` to `1.28.0`. One deploy failed on an HTTP 404 from
+  the deployment-control route and passed when run again. That led to
+  [eden#193](https://github.com/moinulmoin/eden/pull/193).
 - **Audit and recheck.** An audit of `6eff0a37615b852b72c893a6d8b0e67b8d0a1fce`
   found that the earlier dependency build stage could skip an approved build
   script on pnpm (reproduced with Prisma client generation) and flagged overly
@@ -18,17 +40,13 @@ The release commit changes versions, the changelog and docs on top of
   schema-only edit), npm `11.13.0` preflights with a root postinstall, and
   pnpm `10.30.0` / `11.21.0` stage checks.
 - **Gates.** With the release versions, on Linux x86_64 (Node `24.22.3`,
-  Docker Engine `29.10.2`, `postgres:16`), build, typecheck, lint, test (943
+  Docker Engine `29.10.2`, `postgres:16`), build, typecheck, lint, test (950
   passed, 14 skipped) and the site build passed. `compat:eve:local` passed both
   legs on the floor and latest fixtures, with no model call and no Cloudflare
   account.
-- **Docker.** On `6eff0a37615b852b72c893a6d8b0e67b8d0a1fce`, before
-  [eden#192](https://github.com/moinulmoin/eden/pull/192), the
-  [Docker harness](https://github.com/moinulmoin/eden/actions/runs/52021554463)
-  passed all 18 steps with the latest fixture, DockerSandbox included.
 
 Each result below was run while its change was in review, on Linux with a
-scripted model where a model was needed, and was not repeated for the release.
+scripted model where a model was needed.
 
 - **Faster deploys** ([eden#187](https://github.com/moinulmoin/eden/pull/187)).
   Warm Docker runs on one machine, three per command, against `463a774`, using
