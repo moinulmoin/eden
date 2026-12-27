@@ -1176,9 +1176,10 @@ capability before updating the same target.
 
 ### `EVE_AFFINITY_CONTROL_ACTIVATION_TIMEOUT`
 
-The rotated deployment-control credential did not activate within 60 seconds.
-Eden refused publication. Confirm the current Worker is reachable and retry
-with the same target.
+The deployment-control route did not become ready with the rotated credential
+within 60 seconds (HTTP 401 or 404). The error names the last status seen.
+Eden refused publication. Confirm the current Worker is reachable and has the
+deployment-control route, then retry with the same target.
 
 ### `EVE_AFFINITY_DRAIN_UNPROVEN`
 
@@ -1329,9 +1330,9 @@ Deploy rotates the reserved `EDEN_EVE_CONTROL_TOKEN` Worker secret only when
 local records contain old versions to query or pending retirement cleanup to
 retry. Fresh targets and current-only targets without pending cleanup skip it.
 Rotation creates an additional Worker version with unchanged code. Activation
-can take seconds. A read-only cleanup query retries HTTP 401 once per second
-for up to 60 seconds. Other errors, including authentication failures during
-cleanup, stop deploy. The token is not saved locally or written to logs. This
+can take seconds. A read-only cleanup query retries HTTP 401 or 404 once per
+second for up to 60 seconds. Other errors, including authentication failures
+during cleanup, stop deploy. The token is not saved locally or written to logs. This
 extra Worker version does not mean a container restarted.
 
 ### Deploy refuses because 10 versions are kept
