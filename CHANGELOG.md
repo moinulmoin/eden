@@ -1,7 +1,5 @@
 # Changelog
 
-## 0.21.0 — 2026-12-27
-
 ## Unreleased
 
 - A Docker `deploy` or `destroy` now removes the probe containers and networks a killed deploy left behind, using their recorded IDs and receipts. Anything it cannot prove is left in place and listed in a warning.
