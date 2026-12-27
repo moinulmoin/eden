@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 
 import type { EveCliEnvironment, EveCliExecutionRequest } from "./eve.js";
 import { DOCKER_IMAGE_ID, DOCKER_OBJECT_ID, DOCKER_SESSIONS, dockerFailure, unproven } from "./eve-docker-engine.js";
-import { dockerProbeResourceName } from "./eve-docker-postgres.js";
+import { dockerProbeResourceName, PROBE_ROLES } from "./eve-docker-postgres.js";
 import {
   eveGenerationStateWriter,
   eveTargetFoldersLocal,
@@ -307,6 +307,27 @@ export async function dockerApplyProbeReferences(record: DockerRecord): Promise<
     references.push({ kind, name, ...(typeof created?.id === "string" ? { id: created.id } : {}) });
   }
   return references;
+}
+
+/** Probes of this target's deploy preparations. These records are never deleted, so whatever does not match is skipped. */
+export async function dockerPreparationProbes(layout: EveTargetStateLayout, selector: DockerSelector, engineId: string) {
+  const probes: { kind: "container" | "network"; name: string; nonce: string; id: string | undefined }[] = [];
+  const directory = join(layout.targetRoot, "preparations");
+  for (const nonce of await readdir(directory).catch(() => [])) {
+    const read = (file: string) => optionalFile(join(directory, nonce, `${file}.json`)).catch(() => undefined);
+    const intent = await read("intent");
+    if (intent?.engineId !== engineId || intent.projectId !== dockerProjectId(selector.projectRoot) ||
+      !fieldMatches(intent.generationId, GENERATION)) continue;
+    for (const role of PROBE_ROLES) {
+      const name = dockerProbeResourceName(nonce, role);
+      const planned = await read(`probe-${role}-intent`);
+      if (planned?.name !== name || planned.engineId !== engineId || await read(`probe-${role}-removed`) !== undefined) continue;
+      const created = await read(`probe-${role}-created`);
+      const id = created?.name === name && fieldMatches(created.id, DOCKER_OBJECT_ID) ? created.id : undefined;
+      probes.push({ kind: role.endsWith("-network") ? "network" : "container", name, nonce, id });
+    }
+  }
+  return probes;
 }
 
 export async function writeDockerMutationIntent(

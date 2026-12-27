@@ -146,7 +146,10 @@ command once more first, with the same selectors. If it refuses again, or for `C
 keep `.eden/eve-deploy/providers/docker/` and inspect
 only the exact recorded resources. Do not steal a reservation, restart an
 unproved service, or prune Docker. If `EVE_DOCKER_IMAGES_RETAINED` appears,
-inspect `retainedImages` and remove those IDs only if no longer needed.
+inspect `retainedImages` and remove those IDs only if no longer needed. If
+`EVE_DOCKER_PROBES_RETAINED` appears, check each named resource's
+`dev.eden.probe` label against a `probe-*-intent.json` under that directory,
+then remove it by the ID `docker inspect` shows.
 See [Docker troubleshooting](https://github.com/moinulmoin/eden/blob/main/docs/troubleshooting.md#docker-target).
 
 ## AWS target

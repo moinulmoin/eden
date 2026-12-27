@@ -10,6 +10,7 @@ import {
   dockerEvidence,
   dockerGenerationWriter,
   dockerLayout,
+  dockerPreparationProbes,
   dockerProjectId,
   dockerReservationName,
   dockerTargetKey,
@@ -17,6 +18,7 @@ import {
   type DockerRecord,
   type DockerSelector,
 } from "./eve-docker-state.js";
+import type { EvePreflightWarning } from "./eve-control-plane.js";
 import type { EveTargetStateLayout } from "./eve-target-state.js";
 
 /** Where a process id means something: this machine and, on Linux, this pid namespace. */
@@ -78,6 +80,29 @@ async function removeProbes(engine: DockerEngine, record: DockerRecord): Promise
   }
 }
 
+/** Removes what a killed deploy's preparation made. What cannot be proved or removed stays and is named; nothing here fails the run. */
+async function removePreparationProbes(engine: DockerEngine, probes: Awaited<ReturnType<typeof dockerPreparationProbes>>) {
+  const retained: string[] = [];
+  for (const { kind, name, nonce, id } of probes) {
+    try {
+      const found = id === undefined ? undefined : await engine.inspect<[string, Record<string, string> | null]>(
+        kind, id, ["Name", kind === "container" ? "Config.Labels" : "Labels"]);
+      if (found === undefined) {
+        if (await engine.inspect(kind, name, ["Id"]) !== undefined) {
+          retained.push(`${kind} ${name} (${id === undefined ? "no ID was recorded" : "not the recorded ID"})`);
+        }
+      } else if (found[0] === (kind === "container" ? `/${name}` : name) && found[1]?.["dev.eden.probe"] === nonce) {
+        await engine.mutate([kind, "rm", ...(kind === "container" ? ["--force"] : []), id!]);
+      } else {
+        retained.push(`${kind} ${name} (does not match its receipt)`);
+      }
+    } catch {
+      retained.push(`${kind} ${name} (Docker did not remove it)`);
+    }
+  }
+  return retained;
+}
+
 /** Writes the receipts an interrupted run did not get to, for resources that carry its intent's exact names and labels. */
 async function completeReceipts(engine: DockerEngine, layout: EveTargetStateLayout, record: DockerRecord): Promise<void> {
   const { intent } = record;
@@ -110,19 +135,22 @@ async function peers(engine: DockerEngine, networkId: string): Promise<string[]>
  * Takes over what a dead run of this project folder left behind. The caller holds the project lock, so a
  * reservation this folder wrote has no live owner.
  */
-export async function settleInterruptedDocker(selector: DockerSelector, refuse?: (records: readonly DockerRecord[]) => void): Promise<void> {
+export async function settleInterruptedDocker(
+  selector: DockerSelector, refuse?: (records: readonly DockerRecord[]) => void,
+): Promise<readonly EvePreflightWarning[]> {
   const layout = dockerLayout(selector);
   const written = await Promise.all([layout.generationsRoot, join(layout.targetRoot, "destroys")]
     .map((path) => readdir(path).catch(() => [])));
-  if (written.every((entries) => entries.length === 0)) return;
+  if (written.every((entries) => entries.length === 0)) return [];
   // An unreachable engine is reported by the command's own check.
   const engine = await selectDockerEngine(selector.projectRoot).catch(() => undefined);
-  if (engine === undefined) return;
+  if (engine === undefined) return [];
   const { records, current } = await readDockerHistory(layout, selector, engine.id);
   refuse?.(records);
   for (const record of records) {
     if (!record.destroyed) await removeProbes(engine, record);
   }
+  const retained = await removePreparationProbes(engine, await dockerPreparationProbes(layout, selector, engine.id));
   const reservation = await engine.inspect<[string, Record<string, string> | null, boolean]>(
     "container", dockerReservationName(dockerTargetKey(selector.environment, selector.name)),
     ["Id", "Config.Labels", "State.Running"],
@@ -138,6 +166,11 @@ export async function settleInterruptedDocker(selector: DockerSelector, refuse?:
   for (const record of records) {
     if (!record.destroyed && record !== current && record.port === undefined) await completeReceipts(engine, layout, record);
   }
+  return retained.length === 0 ? [] : [{
+    id: "EVE_DOCKER_PROBES_RETAINED",
+    message: `Left in place: ${retained.join("; ")}.`,
+    remediation: "Check that its dev.eden.probe label matches a probe-*-intent.json under .eden/eve-deploy/providers/docker/targets/, then remove it by the ID docker inspect shows.",
+  }];
 }
 
 /** Whether a deployed target has no Eden service running, so the person knows not to wait. */

@@ -140,14 +140,15 @@ export async function runEveDockerCommand(
         return acquire();
       });
       await verifyDockerLayout(layout);
-      await settleInterruptedDocker(selected, selected.command !== "destroy" ? undefined
-        : (records) => requireDockerDeleteData(records, selected.deleteData));
+      warnings.push(...await settleInterruptedDocker(selected, selected.command !== "destroy" ? undefined
+        : (records) => requireDockerDeleteData(records, selected.deleteData)));
     };
     if (request.command === "destroy") {
       await takeOver();
       await dockerProvider.destroy(request, {}, checks, eveTargetStateWriter(layout),
         (outcome) => { result = outcome; },
         (code, message, remediation) => { throw dockerFailure(code, message, remediation); });
+      if (result !== undefined && warnings.length > 0) result = { ...result, warnings: [...result.warnings, ...warnings] };
     } else {
       const base = { command: `eden ${request.command}` as const, target: "docker" as const, environment: request.environment, name: request.name };
       const options = { ...OPTIONS, allowDockerSandbox: true };

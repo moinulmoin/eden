@@ -42,6 +42,7 @@ import {
   dockerEvidence,
   dockerGenerationWriter,
   dockerLayout,
+  dockerPreparationProbes,
   dockerProjectId,
   dockerResourceNames,
   nonce,
@@ -469,7 +470,7 @@ export const dockerProvider: EveTargetProvider<DockerEngine, DockerTarget, Docke
     const engine = await selectDockerEngine(request.projectRoot);
     checks.push(check("DOCKER-DAEMON", "passed", "The selected Docker engine is a pinned local Linux daemon."));
     const history = await readDockerHistory(layout, request, engine.id);
-    if (history.records.length === 0) {
+    if (history.records.length === 0 && (await dockerPreparationProbes(layout, request, engine.id)).length === 0) {
       return fail("EVE_DOCKER_OWNERSHIP_UNPROVEN", "No contained Docker target record proves ownership or prior destruction.");
     }
     await proveInventory(engine, request, history);
