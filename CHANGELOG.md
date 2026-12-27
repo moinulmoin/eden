@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Cloudflare `destroy` now removes the local Docker images of the target's
+  retired versions, only when Eden's own record names the image id. An image
+  that is in use, shared, or already gone stays behind, and a Docker engine
+  that does not answer no longer matters to destroy.
+
 ### A Cloudflare deploy no longer stops on a short 404
 
 - Right after Eden changes its control token, its first question about old

@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import { EveCliError, EVE_NAME_PATTERN, type EveCliEnvironment, type EveCliExecutionRequest } from "./eve.js";
 import {
   revalidateEveProjectCandidateInputs,
+  removeScopedEveDockerImage,
   IMAGE_ID_PATTERN,
   type EveProjectBuildCandidate,
 } from "./eve-packaging.js";
@@ -4711,14 +4712,25 @@ async function attemptRegistryRepository(
  * digest references in matching deployment records plus the repository
  * evidence retained by indeterminate pushes. Never derived by prefix-matching
  * the registry; each repository is computed from the immutable generation
- * records.
+ * records. `localImages` names each generation's local runtime image by the
+ * image id its own runtime-image manifest recorded, with the exact tags the
+ * deploy gave it; destroy removes only those and only by id.
  */
-async function collectEveDestroyRegistryRepositories(
+interface EveDestroyLocalImage {
+  readonly imageId: string;
+  readonly generationId: string;
+  readonly tags: readonly string[];
+}
+
+async function collectEveDestroyArtifacts(
   projectRoot: string,
   environment: EveCliEnvironment,
   name: string,
   record: VerifiedEveDestroyIdentity,
-): Promise<readonly string[]> {
+): Promise<{
+  readonly repositories: readonly string[];
+  readonly localImages: readonly EveDestroyLocalImage[];
+}> {
   const generationsRoot = join(
     projectRoot,
     ".eden",
@@ -4727,6 +4739,7 @@ async function collectEveDestroyRegistryRepositories(
   );
   const entries = await readdir(generationsRoot).catch(() => []);
   const repositories = new Set<string>();
+  const localImages: EveDestroyLocalImage[] = [];
   const addRetained = (identity: VerifiedEveDestroyIdentity): void => {
     for (const [id, retained] of Object.entries({
       ...identity.retainedDeployments, ...identity.pendingRetirements,
@@ -4762,7 +4775,28 @@ async function collectEveDestroyRegistryRepositories(
         record.accountId,
       );
     if (deployedRepository !== undefined) repositories.add(deployedRepository);
-    if (parsed !== undefined) addRetained(parsed.identity);
+    if (parsed !== undefined) {
+      addRetained(parsed.identity);
+      const manifestRaw = await readEvidenceFile(join(generationRoot, "runtime-image-manifest.json"));
+      if (manifestRaw !== undefined && parsed.identity.generationId !== undefined) {
+        try {
+          const manifest = JSON.parse(manifestRaw) as { readonly imageId?: unknown; readonly generationId?: unknown };
+          if (typeof manifest.imageId === "string" && IMAGE_ID_PATTERN.test(manifest.imageId) &&
+              manifest.generationId === parsed.identity.generationId) {
+            const repository = ownedRegistryRepository(parsed.identity, environment, name, record.accountId);
+            const release = parsed.identity.releaseId;
+            localImages.push({
+              imageId: manifest.imageId,
+              generationId: parsed.identity.generationId,
+              tags: repository === undefined || release === undefined || !EVE_RELEASE_IMAGE_TAG.test(release) ? []
+                : [`${repository}:${release}`, `registry.cloudflare.com/${parsed.identity.accountId}/${repository}:${release}`],
+            });
+          }
+        } catch {
+          // A record Eden cannot read names nothing.
+        }
+      }
+    }
     if (targetKey === undefined) continue;
     const attemptRepository = await attemptRegistryRepository(
       join(generationRoot, "deployment-attempt.json"),
@@ -4771,7 +4805,24 @@ async function collectEveDestroyRegistryRepositories(
     );
     if (attemptRepository !== undefined) repositories.add(attemptRepository);
   }
-  return [...repositories];
+  return { repositories: [...repositories], localImages };
+}
+
+/**
+ * Removes the local runtime images the target's own generation records name
+ * by their image id, untagging only the exact tags those records name first,
+ * then the scoped ownership check, never by force and never a prune. An
+ * image that is already gone, shared, or in use, and a Docker engine that
+ * does not answer, are all left as they are: local cleanup never fails a
+ * destroy, and nothing reports what it removed.
+ */
+async function removeEveDestroyLocalImages(localImages: readonly EveDestroyLocalImage[]): Promise<void> {
+  const run = async (args: readonly string[]) =>
+    execFileAsync("docker", [...args], { env: safeDockerEnvironment(), timeout: 10_000 });
+  for (const image of localImages) {
+    for (const tag of image.tags) await run(["image", "rm", "--no-prune", tag]).catch(() => undefined);
+    await removeScopedEveDockerImage(run, image.imageId, "eden.eve.generation", image.generationId).catch(() => undefined);
+  }
 }
 
 async function runEveDestroyLocked(
@@ -4819,7 +4870,7 @@ async function runEveDestroyLocked(
     );
 
     eveProgress(options, "verifying the immutable ownership record");
-    const ownedRegistryRepositories = await collectEveDestroyRegistryRepositories(
+    const { repositories: ownedRegistryRepositories, localImages } = await collectEveDestroyArtifacts(
       request.projectRoot,
       request.environment,
       request.name,
@@ -4860,6 +4911,7 @@ async function runEveDestroyLocked(
         (before.registryTagsPresent !== undefined &&
           before.registryTagsPresent.length === 0))
     ) {
+      await removeEveDestroyLocalImages(localImages);
       emit({
         ok: true,
         status: "absent",
@@ -5112,6 +5164,7 @@ async function runEveDestroyLocked(
         "The target CURRENT pointer could not be cleared after verified absence.",
       );
     }
+    await removeEveDestroyLocalImages(localImages);
     emit({
       ok: true,
       status: "destroyed",

@@ -389,21 +389,120 @@ async function cloudflareApi(input: string | URL | Request, init?: RequestInit):
   return missing(10007, "This Worker does not exist on your account.");
 }
 
+/**
+ * A stand-in for the local Docker engine behind the image cleanup destroy
+ * runs: images by their id, each with labels, tags and the digests Docker
+ * keeps per pushed repository, and containers using an image id. `down`
+ * makes every command fail, as an unreachable engine's socket does.
+ */
+const dockerState = vi.hoisted(() => ({
+  images: new Map<string, {
+    readonly labels: Readonly<Record<string, string>>;
+    readonly tags: Set<string>;
+    readonly digests: Set<string>;
+  }>(),
+  containers: new Map<string, { readonly imageId: string }>(),
+  down: false,
+  tag: (reference: string, tag: string): void => {
+    for (const image of dockerState.images.values()) {
+      image.tags.delete(tag);
+    }
+    const image = dockerState.images.get(reference) ??
+      [...dockerState.images.values()].find((candidate) => candidate.tags.has(reference));
+    image?.tags.add(tag);
+  },
+}));
+
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof ChildProcess>();
+  const dockerFailure = (stderr: string): never => {
+    const error = Object.assign(new Error(`docker: ${stderr}`), { stderr, stdout: "", code: 1, killed: false, signal: null });
+    throw error;
+  };
+  const docker = (argv: readonly string[]): { readonly stdout: string; readonly stderr: string } => {
+    if (dockerState.down) dockerFailure("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?");
+    if (argv[0] === "tag") {
+      dockerState.tag(argv[1] ?? "", argv[2] ?? "");
+      return { stdout: "", stderr: "" };
+    }
+    if (argv.includes("{{json .RepoDigests}}")) {
+      // Docker names the registry path the push went to.
+      const [account = "", image = ""] = (cloud.pushed.at(-1) ?? "").split("/");
+      return {
+        stdout: JSON.stringify(["registry.cloudflare.com/" + account + "/" + image.split(":")[0] + "@sha256:" + "d".repeat(64)]),
+        stderr: "",
+      };
+    }
+    const resolveImage = (reference: string): readonly [string, NonNullable<ReturnType<typeof dockerState.images.get>>] | undefined => {
+      const byId = dockerState.images.get(reference);
+      if (byId !== undefined) return [reference, byId];
+      const tagged = [...dockerState.images.entries()].find(([, image]) => image.tags.has(reference));
+      return tagged;
+    };
+    if (argv[0] === "image" && argv[1] === "inspect") {
+      const rest = argv.slice(2);
+      const formatAt = rest.indexOf("--format");
+      const reference = rest.find((_, index) => index !== formatAt && index !== formatAt + 1) ?? "";
+      const entry = resolveImage(reference);
+      if (entry === undefined) dockerFailure(`Error response from daemon: No such image: ${reference}`);
+      const [id, image] = entry as NonNullable<typeof entry>;
+      if (argv.includes("[{{json .Id}},{{json .Config.Labels}},{{json .RepoTags}},{{json .RepoDigests}}]")) {
+        // Docker derives RepoDigests from the tags: a repository's digest
+        // answers only while a tag of that exact repository remains.
+        const digests = [...image.digests].filter((digest) => {
+          const repository = digest.slice(0, digest.indexOf("@"));
+          return [...image.tags].some((tag) => tag.startsWith(`${repository}:`));
+        });
+        const stdout = JSON.stringify([id, image.labels, image.tags.size === 0 ? null : [...image.tags], digests.length === 0 ? null : digests]);
+        return { stdout, stderr: "" };
+      }
+      return { stdout: id, stderr: "" };
+    }
+    if (argv[0] === "image" && argv[1] === "rm") {
+      const references = argv.slice(argv[2] === "--no-prune" ? 3 : 2);
+      const errors: string[] = [];
+      for (const reference of references) {
+        const entry = resolveImage(reference);
+        if (entry === undefined) {
+          errors.push(`Error response from daemon: No such image: ${reference}`);
+          continue;
+        }
+        const [id, image] = entry;
+        if (reference !== id) {
+          image.tags.delete(reference);
+          continue;
+        }
+        if (image.tags.size > 0) {
+          errors.push(`Error response from daemon: conflict: unable to delete ${id} (must be forced) - image is referenced in multiple repositories`);
+          continue;
+        }
+        if ([...dockerState.containers.values()].some((container) => container.imageId === id)) {
+          errors.push(`Error response from daemon: conflict: unable to delete ${id} (cannot be forced) - image is being used by running container`);
+          continue;
+        }
+        dockerState.images.delete(id);
+      }
+      if (errors.length > 0) dockerFailure(errors.join("\n"));
+      return { stdout: "", stderr: "" };
+    }
+    if (argv[0] === "container" && argv[1] === "ls") {
+      const filter = argv.find((arg) => arg.startsWith("ancestor="));
+      const imageId = filter?.slice("ancestor=".length) ?? "";
+      return {
+        stdout: [...dockerState.containers.entries()]
+          .filter(([, container]) => imageId.length === 0 || container.imageId === imageId)
+          .map(([id]) => id)
+          .join("\n") + "\n",
+        stderr: "",
+      };
+    }
+    dockerFailure(`Error response from daemon: unknown docker command in the test engine: ${argv.join(" ")}`);
+  };
   const execFile = ((...execArgs: Parameters<typeof actual.execFile>) =>
     actual.execFile(...execArgs)) as typeof actual.execFile;
   Object.defineProperty(execFile, promisify.custom, {
     value: async (file: string, argv: readonly string[], options: object) => {
-      if (cloud.active && file === "docker" && argv[0] === "tag") return { stdout: "", stderr: "" };
-      if (cloud.active && file === "docker" && argv.includes("{{json .RepoDigests}}")) {
-        // Docker names the registry path the push went to.
-        const [account = "", image = ""] = (cloud.pushed.at(-1) ?? "").split("/");
-        return {
-          stdout: JSON.stringify(["registry.cloudflare.com/" + account + "/" + image.split(":")[0] + "@sha256:" + "d".repeat(64)]),
-          stderr: "",
-        };
-      }
+      if (cloud.active && file === "docker") return docker(argv);
       return promisify(actual.execFile)(file, argv, options);
     },
   });
@@ -455,6 +554,11 @@ async function deployedProject(generation = "gen-destroy-1", /** Raw JSON member
   return { root, targetRoot, current: join(targetRoot, "CURRENT") };
 }
 
+/** The image id the test runtime image of one generation carries in its manifest. */
+function generationImageId(generation: string): string {
+  return "sha256:" + createHash("sha256").update("image:" + generation, "utf8").digest("hex");
+}
+
 async function addGeneration(root: string, generation: string): Promise<string> {
   const generationRoot = join(root, ".eden", "eve-deploy", "generations", generation);
   await mkdir(generationRoot, { recursive: true });
@@ -480,6 +584,11 @@ async function addGeneration(root: string, generation: string): Promise<string> 
         runtimeVariableNames: [],
       },
     }),
+    "utf8",
+  );
+  await writeFile(
+    join(generationRoot, "runtime-image-manifest.json"),
+    JSON.stringify({ version: 1, generationId: generation, platform: "linux/amd64", imageId: generationImageId(generation), imageDigest: generationImageId(generation) }),
     "utf8",
   );
   return generationRoot;
@@ -551,6 +660,9 @@ beforeEach(() => {
     pushResult: undefined,
     subdomainAnswer: undefined,
   });
+  dockerState.images.clear();
+  dockerState.containers.clear();
+  dockerState.down = false;
   vi.stubEnv("CLOUDFLARE_API_TOKEN", "");
   vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "");
 });
@@ -834,6 +946,60 @@ describe("eden destroy clears CURRENT only on strong evidence (MOI-242)", () => 
     expect(result.error?.remediation).toContain("docs/troubleshooting.md");
     expect({ deleted: cloud.deleted, workers: [...cloud.workers] }).toEqual({ deleted: [], workers: [worker] });
     await expect(lstat(current)).resolves.toBeDefined();
+  });
+
+  test("a retired version's local image is removed by its recorded image id, and a foreign image with a similar name is kept", async () => {
+    const { root } = await deployedProject();
+    // A retired version: its generation is no longer the CURRENT one, and
+    // its deploy pushed the image with this release tag.
+    const retiredRelease = "eve-deploy-01234567-89ab-4def-8abc-0123456789ab";
+    const retiredRepository = `eden-eve-${targetKey}-gen-old`;
+    const retiredGeneration = await addGeneration(root, "gen-old");
+    const retiredRecord = join(retiredGeneration, "deployment.json");
+    await writeFile(
+      retiredRecord,
+      (await readFile(retiredRecord, "utf8")).replace('"generationId":"gen-old"', `"generationId":"gen-old","releaseId":"${retiredRelease}"`),
+      "utf8",
+    );
+    const retiredId = generationImageId("gen-old");
+    const foreignId = "sha256:" + createHash("sha256").update("image:foreign", "utf8").digest("hex");
+    const retiredTags = [
+      `${retiredRepository}:${retiredRelease}`,
+      `registry.cloudflare.com/account-test/${retiredRepository}:${retiredRelease}`,
+    ];
+    const foreignTags = [
+      `${retiredRepository}:eve-deploy-ffffffff-ffff-4fff-8fff-ffffffffffff`,
+      `registry.cloudflare.com/account-test/${retiredRepository}:eve-deploy-ffffffff-ffff-4fff-8fff-ffffffffffff`,
+    ];
+    dockerState.images.set(retiredId, {
+      labels: { "eden.eve.generation": "gen-old" },
+      tags: new Set(retiredTags),
+      digests: new Set([`registry.cloudflare.com/account-test/${retiredRepository}@sha256:${"b".repeat(64)}`]),
+    });
+    dockerState.images.set(foreignId, {
+      labels: {},
+      tags: new Set(foreignTags),
+      digests: new Set(),
+    });
+    cloud.containers.add(container);
+    cloud.tags = ["candidate"];
+    const { exitCode, result } = await destroy(root);
+    expect({ exitCode, status: result.status }).toEqual({ exitCode: 0, status: "destroyed" });
+
+    expect(dockerState.images.has(retiredId)).toBe(false);
+    // The current generation's image was never on this engine: an absent
+    // recorded image is not an error.
+    expect(dockerState.images.get(foreignId)).toMatchObject({ tags: new Set(foreignTags) });
+  });
+
+  test("destroy still passes when the local Docker engine does not answer", async () => {
+    const { root } = await deployedProject();
+    cloud.containers.add(container);
+    cloud.tags = ["candidate"];
+    dockerState.down = true;
+    const { exitCode, result } = await destroy(root);
+    expect({ exitCode, status: result.status }).toEqual({ exitCode: 0, status: "destroyed" });
+    expect(cloud.deleted).toEqual(["container:" + container, "image:" + repository + ":candidate"]);
   });
 
   test("a login for another account reads nothing and deletes nothing", async () => {

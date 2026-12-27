@@ -409,6 +409,13 @@ It never matches by name
 prefix or searches your account, so similarly named resources are never
 touched. Data in the Durable Object (including the experimental Cloudflare
 World) is deleted with the Worker; your Postgres database is not touched.
+On this computer it also removes the local Docker image of every version the
+target's records prove Eden built: each generation folder's runtime-image
+manifest names one image id, and only that id is removed, after the exact
+tags the deploy gave it are untagged, never by force and never a prune. An
+image a container still uses, one another tag or digest references, and one
+already gone stay behind, and a Docker engine that does not answer does not
+fail the destroy.
 
 Destroy acts only on evidence it read itself. It asks `cf` which account
 is signed in, and reads the Worker and the Container application from

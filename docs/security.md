@@ -299,6 +299,14 @@ Eden does not ask the registry to collect unused layers. `cf containers
 images delete` sends `PUT /v2/gc/layers` after its tag delete; Eden does
 not send it, and runs no `cf` command against the registry.
 
+On your computer, `eden destroy` also removes the local Docker images of
+the target's versions. Each generation's own runtime-image manifest names
+one image id, and only that id is removed, after the exact tags the deploy
+gave it are untagged: never a name pattern, never a force, never a prune.
+An image whose label does not prove the recorded generation, one another
+tag, digest, or container still uses, and one already gone stay behind,
+and a Docker engine that does not answer does not fail the destroy.
+
 For these, Eden asks `cf` for a registry credential
 (`cf containers registries credentials generate`)
 (push and pull on your account's registry, valid for five minutes), checks
