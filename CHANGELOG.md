@@ -7,6 +7,9 @@
   run `eden deploy` to free an agent that is already stuck. The exception is an
   older Eve version kept running after an Eve upgrade: if you have not upgraded
   Eve yet, update Eden first.
+- With the Cloudflare World, a message that arrives just as an idle agent is
+  about to sleep now keeps it awake. Before, the turn it started could be
+  interrupted and retried, and a tool could run twice.
 - Docker `deploy` and `destroy` now remove the probe containers and networks a
   killed deploy left behind. Anything Eden cannot prove is its own stays, and a
   warning lists it.
