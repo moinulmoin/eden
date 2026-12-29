@@ -216,7 +216,8 @@ options. Add `--target docker` or `--target aws` for that target's help.
   World. On Cloudflare we recommend `@moinulmoin/eden-world-cloudflare`, with
   Eden `0.21.1` or newer, so conversations carry on across updates; see
   [setup](https://github.com/moinulmoin/eden/blob/main/docs/deploy.md#cloudflare-world-setup-recommended).
-  The Postgres World also works.
+  The Postgres World also keeps conversations across Eden updates, but an Eve
+  upgrade ends them.
 - On Cloudflare, standard 5-field cron schedules wake the Container;
   unsupported cron forms only run while it is awake.
 - Cloudflare uses one Container instance per kept version (`standard-1`, 1/2 vCPU,

@@ -435,7 +435,8 @@ sandbox, channel auth, and durable state edits below.
   require the Postgres World. Use one of:
   - `@moinulmoin/eden-world-cloudflare` (Cloudflare only, **recommended
     there**): no database; conversations carry on across Eden updates and Eve
-    upgrades. Use Eden `0.21.1` or newer. Add it as a production dependency and
+    upgrades. Use Eden `0.21.1` or newer. Add it as a production dependency (in
+    a project that already has it, update it to its current version) and
     set in `agent/agent.ts` (`experimental` is Eve's name for the setting):
 
     ```ts

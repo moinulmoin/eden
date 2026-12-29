@@ -58,8 +58,9 @@ on Cloudflare. Follow
 We recommend the Cloudflare World, so conversations carry on across updates.
 Run `npm install @moinulmoin/eden-world-cloudflare` and set
 `experimental.workflow.world` to `"@moinulmoin/eden-world-cloudflare"` in
-`agent/agent.ts` (`experimental` is Eve's name for it). Without it, every update
-ends open conversations. If the agent is already deployed, read
+`agent/agent.ts` (`experimental` is Eve's name for it). With Eve's default local
+World, every update ends open conversations. The Postgres World keeps them
+across updates too, but an Eve upgrade ends them. If the agent is already deployed, read
 [moving from the default World](./docs/deploy.md#moving-from-the-default-world)
 first.
 
@@ -416,8 +417,9 @@ the server — see [Deploy to AWS](./docs/aws.md).
   **Use the Cloudflare World (recommended), with Eden `0.21.1` or newer:**
   conversations carry on across updates. When a deploy changes
   the Eve version, the old version keeps running and each session moves to the
-  new one on its next message, with its history and files (verified live from
-  `0.91.0` to `1.28.0` with one conversation and a small file). This needs the
+  new one on its next message, with its history and files. In a live check of an
+  upgrade from `0.91.0` to `1.28.0`, the old conversation still answered, with
+  its earlier turns and its small file. This needs the
   current
   `@moinulmoin/eden-world-cloudflare`; with an older World or the Postgres
   World, old sessions return HTTP 409 `session_stranded` after an Eve upgrade

@@ -538,8 +538,9 @@ Worker and Durable Object, so stored sessions and pending approvals survive.
 Only `eden destroy` deletes them.
 
 **Eve upgrades keep conversations.** Each one moves to the new Eve version,
-usually on its next message. The live check ran this from Eve `0.91.0` to
-`1.28.0`: one conversation kept its ID, history and a small file. Other version
+usually on its next message. In a live check of an upgrade from Eve `0.91.0` to
+`1.28.0`, the old conversation still answered, with its earlier turns and its
+small file. Other version
 pairs, long histories and many conversations during an upgrade were not tested
 live. See [Eve upgrades and retained sessions](#eve-upgrades-and-retained-sessions).
 
