@@ -666,6 +666,8 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
   private activeExports = 0;
   private activeDeliveries = 0;
   private activeForwarding = 0;
+  /** Counts `touchActivity` calls, so a stop can tell that one happened. */
+  private activityCount = 0;
   private schedulerRoleReconcile: Promise<void> | undefined;
   private imageReconcile: Promise<void> | undefined;
   private retainedFences: Promise<void> | undefined;
@@ -727,8 +729,16 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
     await this.retainedFences;
   }
 
+  /**
+   * What arrived at this object since `activityCount` was `seen`. A World
+   * answer may be older than that, so check this after it, right before a stop.
+   */
+  private activeSince(seen: number): boolean {
+    return this.activityCount !== seen || this.activeDeliveries > 0 || this.activeExports > 0 || this.imports.size > 0;
+  }
+
   private async deploymentBusy(deploymentId: string): Promise<boolean> {
-    if (this.activeDeliveries > 0 || this.activeExports > 0 || this.imports.size > 0) return true;
+    if (this.activeSince(this.activityCount)) return true;
     return this.env.EDEN_EVE_WORLD_CLOUDFLARE ? this.worldBusy(deploymentId) : false;
   }
 
@@ -751,9 +761,11 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
     this.schedulerRoleReconcile ??= (async () => {
       await this.ctx.storage.put("eden.eve.host.scheduler-fence-pending", true);
       const canRestart = async (): Promise<boolean> => {
-        if (this.activeForwarding > 0 || this.activeExports > 0 || this.imports.size > 0) return false;
+        // Requests waiting for this restart count as deliveries, not as forwarding.
+        const active = (): boolean => this.activeForwarding > 0 || this.activeExports > 0 || this.imports.size > 0;
+        if (active()) return false;
         if (!this.env.EDEN_EVE_WORLD_CLOUDFLARE) return true;
-        return !await this.worldBusy(this.deploymentId!);
+        return !await this.worldBusy(this.deploymentId!) && !active();
       };
       if (!await canRestart()) {
         throw new EveHostError("HOST_READINESS_UNPROVEN", "Scheduler promotion awaits active retained deployment work.");
@@ -962,6 +974,7 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
    */
   private async touchActivity(): Promise<void> {
     const now = Date.now();
+    this.activityCount += 1;
     await this.ctx.storage.put(EVE_HOST_CONTAINER_ACTIVITY_KEY, now);
     const fencing = await this.ctx.storage.get<boolean>("eden.eve.host.scheduler-fence-pending") === true;
     await this.ctx.storage.setAlarm(fencing ? now : now + this.sleepAfterMs);
@@ -1762,6 +1775,7 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
   override async alarm(): Promise<void> {
     const deploymentId = await this.identifyDeployment();
     const runtime = this.containerRuntime();
+    const seen = this.activityCount;
     const lastActivity =
       (await this.ctx.storage.get<number>(EVE_HOST_CONTAINER_ACTIVITY_KEY)) ?? 0;
     const now = Date.now();
@@ -1809,7 +1823,7 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
       // underneath it. Keep running and re-arm sleep from that activity.
       const activityAfterSnapshot =
         (await this.ctx.storage.get<number>(EVE_HOST_CONTAINER_ACTIVITY_KEY)) ?? 0;
-      if (activityAfterSnapshot !== lastActivity || await this.deploymentBusy(deploymentId)) {
+      if (activityAfterSnapshot !== lastActivity || await this.deploymentBusy(deploymentId) || this.activeSince(seen)) {
         const fencing = await this.ctx.storage.get<boolean>("eden.eve.host.scheduler-fence-pending") === true;
         await this.ctx.storage.setAlarm(fencing ? Date.now() : activityAfterSnapshot + this.sleepAfterMs);
         return;
@@ -1819,7 +1833,7 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
       await this.ctx.storage.delete("eden.eve.host.scheduler-fence-pending");
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : "unknown";
-      if (await this.deploymentBusy(deploymentId)) {
+      if (await this.deploymentBusy(deploymentId) || this.activeSince(seen)) {
         await this.touchActivity();
         return;
       }
@@ -1827,14 +1841,14 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
         console.error(
           `The Eve workspace snapshot failed ${attempts + 1} times; destroying the container without it: ${message}`,
         );
-        await this.ctx.storage.put(
-          EVE_HOST_CONTAINER_SNAPSHOT_ATTEMPTS_KEY,
-          0,
-        );
         await runtime.destroy(
           new Error("idle-snapshot-abandoned"),
         );
         this.recordContainerStopped();
+        await this.ctx.storage.put(
+          EVE_HOST_CONTAINER_SNAPSHOT_ATTEMPTS_KEY,
+          0,
+        );
         return;
       }
       console.error(
