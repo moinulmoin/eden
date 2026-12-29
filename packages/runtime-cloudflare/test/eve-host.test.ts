@@ -564,6 +564,7 @@ describe("World deliveries after a deploy", () => {
     } as never);
     const fixture = {
       container: undefined as unknown as EveHostDurableContainer,
+      world,
       /** Cloudflare runs the Container object on `release` from here on. */
       async containerOn(release: keyof typeof releases) {
         runtime.images.eve = release === "release-1" ? OLD_IMAGE : CURRENT_IMAGE;
@@ -766,6 +767,52 @@ describe("World deliveries after a deploy", () => {
       held.shift()!.answer();
       await running;
       await fixture.idle();
+      expect(runtime.running).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      fixture.close();
+    }
+  });
+
+  test.each([
+    ["snapshot is taken", 0],
+    ["snapshot fails for the last time", 99],
+  ])("a turn that starts while the World's \"not busy\" answer is on its way is not put to sleep when the %s", async (_case, snapshotFails) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const runtime = fakeContainerRuntime({ snapshotFails });
+    const held = heldDeliveries(runtime);
+    const fixture = deliveryFixture(runtime);
+    try {
+      await fixture.containerOn("release-2");
+      await (await fixture.client()).text();
+      // Two failed snapshots so far: the next failure stops without one.
+      for (let attempt = 0; snapshotFails > 0 && attempt < 2; attempt += 1) await fixture.idle();
+
+      // Only the return of the second answer, the one that stops, is delayed.
+      const ask = fixture.world.deploymentBusy.bind(fixture.world);
+      let asked = 0;
+      let release!: () => void;
+      const returned = new Promise<void>((resolve) => { release = resolve; });
+      fixture.world.deploymentBusy = (async (...args: Parameters<typeof ask>) => {
+        const busy = await ask(...args);
+        if (++asked === 2) await returned;
+        return busy;
+      }) as typeof ask;
+      const sleeping = fixture.idle();
+      while (asked < 2) await settle();
+      await fixture.enqueue();
+      const delivering = fixture.deliver();
+      await settle();
+      release();
+      await sleeping;
+
+      expect(runtime.state.destroyCalls).toBe(0);
+      held.shift()!.answer();
+      await delivering;
+      expect(await fixture.pending()).toBe(0);
+
+      // With nothing arriving, it sleeps.
+      for (let attempt = 0; runtime.running && attempt < 3; attempt += 1) await fixture.idle();
       expect(runtime.running).toBe(false);
     } finally {
       vi.useRealTimers();

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With the Cloudflare World, a message that arrives just as an idle agent is
+  about to sleep now keeps it awake. Before, the turn it started could be
+  interrupted and retried, and a tool could run twice.
 - With the Cloudflare World, an agent whose container stopped in the middle of
   a turn now goes back to sleep. Before, it stayed awake and billed. `eden
   deploy` also frees an agent already stuck this way. An older Eve version
