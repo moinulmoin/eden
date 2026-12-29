@@ -1,20 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.21.1 — 2026-12-29
 
+- With the Cloudflare World, a crash in the middle of an answer could leave the
+  agent awake, so it kept costing money. It now goes back to sleep. Update and
+  run `eden deploy` to free an agent that is already stuck. The exception is an
+  older Eve version kept running after an Eve upgrade: if you have not upgraded
+  Eve yet, update Eden first.
 - With the Cloudflare World, a message that arrives just as an idle agent is
   about to sleep now keeps it awake. Before, the turn it started could be
   interrupted and retried, and a tool could run twice.
-- With the Cloudflare World, an agent whose container stopped in the middle of
-  a turn now goes back to sleep. Before, it stayed awake and billed. `eden
-  deploy` also frees an agent already stuck this way. An older Eve version
-  kept running after an Eve upgrade is the exception: if it is stuck, update
-  Eden before you upgrade Eve.
-- A Docker `deploy` or `destroy` now removes the probe containers and networks a killed deploy left behind, using their recorded IDs and receipts. Anything it cannot prove is left in place and listed in a warning.
+- Docker `deploy` and `destroy` now remove the probe containers and networks a
+  killed deploy left behind. Anything Eden cannot prove is its own stays, and a
+  warning lists it.
 - Cloudflare `destroy` now removes the local Docker images of the target's
-  versions, only the image ids the records name. An image in use, shared, or
-  already gone stays behind. A Docker engine that does not answer costs a
-  few seconds once, not per version.
+  versions. An image that is in use or shared stays. A Docker engine that does
+  not answer costs a few seconds once.
 
 ## 0.21.0 — 2026-12-27
 
