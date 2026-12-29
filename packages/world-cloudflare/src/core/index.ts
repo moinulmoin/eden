@@ -78,13 +78,14 @@ export class WorldCore {
       // completed: 0 = pending, 1 = imported, -1 = FAILED (never an import acknowledgement).
       'CREATE TABLE IF NOT EXISTS workflow_sandbox_transfers (message_id TEXT PRIMARY KEY, source_deployment_id TEXT NOT NULL, deployment_id TEXT NOT NULL, session_id TEXT NOT NULL, completed INTEGER NOT NULL DEFAULT 0)',
       'CREATE TABLE IF NOT EXISTS workflow_retired_deployments (deployment_id TEXT PRIMARY KEY)',
-      'CREATE TABLE IF NOT EXISTS workflow_delivery_claims (message_id TEXT NOT NULL, attempt INTEGER NOT NULL, deployment_id TEXT NOT NULL, settled INTEGER NOT NULL DEFAULT 0, legacy INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(message_id,attempt))',
+      'CREATE TABLE IF NOT EXISTS workflow_delivery_claims (message_id TEXT NOT NULL, attempt INTEGER NOT NULL, deployment_id TEXT NOT NULL, settled INTEGER NOT NULL DEFAULT 0, legacy INTEGER NOT NULL DEFAULT 0, instance INTEGER, PRIMARY KEY(message_id,attempt))',
       'CREATE INDEX IF NOT EXISTS workflow_delivery_claims_active ON workflow_delivery_claims(deployment_id,settled)',
     ]) this.sql.exec(statement);
     if (!this.rows('PRAGMA table_info(workflow_queue_messages)').some(row => row.name === 'headers')) this.sql.exec('ALTER TABLE workflow_queue_messages ADD COLUMN headers BLOB');
     for (const column of ['deployment_id','source_deployment_id']) if (!this.rows('PRAGMA table_info(workflow_queue_messages)').some(row => row.name === column)) this.sql.exec(`ALTER TABLE workflow_queue_messages ADD COLUMN ${column} TEXT`);
     if (!this.rows('PRAGMA table_info(workflow_queue_messages)').some(row => row.name === 'lease_until')) this.sql.exec('ALTER TABLE workflow_queue_messages ADD COLUMN lease_until INTEGER');
     if (!this.rows('PRAGMA table_info(workflow_delivery_claims)').some(row => row.name === 'legacy')) this.sql.exec('ALTER TABLE workflow_delivery_claims ADD COLUMN legacy INTEGER NOT NULL DEFAULT 0');
+    if (!this.rows('PRAGMA table_info(workflow_delivery_claims)').some(row => row.name === 'instance')) this.sql.exec('ALTER TABLE workflow_delivery_claims ADD COLUMN instance INTEGER');
     this.atomic(()=>{
       // Pre-protocol outstanding attempts cannot be declared stopped by a
       // replacement actor. Preserve their exact identity, and reserve a new
@@ -108,6 +109,17 @@ export class WorldCore {
     // Called by the receiving Container DO through the current World actor.
     // A different attempt's success never reconciles this execution.
     this.sql.exec('UPDATE workflow_delivery_claims SET settled=1 WHERE message_id=? AND attempt=?',messageId,attempt);
+  }
+  // The host calls this before it forwards a delivery into a container.
+  // Reopening the claim undoes an end-of-container settlement that ran while
+  // the delivery was still on its way.
+  deliveryStarted(messageId: string, attempt: number, instance: number): void {
+    this.sql.exec('UPDATE workflow_delivery_claims SET settled=0,instance=? WHERE message_id=? AND attempt=?',instance,messageId,attempt);
+  }
+  // Nothing forwarded into a container that has ended is still running. A
+  // claim without an instance was never forwarded, or predates this record.
+  containersEnded(deploymentId: string, before: number): void {
+    this.sql.exec('UPDATE workflow_delivery_claims SET settled=1 WHERE deployment_id=? AND settled=0 AND (instance IS NULL OR instance<?)',deploymentId,before);
   }
   private reconcileDeliveryClaims(): void {
     for (const row of this.rows('SELECT c.message_id,c.attempt,c.legacy,q.body FROM workflow_delivery_claims c JOIN workflow_queue_messages q ON q.id=c.message_id WHERE c.settled=0')) {

@@ -526,8 +526,7 @@ describe("World deliveries after a deploy", () => {
    * that Cloudflare runs on release-1 or release-2. Release-1 routes only
    * `oldDeployment`.
    */
-  function deliveryFixture(runtime: FakeContainerRuntime, deployment = "dep-a", oldDeployment = deployment) {
-    const sql = new NodeSqliteAdapter();
+  function deliveryFixture(runtime: FakeContainerRuntime, deployment = "dep-a", oldDeployment = deployment, sql = new NodeSqliteAdapter()) {
     const background: Promise<void>[] = [];
     const shared = {
       EVE_PUBLIC_ORIGIN: origin,
@@ -583,6 +582,11 @@ describe("World deliveries after a deploy", () => {
         });
         // The constructor's work on a running container.
         await new Promise<void>((resolve) => setImmediate(resolve));
+      },
+      /** The idle alarm, after the whole sleep window passed without a request. */
+      async idle() {
+        vi.setSystemTime(Date.now() + 2 * 3_600_000);
+        await fixture.container.alarm();
       },
       /** A client request through the release-2 Worker. */
       client: () => fixture.container.fetch(new Request(`${origin}/eve/v1/health`, {
@@ -671,6 +675,121 @@ describe("World deliveries after a deploy", () => {
       expect(runtime.state.timeline).toEqual(["health", "health", "forward"]);
       expect(runtime.state.destroyCalls).toBe(0);
       expect(await fixture.pending()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      fixture.close();
+    }
+  });
+
+  /**
+   * Replaces the queue delivery request: it stays open until the test
+   * answers it, or the container dies under it.
+   */
+  function heldDeliveries(runtime: FakeContainerRuntime & { getTcpPort(): { fetch(request: Request): Promise<Response> } }) {
+    const open: { answer(): void; die(): void }[] = [];
+    const port = runtime.getTcpPort.bind(runtime);
+    runtime.getTcpPort = () => ({
+      fetch: (request) => new URL(request.url).pathname.startsWith("/.well-known/workflow/")
+        ? new Promise<Response>((resolve, reject) => {
+            open.push({
+              answer: () => resolve(Response.json({})),
+              die: () => {
+                runtime.state.running = false;
+                reject(new Error("The container exited."));
+              },
+            });
+          })
+        : port().fetch(request),
+    });
+    return open;
+  }
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  test.each([1, 4])("after the container died %i time(s) mid-turn and the retry finished, the idle container sleeps", async (crashes) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const runtime = fakeContainerRuntime();
+    const held = heldDeliveries(runtime);
+    const fixture = deliveryFixture(runtime);
+    try {
+      await fixture.containerOn("release-2");
+      await (await fixture.client()).text();
+      await fixture.enqueue();
+      for (let crash = 0; crash < crashes; crash += 1) {
+        const delivering = fixture.deliver();
+        await settle();
+        held.shift()!.die();
+        await delivering;
+        vi.setSystemTime(Date.now() + 120_000);
+        // Cloudflare's object comes back and the next request starts a new container.
+        await fixture.containerOn("release-2");
+        await (await fixture.client()).text();
+      }
+      const retry = fixture.deliver();
+      await settle();
+      held.shift()!.answer();
+      await retry;
+
+      await fixture.idle();
+      expect(runtime.running).toBe(false);
+      // No crashed attempt is left to block retiring the version.
+      expect(await fixture.pending()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      fixture.close();
+    }
+  });
+
+  test("a turn that is running in the new container is not put to sleep, even after the object restarted", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const runtime = fakeContainerRuntime();
+    const held = heldDeliveries(runtime);
+    const fixture = deliveryFixture(runtime);
+    try {
+      await fixture.containerOn("release-2");
+      await (await fixture.client()).text();
+      await fixture.enqueue();
+      const crashed = fixture.deliver();
+      await settle();
+      held.shift()!.die();
+      await crashed;
+      vi.setSystemTime(Date.now() + 120_000);
+      await fixture.containerOn("release-2");
+      await (await fixture.client()).text();
+      const running = fixture.deliver();
+      await settle();
+
+      // A restarted object knows the running turn only from the World.
+      await fixture.containerOn("release-2");
+      await fixture.idle();
+      expect(runtime.running).toBe(true);
+
+      held.shift()!.answer();
+      await running;
+      await fixture.idle();
+      expect(runtime.running).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      fixture.close();
+    }
+  });
+
+  test("an agent already kept awake by a crashed turn sleeps after the update", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // The claim table and container as the release before left them.
+    const sql = new NodeSqliteAdapter();
+    sql.exec("CREATE TABLE workflow_delivery_claims (message_id TEXT NOT NULL, attempt INTEGER NOT NULL, deployment_id TEXT NOT NULL, settled INTEGER NOT NULL DEFAULT 0, legacy INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(message_id,attempt))");
+    sql.exec("INSERT INTO workflow_delivery_claims(message_id,attempt,deployment_id) VALUES('msg_crashed',1,'dep-a')");
+    const runtime = fakeContainerRuntime({ running: true, inspectImage: OLD_IMAGE });
+    const fixture = deliveryFixture(runtime, "dep-a", "dep-a", sql);
+    try {
+      await fixture.containerOn("release-2");
+      // The deploy's health check replaces the old container.
+      const health = await fixture.client();
+      expect(health.status).toBe(200);
+      await health.text();
+
+      await fixture.idle();
+      expect(runtime.running).toBe(false);
     } finally {
       vi.useRealTimers();
       fixture.close();

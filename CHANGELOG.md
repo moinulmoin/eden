@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- With the Cloudflare World, an agent whose container stopped in the middle of
+  a turn now goes back to sleep. Before, it stayed awake and billed. `eden
+  deploy` also frees an agent already stuck this way. An older Eve version
+  kept running after an Eve upgrade is the exception: if it is stuck, update
+  Eden before you upgrade Eve.
 - A Docker `deploy` or `destroy` now removes the probe containers and networks a killed deploy left behind, using their recorded IDs and receipts. Anything it cannot prove is left in place and listed in a warning.
 - Cloudflare `destroy` now removes the local Docker images of the target's
   versions, only the image ids the records name. An image in use, shared, or

@@ -348,6 +348,9 @@ class EveSandboxCarryLimitError extends Error {
   }
 }
 
+/** When the running container was started; a later start is a higher number. */
+const EVE_HOST_CONTAINER_INSTANCE_KEY = "eden.eve.host.container-instance";
+
 /** Snapshot attempts the alarm retries before destroying anyway so a stuck
  * snapshot path never keeps billing alive forever. */
 const EVE_HOST_SNAPSHOT_MAX_ATTEMPTS = 3;
@@ -495,13 +498,18 @@ export class EdenWorldDurableObject extends DurableObject<EveHostContainerEnviro
     });
   }
 
-  deploymentBusy(deploymentId: string): boolean {
+  deploymentBusy(deploymentId: string, containersEndedBefore?: number): boolean {
+    if (containersEndedBefore !== undefined) this.core.containersEnded(deploymentId, containersEndedBefore);
     const activity = this.core.deploymentActivity(deploymentId);
     return activity.activeDeliveries > 0 || activity.unfinishedTransfers > 0;
   }
 
   deliverySettled(messageId: string, attempt: number): void {
     this.core.deliverySettled(messageId, attempt);
+  }
+
+  deliveryStarted(messageId: string, attempt: number, instance: number): void {
+    this.core.deliveryStarted(messageId, attempt, instance);
   }
 
   async controlFetch(request: Request): Promise<Response> {
@@ -721,9 +729,19 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
 
   private async deploymentBusy(deploymentId: string): Promise<boolean> {
     if (this.activeDeliveries > 0 || this.activeExports > 0 || this.imports.size > 0) return true;
-    if (!this.env.EDEN_EVE_WORLD_CLOUDFLARE) return false;
-    const world = this.env.EDEN_WORLD as { getByName(name: string): { deploymentBusy(deploymentId: string): Promise<boolean> } };
-    return world.getByName("world").deploymentBusy(deploymentId);
+    return this.env.EDEN_EVE_WORLD_CLOUDFLARE ? this.worldBusy(deploymentId) : false;
+  }
+
+  /**
+   * Asks the World for unfinished work, telling it which container starts are
+   * over so that it stops counting what they were running. A running container
+   * with no recorded start proves nothing.
+   */
+  private async worldBusy(deploymentId: string): Promise<boolean> {
+    const last = await this.ctx.storage.get<number>(EVE_HOST_CONTAINER_INSTANCE_KEY);
+    const endedBefore = this.containerRuntime()?.running ? last : Math.max(Date.now(), (last ?? 0) + 1);
+    const world = this.env.EDEN_WORLD as { getByName(name: string): { deploymentBusy(deploymentId: string, containersEndedBefore?: number): Promise<boolean> } };
+    return world.getByName("world").deploymentBusy(deploymentId, endedBefore);
   }
 
   private async reconcileSchedulerRole(): Promise<void> {
@@ -735,8 +753,7 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
       const canRestart = async (): Promise<boolean> => {
         if (this.activeForwarding > 0 || this.activeExports > 0 || this.imports.size > 0) return false;
         if (!this.env.EDEN_EVE_WORLD_CLOUDFLARE) return true;
-        const world = this.env.EDEN_WORLD as { getByName(name: string): { deploymentBusy(deploymentId: string): Promise<boolean> } };
-        return !await world.getByName("world").deploymentBusy(this.deploymentId!);
+        return !await this.worldBusy(this.deploymentId!);
       };
       if (!await canRestart()) {
         throw new EveHostError("HOST_READINESS_UNPROVEN", "Scheduler promotion awaits active retained deployment work.");
@@ -995,6 +1012,7 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
     // from that image). Recorded before the start, so a request that inspects
     // the new container before it reports its image does not replace it.
     await this.ctx.storage.put(EVE_HOST_CONTAINER_STARTED_IMAGE_KEY, expectedImage);
+    const previousInstance = await this.ctx.storage.get<number>(EVE_HOST_CONTAINER_INSTANCE_KEY);
     runtime.start({
       ...(snapshotId === undefined
         ? { image: expectedImage }
@@ -1014,6 +1032,9 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
     // sessions yet; a same-image snapshot wake already contains them.
     this.pendingCarryRestore = snapshotId === undefined;
     this.startedFromSnapshot = snapshotId !== undefined;
+    // No await since the start, so nothing can forward to this container
+    // under the previous number.
+    await this.ctx.storage.put(EVE_HOST_CONTAINER_INSTANCE_KEY, Math.max(Date.now(), (previousInstance ?? 0) + 1));
     // A fresh process receives the retained scheduler fence even when its
     // filesystem came from a snapshot of the formerly-current deployment.
     await this.ctx.storage.delete("eden.eve.host.scheduler-fence-pending");
@@ -1612,6 +1633,20 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
     await world.getByName("world").deliverySettled(messageId, attempt);
   }
 
+  /** Tells the World which container start is about to run this delivery. */
+  private async recordDeliveryStart({ messageId, attempt }: EveQueueDeliveryClaim, generation: number): Promise<void> {
+    const instance = await this.ctx.storage.get<number>(EVE_HOST_CONTAINER_INSTANCE_KEY);
+    if (instance === undefined) return;
+    const world = this.env.EDEN_WORLD as {
+      getByName(name: string): { deliveryStarted(messageId: string, attempt: number, instance: number): Promise<void> };
+    };
+    await world.getByName("world").deliveryStarted(messageId, attempt, instance);
+    // The delivery must reach the start just recorded, or none.
+    if (await this.ctx.storage.get<number>(EVE_HOST_CONTAINER_INSTANCE_KEY) !== instance || generation !== this.readinessEpoch) {
+      throw new Error("The Container was replaced before this queue delivery reached it.");
+    }
+  }
+
   private async forwardToEve(request: Request, claim?: EveQueueDeliveryClaim): Promise<Response> {
     this.activeDeliveries += 1;
     let released = false;
@@ -1641,6 +1676,9 @@ export class EveHostDurableContainer extends DurableObject<EveHostContainerEnvir
         failGeneration = reject;
       });
       forwardingGeneration = this.readinessEpoch;
+      if (claim !== undefined && this.env.EDEN_EVE_WORLD_CLOUDFLARE) {
+        await this.recordDeliveryStart(claim, forwardingGeneration);
+      }
       if (claim !== undefined) {
         this.deliveryClaims.set(claim, {
           generation: forwardingGeneration,
