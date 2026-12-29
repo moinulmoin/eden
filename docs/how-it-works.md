@@ -200,6 +200,9 @@ both:
 With deployment affinity, each retained instance has its own sleep/wake
 lifecycle. Eden never sleeps an instance during an in-flight delivery or
 file transfer; keeping an image retained does not require keeping it awake.
+With the Cloudflare World, a delivery counts as in flight until the container
+answers or reports it, or until the container that received it has ended. A
+container that crashed mid-turn therefore does not keep the next one awake.
 
 ## Schedules
 
