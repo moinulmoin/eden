@@ -1,5 +1,23 @@
 # Eve compatibility history
 
+## Validation of 0.21.1 (2026-12-29)
+
+The release commit changes versions, the changelog and this file on top of
+`d394a6330922fad55ae02f4595d10ce7acd74c29`. Eve `1.28.0` with Postgres World
+`5.9.0` is still the latest tested pair.
+
+- **Cloudflare, crash mid-answer**
+  ([eden#197](https://github.com/moinulmoin/eden/pull/197)). Run on
+  `e29212f16326120d773061a273b4712a54ac1298`, which has the same files as
+  `d394a63`, with a scripted model. After a crash mid-answer the turn finished
+  and the container slept about 95 seconds later. A target left awake on
+  `0.21.0` slept after the update. The full 18-step live check was not run.
+- **Gates.** With the release versions, on Linux x86_64 (Node `24.22.3`,
+  Docker Engine `29.10.2`, `postgres:16`), build, typecheck, lint, test (958
+  passed, 14 skipped) and the site build passed. `compat:eve:local` passed both
+  legs on the floor and latest fixtures, with no model call and no Cloudflare
+  account.
+
 ## Validation of 0.21.0 (2026-12-27)
 
 The release commit changes versions, the changelog and docs on top of
