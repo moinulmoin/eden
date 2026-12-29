@@ -433,13 +433,19 @@ sandbox, channel auth, and durable state edits below.
 - **Durable state (`EVE_WORLD_LOCAL`).** The default local Workflow World loses
   sessions and pending approvals on every update. Docker and AWS targets
   require the Postgres World. Use one of:
-  - `@moinulmoin/eden-world-cloudflare` (Cloudflare only): no database;
-    sessions also survive Eve upgrades. Add it as a production dependency and
-    set in `agent/agent.ts`:
+  - `@moinulmoin/eden-world-cloudflare` (Cloudflare only, **recommended
+    there**): no database; conversations carry on across Eden updates and Eve
+    upgrades. Use Eden `0.21.1` or newer. Add it as a production dependency (in
+    a project that already has it, update it to its current version) and
+    set in `agent/agent.ts` (`experimental` is Eve's name for the setting):
 
     ```ts
     experimental: { workflow: { world: "@moinulmoin/eden-world-cloudflare" } },
     ```
+
+    If the agent is already deployed with the default World, tell the user
+    first: switching ends its current conversations and their files, once.
+    The deploy does not ask; it reports `EVE_UPDATE_WORLD_SWITCH` afterwards.
 
   - `@workflow/world-postgres` with a direct, unpooled Postgres URL in the env
     file (required on Docker and AWS).
@@ -597,6 +603,12 @@ sed, jq, sqlite3, and curl work; git and npm do not. Python works only with
 
 On Cloudflare:
 
+- With the default local World, every update ends open conversations.
+- The Cloudflare World holds 10 GB per agent. Replies get slower with many
+  conversations at once (about 5 s at 25 and 19 s at 100, without model time)
+  and with long ones (0.6 s to 2.7 s over 200 messages). After a crash the
+  interrupted step runs again, so a tool may run twice. Very large histories
+  were not tested live.
 - One container per kept version, `workers.dev` URL only, no custom domains yet.
 - The container sleeps after 1 hour idle and wakes on the next request.
   Standard 5-field cron schedules in UTC still fire while it sleeps; other

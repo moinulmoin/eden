@@ -1558,7 +1558,9 @@ warning; supply the key all the same.
 > Local World stores memory on container disk; updates or a lost sleep
 > snapshot reset sessions and approvals.
 
-For durable state without a database, add `@moinulmoin/eden-world-cloudflare`
+On Cloudflare, the recommended fix is the Cloudflare World. It needs no
+database, and conversations carry on across updates. Use Eden `0.21.1` or
+newer. Add `@moinulmoin/eden-world-cloudflare`
 to the project's production dependencies and select it in `agent.ts`:
 
 ```ts
@@ -1567,9 +1569,11 @@ experimental: {
 },
 ```
 
-This experimental Cloudflare World stores state in a Durable Object, not on
-container disk; sessions survive Eve upgrades with an updated CLI and World
-package. See [Durable state on Cloudflare (no database)](./deploy.md#durable-state-on-cloudflare-no-database).
+The Cloudflare World stores state in a Durable Object, not on container disk;
+sessions survive Eve upgrades with an updated CLI and World package. Switching
+a deployed agent ends its current conversations once; see
+[Moving from the default World](./deploy.md#moving-from-the-default-world).
+See also [its limits](./deploy.md#cloudflare-world-limits).
 
 Alternatively, configure `@workflow/world-postgres` with a direct, unpooled
 Postgres URL that supports `LISTEN`/`NOTIFY`; see the

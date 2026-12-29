@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The docs now recommend the Cloudflare World on Cloudflare, with Eden 0.21.1
+  or newer, so conversations carry on across updates. It is no longer called
+  experimental. The docs list its limits and what switching from the default
+  World ends.
+
 ## 0.21.1 — 2026-12-29
 
 - With the Cloudflare World, a crash in the middle of an answer could leave the

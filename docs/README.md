@@ -15,8 +15,8 @@ account. Start with [installation](./install.md), then
   and limits.
 - [Deploy to Cloudflare](./deploy.md): the env file, preflight,
   deploy, updates, destroy, preview and production, schedules, and the
-  durable Workflow World recipes (Postgres and the experimental Cloudflare
-  World).
+  durable Workflow World recipes (the recommended Cloudflare World, and
+  Postgres).
 - [Deploy to Docker](./docker.md): the database, the env file, deploy,
   update, verify and destroy on a local Docker engine.
 - [Deploy to AWS](./aws.md): one small server with the database included —
