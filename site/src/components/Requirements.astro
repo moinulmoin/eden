@@ -18,10 +18,12 @@ const needs: { text: string; command?: string; code?: string }[] = [
   { text: "An Eve 0.91.0 or later project with package-lock.json, or pnpm-lock.yaml and an exact pnpm pin" },
   { text: "just-bash as a production dependency", command: "npm install just-bash" },
   { text: "JustBash selected in agent/sandbox.ts", code: "JustBashSandbox.environment()" },
+  { text: "Recommended: the Cloudflare World, so conversations carry on across updates", command: "npm install @moinulmoin/eden-world-cloudflare" },
+  { text: "The World selected in agent/agent.ts (experimental is Eve's name)", code: 'experimental.workflow.world: "@moinulmoin/eden-world-cloudflare"' },
 ];
 
 const limits = [
-  { icon: RefreshCw, text: "Updates reset workflow state by default", note: "Files survive sleep and updates; the Cloudflare World keeps sessions across Eve upgrades" },
+  { icon: RefreshCw, text: "Without the Cloudflare World, updates end open conversations", note: "Files survive sleep and updates; the World needs Eden 0.21.1+, and switching ends current conversations once" },
   { icon: CalendarX, text: "Only 5-field cron schedules fire while it sleeps", note: "A Cloudflare Cron wakes the Container; others run while it's awake" },
   { icon: Terminal, text: "The sandbox is just-bash, not a Linux VM", note: "Files, grep, jq and curl work; git and npm don't. Python is opt-in (Eve 1.10.0+)" },
   { icon: Box, text: "One Container instance (1/2 vCPU, 4 GiB)", note: "Plus older Eve versions until their sessions end; no horizontal scaling or custom domains yet" },

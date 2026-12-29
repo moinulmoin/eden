@@ -155,6 +155,9 @@ The Eve project must contain all of the following at its selected root:
   `agent/sandbox.ts` (`agent/sandbox/sandbox.ts` when an `agent/sandbox/`
   folder exists); follow the
   [complete setup](./deploy.md#sandbox-setup)
+- recommended on Cloudflare: the
+  [Cloudflare World](./deploy.md#cloudflare-world-setup-recommended), so
+  conversations carry on across updates
 - the providers, databases, Workflow World, credentials, and external services
   that the Eve application already requires
 

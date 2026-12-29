@@ -55,6 +55,14 @@ A project straight from `eve init` needs setup before it can serve requests
 on Cloudflare. Follow
 [Starting from a fresh Eve project](#starting-from-a-fresh-eve-project).
 
+We recommend the Cloudflare World, so conversations carry on across updates.
+Run `npm install @moinulmoin/eden-world-cloudflare` and set
+`experimental.workflow.world` to `"@moinulmoin/eden-world-cloudflare"` in
+`agent/agent.ts` (`experimental` is Eve's name for it). Without it, every update
+ends open conversations. If the agent is already deployed, read
+[moving from the default World](./docs/deploy.md#moving-from-the-default-world)
+first.
+
 The env file holds your model key and auth secrets and lives outside the
 project. Deploy prints the live URL. Run the same command again to ship a
 change.
@@ -176,6 +184,9 @@ by its `remediation`, repeat until clean, then deploy.
   Explicitly select `JustBashSandbox` as shown
   [below](#starting-from-a-fresh-eve-project); the production default no longer
   falls back to it.
+- **Cloudflare, recommended:** the
+  [Cloudflare World](./docs/deploy.md#cloudflare-world-setup-recommended), so
+  conversations carry on across updates
 - the providers, credentials, databases, Workflow World, and external services
   the Eve project already needs
 
@@ -263,8 +274,9 @@ export default eveChannel({ auth: [authenticate, localDev()] });
 ```
 
 **3. Workflow World.** Eve's default local World loses sessions and pending
-approvals on every update. For durable state without a database, select the
-Cloudflare World in `agent/agent.ts`:
+approvals on every update. We recommend the Cloudflare World: conversations
+carry on across updates and it needs no database. Use Eden `0.21.1` or newer.
+The package is in the install line above. Select it in `agent/agent.ts`:
 
 ```ts
 export default defineAgent({
@@ -274,7 +286,8 @@ export default defineAgent({
 });
 ```
 
-To use Postgres instead, see
+It has [limits](./docs/deploy.md#cloudflare-world-limits). To use Postgres
+instead, see
 [docs/deploy.md](docs/deploy.md#durable-state-postgres-world).
 
 **4. Env file.** Put the model key and the auth token in a file outside the
@@ -400,10 +413,12 @@ the server — see [Deploy to AWS](./docs/aws.md).
   to run a Linux VM in Eden. Eve `0.83.0` removed microsandbox.
 - **State:** container disk survives sleep, and updates carry every
   conversation's files (up to 1 GiB compressed) through Durable Object storage.
-  **Eve upgrades keep sessions on the Cloudflare World:** when a deploy changes
+  **Use the Cloudflare World (recommended), with Eden `0.21.1` or newer:**
+  conversations carry on across updates. When a deploy changes
   the Eve version, the old version keeps running and each session moves to the
-  new one on its next message, with its history and files (verified live on
-  `0.83.0` → `0.91.0` → `1.0.0-rc.3`). This needs the current
+  new one on its next message, with its history and files (verified live from
+  `0.91.0` to `1.28.0` with one conversation and a small file). This needs the
+  current
   `@moinulmoin/eden-world-cloudflare`; with an older World or the Postgres
   World, old sessions return HTTP 409 `session_stranded` after an Eve upgrade
   and users start new ones. Skill and code updates on the same Eve version
@@ -412,9 +427,10 @@ the server — see [Deploy to AWS](./docs/aws.md).
   RPC authentication, including versions from Eden ≤`0.9.0`, even with live
   sessions. Those sessions end and their next message fails; users must start
   new ones. Eve may show the generic "Failed to send the session message" error.
-  Local Workflow World state resets on update, and Eden warns about it. To keep
-  in-flight runs across updates, use the Postgres World (any direct, unpooled
-  Postgres); see [docs/deploy.md](docs/deploy.md#durable-state-postgres-world).
+  Local Workflow World state resets on update, and Eden warns about it.
+- **Cloudflare World:** 10 GB of storage per agent. Replies get slower with many
+  conversations at once and with long ones. After a crash a tool may run twice.
+  See [the measured limits](./docs/deploy.md#cloudflare-world-limits).
 - **Schedules:** standard 5-field cron schedules fire while the Container sleeps
   (a Cloudflare Cron Trigger wakes it); others only run while it is awake. See
   [docs/deploy.md](docs/deploy.md#schedules).

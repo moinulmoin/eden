@@ -12,11 +12,15 @@ The release commit changes versions, the changelog and this file on top of
   `d394a6330922fad55ae02f4595d10ce7acd74c29`, with a scripted model. After a crash mid-answer the turn finished
   and the container slept about 95 seconds later. A target left awake on
   `0.21.0` slept after the update. This was before
-  [eden#198](https://github.com/moinulmoin/eden/pull/198). The full 18-step
-  live check was not run.
+  [eden#198](https://github.com/moinulmoin/eden/pull/198).
 - **Cloudflare, message while going to sleep**
   ([eden#198](https://github.com/moinulmoin/eden/pull/198)). Tested against
-  fakes only. No live check was run.
+  fakes only. The race itself was not run live.
+- **Final live checks** on `821d6c452246817194d647496cc5f023a2c33a60`, which
+  has both changes. All 18 steps of the Cloudflare live check passed, upgrading
+  Eve `0.91.0` to `1.28.0`. The
+  [Docker live workflow](https://github.com/moinulmoin/eden/actions/runs/52443951967)
+  passed.
 - **Gates.** With the release versions, on Linux x86_64 (Node `24.22.3`,
   Docker Engine `29.10.2`, `postgres:16`), build, typecheck, lint, test (960
   passed, 14 skipped) and the site build passed. `compat:eve:local` passed both

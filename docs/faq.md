@@ -53,6 +53,9 @@ Not your agent code. The project does need:
   default has no provider in Eden's builder and does not fall back to `just-bash`
 - a real [Eve authenticator](https://eve.dev/docs/guides/auth-and-route-protection);
   the generated Vercel and localhost ones do not grant access on a public URL
+- on Cloudflare, recommended: the
+  [Cloudflare World](./deploy.md#cloudflare-world-setup-recommended), a package
+  and one setting in `agent/agent.ts`
 
 The README's
 [fresh project steps](../README.md#starting-from-a-fresh-eve-project) cover
@@ -149,7 +152,10 @@ the container is awake. See
 
 Files the agent writes survive sleep. Same-version updates carry conversation
 sandbox files (up to 1 GiB compressed); Eve's default local Workflow World
-resets. With the updated Cloudflare World, sessions keep their ID, history,
+resets, so every update ends open conversations. On Cloudflare we recommend the
+[Cloudflare World](./deploy.md#cloudflare-world-setup-recommended), with Eden
+`0.21.1` or newer: conversations carry on across updates. With the updated
+Cloudflare World, sessions keep their ID, history,
 and sandbox files across Eve upgrades. Interrupted file transfers can be
 retried without overwriting active files. Postgres also provides durable
 state across updates.

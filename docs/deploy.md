@@ -47,6 +47,9 @@ Before deploying, confirm:
   falls back to `just-bash`; Eden's builder has no Docker daemon.
 - Every provider, credential, database, external API, and Workflow World
   required by the Eve project is reachable from Cloudflare.
+- Recommended: the project uses the
+  [Cloudflare World](#cloudflare-world-setup-recommended), so conversations
+  carry on across updates.
 - Registry cleanup needs direct access to `registry.cloudflare.com`.
   [Eden's own registry requests](./security.md#what-eden-can-change-in-your-cloudflare-account)
   never use a proxy.
@@ -137,6 +140,33 @@ A Python call used about 60 to 90 MB more memory while it ran. `js-exec` has a
 
 What the network reaches is described in
 [Security](./security.md#sandbox-network).
+
+### Cloudflare World setup (recommended)
+
+With Eve's default local World, every update ends the open conversations. With
+the Cloudflare World they carry on. It needs two edits and no database. First,
+install the package:
+
+```sh
+npm install @moinulmoin/eden-world-cloudflare
+# For a pnpm project: pnpm add @moinulmoin/eden-world-cloudflare
+```
+
+Then select it in `agent/agent.ts`. The setting is named `experimental`
+because that is Eve's name for it:
+
+```ts
+export default defineAgent({
+  // …your model and other settings
+  experimental: { workflow: { world: "@moinulmoin/eden-world-cloudflare" } },
+});
+```
+
+Use Eden `0.21.1` or newer. Older versions could leave the agent awake after a
+crash, so it kept costing money.
+
+Read the [limits](#cloudflare-world-limits). If this agent is already deployed,
+read [moving from the default World](#moving-from-the-default-world) first.
 
 ## First successful preview deployment
 
@@ -439,9 +469,9 @@ fire while the Container sleeps (see "Schedules" below). Durable Object
 memory always survives sleep and restarts.
 
 Production durability requires a project-configured, Cloudflare-reachable,
-durable Eve-compatible Workflow World. See the tested
-[Cloudflare](#durable-state-on-cloudflare-no-database) and
-[Postgres](#durable-state-postgres-world) setups. Eden runs one `standard-1`
+durable Eve-compatible Workflow World. On Cloudflare, use the recommended
+[Cloudflare World](#durable-state-on-cloudflare-no-database). The
+[Postgres World](#durable-state-postgres-world) is also tested. Eden runs one `standard-1`
 Container instance per kept version
 (1/2 vCPU, 4 GiB; awake time is billed at 4 GiB, asleep costs nothing) and
 does not promise horizontal scaling or custom domains.
@@ -484,14 +514,10 @@ idle, and Eden must snapshot before that.
 
 ## Durable state on Cloudflare (no database)
 
-**Experimental.** Add `@moinulmoin/eden-world-cloudflare` (`0.11.2` or later)
-to the agent project's production dependencies and select it in `agent.ts`:
-
-```ts
-experimental: {
-  workflow: { world: "@moinulmoin/eden-world-cloudflare" },
-},
-```
+The Cloudflare World is the recommended setup on Cloudflare, because
+conversations carry on across Eden updates. Set it up with the
+[two edits above](#cloudflare-world-setup-recommended). Use Eden `0.21.1` or
+newer. Eden never changes your project for you.
 
 Eden provisions one SQLite-backed Durable Object on your Cloudflare account.
 Workflow state and stream chunks live outside the Container's disposable disk;
@@ -511,6 +537,12 @@ updates it in place (see [Updating an agent](#updating-an-agent)): the same
 Worker and Durable Object, so stored sessions and pending approvals survive.
 Only `eden destroy` deletes them.
 
+**Eve upgrades keep conversations.** Each one moves to the new Eve version,
+usually on its next message. The live check ran this from Eve `0.91.0` to
+`1.28.0`: one conversation kept its ID, history and a small file. Other version
+pairs, long histories and many conversations during an upgrade were not tested
+live. See [Eve upgrades and retained sessions](#eve-upgrades-and-retained-sessions).
+
 **Long sessions stay bounded.** When Eve compacts a session's history, it moves
 the session to a fresh workflow run with the same session ID, stream, and
 channel address. Cloudflare World `0.9.0` and earlier don't support this: Eve
@@ -522,6 +554,42 @@ container's filesystem, stops the instance, and restores the snapshot on the
 next request. Workflow memory lives in the Durable Object and survives container
 restarts and updates. The [2026-11-19 live check](./eve-compatibility-history.md#registry-cleanup-run-on-cloudflare-2026-11-19)
 verified sleep and wake with the workspace World.
+
+### Cloudflare World limits
+
+- **Storage:** 10 GB per agent. This is Cloudflare's limit for the Durable
+  Object that holds the state.
+- **Many conversations at once:** replies get slower. With 25 at once a reply
+  took about 5 s, and with 100 about 19 s. These times have no model time in
+  them.
+- **Long conversations:** replies get slower. Over 200 messages in one
+  conversation, a reply went from 0.6 s to 2.7 s.
+- **Crashes:** after a crash the interrupted step runs again, so a tool may run
+  twice. Make tools safe to repeat. If crashes keep interrupting the same
+  answer, Eve fails it, and the user sends another message.
+- **Not tested live:** very large histories, and what happens at 10 GB.
+
+### Moving from the default World
+
+This applies to an agent that is already deployed with Eve's default local
+World. Switching ends its current conversations, and their files can no longer
+be reached. This happens once. After that, updates keep conversations. Finish
+anything you need from the old conversations first.
+
+Make the [two edits](#cloudflare-world-setup-recommended) and run `eden deploy`
+again. Eden does not ask before it switches. The deploy result carries these
+warnings:
+
+- [`EVE_UPDATE_WORLD_SWITCH`](./troubleshooting.md#eve_update_world_switch):
+  "existing sessions and pending approvals stay in the previous World and do
+  not migrate to the new one."
+- [`EVE_UNAUTHENTICATED_VERSIONS_RETIRED`](./troubleshooting.md#eve_unauthenticated_versions_retired):
+  the old version was retired and its sessions ended.
+- `EVE_UPDATE_IN_FLIGHT`: printed on every update of an agent with a durable
+  World.
+
+In a live switch, an old conversation then answered HTTP 409
+`session_not_active`. Start a new one.
 
 ## Durable state (Postgres World)
 

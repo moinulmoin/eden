@@ -392,13 +392,13 @@ the same in-place compatibility requirement.
 | Agent files in the container (`/workspace`) | Container disk, saved in Cloudflare snapshots | Yes (snapshot expires after 30 idle days) | Only conversation sandbox files, up to 1 GiB compressed | Not in the container. A snapshot that Cloudflare keeps still holds them for about 30 days |
 | Workflow state, default local World | Container disk | Yes | No: it resets, and deploy warns | Not in the container. A snapshot that Cloudflare keeps still holds it for about 30 days |
 | Workflow state, Postgres World | Your Postgres database | Yes | Yes | Yes |
-| Workflow state, Eden Cloudflare World (experimental) | A Durable Object on your account | Yes | Yes | No |
+| Workflow state, Eden Cloudflare World (recommended) | A Durable Object on your account | Yes | Yes | No |
 | Runtime variables | Worker secrets on your account | Yes | Only the names in this deploy's `--env-file` reach the new container | No |
 | Deployment records | `.eden/eve-deploy/` in your project, on your machine | n/a | Updated | Kept locally |
 
-For durable state across updates, use the
-[Cloudflare World](./deploy.md#durable-state-on-cloudflare-no-database) or
-[Postgres World](./deploy.md#durable-state-postgres-world).
+For durable state across updates, use the recommended
+[Cloudflare World](./deploy.md#durable-state-on-cloudflare-no-database). The
+[Postgres World](./deploy.md#durable-state-postgres-world) also keeps state.
 
 ## Destroy
 
@@ -410,7 +410,7 @@ It cleans up their registry repositories, except for
 This includes legacy deployments and does not wait for sessions to drain.
 It never matches by name
 prefix or searches your account, so similarly named resources are never
-touched. Data in the Durable Object (including the experimental Cloudflare
+touched. Data in the Durable Object (including the Cloudflare
 World) is deleted with the Worker; your Postgres database is not touched.
 On this computer it also removes the local Docker images of the target's
 versions: only an image id the records name, whose generation label matches,
