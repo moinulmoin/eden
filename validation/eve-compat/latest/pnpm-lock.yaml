@@ -9,14 +9,14 @@ importers:
   .:
     dependencies:
       '@workflow/world-postgres':
-        specifier: 5.9.0
-        version: 5.9.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3)
+        specifier: 5.10.0
+        version: 5.10.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3)
       ai:
         specifier: 7.1.20
         version: 7.1.20(zod@4.5.4)
       eve:
         specifier: 1.28.0
-        version: 1.28.0(@workflow/world-postgres@5.9.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3))(ai@7.1.20(zod@4.5.4))(just-bash@3.6.5(supports-color@7.2.0))
+        version: 1.28.0(@workflow/world-postgres@5.10.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3))(ai@7.1.20(zod@4.5.4))(just-bash@3.6.5(supports-color@7.2.0))
       just-bash:
         specifier: 3.6.5
         version: 3.6.5(supports-color@7.2.0)
@@ -255,8 +255,8 @@ packages:
     resolution: {integrity: sha512-hB5/ECra9GkJ4hVlw4aAglLe5B6HTMBcRAJqGUmWD3SoEuSksrKwjajAmnWguNPxMMioMuXN2H6rFlahV4AcaQ==}
     engines: {node: '>= 22'}
 
-  '@workflow/errors@5.3.3':
-    resolution: {integrity: sha512-qgYxhAHlwWF5RJWm39Z2itrcm3SecGiUfMUW+BOn7tyiCX6bXwdWFrwB2HZ8UEXMZJCSAgwCrHMPUowGl+CJoA==}
+  '@workflow/errors@5.3.4':
+    resolution: {integrity: sha512-QAdrK+8jhW5mOjTM0HZMftA4AAM0bkOj6h1ns4pf4LTM3H+5aLHNn7lTJPSgfKiRAfB8768rnYMAH3MpvSEIgw==}
 
   '@workflow/serde@4.1.0':
     resolution: {integrity: sha512-pav4F2BoirECWR7Nf1TKt+2eETcBj7jj4cBefQ8VXQCA6NPkaKeLfj/zMgi+3zYV5ZIBT4GuUiphsj0/b9hPQQ==}
@@ -264,8 +264,8 @@ packages:
   '@workflow/utils@5.2.2':
     resolution: {integrity: sha512-P5uBeaXUJnaMwh6s2a59KUbEO43J6p6b6yeyb4/95Gl6YBIWECwGCu6Tid1GXW5p8EYv2EJh5AAOdYzJ2sUCIQ==}
 
-  '@workflow/world-local@5.7.3':
-    resolution: {integrity: sha512-/jYHJo8eH39A0d+0fHcGtkxS5Kg7iXbxV1tz75zvtq3JiL3vtXq0Kua9lLvWhxpzQHJ8N5X5mj+uCvmYD3ldJw==}
+  '@workflow/world-local@5.7.4':
+    resolution: {integrity: sha512-krwC+0wTh5Pd8PBbXmgW0OBcsxw/hlbdH/2fT9QMrL4X6cn+eaays5IL5gk2hmQjq4SOsnuVgJZevpX2NfyeOQ==}
     engines: {node: '>=22.13.0'}
     peerDependencies:
       '@opentelemetry/api': '1'
@@ -273,12 +273,12 @@ packages:
       '@opentelemetry/api':
         optional: true
 
-  '@workflow/world-postgres@5.9.0':
-    resolution: {integrity: sha512-maOiCYfAhaEkhzE57JyQubKLWvyXbnsr9SkGDsAv9iUKZJZ6G9Iig3uVp6klRjxbXKGNGoGPliJcX9ZWI29y6g==}
+  '@workflow/world-postgres@5.10.0':
+    resolution: {integrity: sha512-ND/GYKPvDt2sw3xJEExA8YWtOjN+bDMEq5onkWy4ERHvMyDVSf10Dh9MEjeBjw/et4TWbobJLAEphpMlz5CDHg==}
     hasBin: true
 
-  '@workflow/world@5.5.3':
-    resolution: {integrity: sha512-CJT3lLyvRCGpdkPvF77pELjertmwxmzAPIA/GeqhPXo4VKVDwphEkFYqBLd5cipOO7DAzUAa4LmnzuwLFEHg0Q==}
+  '@workflow/world@5.5.4':
+    resolution: {integrity: sha512-gRLSYyAn9zNOPittxjygdGH+2+UF17uCCBrkmuJNuGxz4Kw5pG13YnXmWdusHP+0F46ud0y1lv4gUbKHnh8w5Q==}
 
   ai@7.1.20:
     resolution: {integrity: sha512-G9WB3ySgM3Bz+0YsHcupuokODZAZucSgMZFXwa7GV8MjxD0njAM6lTabQ7n1K8YMpzTmvNUJtJ1Jgw0T6yIZsg==}
@@ -1124,10 +1124,10 @@ snapshots:
       '@vercel/cli-config': 0.6.1
       '@vercel/cli-exec': 2.0.2
 
-  '@workflow/errors@5.3.3':
+  '@workflow/errors@5.3.4':
     dependencies:
       '@workflow/utils': 5.2.2
-      '@workflow/world': 5.5.3
+      '@workflow/world': 5.5.4
       ms: 2.1.3
 
   '@workflow/serde@4.1.0': {}
@@ -1136,11 +1136,11 @@ snapshots:
     dependencies:
       ms: 2.1.3
 
-  '@workflow/world-local@5.7.3(@opentelemetry/api@1.10.0)':
+  '@workflow/world-local@5.7.4(@opentelemetry/api@1.10.0)':
     dependencies:
-      '@workflow/errors': 5.3.3
+      '@workflow/errors': 5.3.4
       '@workflow/utils': 5.2.2
-      '@workflow/world': 5.5.3
+      '@workflow/world': 5.5.4
       async-sema: 3.1.1
       ulid: 3.0.2
       undici: 7.30.5
@@ -1148,12 +1148,12 @@ snapshots:
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
 
-  '@workflow/world-postgres@5.9.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3)':
+  '@workflow/world-postgres@5.10.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3)':
     dependencies:
-      '@workflow/errors': 5.3.3
+      '@workflow/errors': 5.3.4
       '@workflow/utils': 5.2.2
-      '@workflow/world': 5.5.3
-      '@workflow/world-local': 5.7.3(@opentelemetry/api@1.10.0)
+      '@workflow/world': 5.5.4
+      '@workflow/world-local': 5.7.4(@opentelemetry/api@1.10.0)
       cbor-x: 1.6.9
       dotenv: 17.4.2
       drizzle-orm: 0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(pg@8.23.1)(sql.js@1.17.0)
@@ -1195,7 +1195,7 @@ snapshots:
       - supports-color
       - typescript
 
-  '@workflow/world@5.5.3':
+  '@workflow/world@5.5.4':
     dependencies:
       '@workflow/utils': 5.2.2
       ulid: 3.0.2
@@ -1309,7 +1309,7 @@ snapshots:
 
   escalade@3.2.0: {}
 
-  eve@1.28.0(@workflow/world-postgres@5.9.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3))(ai@7.1.20(zod@4.5.4))(just-bash@3.6.5(supports-color@7.2.0)):
+  eve@1.28.0(@workflow/world-postgres@5.10.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3))(ai@7.1.20(zod@4.5.4))(just-bash@3.6.5(supports-color@7.2.0)):
     dependencies:
       '@opentelemetry/api': 1.10.0
       ai: 7.1.20(zod@4.5.4)
@@ -1317,7 +1317,7 @@ snapshots:
       rolldown: 1.6.0
       zod: 4.6.7
     optionalDependencies:
-      '@workflow/world-postgres': 5.9.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3)
+      '@workflow/world-postgres': 5.10.0(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(sql.js@1.17.0)(supports-color@7.2.0)(typescript@5.9.3)
       just-bash: 3.6.5(supports-color@7.2.0)
 
   eventsource-parser@3.1.1: {}
