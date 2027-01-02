@@ -6,6 +6,7 @@
   or newer, so conversations carry on across updates. It is no longer called
   experimental. The docs list its limits and what switching from the default
   World ends.
+- The landing page recommends the Cloudflare World too.
 
 ## 0.21.1 — 2026-12-29
 
