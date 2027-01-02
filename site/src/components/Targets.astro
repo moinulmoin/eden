@@ -107,6 +107,12 @@ const needs: Record<string, string[]> = {
       <a href={`${links.awsGuide}#what-it-costs`}>AWS pricing (us-east-1)</a>.
     </p>
 
+    <p class="world-note">
+      On Cloudflare, we recommend the Cloudflare World (<code>@moinulmoin/eden-world-cloudflare</code>):
+      conversations carry on across updates, with no external database.{" "}
+      <a href={links.cloudflareWorld}>Set it up</a>.
+    </p>
+
     <div class="target-cards">
       {
         targets.map((target, index) => {
@@ -264,6 +270,22 @@ const needs: Record<string, string[]> = {
   }
 
   .table-note a {
+    color: inherit;
+    text-underline-offset: 3px;
+  }
+
+  .world-note {
+    margin: 22px 4px 0;
+    font-size: 15px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+
+  .world-note code {
+    font-size: 0.9em;
+  }
+
+  .world-note a {
     color: inherit;
     text-underline-offset: 3px;
   }

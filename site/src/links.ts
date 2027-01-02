@@ -5,6 +5,7 @@ export const links = {
   releases: `${repo}/releases`,
   docs: `${repo}/tree/main/docs`,
   deployGuide: `${repo}/blob/main/docs/deploy.md`,
+  cloudflareWorld: `${repo}/blob/main/docs/deploy.md#cloudflare-world-setup-recommended`,
   awsGuide: `${repo}/blob/main/docs/aws.md`,
   install: `${repo}/blob/main/docs/install.md`,
   targetsChooser: `${repo}/blob/main/docs/targets.md`,
